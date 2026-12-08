@@ -208,7 +208,10 @@ async def delete_account_data(*, owner_id: int) -> AccountDeletionReport:
         if page.get("has_more") is not True:
             break
     # Whole-account: sweep the archive tier for everything, including rows and
-    # directories no session id names any more.
+    # directories no session id names any more, and clear cached native-state snapshots.
+    from zerg.services.continuation_native_state import delete_owner_native_state
+
+    report.object_bytes_deleted += await asyncio.to_thread(delete_owner_native_state, owner_id=owner_id)
     archive = await asyncio.to_thread(purge_archive_sessions, None)
     _fold_archive(report, archive, partial)
     report.partial = partial
@@ -401,6 +404,16 @@ async def _delete_owned_session(
             report.partial.append(f"{media_shared} media object(s) are still referenced by another session, so their bytes were kept")
         if media_unverifiable:
             report.partial.append(f"{media_unverifiable} media file(s) did not match their content hash and were left in place")
+
+    # 3b. Remove any cached cross-device native-state snapshots (e.g. Antigravity
+    #     `.db.zst` exports) stored outside the content-addressed object store.
+    from zerg.services.continuation_native_state import delete_session_native_state
+
+    report.object_bytes_deleted += await asyncio.to_thread(
+        delete_session_native_state,
+        owner_id=owner_id,
+        session_id=session_id,
+    )
 
     # 4. The archive tier: the older transcript store (database rows, chunk
     #    directories, archive media, attachments). Resolve child sessions whose

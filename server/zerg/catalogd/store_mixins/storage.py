@@ -1437,6 +1437,15 @@ class StorageMixin:
                 )
                 .exists()
             )
+            is_continuation = (
+                select(LiveSessionThread.__table__.c.id)
+                .where(
+                    LiveSessionThread.__table__.c.session_id == session_key,
+                    LiveSessionThread.__table__.c.is_primary == 1,
+                    LiveSessionThread.__table__.c.branch_kind == "continuation",
+                )
+                .exists()
+            )
             existing = (
                 connection.execute(
                     select(
@@ -1444,6 +1453,7 @@ class StorageMixin:
                         table.c.anchor_title_source,
                         title_origin_eligible_clause(table).label("origin_eligible"),
                         worker_only.label("worker_only"),
+                        is_continuation.label("is_continuation"),
                     ).where(table.c.session_id == session_key)
                 )
                 .mappings()
@@ -1451,6 +1461,17 @@ class StorageMixin:
             )
             if existing is None:
                 return {"changed": False, "title": title, "missing": True, "commit_seq": str(_current_commit_seq(connection))}
+            # Continuation children inherit their root thread's title. Reject
+            # automatic AI or provider-generated titles on continuation children
+            # so moving devices never invents a new title from turn 1; explicit
+            # user renames still land.
+            if bool(existing["is_continuation"]) and source != "user":
+                return {
+                    "changed": False,
+                    "title": str(existing["anchor_title"] or title),
+                    "ineligible": True,
+                    "commit_seq": str(_current_commit_seq(connection)),
+                }
             # An anchor is frozen once, with two explicit overrides:
             # - Longhouse AI titles promote a provider fallback name.
             # - An explicit user rename (source == "user") overrides provider

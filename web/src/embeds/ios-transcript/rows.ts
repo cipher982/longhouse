@@ -155,6 +155,17 @@ export function action(item: TranscriptItem): string {
       `;
 }
 
+export function seam(item: TranscriptItem): string {
+  const subtitle = item.subtitle ? `<span class="compaction-detail">${escapeHtml(item.subtitle)}</span>` : "";
+  return `
+        <div class="row action compaction seam" data-testid="session-continuation-seam">
+          <span class="action-rule"></span>
+          <span class="action-title">${escapeHtml(item.title || "Continued")}</span>
+          ${subtitle}
+        </div>
+      `;
+}
+
 export function compaction(item: TranscriptItem): string {
   const { title, detail } = summarizeCompactionNotice(item.body);
   const subtitle = detail ? `<span class="compaction-detail">${escapeHtml(detail)}</span>` : "";
@@ -291,6 +302,7 @@ export function renderItemBody(item: TranscriptItem, index: number, recovered = 
   if (item.kind === "message") return message(item, index, recovered);
   if (item.kind === "submitted") return submitted(item);
   if (item.kind === "action") return action(item);
+  if (item.kind === "seam") return seam(item);
   if (item.kind === "compaction") return compaction(item);
   if (item.kind === "providerNotification") return providerNotification(item, recovered);
   if (item.kind === "reasoning") return reasoning(item);

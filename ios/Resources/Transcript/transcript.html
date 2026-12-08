@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-rVablIlIPzgofsmLEh/zXu34S5kO/nBaJZeL9bH41yk='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Do15Fl4hcN+ygcWqpXJtQfWkyA6OG9xXQMCHZMURn5c='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2783,6 +2783,16 @@ summary:has(> .run-dot) {
         </div>
       `;
 	}
+	function seam(item) {
+		const subtitle = item.subtitle ? `<span class="compaction-detail">${escapeHtml(item.subtitle)}</span>` : "";
+		return `
+        <div class="row action compaction seam" data-testid="session-continuation-seam">
+          <span class="action-rule"></span>
+          <span class="action-title">${escapeHtml(item.title || "Continued")}</span>
+          ${subtitle}
+        </div>
+      `;
+	}
 	function compaction(item) {
 		const { title, detail } = summarizeCompactionNotice(item.body);
 		const subtitle = detail ? `<span class="compaction-detail">${escapeHtml(detail)}</span>` : "";
@@ -2884,6 +2894,7 @@ summary:has(> .run-dot) {
 		if (item.kind === "message") return message(item, index, recovered);
 		if (item.kind === "submitted") return submitted(item);
 		if (item.kind === "action") return action(item);
+		if (item.kind === "seam") return seam(item);
 		if (item.kind === "compaction") return compaction(item);
 		if (item.kind === "providerNotification") return providerNotification(item, recovered);
 		if (item.kind === "reasoning") return reasoning(item);
@@ -5747,6 +5758,13 @@ summary:has(> .run-dot) {
 	function buildTimelineSeam(item) {
 		const childOrigin = item.origin_label || "Local";
 		const parentOrigin = item.parent_origin_label || "earlier sync";
+		if (item.continuation_kind === "continuation") return {
+			key: `seam:${item.session_id}:${item.timestamp}`,
+			sessionId: item.session_id,
+			label: `Continued on ${childOrigin}`,
+			description: `Moved from ${parentOrigin}`,
+			timestamp: item.timestamp
+		};
 		if (item.continuation_kind === "cloud" && item.parent_continuation_kind === "cloud") return {
 			key: `seam:${item.session_id}:${item.timestamp}`,
 			sessionId: item.session_id,
@@ -5963,12 +5981,17 @@ summary:has(> .run-dot) {
 		const eventIdToSelectionKey = /* @__PURE__ */ new Map();
 		const events = [];
 		for (const projectionItem of projectionItems) {
+			if (projectionItem.kind === "seam") {
+				fifoQueue.length = 0;
+				continue;
+			}
 			if (projectionItem.kind !== "event" || !projectionItem.event) continue;
 			const event = projectionItem.event;
+			const scopedCallKey = event.tool_call_id ? `${projectionItem.session_id}:${event.tool_call_id}` : null;
 			events.push(event);
 			if (event.role === "assistant" && event.tool_name) {
 				const interaction = {
-					key: event.tool_call_id ? `id:${event.tool_call_id}` : `call:${event.id}`,
+					key: scopedCallKey ? `id:${scopedCallKey}` : `call:${event.id}`,
 					toolName: event.tool_name,
 					callEvent: event,
 					resultEvent: null,
@@ -5986,11 +6009,11 @@ summary:has(> .run-dot) {
 				}
 				byCallEventId.set(event.id, interaction);
 				eventIdToSelectionKey.set(event.id, `tool:${interaction.key}`);
-				if (event.tool_call_id) byCallId.set(event.tool_call_id, interaction);
+				if (scopedCallKey) byCallId.set(scopedCallKey, interaction);
 				else fifoQueue.push(interaction);
 			} else if (event.role === "tool") {
 				let matched;
-				if (event.tool_call_id) matched = byCallId.get(event.tool_call_id);
+				if (scopedCallKey) matched = byCallId.get(scopedCallKey);
 				else {
 					matched = fifoQueue.shift();
 					if (matched) matched.pairing = "fifo";
@@ -7195,7 +7218,7 @@ summary:has(> .run-dot) {
 	}
 	function rowId(item) {
 		switch (item.kind) {
-			case "seam": return null;
+			case "seam": return item.seam.key;
 			case "action": return item.action.action.id;
 			case "compaction": return `compaction-boundary:${item.event.id}`;
 			case "provider_notification": return `provider-notification:${item.event.id}`;
@@ -7209,7 +7232,11 @@ summary:has(> .run-dot) {
 		const { serverUrl, liteBodies } = input;
 		let row;
 		switch (item.kind) {
-			case "seam": return null;
+			case "seam":
+				row = baseRow(id, "seam");
+				row.title = item.seam.label;
+				setIf(row, "subtitle", item.seam.description);
+				return row;
 			case "action":
 				row = baseRow(id, "action");
 				row.title = item.action.label;
@@ -7298,7 +7325,9 @@ summary:has(> .run-dot) {
 	function sortMs(item) {
 		let timestamp;
 		switch (item.kind) {
-			case "seam": return null;
+			case "seam":
+				timestamp = item.seam.timestamp;
+				break;
 			case "action":
 				timestamp = item.action.timestamp;
 				break;

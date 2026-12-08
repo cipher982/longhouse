@@ -253,9 +253,12 @@ export function stitchProjectionTail(
   freshTail: AgentSessionProjectionResponse,
 ): InfiniteData<AgentSessionProjectionResponse> | null {
   const oldTail = data.pages[data.pages.length - 1];
+  const generationCompatible =
+    oldTail?.generation_id === freshTail.generation_id ||
+    (oldTail?.generation_id == null && freshTail.generation_id != null);
   if (
     !oldTail ||
-    oldTail.generation_id !== freshTail.generation_id ||
+    !generationCompatible ||
     oldTail.head_session_id !== freshTail.head_session_id
   ) {
     return null;

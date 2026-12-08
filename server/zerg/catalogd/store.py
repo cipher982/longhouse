@@ -796,7 +796,7 @@ def _storage_title_obligation_clause(table):
         .where(
             LiveSessionThread.__table__.c.session_id == table.c.session_id,
             LiveSessionThread.__table__.c.is_primary == 1,
-            LiveSessionThread.__table__.c.branch_kind == "subagent",
+            LiveSessionThread.__table__.c.branch_kind.in_(("subagent", "continuation")),
         )
         .exists()
     )
@@ -1020,16 +1020,18 @@ def _create_console_turn_rows(
     carry_fork_session_id: str | None = None
     carry_prompt_prefix: str | None = None
     if resume_alias is None and str(getattr(thread, "branch_kind", "") or "") == "continuation":
-        # If turn 1 failed before the provider created a thread (for example
-        # cwd_not_found, timeout, or unauthenticated CLI), turn 2 must NOT
-        # silently start a blank session with no history or handoff brief.
-        prior_turn = (
+        # Carry fork/brief parameters onto a retry turn ONLY when every prior
+        # turn on this continuation thread ended in failed/cancelled (never
+        # when any prior turn is active or already completed, even if a
+        # provider_session_id alias arrives slightly late).
+        prior_turns = (
             orm.query(LiveConsoleTurn)
             .filter(LiveConsoleTurn.thread_id == thread.id)
             .order_by(LiveConsoleTurn.created_at.desc(), LiveConsoleTurn.id.desc())
-            .first()
+            .all()
         )
-        if prior_turn is not None:
+        if prior_turns and all(str(getattr(t, "state", "") or "") in {"failed", "cancelled"} for t in prior_turns):
+            prior_turn = prior_turns[0]
             carry_fork_provider_thread_id = prior_turn.fork_from_provider_thread_id
             carry_fork_session_id = prior_turn.fork_from_session_id
             carry_prompt_prefix = prior_turn.provider_prompt_prefix
@@ -1504,6 +1506,33 @@ def _settle_console_turn(
     next_turn.run_id = next_run_id
     next_turn.state = "starting"
     next_turn.resume_provider_thread_id = resume_alias.alias_value if resume_alias is not None else None
+    if resume_alias is not None:
+        # Once the child thread owns its own provider_session_id, never re-fork
+        # or re-inject the initial continuation brief/relocation prefix.
+        next_turn.fork_from_provider_thread_id = None
+        next_turn.fork_from_session_id = None
+        next_turn.provider_prompt_prefix = None
+    elif (
+        next_turn.fork_from_session_id is None
+        and next_turn.fork_from_provider_thread_id is None
+        and next_turn.provider_prompt_prefix is None
+    ):
+        thread = orm.get(LiveSessionThread, next_turn.thread_id)
+        if thread is not None and str(getattr(thread, "branch_kind", "") or "") == "continuation":
+            earlier_turns = (
+                orm.query(LiveConsoleTurn)
+                .filter(
+                    LiveConsoleTurn.thread_id == next_turn.thread_id,
+                    LiveConsoleTurn.id != next_turn.id,
+                )
+                .order_by(LiveConsoleTurn.created_at.desc(), LiveConsoleTurn.id.desc())
+                .all()
+            )
+            if earlier_turns and all(str(getattr(t, "state", "") or "") in {"failed", "cancelled"} for t in earlier_turns):
+                failed_turn = earlier_turns[0]
+                next_turn.fork_from_provider_thread_id = failed_turn.fork_from_provider_thread_id
+                next_turn.fork_from_session_id = failed_turn.fork_from_session_id
+                next_turn.provider_prompt_prefix = failed_turn.provider_prompt_prefix
     next_turn.updated_at = now
     if next_receipt is not None:
         next_receipt.status = "delivering"
@@ -3200,6 +3229,269 @@ def _session_fact_statements() -> SimpleNamespace:
     return statements
 
 
+_MAX_CONTINUATION_CHAIN_DEPTH = 64
+
+
+def _resolve_continuation_lineages(
+    connection,
+    *,
+    session_ids: list[str],
+    primary_by_session: Mapping[str, Mapping[str, Any]],
+    catalogs: Mapping[str, Mapping[str, Any]],
+    storage_rows: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    """Resolve linear ``branch_kind='continuation'`` chains for a batch of sessions.
+
+    Zero extra work on the fast path when no session in the batch is part of a
+    continuation chain (no ``branch_kind='continuation'`` parent or child).
+    """
+
+    if not session_ids:
+        return {}
+    thread_tbl = LiveSessionThread.__table__
+    tombstone_tbl = LiveSessionTombstone.__table__
+    alias_tbl = LiveSessionThreadAlias.__table__
+    cat_tbl = LiveSessionCatalog.__table__
+    storage_tbl = StorageSession.__table__
+
+    not_tombstoned_thread = ~select(tombstone_tbl.c.session_id).where(tombstone_tbl.c.session_id == thread_tbl.c.session_id).exists()
+
+    # Check if any session in this batch has a non-tombstoned continuation child.
+    forward_rows = (
+        connection.execute(
+            select(thread_tbl.c.parent_session_id, thread_tbl.c.session_id, thread_tbl.c.created_at)
+            .where(
+                thread_tbl.c.parent_session_id.in_(session_ids),
+                thread_tbl.c.branch_kind == "continuation",
+                thread_tbl.c.is_primary == 1,
+                not_tombstoned_thread,
+            )
+            .order_by(thread_tbl.c.created_at.desc(), thread_tbl.c.session_id.desc())
+        )
+        .mappings()
+        .all()
+    )
+    direct_child_by_parent: dict[str, str] = {}
+    for row in forward_rows:
+        parent_id = str(row["parent_session_id"] or "")
+        child_id = str(row["session_id"] or "")
+        if parent_id and child_id and parent_id not in direct_child_by_parent:
+            direct_child_by_parent[parent_id] = child_id
+
+    involved = [
+        sid
+        for sid in session_ids
+        if sid in direct_child_by_parent
+        or (
+            primary_by_session.get(sid) is not None
+            and str(primary_by_session[sid].get("branch_kind") or "") == "continuation"
+            and bool(primary_by_session[sid].get("parent_session_id"))
+        )
+    ]
+    if not involved:
+        return {}
+
+    # Cache thread rows by session_id as we walk up/down across chains.
+    thread_cache: dict[str, Mapping[str, Any] | None] = {sid: primary_by_session.get(sid) for sid in session_ids}
+    child_cache: dict[str, str | None] = {sid: direct_child_by_parent.get(sid) for sid in session_ids}
+
+    def _get_primary_thread(sid: str) -> Mapping[str, Any] | None:
+        if sid not in thread_cache:
+            row = (
+                connection.execute(
+                    select(
+                        thread_tbl.c.id,
+                        thread_tbl.c.session_id,
+                        thread_tbl.c.parent_session_id,
+                        thread_tbl.c.branch_kind,
+                    )
+                    .where(
+                        thread_tbl.c.session_id == sid,
+                        thread_tbl.c.is_primary == 1,
+                        not_tombstoned_thread,
+                    )
+                    .limit(1)
+                )
+                .mappings()
+                .first()
+            )
+            thread_cache[sid] = row
+        return thread_cache[sid]
+
+    def _get_continuation_child(sid: str) -> str | None:
+        if sid not in child_cache:
+            row = (
+                connection.execute(
+                    select(thread_tbl.c.session_id)
+                    .where(
+                        thread_tbl.c.parent_session_id == sid,
+                        thread_tbl.c.branch_kind == "continuation",
+                        thread_tbl.c.is_primary == 1,
+                        not_tombstoned_thread,
+                    )
+                    .order_by(thread_tbl.c.created_at.desc(), thread_tbl.c.session_id.desc())
+                    .limit(1)
+                )
+                .mappings()
+                .first()
+            )
+            child_cache[sid] = str(row["session_id"]) if row is not None and row["session_id"] else None
+        return child_cache[sid]
+
+    tombstone_cache: dict[str, bool] = {}
+
+    def _is_tombstoned(sid: str) -> bool:
+        if sid not in tombstone_cache:
+            tombstone_cache[sid] = bool(
+                connection.execute(select(tombstone_tbl.c.session_id).where(tombstone_tbl.c.session_id == sid).limit(1)).first()
+            )
+        return tombstone_cache[sid]
+
+    paths_by_session: dict[str, tuple[list[str], list[str]]] = {}
+    needed_meta_ids: set[str] = set()
+    needed_child_thread_ids: dict[str, str] = {}
+
+    for sid in involved:
+        # Walk up ancestors.
+        ancestors: list[str] = [sid]
+        seen: set[str] = {sid}
+        cur = sid
+        for _ in range(_MAX_CONTINUATION_CHAIN_DEPTH):
+            thread = _get_primary_thread(cur)
+            if thread is None or str(thread.get("branch_kind") or "") != "continuation":
+                break
+            parent_sid = str(thread.get("parent_session_id") or "").strip()
+            if not parent_sid or parent_sid in seen or _is_tombstoned(parent_sid):
+                break
+            seen.add(parent_sid)
+            ancestors.append(parent_sid)
+            cur = parent_sid
+        ancestors.reverse()
+
+        # Walk down descendants to the writable head.
+        descendants: list[str] = []
+        cur = sid
+        for _ in range(_MAX_CONTINUATION_CHAIN_DEPTH):
+            child_sid = _get_continuation_child(cur)
+            if not child_sid or child_sid in seen:
+                break
+            seen.add(child_sid)
+            descendants.append(child_sid)
+            cur = child_sid
+
+        path_ids = ancestors
+        chain_ids = ancestors + descendants
+        if len(chain_ids) <= 1:
+            continue
+        paths_by_session[sid] = (path_ids, chain_ids)
+        needed_meta_ids.add(chain_ids[0])
+        needed_meta_ids.add(chain_ids[-1])
+        for child_sid in path_ids[1:]:
+            t = _get_primary_thread(child_sid)
+            if t is not None and t.get("id"):
+                needed_child_thread_ids[str(t["id"])] = child_sid
+
+    if not paths_by_session:
+        return {}
+
+    # Batch-fetch forked_from_provider_session_id aliases so workspace knows
+    # which continuation segments are native forks vs handoff briefs.
+    forked_session_ids: set[str] = set()
+    if needed_child_thread_ids:
+        alias_rows = (
+            connection.execute(
+                select(alias_tbl.c.thread_id).where(
+                    alias_tbl.c.thread_id.in_(list(needed_child_thread_ids)),
+                    alias_tbl.c.alias_kind == "forked_from_provider_session_id",
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for tid in alias_rows:
+            mapped_sid = needed_child_thread_ids.get(str(tid))
+            if mapped_sid:
+                forked_session_ids.add(mapped_sid)
+
+    # Batch-fetch root & head catalog/storage metadata not already loaded.
+    missing_meta_ids = [mid for mid in needed_meta_ids if mid not in catalogs or mid not in storage_rows]
+    extra_catalogs: dict[str, Mapping[str, Any]] = {}
+    extra_storage: dict[str, Mapping[str, Any]] = {}
+    if missing_meta_ids:
+        extra_catalogs = {
+            str(r["session_id"]): r
+            for r in connection.execute(
+                select(
+                    cat_tbl.c.session_id,
+                    cat_tbl.c.anchor_title,
+                    cat_tbl.c.anchor_title_source,
+                    cat_tbl.c.summary_title,
+                    cat_tbl.c.first_user_message_preview,
+                    cat_tbl.c.device_id,
+                    cat_tbl.c.device_name,
+                    cat_tbl.c.environment,
+                ).where(cat_tbl.c.session_id.in_(missing_meta_ids))
+            ).mappings()
+        }
+        extra_storage = {
+            str(r["session_id"]): r
+            for r in connection.execute(
+                select(
+                    storage_tbl.c.session_id,
+                    storage_tbl.c.anchor_title,
+                    storage_tbl.c.anchor_title_source,
+                    storage_tbl.c.summary_title,
+                    storage_tbl.c.first_user_message_preview,
+                    storage_tbl.c.machine_id,
+                    storage_tbl.c.environment,
+                ).where(storage_tbl.c.session_id.in_(missing_meta_ids))
+            ).mappings()
+        }
+
+    def _meta_for(mid: str) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+        return (catalogs.get(mid) or extra_catalogs.get(mid) or {}, storage_rows.get(mid) or extra_storage.get(mid) or {})
+
+    lineages: dict[str, dict[str, Any]] = {}
+    for sid, (path_ids, chain_ids) in paths_by_session.items():
+        root_id = chain_ids[0]
+        head_id = chain_ids[-1]
+        root_cat, root_st = _meta_for(root_id)
+        head_cat, head_st = _meta_for(head_id)
+        root_anchor = root_cat.get("anchor_title") or root_st.get("anchor_title")
+        root_anchor_source = root_cat.get("anchor_title_source") or root_st.get("anchor_title_source")
+        root_summary = root_cat.get("summary_title") or root_st.get("summary_title")
+        root_first = root_cat.get("first_user_message_preview") or root_st.get("first_user_message_preview")
+        root_origin_label = (
+            root_cat.get("device_name")
+            or root_cat.get("device_id")
+            or root_st.get("machine_id")
+            or root_cat.get("environment")
+            or root_st.get("environment")
+        )
+        head_origin_label = (
+            head_cat.get("device_name")
+            or head_cat.get("device_id")
+            or head_st.get("machine_id")
+            or head_cat.get("environment")
+            or head_st.get("environment")
+        )
+        lineages[sid] = {
+            "root_session_id": root_id,
+            "head_session_id": head_id,
+            "path_session_ids": path_ids,
+            "chain_session_ids": chain_ids,
+            "continuation_count": len(chain_ids),
+            "forked_session_ids": [pid for pid in path_ids[1:] if pid in forked_session_ids],
+            "root_anchor_title": _truncate_utf8(str(root_anchor), 255) if root_anchor else None,
+            "root_anchor_title_source": str(root_anchor_source) if root_anchor_source else None,
+            "root_summary_title": _truncate_utf8(str(root_summary), 255) if root_summary else None,
+            "root_first_user_message_preview": _truncate_utf8(str(root_first), 384) if root_first else None,
+            "root_origin_label": str(root_origin_label) if root_origin_label else None,
+            "head_origin_label": str(head_origin_label) if head_origin_label else None,
+        }
+    return lineages
+
+
 def _assemble_session_facts(
     connection,
     *,
@@ -3403,6 +3695,13 @@ def _assemble_session_facts(
         )
 
     result: list[dict[str, Any]] = []
+    continuation_lineage_by_session = _resolve_continuation_lineages(
+        connection,
+        session_ids=session_ids,
+        primary_by_session=primary_by_session,
+        catalogs=catalogs,
+        storage_rows=storage_rows,
+    )
     for session_id in session_ids:
         catalog = catalogs.get(session_id)
         card = cards.get(session_id)
@@ -3417,6 +3716,7 @@ def _assemble_session_facts(
                 "owner_id": owner_by_session.get(session_id),
                 "catalog": _row_dto(catalog, fields=_CATALOG_FIELDS, text_limits=_CATALOG_TEXT_LIMITS),
                 "card": _row_dto(card, fields=_CARD_FIELDS, text_limits=_CARD_TEXT_LIMITS),
+                "continuation_lineage": continuation_lineage_by_session.get(session_id),
                 "transcript_coordinates": (
                     {
                         "source_revision": (

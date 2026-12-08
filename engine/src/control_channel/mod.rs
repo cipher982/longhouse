@@ -2323,7 +2323,6 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
-                "session.export_native_state".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2343,7 +2342,6 @@ mod tests {
                 "archive.backlog_control".to_string(),
                 "archive.backlog_control.v2".to_string(),
                 "console.turn_steer_attachments".to_string(),
-                "session.export_native_state".to_string(),
                 "opencode.send".to_string(),
                 "opencode.interrupt".to_string(),
                 "opencode.steer".to_string(),
@@ -2398,7 +2396,6 @@ mod tests {
             "archive.backlog_control".to_string(),
             "archive.backlog_control.v2".to_string(),
             "console.turn_steer_attachments".to_string(),
-            "session.export_native_state".to_string(),
         ];
         for contract in managed_provider_contract_items() {
             expected.extend(
@@ -2412,6 +2409,7 @@ mod tests {
             );
             let provider = contract.get("provider").and_then(Value::as_str).unwrap();
             if provider == "antigravity" {
+                expected.push("session.export_native_state".to_string());
                 expected.push("antigravity.native_fork".to_string());
             }
             if crate::sign_in::declared_sign_in(contract).is_some() {

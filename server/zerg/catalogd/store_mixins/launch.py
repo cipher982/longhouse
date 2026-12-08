@@ -855,6 +855,7 @@ class LaunchMixin:
         """
 
         from zerg.services.live_archive_outbox import enqueue_console_session_create_outbox
+        from zerg.services.live_catalog_launch import _upsert_live_thread_alias
         from zerg.services.live_catalog_launch import create_live_console_session_shell
 
         parent_session_id = str(data["parent_session_id"])
@@ -876,14 +877,42 @@ class LaunchMixin:
         with _write_transaction(self.engine) as connection:
             orm = Session(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
             try:
-                parent = orm.get(LiveSessionCatalog, parent_session_id)
-                if parent is None or not parent.primary_thread_id:
-                    orm.rollback()
-                    return {"found": False}
                 if not self._session_explicitly_belongs_to_owner(connection, session_id=parent_session_id, owner_id=owner_id):
                     orm.rollback()
                     return {"found": False}
+                parent = orm.get(LiveSessionCatalog, parent_session_id)
+                storage_parent = orm.get(StorageSession, parent_session_id)
+                if parent is None and storage_parent is None:
+                    orm.rollback()
+                    return {"found": False}
+                if parent is None and storage_parent is not None:
+                    parent = LiveSessionCatalog(
+                        session_id=parent_session_id,
+                        provider=str(storage_parent.provider),
+                        environment=str(storage_parent.environment or "development"),
+                        project=storage_parent.project,
+                        device_id=storage_parent.machine_id,
+                        device_name=storage_parent.machine_id,
+                        cwd=storage_parent.cwd,
+                        git_repo=storage_parent.git_repo,
+                        git_branch=storage_parent.git_branch,
+                        started_at=storage_parent.started_at or now,
+                        last_activity_at=storage_parent.last_activity_at or now,
+                        user_messages=int(storage_parent.user_messages or 0),
+                        assistant_messages=int(storage_parent.assistant_messages or 0),
+                        tool_calls=int(storage_parent.tool_calls or 0),
+                        summary_title=storage_parent.summary_title,
+                        anchor_title=storage_parent.anchor_title,
+                        anchor_title_source=storage_parent.anchor_title_source,
+                        first_user_message_preview=storage_parent.first_user_message_preview,
+                        origin_kind=str(storage_parent.origin_kind or "shadow"),
+                        created_at=storage_parent.created_at or now,
+                        updated_at=now,
+                    )
+                    orm.add(parent)
+                    orm.flush()
 
+                assert parent is not None
                 existing = (
                     orm.query(LiveSessionInputReceipt, LiveSessionThread)
                     .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionInputReceipt.session_id)
@@ -924,10 +953,36 @@ class LaunchMixin:
                         "turn": replay if exact else None,
                     }
 
-                parent_thread = orm.get(LiveSessionThread, str(parent.primary_thread_id))
+                parent_thread = orm.get(LiveSessionThread, str(parent.primary_thread_id)) if parent.primary_thread_id else None
                 if parent_thread is None:
-                    orm.rollback()
-                    return {"found": True, "unavailable": "parent_thread_missing"}
+                    # Legacy imported sessions often predate LiveSessionThread;
+                    # materialize a root thread on demand so continuing any
+                    # historical session works cleanly.
+                    synthesized_thread_id = str(uuid4())
+                    parent_thread = LiveSessionThread(
+                        id=synthesized_thread_id,
+                        session_id=parent_session_id,
+                        provider=parent.provider,
+                        device_id=parent.device_id or (storage_parent.machine_id if storage_parent is not None else None),
+                        cwd=parent.cwd or (storage_parent.cwd if storage_parent is not None else None),
+                        provider_config_json="{}",
+                        branch_kind="root",
+                        is_primary=1,
+                        created_at=parent.started_at or now,
+                        updated_at=now,
+                    )
+                    orm.add(parent_thread)
+                    parent.primary_thread_id = synthesized_thread_id
+                    if storage_parent is not None and storage_parent.provider_session_id:
+                        _upsert_live_thread_alias(
+                            orm,
+                            thread_id=synthesized_thread_id,
+                            provider=parent.provider,
+                            kind="provider_session_id",
+                            value=storage_parent.provider_session_id,
+                            observed_at=now,
+                        )
+                    orm.flush()
 
                 parent_alias = (
                     orm.query(LiveSessionThreadAlias)
@@ -943,6 +998,30 @@ class LaunchMixin:
                     )
                     .first()
                 )
+                if parent_alias is None and storage_parent is not None and storage_parent.provider_session_id:
+                    _upsert_live_thread_alias(
+                        orm,
+                        thread_id=parent_thread.id,
+                        provider=parent.provider,
+                        kind="provider_session_id",
+                        value=storage_parent.provider_session_id,
+                        observed_at=now,
+                    )
+                    orm.flush()
+                    parent_alias = (
+                        orm.query(LiveSessionThreadAlias)
+                        .filter(
+                            LiveSessionThreadAlias.thread_id == parent_thread.id,
+                            LiveSessionThreadAlias.provider == parent.provider,
+                            LiveSessionThreadAlias.alias_kind == "provider_session_id",
+                        )
+                        .order_by(
+                            LiveSessionThreadAlias.last_seen_at.desc(),
+                            LiveSessionThreadAlias.first_seen_at.desc(),
+                            LiveSessionThreadAlias.id.desc(),
+                        )
+                        .first()
+                    )
                 if mechanism == "native_fork" and (parent_alias is None or not parent_alias.alias_value):
                     # Fail explicitly instead of attaching a native-fork relocation note
                     # to a child with no native parent thread; caller falls back cleanly
@@ -950,6 +1029,61 @@ class LaunchMixin:
                     orm.rollback()
                     return {"found": True, "unavailable": "native_fork_identity_missing"}
                 effective_mechanism = mechanism
+
+                # Walk up the continuation chain (cycle-safe) so the child
+                # inherits the thread root's title and initial preview instead
+                # of inventing a brand-new title from its first turn.
+                root_session_id = parent_session_id
+                walk_thread = parent_thread
+                seen_walk: set[str] = {parent_session_id}
+                for _ in range(64):
+                    if (
+                        walk_thread is None
+                        or str(getattr(walk_thread, "branch_kind", "") or "") != "continuation"
+                        or not walk_thread.parent_session_id
+                    ):
+                        break
+                    next_sid = str(walk_thread.parent_session_id)
+                    if next_sid in seen_walk:
+                        break
+                    seen_walk.add(next_sid)
+                    root_session_id = next_sid
+                    next_cat = orm.get(LiveSessionCatalog, next_sid)
+                    if next_cat is not None and next_cat.primary_thread_id:
+                        walk_thread = orm.get(LiveSessionThread, str(next_cat.primary_thread_id))
+                    else:
+                        walk_thread = (
+                            orm.query(LiveSessionThread)
+                            .filter(LiveSessionThread.session_id == next_sid, LiveSessionThread.is_primary == 1)
+                            .first()
+                        )
+                root_cat = orm.get(LiveSessionCatalog, root_session_id) or parent
+                root_storage = orm.get(StorageSession, root_session_id)
+                inherited_anchor_title = (
+                    (parent.anchor_title if parent.anchor_title_source == "user" else None)
+                    or getattr(root_cat, "anchor_title", None)
+                    or (getattr(root_storage, "anchor_title", None) if root_storage is not None else None)
+                    or parent.anchor_title
+                )
+                inherited_anchor_source = (
+                    "user"
+                    if parent.anchor_title_source == "user" and parent.anchor_title
+                    else getattr(root_cat, "anchor_title_source", None)
+                    or (getattr(root_storage, "anchor_title_source", None) if root_storage is not None else None)
+                    or parent.anchor_title_source
+                )
+                inherited_summary_title = (
+                    data.get("display_name")
+                    or inherited_anchor_title
+                    or getattr(root_cat, "summary_title", None)
+                    or (getattr(root_storage, "summary_title", None) if root_storage is not None else None)
+                    or parent.summary_title
+                )
+                inherited_first_preview = (
+                    getattr(root_cat, "first_user_message_preview", None)
+                    or (getattr(root_storage, "first_user_message_preview", None) if root_storage is not None else None)
+                    or parent.first_user_message_preview
+                )
 
                 child_session_id = str(data["session_id"])
                 child_thread_id = str(data["thread_id"])
@@ -975,6 +1109,10 @@ class LaunchMixin:
                     "git_repo": parent.git_repo,
                     "git_branch": parent.git_branch,
                     "display_name": data.get("display_name"),
+                    "anchor_title": inherited_anchor_title,
+                    "anchor_title_source": inherited_anchor_source,
+                    "summary_title": inherited_summary_title,
+                    "first_user_message_preview": inherited_first_preview,
                     "provider_config": child_provider_config,
                     "launch_actor": "user",
                     "launch_surface": str(data.get("launch_surface") or "console"),
@@ -1048,10 +1186,12 @@ class LaunchMixin:
                         started_at=now,
                     )
                 )
+                commit_seq = _advance_commit_seq(connection, now)
                 orm.commit()
                 result = {
                     "found": True,
                     "created": True,
+                    "commit_seq": str(commit_seq),
                     "session_id": child_session_id,
                     "thread_id": child_thread_id,
                     "mechanism": effective_mechanism,

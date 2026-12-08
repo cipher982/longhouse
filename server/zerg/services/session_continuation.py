@@ -45,15 +45,29 @@ from zerg.services.machines_directory import recent_provider_order
 
 logger = logging.getLogger(__name__)
 
+# Explicit continuation strategy for every managed provider in
+# schemas/managed_providers.yml. A contract test asserts full coverage so new
+# providers never fall silently into an unintended default.
+PROVIDER_CONTINUATION_MODES: dict[str, Literal["raw_native_fork", "native_state_fork", "handoff_brief"]] = {
+    "claude": "raw_native_fork",
+    "codex": "raw_native_fork",
+    "antigravity": "native_state_fork",
+    "opencode": "handoff_brief",
+    "cursor": "handoff_brief",
+    "pi": "handoff_brief",
+    "omp": "handoff_brief",
+}
+
 # Providers proven to fork cleanly from staged verbatim raw bytes across
 # different directories and fresh provider homes.
-CROSS_DEVICE_NATIVE_FORK_PROVIDERS = frozenset({"claude", "codex"})
+CROSS_DEVICE_NATIVE_FORK_PROVIDERS = frozenset(p for p, mode in PROVIDER_CONTINUATION_MODES.items() if mode == "raw_native_fork")
 # Providers proven to fork cleanly by exporting + re-keying their local native
 # SQLite conversation state across machines.
-NATIVE_STATE_FORK_PROVIDERS = frozenset({"antigravity"})
+NATIVE_STATE_FORK_PROVIDERS = frozenset(p for p, mode in PROVIDER_CONTINUATION_MODES.items() if mode == "native_state_fork")
 EXPORT_NATIVE_STATE_COMMAND = "session.export_native_state"
 ANTIGRAVITY_NATIVE_FORK_CAPABILITY = "antigravity.native_fork"
-NATIVE_STATE_EXPORT_TIMEOUT_SECS = 45
+# Aligned above the Machine Agent's 55s export deadline and 50s upload timeout.
+NATIVE_STATE_EXPORT_TIMEOUT_SECS = 60
 
 ContinuationMechanism = Literal["native_fork", "handoff_brief"]
 TargetMechanism = Literal["in_place", "native_fork", "handoff_brief"]
@@ -458,28 +472,64 @@ async def _session_has_raw_archive(catalog: Any, *, session_id: UUID, owner_id: 
     return bool(manifest.get("found") is True and manifest.get("deleted") is not True and isinstance(objects, list) and len(objects) > 0)
 
 
-async def _load_parent_events_for_brief(*, session_id: UUID, owner_id: int) -> tuple[list[dict[str, Any]], str | None]:
+async def _load_parent_events_for_brief(
+    *,
+    session_id: UUID,
+    owner_id: int,
+    ancestor_session_ids: Sequence[UUID] | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Read tail events and initial user request across the full ancestor chain `[S_0 .. S_{k-1}]`."""
+
     from zerg.routers.agents_storage_v2 import read_storage_v2_session_events_page
 
-    try:
-        page = await read_storage_v2_session_events_page(
-            session_id=session_id,
-            owner_id=str(owner_id),
-            cursor=None,
-            anchor="tail",
-            limit=_BRIEF_EVENTS_FETCH_LIMIT,
-            retain_product_metrics=False,
-        )
-    except Exception:
-        logger.warning("Failed reading parent events for continuation brief session=%s", session_id, exc_info=True)
-        return [], None
-    events = page.get("events")
-    tail_events = [dict(item) for item in events if isinstance(item, Mapping)] if isinstance(events, list) else []
+    chain = [sid for sid in (ancestor_session_ids or (session_id,))]
+    if not chain or chain[-1] != session_id:
+        chain = [*chain, session_id]
+    # Deduplicate preserving order.
+    deduped: list[UUID] = []
+    seen: set[UUID] = set()
+    for sid in chain:
+        if sid not in seen:
+            seen.add(sid)
+            deduped.append(sid)
+
+    collected_segments: list[list[dict[str, Any]]] = []
+    remaining = _BRIEF_EVENTS_FETCH_LIMIT
+    root_truncated = False
+    for idx in range(len(deduped) - 1, -1, -1):
+        if remaining <= 0:
+            root_truncated = True
+            break
+        seg_id = deduped[idx]
+        try:
+            page = await read_storage_v2_session_events_page(
+                session_id=seg_id,
+                owner_id=str(owner_id),
+                cursor=None,
+                anchor="tail",
+                limit=remaining,
+                retain_product_metrics=False,
+            )
+        except Exception:
+            logger.warning("Failed reading parent events for continuation brief session=%s", seg_id, exc_info=True)
+            continue
+        events = page.get("events")
+        seg_events = [dict(item) for item in events if isinstance(item, Mapping)] if isinstance(events, list) else []
+        if seg_events:
+            collected_segments.append(seg_events)
+            remaining -= len(seg_events)
+        if idx == 0 and page.get("has_more") is True:
+            root_truncated = True
+
+    collected_segments.reverse()
+    tail_events = [ev for seg in collected_segments for ev in seg]
+
     initial_user_request: str | None = None
-    if page.get("has_more") is True:
+    root_id = deduped[0]
+    if root_truncated or (len(deduped) > 1 and not collected_segments):
         try:
             head_page = await read_storage_v2_session_events_page(
-                session_id=session_id,
+                session_id=root_id,
                 owner_id=str(owner_id),
                 cursor=None,
                 anchor="start",
@@ -491,7 +541,7 @@ async def _load_parent_events_for_brief(*, session_id: UUID, owner_id: int) -> t
                 head_turns = _extract_conversation_turns([item for item in head_events if isinstance(item, Mapping)])
                 initial_user_request = next((text for role, text in head_turns if role == "user"), None)
         except Exception:
-            logger.debug("Could not read head events for continuation brief session=%s", session_id)
+            logger.debug("Could not read head events for continuation brief root=%s", root_id)
     return tail_events, initial_user_request
 
 
@@ -516,13 +566,15 @@ async def list_continuation_targets(
     origin_git_repo: str | None,
     origin_project: str | None,
     has_provider_thread_id: bool,
+    parent_last_activity_at: datetime | None = None,
     catalog: Any | None = None,
     registry: Any | None = None,
 ) -> list[ContinuationTarget]:
     """List enrolled machines that can run or continue this session."""
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
-    from zerg.services.continuation_native_state import has_native_state_snapshot
+    from zerg.services.continuation_native_state import is_native_state_snapshot_fresh
+    from zerg.services.continuation_native_state import read_native_state_snapshot
 
     control = registry or get_machine_control_channel_registry()
     cat = catalog or get_catalogd_client()
@@ -554,10 +606,14 @@ async def list_continuation_targets(
     origin_clean = (origin_device_id or "").strip()
     native_state_source_available = False
     if normalized_provider in NATIVE_STATE_FORK_PROVIDERS and has_provider_thread_id:
-        has_cached_native_state = has_native_state_snapshot(
+        cached_snapshot = read_native_state_snapshot(
             owner_id=owner_id,
             session_id=parent_session_id,
             provider=normalized_provider,
+        )
+        has_cached_native_state = bool(
+            cached_snapshot is not None
+            and is_native_state_snapshot_fresh(cached_snapshot[1], parent_last_activity_at=parent_last_activity_at)
         )
         origin_entry = next((item for item in entries if origin_clean and item.device_id == origin_clean), None)
         origin_can_export = bool(
@@ -668,6 +724,8 @@ async def create_continuation_with_first_turn(
     summary_title: str | None,
     has_provider_thread_id: bool,
     parent_provider_thread_id: str | None = None,
+    parent_last_activity_at: datetime | None = None,
+    ancestor_session_ids: Sequence[UUID] | None = None,
     target_device_id: str,
     target_cwd: str | None,
     message: str,
@@ -833,7 +891,8 @@ async def create_continuation_with_first_turn(
             target_workspaces=workspace_rows,
         )
 
-    from zerg.services.continuation_native_state import has_native_state_snapshot
+    from zerg.services.continuation_native_state import is_native_state_snapshot_fresh
+    from zerg.services.continuation_native_state import read_native_state_snapshot
 
     has_raw = False
     if normalized_provider in CROSS_DEVICE_NATIVE_FORK_PROVIDERS and has_provider_thread_id:
@@ -851,6 +910,7 @@ async def create_continuation_with_first_turn(
             origin_clean = (origin_device_id or "").strip()
             parent_thread_clean = str(parent_provider_thread_id or "").strip()
             origin_entry_live = next((entry for entry in entries if origin_clean and entry.device_id == origin_clean), None)
+            fresh_export_ok = False
             if (
                 origin_entry_live is not None
                 and origin_entry_live.online
@@ -874,22 +934,34 @@ async def create_continuation_with_first_turn(
                     },
                     timeout_secs=NATIVE_STATE_EXPORT_TIMEOUT_SECS,
                 )
-                export_ok = bool(
+                fresh_export_ok = bool(
                     export_resp.transport_ok and isinstance(export_resp.message, Mapping) and export_resp.message.get("ok") is True
                 )
-                if not export_ok:
+                if not fresh_export_ok:
+                    export_err = export_resp.error or (
+                        export_resp.message.get("error") if isinstance(export_resp.message, Mapping) else None
+                    )
                     logger.warning(
                         "Native state export from origin=%s failed for parent=%s (transport_ok=%s error=%s); checking cached snapshot",
                         origin_clean,
                         parent_session_id,
                         export_resp.transport_ok,
-                        export_resp.error or (export_resp.message or {}).get("error") if isinstance(export_resp.message, Mapping) else None,
+                        export_err,
                     )
-            has_native_state_source = has_native_state_snapshot(
+            cached = read_native_state_snapshot(
                 owner_id=owner_id,
                 session_id=parent_session_id,
                 provider=normalized_provider,
             )
+            if cached is not None:
+                if fresh_export_ok or is_native_state_snapshot_fresh(cached[1], parent_last_activity_at=parent_last_activity_at):
+                    has_native_state_source = True
+                else:
+                    logger.warning(
+                        "Cached native-state snapshot for parent=%s is older than last_activity_at=%s; falling back to handoff_brief",
+                        parent_session_id,
+                        parent_last_activity_at,
+                    )
 
     mechanism = resolve_continuation_mechanism(
         provider=normalized_provider,
@@ -912,6 +984,7 @@ async def create_continuation_with_first_turn(
         events, initial_user_request = await _load_parent_events_for_brief(
             session_id=parent_session_id,
             owner_id=owner_id,
+            ancestor_session_ids=ancestor_session_ids,
         )
         return build_handoff_brief(
             parent_session_id=parent_session_id,
@@ -973,6 +1046,21 @@ async def create_continuation_with_first_turn(
     turn_id = UUID(str(turn["turn_id"]))
     run_id = UUID(str(turn["run_id"])) if turn.get("run_id") else None
     effective_mechanism: ContinuationMechanism = "native_fork" if result.get("mechanism") == "native_fork" else "handoff_brief"
+
+    if created:
+        from zerg.services.session_pubsub import publish_session_runtime_update
+
+        commit_seq = result.get("commit_seq")
+        for wake_sid in (str(parent_session_id), str(child_session_id)):
+            try:
+                publish_session_runtime_update(
+                    session_id=wake_sid,
+                    provider=normalized_provider,
+                    source="continuation_create",
+                    catalog_commit_seq=commit_seq,
+                )
+            except Exception:
+                logger.debug("Failed publishing continuation runtime update for %s", wake_sid, exc_info=True)
 
     needs_replay_dispatch = (
         not created and run_id is not None and str(turn.get("state") or "") in {"queued", "starting"} and turn.get("is_fresh") is True

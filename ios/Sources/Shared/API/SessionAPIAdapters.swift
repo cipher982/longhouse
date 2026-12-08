@@ -299,7 +299,8 @@ extension APISessionResponse {
             sessionCrons: sessionCrons?.map(\.sessionCron),
             pendingBackgroundAgentCount: pendingBackgroundAgentCount,
             continuedFromSessionId: continuedFromSessionId,
-            continuationKind: continuationKind
+            continuationKind: continuationKind,
+            threadHeadSessionId: threadHeadSessionId
         )
     }
 }

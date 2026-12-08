@@ -269,7 +269,6 @@ pub(super) fn control_supports_for_path_with_env(
     supports.push(COMMAND_ARCHIVE_BACKLOG_CONTROL.to_string());
     supports.push(COMMAND_ARCHIVE_BACKLOG_CONTROL_V2.to_string());
     supports.push(CAPABILITY_CONSOLE_TURN_STEER_ATTACHMENTS.to_string());
-    supports.push(COMMAND_EXPORT_NATIVE_STATE.to_string());
     let longhouse_available = command_exists_in_path(DEFAULT_LONGHOUSE_BIN, path_value);
     for contract in managed_provider_contract_items() {
         let requires_longhouse = contract
@@ -295,6 +294,7 @@ pub(super) fn control_supports_for_path_with_env(
             );
         }
         if contract.get("provider").and_then(Value::as_str) == Some("antigravity") {
+            supports.push(COMMAND_EXPORT_NATIVE_STATE.to_string());
             supports.push(CAPABILITY_ANTIGRAVITY_NATIVE_FORK.to_string());
         }
         // The CLI is present (checked above), so its own login can be relayed.

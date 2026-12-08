@@ -107,38 +107,16 @@ async def _read_index(catalogd, session_id: UUID, owner_id: int) -> dict:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.") from exc
 
 
-async def read_session_turn_index(
+async def _decode_index_turns(
+    index: dict,
     *,
     session_id: UUID,
-    owner_id: int,
-    branch_mode: str = "head",
-    limit: int = DEFAULT_TURN_LIMIT,
-) -> dict[str, object]:
-    if not 1 <= limit <= MAX_TURN_LIMIT:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"limit must be from 1 through {MAX_TURN_LIMIT}")
-    if branch_mode not in {"head", "all"}:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="branch_mode must be one of: head, all")
-    catalogd = get_catalogd_client()
-    if catalogd is None:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.")
-    requested_id = session_id
-    index = await _read_index(catalogd, session_id, owner_id)
+    branch_mode: str,
+) -> tuple[list[dict[str, object]], str | None, int, int, bool]:
+    """Decode turns from one already-read turn index payload."""
+
     if index.get("found") is not True or index.get("retired") is True:
-        # Same alias rule as the workspace: a provider alias or retired shadow
-        # id opens the session it now belongs to.
-        try:
-            alias = await asyncio.to_thread(resolve_session_alias, str(session_id), owner_id=owner_id)
-        except CatalogReadError:
-            alias = {}
-        try:
-            resolved = UUID(str(alias["session_id"])) if alias.get("found") is True and alias.get("session_id") else None
-        except ValueError:
-            resolved = None
-        if resolved is not None and resolved != session_id:
-            session_id = resolved
-            index = await _read_index(catalogd, session_id, owner_id)
-    if index.get("found") is not True or index.get("retired") is True:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {requested_id} not found")
+        return [], None, 0, 0, False
     generation_id = index.get("generation_id")
     objects = [item for item in index.get("objects") or [] if isinstance(item, dict)]
 
@@ -198,12 +176,110 @@ async def read_session_turn_index(
         infer_parent_branches=any(infers_branches_from_parent_links(provider) for provider in providers),
         branch_mode=branch_mode,
     )
+    return turns, (str(generation_id) if generation_id is not None else None), len(objects) - len(pending), decoded_objects, True
+
+
+async def _read_single_session_turns(
+    catalogd,
+    *,
+    session_id: UUID,
+    owner_id: int,
+    branch_mode: str,
+) -> tuple[list[dict[str, object]], str | None, int, int, bool]:
+    index = await _read_index(catalogd, session_id, owner_id)
+    return await _decode_index_turns(index, session_id=session_id, branch_mode=branch_mode)
+
+
+async def read_session_turn_index(
+    *,
+    session_id: UUID,
+    owner_id: int,
+    branch_mode: str = "head",
+    limit: int = DEFAULT_TURN_LIMIT,
+) -> dict[str, object]:
+    from zerg.services.live_catalog_timeline import read_live_catalog_session
+    from zerg.services.storage_v2_workspace import _CLONING_NATIVE_FORK_PROVIDERS
+    from zerg.services.storage_v2_workspace import _continuation_path_info
+
+    if not 1 <= limit <= MAX_TURN_LIMIT:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"limit must be from 1 through {MAX_TURN_LIMIT}")
+    if branch_mode not in {"head", "all"}:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="branch_mode must be one of: head, all")
+    catalogd = get_catalogd_client()
+    if catalogd is None:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.")
+    requested_id = session_id
+    index = await _read_index(catalogd, session_id, owner_id)
+    if index.get("found") is not True or index.get("retired") is True:
+        # Same alias rule as the workspace: a provider alias or retired shadow
+        # id opens the session it now belongs to.
+        try:
+            alias = await asyncio.to_thread(resolve_session_alias, str(session_id), owner_id=owner_id)
+        except CatalogReadError:
+            alias = {}
+        try:
+            resolved = UUID(str(alias["session_id"])) if alias.get("found") is True and alias.get("session_id") else None
+        except ValueError:
+            resolved = None
+        if resolved is not None and resolved != session_id:
+            session_id = resolved
+            index = await _read_index(catalogd, session_id, owner_id)
+
+    try:
+        focus_session, _alias, _seq = await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
+    except CatalogReadError:
+        focus_session = None
+
+    path_uuids, forked_ids = _continuation_path_info(focus_session, session_id) if focus_session is not None else ([session_id], set())
+    if len(path_uuids) <= 1:
+        if index.get("found") is not True or index.get("retired") is True:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {requested_id} not found")
+        turns, generation_id, indexed, decoded, _found = await _decode_index_turns(index, session_id=session_id, branch_mode=branch_mode)
+        return {
+            "session_id": str(session_id),
+            "generation_id": generation_id,
+            "branch_mode": branch_mode,
+            "total_turns": len(turns),
+            "turns": turns[-limit:],
+            "objects_indexed": indexed,
+            "objects_decoded": decoded,
+        }
+
+    # Multi-segment continuation turn index: stitch turns in chronological order,
+    # deduplicating cloned parent turns on Claude/Codex native-fork children.
+    ancestor_results = await asyncio.gather(
+        *(_read_single_session_turns(catalogd, session_id=uid, owner_id=owner_id, branch_mode=branch_mode) for uid in path_uuids[:-1])
+    )
+    focus_result = (
+        await _decode_index_turns(index, session_id=session_id, branch_mode=branch_mode)
+        if index.get("found") is True and index.get("retired") is not True
+        else ([], None, 0, 0, False)
+    )
+    seg_results = [*ancestor_results, focus_result]
+    if not any(res[4] for res in seg_results):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {requested_id} not found")
+    provider = str(getattr(focus_session, "provider", "") or "").strip().lower()
+    stitched_turns: list[dict[str, object]] = []
+    seen_event_ids: set[str] = set()
+    total_indexed = 0
+    total_decoded = 0
+    focus_generation_id = seg_results[-1][1]
+    for idx, (uid, (seg_turns, _gen, indexed, decoded, _found)) in enumerate(zip(path_uuids, seg_results, strict=True)):
+        total_indexed += indexed
+        total_decoded += decoded
+        is_cloning = idx > 0 and provider in _CLONING_NATIVE_FORK_PROVIDERS and str(uid) in forked_ids
+        for turn in seg_turns:
+            eid = str(turn["event_id"])
+            if is_cloning and eid in seen_event_ids:
+                continue
+            seen_event_ids.add(eid)
+            stitched_turns.append(turn)
     return {
         "session_id": str(session_id),
-        "generation_id": str(generation_id) if generation_id is not None else None,
+        "generation_id": focus_generation_id,
         "branch_mode": branch_mode,
-        "total_turns": len(turns),
-        "turns": turns[-limit:],
-        "objects_indexed": len(objects) - len(pending),
-        "objects_decoded": decoded_objects,
+        "total_turns": len(stitched_turns),
+        "turns": stitched_turns[-limit:],
+        "objects_indexed": total_indexed,
+        "objects_decoded": total_decoded,
     }

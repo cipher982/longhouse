@@ -1704,8 +1704,24 @@ class IngestMixin:
                             )
                         ),
                     }
+                    is_continuation_child = bool(
+                        connection.execute(
+                            select(LiveSessionThread.__table__.c.id)
+                            .where(
+                                LiveSessionThread.__table__.c.session_id == session_key,
+                                LiveSessionThread.__table__.c.is_primary == 1,
+                                LiveSessionThread.__table__.c.branch_kind == "continuation",
+                            )
+                            .limit(1)
+                        ).first()
+                    )
                     immediate_title = sanitize_timeline_title(render_manifest["first_user_message_preview"], max_words=6)
-                    if provider.strip().lower() != "claude" and not (existing_session or {}).get("summary_title") and immediate_title:
+                    if (
+                        provider.strip().lower() != "claude"
+                        and not is_continuation_child
+                        and not (existing_session or {}).get("summary_title")
+                        and immediate_title
+                    ):
                         projection_values["summary_title"] = immediate_title
                     if not (existing_session or {}).get("first_user_message_preview") and render_manifest["first_user_message_preview"]:
                         projection_values["first_user_message_preview"] = render_manifest["first_user_message_preview"]

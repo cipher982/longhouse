@@ -2303,6 +2303,14 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_stitched_continuation.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_storage_title_retry_policy.py",
       "providers": [
         "claude",
@@ -3035,7 +3043,11 @@
       "providers": [
         "antigravity",
         "claude",
-        "codex"
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -3108,6 +3120,7 @@
       "path": "server/zerg/services/storage_v2_workspace.py",
       "providers": [
         "claude",
+        "codex",
         "cursor"
       ]
     },

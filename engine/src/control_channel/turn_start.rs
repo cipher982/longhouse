@@ -714,6 +714,11 @@ pub(super) async fn execute_turn_start(
         })
         .await
         .map(|summary| {
+            if let Some(staged_agy) = staged_antigravity_fork.as_ref() {
+                // Disarm immediately on ACP spawn/handshake success so the forked
+                // conversation DB is never unlinked by any downstream path.
+                staged_agy.disarm_drop();
+            }
             json!({
                 "session_id": summary.session_id,
                 "thread_id": thread_id,

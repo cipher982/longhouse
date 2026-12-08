@@ -197,8 +197,14 @@ final class SessionViewModel: ObservableObject {
     private var lastFullTailReadAt: Date?
     private var loadedProjectionItemCount = 0
     private var totalProjectionItemCount = 0
+    private var tailHasMore: Bool?
     /// Older transcript rows exist that this view has not loaded.
-    var hasOlderHistory: Bool { loadedProjectionItemCount < totalProjectionItemCount }
+    var hasOlderHistory: Bool {
+        if let tailHasMore {
+            return tailHasMore && tailNextCursor != nil
+        }
+        return loadedProjectionItemCount < totalProjectionItemCount
+    }
     private var tailSnapshotEventId: String?
     private var tailNextCursor: String?
     private var prefetchedOlderTail: SessionMobileTailResponse?
@@ -398,6 +404,7 @@ final class SessionViewModel: ObservableObject {
             pendingRealtimePreviewBuild = nil
             tailSnapshotEventId = nil
             tailNextCursor = nil
+            tailHasMore = nil
             prefetchedOlderTail = nil
             prefetchedOlderCursor = nil
             prefetchedOlderSnapshotEventId = nil
@@ -2945,7 +2952,7 @@ final class SessionViewModel: ObservableObject {
     @discardableResult
     private func loadOlder(api: SessionWorkspaceClient, sessionId: String, overlapDepth: Int = 0) async -> Int? {
         guard activeSessionId == sessionId else { return nil }
-        guard loadedProjectionItemCount < totalProjectionItemCount else { return 0 }
+        guard hasOlderHistory else { return 0 }
         guard !isLoadingOlder else {
             openWaterfall?.mark("older_skipped", "reason=in_flight loaded=\(loadedProjectionItemCount)")
             return nil
@@ -3212,6 +3219,7 @@ final class SessionViewModel: ObservableObject {
                     && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
                     && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
             let refreshedNextCursor = keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor
+            let refreshedHasMore = keepsHeldHistory ? tailHasMore : tail.projection.hasMore
             let refreshedSnapshotEventId = keepsHeldHistory ? tailSnapshotEventId : tail.snapshotEventId
             let keepPrefetchedOlderTail = prefetchedOlderCursor == refreshedNextCursor
                 && prefetchedOlderSnapshotEventId == refreshedSnapshotEventId
@@ -3265,6 +3273,7 @@ final class SessionViewModel: ObservableObject {
                 totalProjectionItemCount = tail.projection.total
                 tailSnapshotEventId = refreshedSnapshotEventId
                 tailNextCursor = refreshedNextCursor
+                tailHasMore = refreshedHasMore
                 if let incomingWorkspaceRevisionFingerprint {
                     lastWorkspaceRevisionFingerprint = incomingWorkspaceRevisionFingerprint
                 }
@@ -3556,7 +3565,7 @@ final class SessionViewModel: ObservableObject {
         guard enableRealtime else { return }
         guard activeSessionId == sessionId else { return }
         guard isTranscriptFrameReady else { return }
-        guard loadedProjectionItemCount < totalProjectionItemCount else { return }
+        guard hasOlderHistory else { return }
         guard !isLoadingOlder else { return }
         let cursor = tailNextCursor
         let offset = loadedProjectionItemCount
@@ -3665,6 +3674,9 @@ final class SessionViewModel: ObservableObject {
                tailNextCursor == expectedCursor,
                tailSnapshotEventId == expectedSnapshotEventId {
                 tailNextCursor = next
+                tailHasMore = tail.projection.hasMore
+            } else if tail.projection.hasMore == false {
+                tailHasMore = false
             }
             return 0
         }
@@ -3695,6 +3707,7 @@ final class SessionViewModel: ObservableObject {
 
         totalProjectionItemCount = tail.projection.total
         tailNextCursor = tail.projection.nextCursor
+        tailHasMore = tail.projection.hasMore
         lastWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint ?? lastWorkspaceRevisionFingerprint
         loadedProjectionItemCount = min(
             totalProjectionItemCount,

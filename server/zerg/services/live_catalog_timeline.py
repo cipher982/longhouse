@@ -361,6 +361,46 @@ def project_catalog_session_facts(
     )
 
 
+def _continuation_lineage(catalog_facts: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(catalog_facts, Mapping):
+        return None
+    raw = catalog_facts.get("continuation_lineage")
+    return dict(raw) if isinstance(raw, Mapping) else None
+
+
+def _inherited_continuation_titles(
+    session: LiveSessionCatalog,
+    card: LiveTimelineCard,
+    catalog_facts: Mapping[str, Any] | None,
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Return `(anchor_title, anchor_title_source, summary_title, first_user_message_preview)`.
+
+    A continuation child inherits its root thread's title unless the user
+    explicitly renamed the session (`anchor_title_source == "user"`).
+    """
+
+    lineage = _continuation_lineage(catalog_facts)
+    is_continuation = _continuation_kind(catalog_facts or {}) == "continuation" or (
+        lineage is not None and str(lineage.get("root_session_id") or "") != str(session.session_id)
+    )
+    own_anchor = session.anchor_title
+    own_source = getattr(session, "anchor_title_source", None)
+    own_summary = card.summary_title or session.summary_title
+    own_first = card.first_user_message_preview or session.first_user_message_preview
+    if not is_continuation or lineage is None or (own_anchor and own_source == "user"):
+        return own_anchor, own_source, own_summary, own_first
+
+    root_anchor = lineage.get("root_anchor_title")
+    root_source = lineage.get("root_anchor_title_source")
+    root_summary = lineage.get("root_summary_title")
+    root_first = lineage.get("root_first_user_message_preview")
+    eff_anchor = str(root_anchor) if root_anchor else (str(root_summary) if root_summary else own_anchor)
+    eff_source = str(root_source) if root_anchor and root_source else ("ai" if root_anchor or root_summary else own_source)
+    eff_summary = str(root_summary) if root_summary else (eff_anchor or own_summary)
+    eff_first = str(root_first) if root_first else own_first
+    return eff_anchor, eff_source, eff_summary, eff_first
+
+
 def _title_projection(
     session: LiveSessionCatalog,
     card: LiveTimelineCard,
@@ -376,7 +416,7 @@ def _title_projection(
     """
 
     user_messages, assistant_messages, tool_calls = _message_counts(session, card)
-    raw_first_user_message = card.first_user_message_preview or session.first_user_message_preview
+    eff_anchor, eff_anchor_source, _eff_summary, raw_first_user_message = _inherited_continuation_titles(session, card, catalog_facts)
     first_user_message = sanitize_timeline_title(raw_first_user_message, max_words=6)
     raw_console_prompt = (
         catalog_facts.get("console_prompt_preview")
@@ -386,7 +426,7 @@ def _title_projection(
     console_prompt = sanitize_timeline_title(raw_console_prompt, max_words=6) if isinstance(raw_console_prompt, str) else None
 
     title_error = str(session.title_last_error or "").strip()
-    trusted_anchor = None if title_error else sanitize_timeline_title(session.anchor_title, max_words=6)
+    trusted_anchor = None if (title_error and eff_anchor == session.anchor_title) else sanitize_timeline_title(eff_anchor, max_words=6)
     title = resolve_timeline_title(
         anchor_title=trusted_anchor,
         first_user_message=first_user_message,
@@ -403,9 +443,9 @@ def _title_projection(
         first_user_message=raw_first_user_message,
         user_messages=user_messages,
         title_retry_at=session.title_retry_at,
-        title_last_error=session.title_last_error,
+        title_last_error=None if trusted_anchor else session.title_last_error,
         console_prompt=console_prompt,
-        anchor_title_source=getattr(session, "anchor_title_source", None),
+        anchor_title_source=eff_anchor_source,
     )
     return title, title_state, title_source
 
@@ -529,7 +569,12 @@ def _pending_response_from_catalog(
         base_hud={"provider": session.provider},
     )
     execution_lifetime = readiness.execution_lifetime
-    return response.model_copy(
+    lineage = _continuation_lineage(catalog_facts)
+    eff_anchor, _eff_source, eff_summary, eff_first = _inherited_continuation_titles(session, card, catalog_facts)
+    root_sid = str(lineage["root_session_id"]) if lineage and lineage.get("root_session_id") else str(session.session_id)
+    head_sid = str(lineage["head_session_id"]) if lineage and lineage.get("head_session_id") else str(session.session_id)
+    cont_count = int(lineage["continuation_count"]) if lineage and lineage.get("continuation_count") else 1
+    pending_response = response.model_copy(
         update={
             "provider": session.provider,
             "origin_kind": session.origin_kind,
@@ -584,8 +629,8 @@ def _pending_response_from_catalog(
             "worktree": hud["worktree"],
             "session_crons": hud["session_crons"],
             "pending_background_agent_count": hud["pending_background_agent_count"],
-            "summary_title": card.summary_title or session.summary_title,
-            "anchor_title": session.anchor_title,
+            "summary_title": eff_summary,
+            "anchor_title": eff_anchor,
             "timeline_title": title,
             "title_state": title_state,
             "title_source": title_source,
@@ -593,13 +638,15 @@ def _pending_response_from_catalog(
             "launch_actor": session.launch_actor,
             "launch_surface": session.launch_surface,
             "summary_status": "ready" if session.summary else "unavailable",
-            "first_user_message": card.first_user_message_preview or session.first_user_message_preview,
-            "thread_root_session_id": str(session.session_id),
-            "thread_head_session_id": str(session.session_id),
-            "thread_continuation_count": 1,
+            "first_user_message": eff_first,
+            "thread_root_session_id": root_sid,
+            "thread_head_session_id": head_sid,
+            "thread_continuation_count": cont_count,
+            "continued_from_session_id": _continued_from_session_id(catalog_facts),
+            "continuation_kind": _continuation_kind(catalog_facts),
             "origin_label": session.environment,
             "home_label": session.device_name or session.device_id,
-            "is_writable_head": session_state.disposition.state == "open",
+            "is_writable_head": session_state.disposition.state == "open" and head_sid == str(session.session_id),
             "capabilities": capabilities,
             "session_state": session_state,
             "runtime_display": runtime_display,
@@ -607,6 +654,8 @@ def _pending_response_from_catalog(
             "execution_lifetime": execution_lifetime,
         }
     )
+    pending_response._continuation_lineage = lineage
+    return pending_response
 
 
 def _pending_placeholder_is_current(readiness: LiveLaunchReadinessView | None, *, now: datetime) -> bool:
@@ -696,7 +745,12 @@ def _response_from_catalog(
         fallback_model=selected_model,
         base_hud={"provider": session.provider},
     )
-    return SessionResponse(
+    lineage = _continuation_lineage(catalog_facts)
+    eff_anchor, _eff_source, eff_summary, eff_first = _inherited_continuation_titles(session, card, catalog_facts)
+    root_sid = str(lineage["root_session_id"]) if lineage and lineage.get("root_session_id") else str(session.session_id)
+    head_sid = str(lineage["head_session_id"]) if lineage and lineage.get("head_session_id") else str(session.session_id)
+    cont_count = int(lineage["continuation_count"]) if lineage and lineage.get("continuation_count") else 1
+    response = SessionResponse(
         id=str(session.session_id),
         origin_kind=session.origin_kind,
         provider=session.provider,
@@ -728,8 +782,8 @@ def _response_from_catalog(
         active_tool=canonical_aliases["active_tool"],
         confidence=canonical_aliases["confidence"],
         summary=session.summary,
-        summary_title=card.summary_title or session.summary_title,
-        anchor_title=session.anchor_title,
+        summary_title=eff_summary,
+        anchor_title=eff_anchor,
         timeline_title=title,
         title_state=title_state,
         title_source=title_source,
@@ -737,9 +791,9 @@ def _response_from_catalog(
         launch_actor=session.launch_actor,
         launch_surface=session.launch_surface,
         summary_status="ready" if session.summary else "unavailable",
-        first_user_message=card.first_user_message_preview or session.first_user_message_preview,
-        thread_root_session_id=str(session.session_id),
-        thread_head_session_id=str(session.session_id),
+        first_user_message=eff_first,
+        thread_root_session_id=root_sid,
+        thread_head_session_id=head_sid,
         selected_model=selected_model,
         selected_effort=_thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
         last_turn=project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
@@ -763,7 +817,7 @@ def _response_from_catalog(
         worktree=hud["worktree"],
         session_crons=hud["session_crons"],
         pending_background_agent_count=hud["pending_background_agent_count"],
-        thread_continuation_count=1,
+        thread_continuation_count=cont_count,
         # The live thread carries the edge from create time, which is the only
         # place a branch's parentage exists until its first ingest. The legacy
         # archive projection reads the same two columns off SessionThread; this
@@ -773,7 +827,7 @@ def _response_from_catalog(
         continuation_kind=_continuation_kind(catalog_facts),
         origin_label=session.environment,
         home_label=capability_flags.home_label,
-        is_writable_head=runtime_display.lifecycle != "closed",
+        is_writable_head=runtime_display.lifecycle != "closed" and head_sid == str(session.session_id),
         capabilities=capabilities,
         session_state=session_state,
         runtime_display=runtime_display,
@@ -781,6 +835,8 @@ def _response_from_catalog(
         user_hidden_from_timeline=bool(session.user_hidden_from_timeline),
         execution_lifetime=readiness.execution_lifetime if readiness is not None else None,
     )
+    response._continuation_lineage = lineage
+    return response
 
 
 def list_live_catalog_timeline(
@@ -990,15 +1046,30 @@ def project_catalog_timeline_snapshot(snapshot: dict[str, Any]) -> TimelineSessi
     commit_seq = int(snapshot.get("commit_seq") or 0)
     for row in snapshot.get("rows") or []:
         projected = project_catalog_timeline_row(row, observed_at=observed_at, commit_seq=commit_seq, surface="timeline")
-        thread_id = str(row.get("thread_id") or projected.id)
+        lineage = getattr(projected, "_continuation_lineage", None)
+        continuation_count = int(getattr(projected, "thread_continuation_count", 1) or 1)
+        if continuation_count > 1:
+            thread_id = str(getattr(projected, "thread_root_session_id", None) or projected.id)
+        else:
+            thread_id = str(row.get("thread_id") or projected.id)
+        started_origin = (
+            str(lineage["root_origin_label"])
+            if isinstance(lineage, Mapping) and lineage.get("root_origin_label")
+            else (projected.origin_label or projected.environment)
+        )
+        head_origin = (
+            str(lineage["head_origin_label"])
+            if isinstance(lineage, Mapping) and lineage.get("head_origin_label")
+            else (projected.origin_label or projected.environment)
+        )
         cards.append(
             TimelineSessionCardResponse(
                 thread_id=thread_id,
                 timeline_anchor_at=projected.timeline_anchor_at,
                 head=projected,
-                continuation_count=1,
-                started_origin_label=projected.origin_label or projected.environment,
-                head_origin_label=projected.origin_label or projected.environment,
+                continuation_count=continuation_count,
+                started_origin_label=started_origin,
+                head_origin_label=head_origin,
             )
         )
     return TimelineSessionsListResponse(

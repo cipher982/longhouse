@@ -547,6 +547,16 @@ function buildTimelineSeam(item: AgentSessionProjectionItem): TimelineSeam {
   const childOrigin = item.origin_label || "Local";
   const parentOrigin = item.parent_origin_label || "earlier sync";
 
+  if (item.continuation_kind === "continuation") {
+    return {
+      key: `seam:${item.session_id}:${item.timestamp}`,
+      sessionId: item.session_id,
+      label: `Continued on ${childOrigin}`,
+      description: `Moved from ${parentOrigin}`,
+      timestamp: item.timestamp,
+    };
+  }
+
   if (item.continuation_kind === "cloud" && item.parent_continuation_kind === "cloud") {
     return {
       key: `seam:${item.session_id}:${item.timestamp}`,
@@ -891,14 +901,21 @@ export function buildTimelineModel(
   const eventIdToSelectionKey = new Map<AgentEventId, string>();
   const events: AgentEvent[] = [];
 
-  // Pass 1: collect events and pair assistant→tool_result by tool_call_id.
+  // Pass 1: collect events and pair assistant→tool_result by (session_id, tool_call_id).
+  // Scoping to the segment session and resetting the FIFO queue on seam boundaries
+  // prevents tool calls from ever pairing across a cross-device continuation seam.
   for (const projectionItem of projectionItems) {
+    if (projectionItem.kind === "seam") {
+      fifoQueue.length = 0;
+      continue;
+    }
     if (projectionItem.kind !== "event" || !projectionItem.event) continue;
     const event = projectionItem.event;
+    const scopedCallKey = event.tool_call_id ? `${projectionItem.session_id}:${event.tool_call_id}` : null;
     events.push(event);
 
     if (event.role === "assistant" && event.tool_name) {
-      const key = event.tool_call_id ? `id:${event.tool_call_id}` : `call:${event.id}`;
+      const key = scopedCallKey ? `id:${scopedCallKey}` : `call:${event.id}`;
       const interaction: ToolInteraction = {
         key,
         toolName: event.tool_name,
@@ -921,16 +938,16 @@ export function buildTimelineModel(
       byCallEventId.set(event.id, interaction);
       eventIdToSelectionKey.set(event.id, `tool:${interaction.key}`);
 
-      if (event.tool_call_id) {
-        byCallId.set(event.tool_call_id, interaction);
+      if (scopedCallKey) {
+        byCallId.set(scopedCallKey, interaction);
       } else {
         fifoQueue.push(interaction);
       }
     } else if (event.role === "tool") {
       let matched: ToolInteraction | undefined;
 
-      if (event.tool_call_id) {
-        matched = byCallId.get(event.tool_call_id);
+      if (scopedCallKey) {
+        matched = byCallId.get(scopedCallKey);
       } else {
         matched = fifoQueue.shift();
         if (matched) matched.pairing = "fifo";

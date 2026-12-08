@@ -83,6 +83,10 @@ def create_live_console_session_shell(db: Session, *, data: dict[str, Any]) -> L
     started_at = data["started_at"]
     project = str(data.get("project") or "console")
     display_name = str(data.get("display_name") or "").strip() or None
+    inherited_anchor_title = str(data.get("anchor_title") or "").strip() or None
+    inherited_anchor_title_source = str(data.get("anchor_title_source") or "").strip() or None
+    inherited_summary_title = display_name or str(data.get("summary_title") or "").strip() or inherited_anchor_title
+    inherited_first_preview = str(data.get("first_user_message_preview") or "").strip() or None
     launch_actor = str(data.get("launch_actor") or "user").strip().lower()
     launch_surface = str(data.get("launch_surface") or "console").strip().lower()
     environment = "test" if launch_actor == "automation" else "development"
@@ -117,7 +121,10 @@ def create_live_console_session_shell(db: Session, *, data: dict[str, Any]) -> L
             user_messages=0,
             assistant_messages=0,
             tool_calls=0,
-            summary_title=display_name,
+            summary_title=inherited_summary_title,
+            anchor_title=inherited_anchor_title,
+            anchor_title_source=inherited_anchor_title_source if inherited_anchor_title else None,
+            first_user_message_preview=inherited_first_preview,
             primary_thread_id=thread_id,
             permission_mode=permission_mode,
             permission_mode_source="console_default",
@@ -176,7 +183,8 @@ def create_live_console_session_shell(db: Session, *, data: dict[str, Any]) -> L
         "cwd": cwd,
         "started_at": started_at,
         "last_activity_at": started_at,
-        "summary_title": display_name,
+        "summary_title": inherited_summary_title,
+        "first_user_message_preview": inherited_first_preview,
         "user_messages": 0,
         "assistant_messages": 0,
         "tool_calls": 0,

@@ -259,9 +259,9 @@ function SessionDetailWorkspaceRoute({
   // Sends the composer owns but the transcript renders at its tail.
   const [outboxEntries, setOutboxEntries] = useState<OutboxEntry[]>([]);
 
-  const navigateToSession = (nextSessionId: string) => {
+  const navigateToSession = (nextSessionId: string, options?: { replace?: boolean }) => {
     navigate(`/timeline/${nextSessionId}`, {
-      replace: nextSessionId === session?.id,
+      replace: options?.replace ?? nextSessionId === session?.id,
       state: { from: returnTo },
     });
   };
@@ -719,13 +719,22 @@ function SessionDetailWorkspaceRoute({
   // Served from the live thread edge before a branch has shipped, and from the
   // same edge afterwards, so the relationship is visible for the whole life of
   // the child rather than appearing once its first transcript lands.
-  const branchedFromSessionId =
-    displaySession.continuation_kind === "fork" ||
-    displaySession.continuation_kind === "continuation"
-      ? displaySession.continued_from_session_id
-      : null;
   const isCrossDeviceContinuation =
     displaySession.continuation_kind === "continuation";
+  const isStitchedContinuation =
+    isCrossDeviceContinuation && threadSessions.length > 1;
+  // Show the parent jump button for explicit branches ("fork"), or for a
+  // continuation only if its parent history wasn't stitched inline.
+  const branchedFromSessionId =
+    displaySession.continuation_kind === "fork" ||
+    (isCrossDeviceContinuation && !isStitchedContinuation)
+      ? displaySession.continued_from_session_id
+      : null;
+  const continuedToHeadSessionId =
+    displaySession.thread_head_session_id &&
+    displaySession.thread_head_session_id !== displaySession.id
+      ? displaySession.thread_head_session_id
+      : null;
   const branchAvailable = branchAction?.state === "available";
   const showBranchCard =
     isViewingHead &&
@@ -1030,6 +1039,17 @@ function SessionDetailWorkspaceRoute({
             {isCrossDeviceContinuation
               ? "Continued from an earlier session"
               : "Branched from an earlier session"}
+          </button>
+        ) : null}
+        {continuedToHeadSessionId ? (
+          <button
+            type="button"
+            className="session-branched-from"
+            data-testid="session-continued-to-head"
+            onClick={() => navigateToSession(continuedToHeadSessionId, { replace: true })}
+            title="Open the latest continuation of this thread"
+          >
+            Continued in latest session →
           </button>
         ) : null}
       </div>
@@ -1469,7 +1489,7 @@ function SessionDetailWorkspaceRoute({
                     onOpenResume={resumeAvailable ? () => void handleResume() : undefined}
                     onOpenBranch={branchAvailable ? () => setBranchModalOpen(true) : undefined}
                     continuationTargets={continuationTargets}
-                    onContinued={navigateToSession}
+                    onContinued={(childSessionId) => navigateToSession(childSessionId, { replace: true })}
                     composerHeaderAccessory={
                       <SessionRuntimeStrip
                         session={displaySession}

@@ -30,12 +30,16 @@ pub const FORK_STAGE_DIR_NAME: &str = ".longhouse-fork-stage";
 /// Separate staging deadline for raw transcript pagination and media fetch.
 pub const FORK_STAGE_DEADLINE_SECS: u64 = 60;
 /// Deadline for exporting and uploading an Antigravity SQLite conversation snapshot.
-pub const NATIVE_STATE_EXPORT_DEADLINE_SECS: u64 = 42;
+pub const NATIVE_STATE_EXPORT_DEADLINE_SECS: u64 = 55;
 
 const MAX_ANTIGRAVITY_COMPRESSED_BYTES: usize = 96 * 1024 * 1024;
 const MAX_ANTIGRAVITY_RAW_DB_BYTES: usize = 512 * 1024 * 1024;
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const ANTIGRAVITY_CONVERSATIONS_DIR_ENV: &str = "LONGHOUSE_ANTIGRAVITY_CONVERSATIONS_DIR";
+// Valid 1x1 transparent PNG used only when an individual historical media blob
+// returns HTTP 404 so a single deleted screenshot does not destroy the whole fork.
+const FALLBACK_TRANSPARENT_PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 const CLAUDE_FORK_STAGE_SUBDIR: &str = "fork-stage";
 const MEDIA_REF_PREFIX: &str = "longhouse_media_ref:sha256=";
@@ -361,6 +365,107 @@ fn parse_media_ref_at(
     ))
 }
 
+fn is_standalone_json_string_value(text: &str, start: usize, end: usize) -> bool {
+    let bytes = text.as_bytes();
+    if start == 0 || end >= bytes.len() {
+        return false;
+    }
+    if bytes[start - 1] != b'"' || bytes[end] != b'"' {
+        return false;
+    }
+    let mut backslashes = 0usize;
+    let mut i = start - 1;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        backslashes += 1;
+        i -= 1;
+    }
+    backslashes % 2 == 0
+}
+
+fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// Update the `"media_type":"image/..."` sibling inside the same JSON object
+/// (either before or after `"data"`, bounded to 256 bytes and not crossing `{` or `}`)
+/// so a PNG shrunk to JPEG during import (or a 404 PNG fallback) never leaves a
+/// mismatched `media_type` on Claude.
+fn patch_claude_media_type_in_slice(slice: &str, actual_mime: &str) -> Option<(usize, usize)> {
+    let key_rel = slice.rfind("\"media_type\"")?;
+    let after_key = &slice[key_rel + "\"media_type\"".len()..];
+    let colon_rel = after_key.find(':')?;
+    let after_colon = &after_key[colon_rel + 1..];
+    let ws = after_colon
+        .bytes()
+        .take_while(|b| b.is_ascii_whitespace())
+        .count();
+    if !after_colon[ws..].starts_with('"') {
+        return None;
+    }
+    let val_content = &after_colon[ws + 1..];
+    let close_quote_rel = val_content.find('"')?;
+    let existing_mime = &val_content[..close_quote_rel];
+    if !existing_mime.starts_with("image/") || existing_mime == actual_mime {
+        return None;
+    }
+    let rel_start = key_rel + "\"media_type\"".len() + colon_rel + 1 + ws + 1;
+    Some((rel_start, rel_start + close_quote_rel))
+}
+
+fn patch_preceding_claude_media_type(out: &mut String, actual_mime: &str) -> bool {
+    let mut window_start = out
+        .len()
+        .saturating_sub(256)
+        .max(out.rfind('{').unwrap_or(0));
+    while window_start < out.len() && !out.is_char_boundary(window_start) {
+        window_start += 1;
+    }
+    let tail = &out[window_start..];
+    if tail.contains('}') {
+        return false;
+    }
+    let Some((rel_start, rel_end)) = patch_claude_media_type_in_slice(tail, actual_mime) else {
+        return false;
+    };
+    out.replace_range(
+        window_start + rel_start..window_start + rel_end,
+        actual_mime,
+    );
+    true
+}
+
+/// If `"media_type":"image/..."` appears AFTER `"data"` in the same JSON object
+/// (e.g., alphabetical key order from serde_json), return the byte range inside
+/// `remainder` to patch when emitting that slice.
+fn find_following_claude_media_type(remainder: &str, actual_mime: &str) -> Option<(usize, usize)> {
+    let obj_end = remainder.find('}')?;
+    if obj_end > 256 {
+        return None;
+    }
+    let segment = &remainder[..obj_end];
+    if segment.contains('{') {
+        return None;
+    }
+    patch_claude_media_type_in_slice(segment, actual_mime)
+}
+
+enum MediaFetchOutcome {
+    Present(Arc<Vec<u8>>),
+    Missing,
+}
+
 async fn fetch_media_bytes(
     http: &reqwest::Client,
     api_url: &str,
@@ -368,12 +473,12 @@ async fn fetch_media_bytes(
     sha256: &str,
     declared_bytes: usize,
     cache: &mut HashMap<String, Arc<Vec<u8>>>,
-) -> Result<Arc<Vec<u8>>> {
+) -> Result<MediaFetchOutcome> {
     if declared_bytes == 0 {
         bail!("media blob {sha256} has zero declared_bytes");
     }
     if let Some(existing) = cache.get(sha256) {
-        return Ok(Arc::clone(existing));
+        return Ok(MediaFetchOutcome::Present(Arc::clone(existing)));
     }
     let base = api_url.trim_end_matches('/');
     let url = format!("{base}/api/agents/storage/v2/media/{sha256}/blob");
@@ -383,6 +488,9 @@ async fn fetch_media_bytes(
         .send()
         .await
         .with_context(|| format!("fetching redacted media blob {sha256}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(MediaFetchOutcome::Missing);
+    }
     if !response.status().is_success() {
         bail!(
             "media blob {sha256} fetch returned HTTP {}",
@@ -412,11 +520,12 @@ async fn fetch_media_bytes(
         cache.clear();
     }
     cache.insert(sha256.to_string(), Arc::clone(&shared));
-    Ok(shared)
+    Ok(MediaFetchOutcome::Present(shared))
 }
 
 async fn reinline_media_refs(
     line: &[u8],
+    provider: &str,
     remaining_budget: usize,
     http: &reqwest::Client,
     api_url: &str,
@@ -429,6 +538,8 @@ async fn reinline_media_refs(
     if !text.contains(MEDIA_REF_PREFIX) {
         return Ok(line.to_vec());
     }
+    let is_claude = provider.eq_ignore_ascii_case("claude");
+    let is_codex = provider.eq_ignore_ascii_case("codex");
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     while let Some(rel) = text[cursor..].find(MEDIA_REF_PREFIX) {
@@ -436,21 +547,32 @@ async fn reinline_media_refs(
         out.push_str(&text[cursor..start]);
         if let Some((end, sha256, mime, declared_bytes, original_chars)) =
             parse_media_ref_at(text, start)
+                .filter(|(end, _, _, _, _)| is_standalone_json_string_value(text, start, *end))
         {
             let estimated_b64 = declared_bytes.saturating_mul(4) / 3 + 32;
             if out.len().saturating_add(estimated_b64) > remaining_budget {
                 bail!("parent raw transcript exceeds {MAX_STAGED_BYTES} byte staging limit during media re-inline");
             }
-            // Fail staging loudly if a redacted media blob is missing or corrupt
-            // rather than handing a broken placeholder string to the provider API.
-            let bytes =
-                fetch_media_bytes(http, api_url, api_token, &sha256, declared_bytes, cache).await?;
-            let b64 = general_purpose::STANDARD.encode(bytes.as_slice());
-            // Claude stores plain base64 in `source.data` (`original_chars == b64.len()`);
-            // Codex stores `data:<mime>;base64,<b64>` in `image_url`.
-            let data_url_prefix_len = "data:".len() + mime.len() + ";base64,".len();
-            let write_raw_base64 =
-                original_chars == b64.len() || original_chars < b64.len() + data_url_prefix_len;
+            let (actual_mime, b64) =
+                match fetch_media_bytes(http, api_url, api_token, &sha256, declared_bytes, cache)
+                    .await?
+                {
+                    MediaFetchOutcome::Present(bytes) => {
+                        let detected = sniff_raster_mime(bytes.as_slice()).unwrap_or(mime);
+                        (detected, general_purpose::STANDARD.encode(bytes.as_slice()))
+                    }
+                    MediaFetchOutcome::Missing => {
+                        ("image/png", FALLBACK_TRANSPARENT_PNG_B64.to_string())
+                    }
+                };
+            let data_url_prefix_len = "data:".len() + actual_mime.len() + ";base64,".len();
+            let write_raw_base64 = if is_claude {
+                true
+            } else if is_codex {
+                false
+            } else {
+                original_chars == b64.len() || original_chars < b64.len() + data_url_prefix_len
+            };
             let needed = if write_raw_base64 {
                 b64.len()
             } else {
@@ -460,10 +582,25 @@ async fn reinline_media_refs(
                 bail!("parent raw transcript exceeds {MAX_STAGED_BYTES} byte staging limit");
             }
             if write_raw_base64 {
+                let mut patched_preceding = false;
+                if is_claude {
+                    patched_preceding = patch_preceding_claude_media_type(&mut out, actual_mime);
+                }
                 out.push_str(&b64);
+                if is_claude && !patched_preceding {
+                    let remainder = &text[end..];
+                    if let Some((rel_start, rel_end)) =
+                        find_following_claude_media_type(remainder, actual_mime)
+                    {
+                        out.push_str(&remainder[..rel_start]);
+                        out.push_str(actual_mime);
+                        cursor = end + rel_end;
+                        continue;
+                    }
+                }
             } else {
                 out.push_str("data:");
-                out.push_str(mime);
+                out.push_str(actual_mime);
                 out.push_str(";base64,");
                 out.push_str(&b64);
             }
@@ -508,10 +645,21 @@ fn validate_object_stream(
     } else {
         *stream = Some(current);
     }
-    if let (Some(prev_end), Some(start)) = (*last_range_end, meta.range_start) {
-        if start < prev_end {
+    if let Some(start) = meta.range_start {
+        if let Some(prev_end) = *last_range_end {
+            if start < prev_end {
+                bail!(
+                    "parent raw archive has overlapping byte/ordinal ranges ({start} < {prev_end}); falling back to handoff brief"
+                );
+            }
+            if start > prev_end {
+                bail!(
+                    "parent raw archive has a gap ({start} > {prev_end}); falling back to handoff brief"
+                );
+            }
+        } else if start > 0 {
             bail!(
-                "parent raw archive has overlapping byte/ordinal ranges ({start} < {prev_end}); falling back to handoff brief"
+                "parent raw archive starts after offset 0 ({start}); falling back to handoff brief"
             );
         }
     }
@@ -542,8 +690,15 @@ pub async fn stage_parent_transcript(
         )
         .await?,
     );
-    if let Err(err) =
-        write_staged_transcript(http, api_url, api_token, parent_session_id, &target.path).await
+    if let Err(err) = write_staged_transcript(
+        http,
+        api_url,
+        api_token,
+        provider,
+        parent_session_id,
+        &target.path,
+    )
+    .await
     {
         target.cleanup_now();
         return Err(err);
@@ -555,6 +710,7 @@ async fn write_staged_transcript(
     http: &reqwest::Client,
     api_url: &str,
     api_token: &str,
+    provider: &str,
     parent_session_id: &str,
     dest_path: &Path,
 ) -> Result<()> {
@@ -617,6 +773,7 @@ async fn write_staged_transcript(
             }
             let line = reinline_media_refs(
                 &decoded,
+                provider,
                 remaining,
                 http,
                 api_url,
@@ -713,7 +870,7 @@ impl Drop for TempDirGuard {
 
 pub fn native_state_http_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
-        .timeout(Duration::from_secs(55))
+        .timeout(Duration::from_secs(50))
         .build()
         .context("creating native state HTTP client")
 }
@@ -811,7 +968,7 @@ fn vacuum_antigravity_db_into(src_db: &Path, dst_db: &Path) -> Result<u64> {
 fn replace_fixed_len_bytes(buf: &[u8], needle: &[u8], replacement: &[u8]) -> Option<Vec<u8>> {
     if needle.is_empty()
         || needle.len() != replacement.len()
-        || needle == replacement
+        || needle.eq_ignore_ascii_case(replacement)
         || buf.len() < needle.len()
     {
         return None;
@@ -820,7 +977,7 @@ fn replace_fixed_len_bytes(buf: &[u8], needle: &[u8], replacement: &[u8]) -> Opt
     let mut i = 0usize;
     let len = needle.len();
     while i + len <= buf.len() {
-        if &buf[i..i + len] == needle {
+        if buf[i..i + len].eq_ignore_ascii_case(needle) {
             let target = out.get_or_insert_with(|| buf.to_vec());
             target[i..i + len].copy_from_slice(replacement);
             i += len;
@@ -864,6 +1021,18 @@ fn rekey_antigravity_db(db_path: &Path, expected_parent_cid: &str, new_cid: &str
     )
     .with_context(|| format!("opening staged Antigravity DB {}", db_path.display()))?;
     conn.busy_timeout(Duration::from_secs(5))?;
+
+    let meta_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM trajectory_meta", [], |row| row.get(0))
+        .context("counting trajectory_meta rows in staged Antigravity DB")?;
+    if meta_count != 1 {
+        bail!("staged Antigravity DB expected 1 trajectory_meta row, found {meta_count}");
+    }
+    let pre_steps_count: Option<i64> = if table_exists(&conn, "steps")? {
+        Some(conn.query_row("SELECT COUNT(*) FROM steps", [], |row| row.get(0))?)
+    } else {
+        None
+    };
 
     let (old_tid, old_cid): (String, String) = conn
         .query_row(
@@ -985,6 +1154,12 @@ fn rekey_antigravity_db(db_path: &Path, expected_parent_cid: &str, new_cid: &str
 
     tx.commit()?;
 
+    if let Some(expected_steps) = pre_steps_count {
+        let post_steps: i64 = conn.query_row("SELECT COUNT(*) FROM steps", [], |row| row.get(0))?;
+        if post_steps != expected_steps {
+            bail!("re-keyed Antigravity DB step count changed ({expected_steps} -> {post_steps})");
+        }
+    }
     let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     if check != "ok" {
         bail!("re-keyed Antigravity DB failed quick_check: {check}");
@@ -1458,15 +1633,165 @@ mod tests {
             "Claude source.data must receive plain base64 without data: prefix"
         );
 
-        let parsed_codex: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(
-            parsed_codex["payload"]["content"][0]["image_url"].as_str(),
-            Some(codex_data_url.as_str()),
-            "Codex image_url must receive full data: URL"
-        );
-
         drop(staged);
         assert!(!staged_path.exists());
+
+        // Now verify Codex receives full data: URL and Claude shrunk PNG->JPEG
+        // rewrites media_type to image/jpeg while keeping plain base64, AND
+        // literal prose mentions of longhouse_media_ref: are untouched, AND
+        // missing 404 blobs degrade cleanly to a valid 1x1 PNG!
+        let jpeg_bytes = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F'];
+        let jpeg_b64 = general_purpose::STANDARD.encode(&jpeg_bytes);
+        let jpeg_sha = format!("{:x}", Sha256::digest(&jpeg_bytes));
+        let missing_sha = "b".repeat(64);
+        let shrunk_ref = format!(
+            "longhouse_media_ref:sha256={jpeg_sha};mime=image/jpeg;bytes={};original_chars=250000",
+            jpeg_bytes.len()
+        );
+        let missing_ref = format!(
+            "longhouse_media_ref:sha256={missing_sha};mime=image/png;bytes=123;original_chars=200"
+        );
+        let claude_shrunk_line = json!({
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": shrunk_ref}},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": missing_ref}},
+                    {"type": "text", "text": format!("In prose we mention {missing_ref} literally.")}
+                ]
+            }
+        })
+        .to_string();
+        let codex_jpeg_line = json!({
+            "type": "response_item",
+            "payload": {
+                "type": "message",
+                "content": [{"type": "input_image", "image_url": shrunk_ref}]
+            }
+        })
+        .to_string();
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let jpeg_path = format!("/api/agents/storage/v2/media/{jpeg_sha}/blob");
+        let claude_page = json!({
+            "object": {"machine_id": "m1", "provider": "claude", "opaque_source_id": "s1", "source_epoch": "e1", "range_start": 0, "range_end": 100},
+            "records": [{"source_position": 0, "data_b64": general_purpose::STANDARD.encode(claude_shrunk_line.as_bytes())}],
+            "next_cursor": null,
+            "has_more": false
+        })
+        .to_string();
+        let codex_page = json!({
+            "object": {"machine_id": "m1", "provider": "codex", "opaque_source_id": "s2", "source_epoch": "e1", "range_start": 0, "range_end": 100},
+            "records": [{"source_position": 0, "data_b64": general_purpose::STANDARD.encode(codex_jpeg_line.as_bytes())}],
+            "next_cursor": null,
+            "has_more": false
+        })
+        .to_string();
+        let claude_sid = Uuid::new_v4().to_string();
+        let codex_sid = Uuid::new_v4().to_string();
+        let claude_sid_srv = claude_sid.clone();
+        let jpeg_bytes_srv = jpeg_bytes.clone();
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((mut stream, _)) = listener2.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let target = req
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("");
+                let (status, ct, body): (&str, &str, Vec<u8>) = if target == jpeg_path {
+                    ("200 OK", "image/jpeg", jpeg_bytes_srv.clone())
+                } else if target.contains(&claude_sid_srv) && target.contains("/raw") {
+                    (
+                        "200 OK",
+                        "application/json",
+                        claude_page.as_bytes().to_vec(),
+                    )
+                } else if target.contains("/raw") {
+                    ("200 OK", "application/json", codex_page.as_bytes().to_vec())
+                } else {
+                    ("404 Not Found", "text/plain", b"not found".to_vec())
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(&body).await;
+            }
+        });
+
+        let staged_claude_s6 = stage_parent_transcript(
+            &http,
+            &format!("http://{addr2}"),
+            "dev-token",
+            "claude",
+            &claude_sid,
+            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .expect("Claude S6 staging should succeed");
+        let s6_text = std::fs::read_to_string(&staged_claude_s6.path).unwrap();
+        let s6_json: serde_json::Value = serde_json::from_str(s6_text.trim()).unwrap();
+        assert_eq!(
+            s6_json["message"]["content"][0]["source"]["data"].as_str(),
+            Some(jpeg_b64.as_str()),
+            "Shrunk Claude image must still emit plain base64 even when original_chars >> b64.len()"
+        );
+        assert_eq!(
+            s6_json["message"]["content"][0]["source"]["media_type"].as_str(),
+            Some("image/jpeg"),
+            "Shrunk Claude PNG->JPEG must update media_type to image/jpeg"
+        );
+        assert_eq!(
+            s6_json["message"]["content"][1]["source"]["data"].as_str(),
+            Some(FALLBACK_TRANSPARENT_PNG_B64),
+            "Missing 404 media blob must degrade cleanly to 1x1 transparent PNG"
+        );
+        assert_eq!(
+            s6_json["message"]["content"][1]["source"]["media_type"].as_str(),
+            Some("image/png"),
+            "Missing 404 media fallback must update media_type to image/png"
+        );
+        assert_eq!(
+            s6_json["message"]["content"][2]["text"].as_str(),
+            Some(format!("In prose we mention {missing_ref} literally.").as_str()),
+            "Literal longhouse_media_ref: inside prose text must not be altered"
+        );
+        drop(staged_claude_s6);
+
+        let temp_codex = tempfile::TempDir::new().unwrap();
+        std::env::set_var("CODEX_HOME", temp_codex.path());
+        let staged_codex = stage_parent_transcript(
+            &http,
+            &format!("http://{addr2}"),
+            "dev-token",
+            "codex",
+            &codex_sid,
+            &Uuid::new_v4().to_string(),
+            &Uuid::new_v4().to_string(),
+        )
+        .await
+        .expect("Codex staging should succeed");
+        let codex_text = std::fs::read_to_string(&staged_codex.path).unwrap();
+        let codex_json: serde_json::Value = serde_json::from_str(codex_text.trim()).unwrap();
+        assert_eq!(
+            codex_json["payload"]["content"][0]["image_url"].as_str(),
+            Some(format!("data:image/jpeg;base64,{jpeg_b64}").as_str()),
+            "Codex image_url must always receive full data:<mime>;base64 URL"
+        );
+        drop(staged_codex);
+        std::env::remove_var("CODEX_HOME");
     }
 
     #[tokio::test]

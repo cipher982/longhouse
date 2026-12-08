@@ -300,3 +300,57 @@ describe("presentTranscript user images", () => {
     expect(row.attachmentThumbs).toEqual(["https://h/api/sessions/s/input-attachments/r1/0"]);
   });
 });
+
+describe("presentTranscript continuation seams", () => {
+  it("projects seam dividers and isolates tool_call_id pairing across segments", () => {
+    const items: AgentSessionProjectionItem[] = [
+      {
+        ...ev({
+          id: 1,
+          role: "assistant",
+          tool_name: "Bash",
+          tool_call_id: "shared-call-1",
+          tool_input_json: { command: "echo parent" },
+          tool_call_state: "dropped",
+        }),
+        session_id: "seg-parent",
+      } as AgentSessionProjectionItem,
+      {
+        kind: "seam",
+        session_id: "seg-child",
+        timestamp: "2026-11-15T10:01:00Z",
+        event: null,
+        action: null,
+        continued_from_session_id: "seg-parent",
+        continuation_kind: "continuation",
+        origin_label: "workstation-b",
+        parent_origin_label: "laptop-a",
+        parent_continuation_kind: null,
+        branched_from_event_id: null,
+      } as unknown as AgentSessionProjectionItem,
+      {
+        ...ev({
+          id: 2,
+          role: "tool",
+          tool_name: "Bash",
+          tool_call_id: "shared-call-1",
+          tool_output_text: "child output",
+        }),
+        session_id: "seg-child",
+      } as AgentSessionProjectionItem,
+    ];
+
+    const rows = presentTranscript({ items });
+    const seam = rows.find((row) => row.kind === "seam");
+    expect(seam).toMatchObject({
+      kind: "seam",
+      title: "Continued on workstation-b",
+      subtitle: "Moved from laptop-a",
+    });
+    // The parent's dropped tool call must NOT absorb the child's tool result even though both used "shared-call-1".
+    const toolRows = rows.filter((row) => row.kind === "tool");
+    expect(toolRows).toHaveLength(2);
+    expect(toolRows[0]?.output ?? "").not.toContain("child output");
+    expect(toolRows[1]?.output).toContain("child output");
+  });
+});

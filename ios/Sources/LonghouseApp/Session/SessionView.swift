@@ -235,8 +235,12 @@ struct SessionView: View {
             } else {
                 branchedSessionRoute = SessionRoute(
                     sessionId: childSessionID,
-                    fallbackTitle: viewModel.lastCreatedWasContinuation ? "Continued session" : "New branch",
-                    fallbackSubtitle: viewModel.detail?.displayTitle ?? fallbackTitle
+                    fallbackTitle: viewModel.lastCreatedWasContinuation
+                        ? (viewModel.detail?.displayTitle ?? fallbackTitle)
+                        : "New branch",
+                    fallbackSubtitle: viewModel.lastCreatedWasContinuation
+                        ? nil
+                        : (viewModel.detail?.displayTitle ?? fallbackTitle)
                 )
             }
             // The route owner consumes the child identity after it has been
@@ -751,30 +755,30 @@ struct SessionView: View {
     @ViewBuilder
     private var composer: some View {
         if let detail = viewModel.detail {
-            if detail.continuationKind == "continuation",
-               let parentId = detail.continuedFromSessionId,
-               !parentId.isEmpty {
+            if let headId = detail.threadHeadSessionId,
+               !headId.isEmpty,
+               headId != detail.id {
                 Button {
                     if let onOpenSession {
-                        onOpenSession(parentId)
+                        onOpenSession(headId)
                     } else {
                         branchedSessionRoute = SessionRoute(
-                            sessionId: parentId,
-                            fallbackTitle: "Earlier session",
+                            sessionId: headId,
+                            fallbackTitle: detail.displayTitle,
                             fallbackSubtitle: nil
                         )
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "arrow.turn.up.left")
+                        Image(systemName: "arrow.right.circle")
                             .font(.caption2.weight(.semibold))
-                        Text("Continued from earlier session")
+                        Text("Open latest continuation")
                             .font(.caption.weight(.medium))
                     }
                     .foregroundStyle(Ember.gold)
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("session-continuation-parent-link")
+                .accessibilityIdentifier("session-continuation-head-link")
             }
             if SessionComposerControlState.isVisible(for: detail) || viewModel.isRelocationSelected {
                 composerField(detail: detail)

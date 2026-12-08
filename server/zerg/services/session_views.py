@@ -24,6 +24,7 @@ from uuid import UUID
 from pydantic import BaseModel
 from pydantic import ConfigDict
 from pydantic import Field
+from pydantic import PrivateAttr
 from pydantic import model_validator
 
 from zerg.generated.provider_brands import provider_display_name
@@ -1031,6 +1032,7 @@ class SessionResponse(UTCBaseModel):
     thread_root_session_id: str = Field(..., description="Logical thread root session UUID")
     thread_head_session_id: str = Field(..., description="Current writable head session UUID")
     thread_continuation_count: int = Field(..., description="Number of concrete continuations in this logical thread")
+    _continuation_lineage: Optional[dict[str, Any]] = PrivateAttr(default=None)
     continued_from_session_id: Optional[str] = Field(None, description="Parent continuation session UUID")
     continuation_kind: Optional[str] = Field(
         None,

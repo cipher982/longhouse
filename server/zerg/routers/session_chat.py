@@ -1625,6 +1625,7 @@ async def list_session_continuation_targets_endpoint(
         origin_git_repo=parent.git_repo,
         origin_project=parent.project,
         has_provider_thread_id=bool(parent.provider_session_id),
+        parent_last_activity_at=parent.last_activity_at,
     )
     origin_machine_name = (
         parent.capabilities.target_machine_name
@@ -1683,6 +1684,18 @@ async def create_session_continuation_endpoint(
         if parent.capabilities is not None and parent.capabilities.target_machine_name
         else parent.device_id
     )
+    lineage = getattr(parent, "_continuation_lineage", None)
+    raw_ancestors = lineage.get("path_session_ids") if isinstance(lineage, dict) else None
+    ancestor_uuids: list[UUID] | None = None
+    if isinstance(raw_ancestors, list) and len(raw_ancestors) > 1:
+        parsed_ancestors: list[UUID] = []
+        for raw_sid in raw_ancestors:
+            try:
+                parsed_ancestors.append(UUID(str(raw_sid)))
+            except ValueError:
+                continue
+        if parsed_ancestors:
+            ancestor_uuids = parsed_ancestors
     try:
         created = await create_continuation_with_first_turn(
             owner_id=owner_id,
@@ -1694,9 +1707,11 @@ async def create_session_continuation_endpoint(
             origin_git_repo=parent.git_repo,
             origin_git_branch=parent.git_branch,
             origin_project=parent.project,
-            summary_title=parent.summary_title,
+            summary_title=parent.timeline_title or parent.anchor_title or parent.summary_title,
             has_provider_thread_id=bool(parent.provider_session_id),
             parent_provider_thread_id=parent.provider_session_id,
+            parent_last_activity_at=parent.last_activity_at,
+            ancestor_session_ids=ancestor_uuids,
             target_device_id=body.target_device_id,
             target_cwd=body.target_cwd,
             message=body.message,

@@ -650,6 +650,24 @@ describe("compaction boundaries", () => {
     expect(rows[1]?.textContent).toContain("Context microcompacted");
     expect(rows[1]?.textContent).toContain("Auto · 180k tokens · 42k saved");
   });
+
+  it("renders cross-device continuation seams as divider rows", () => {
+    render({
+      items: [
+        {
+          id: "seam:child-1:2026-12-07T12:00:00Z",
+          kind: "seam",
+          title: "Continued on workstation-b",
+          subtitle: "Moved from laptop-a",
+        },
+      ],
+    });
+
+    const seamRow = root().querySelector('[data-testid="session-continuation-seam"]');
+    expect(seamRow).not.toBeNull();
+    expect(seamRow?.textContent).toContain("Continued on workstation-b");
+    expect(seamRow?.textContent).toContain("Moved from laptop-a");
+  });
 });
 
 describe("Claude fidelity signals", () => {

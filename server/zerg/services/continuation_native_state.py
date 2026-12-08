@@ -16,14 +16,17 @@ offline, while staying bounded under ``NATIVE_STATE_CACHE_BUDGET_BYTES``.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
 import os
 import re
 import secrets
+import shutil
 from collections.abc import AsyncIterator
 from datetime import datetime
+from datetime import timedelta
 from datetime import timezone
 from pathlib import Path
 from typing import Any
@@ -152,6 +155,79 @@ def has_native_state_snapshot(
     return read_native_state_snapshot(owner_id=owner_id, session_id=session_id, provider=provider) is not None
 
 
+def is_native_state_snapshot_fresh(
+    meta: dict[str, Any],
+    *,
+    parent_last_activity_at: datetime | None,
+    tolerance_secs: int = 5,
+) -> bool:
+    """Whether a cached native-state snapshot is at least as fresh as the parent session.
+
+    When the origin machine is offline or export fails, serving a snapshot from
+    before the user's latest turns would silently drop recent conversation
+    history. Falling back to a handoff brief built from Longhouse's stored
+    events is strictly safer than rewinding the model.
+    """
+    if parent_last_activity_at is None:
+        return True
+    raw_exported = meta.get("exported_at")
+    if not isinstance(raw_exported, str) or not raw_exported.strip():
+        return False
+    try:
+        exported_at = datetime.fromisoformat(raw_exported.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if exported_at.tzinfo is None:
+        exported_at = exported_at.replace(tzinfo=timezone.utc)
+    activity_utc = (
+        parent_last_activity_at.replace(tzinfo=timezone.utc)
+        if parent_last_activity_at.tzinfo is None
+        else parent_last_activity_at.astimezone(timezone.utc)
+    )
+    return exported_at + timedelta(seconds=tolerance_secs) >= activity_utc
+
+
+def delete_session_native_state(*, owner_id: int, session_id: UUID | str) -> int:
+    """Remove any cached native-state snapshots for one session; returns bytes freed."""
+    try:
+        sid = session_id if isinstance(session_id, UUID) else UUID(str(session_id))
+    except ValueError:
+        return 0
+    session_dir = _session_dir(owner_id, sid)
+    if not session_dir.exists():
+        return 0
+    freed = 0
+    try:
+        for item in session_dir.iterdir():
+            try:
+                freed += item.stat().st_size
+            except OSError:
+                pass
+        shutil.rmtree(session_dir, ignore_errors=True)
+    except OSError:
+        return freed
+    return freed
+
+
+def delete_owner_native_state(*, owner_id: int) -> int:
+    """Remove the entire cached native-state directory for an owner; returns bytes freed."""
+    owner_dir = native_state_root() / str(int(owner_id))
+    if not owner_dir.exists():
+        return 0
+    freed = 0
+    try:
+        for root, _, files in os.walk(owner_dir):
+            for fname in files:
+                try:
+                    freed += (Path(root) / fname).stat().st_size
+                except OSError:
+                    pass
+        shutil.rmtree(owner_dir, ignore_errors=True)
+    except OSError:
+        return freed
+    return freed
+
+
 def _prune_owner_cache(owner_dir: Path, *, keep_session_dir: Path, budget_bytes: int = NATIVE_STATE_CACHE_BUDGET_BYTES) -> None:
     if not owner_dir.is_dir():
         return
@@ -166,7 +242,11 @@ def _prune_owner_cache(owner_dir: Path, *, keep_session_dir: Path, budget_bytes:
                 continue
             size = 0
             mtime = 0.0
+            has_inflight_tmp = False
             for item in session_dir.iterdir():
+                if item.name.endswith(".tmp"):
+                    has_inflight_tmp = True
+                    continue
                 try:
                     stat = item.stat()
                 except OSError:
@@ -174,7 +254,8 @@ def _prune_owner_cache(owner_dir: Path, *, keep_session_dir: Path, budget_bytes:
                 size += stat.st_size
                 mtime = max(mtime, stat.st_mtime)
             total_bytes += size
-            entries.append((mtime, size, session_dir))
+            if not has_inflight_tmp:
+                entries.append((mtime, size, session_dir))
     except OSError:
         return
     if total_bytes <= budget_bytes:
@@ -188,6 +269,8 @@ def _prune_owner_cache(owner_dir: Path, *, keep_session_dir: Path, budget_bytes:
             if session_dir.resolve() == keep_resolved:
                 continue
             for item in session_dir.iterdir():
+                if item.name.endswith(".tmp"):
+                    continue
                 item.unlink(missing_ok=True)
             session_dir.rmdir()
             total_bytes -= size
@@ -267,5 +350,5 @@ async def store_native_state_stream(
         "exported_at": datetime.now(timezone.utc).isoformat(),
     }
     _write_json_atomic(meta_dest, meta)
-    _prune_owner_cache(session_dir.parent, keep_session_dir=session_dir)
+    await asyncio.to_thread(_prune_owner_cache, session_dir.parent, keep_session_dir=session_dir)
     return meta

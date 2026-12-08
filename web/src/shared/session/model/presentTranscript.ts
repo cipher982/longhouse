@@ -735,7 +735,7 @@ function activityRow(
 function rowId(item: TimelineItem): string | null {
   switch (item.kind) {
     case "seam":
-      return null;
+      return item.seam.key;
     case "action":
       return item.action.action.id;
     case "compaction":
@@ -766,8 +766,12 @@ function mapItem(
   const { serverUrl, liteBodies } = input;
   let row: PresentedTranscriptItem;
   switch (item.kind) {
-    case "seam":
-      return null;
+    case "seam": {
+      row = baseRow(id, "seam");
+      row.title = item.seam.label;
+      setIf(row, "subtitle", item.seam.description);
+      return row;
+    }
     case "action": {
       row = baseRow(id, "action");
       row.title = item.action.label;
@@ -875,7 +879,8 @@ function sortMs(item: TimelineItem): number | null {
   let timestamp: string | undefined;
   switch (item.kind) {
     case "seam":
-      return null;
+      timestamp = item.seam.timestamp;
+      break;
     case "action":
       timestamp = item.action.timestamp;
       break;

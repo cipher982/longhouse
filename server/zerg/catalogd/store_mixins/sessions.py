@@ -242,6 +242,31 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
         or_(storage_activity_at >= v.since, storage_open) if shape.windowed else True,
         ~select(tombstones.c.session_id).where(tombstones.c.session_id == storage.c.session_id).exists(),
     ]
+    if shape.mode != "machine":
+        # A linear cross-device continuation chain renders as a single thread
+        # card (the head segment) in the sidebar and title search; keep
+        # explicit branches (`branch_kind == "fork"`) separate.
+        thread_tbl = LiveSessionThread.__table__
+        legacy_where.append(
+            ~select(thread_tbl.c.id)
+            .where(
+                thread_tbl.c.parent_session_id == card.c.session_id,
+                thread_tbl.c.branch_kind == "continuation",
+                thread_tbl.c.is_primary == 1,
+                ~select(tombstones.c.session_id).where(tombstones.c.session_id == thread_tbl.c.session_id).exists(),
+            )
+            .exists()
+        )
+        storage_where.append(
+            ~select(thread_tbl.c.id)
+            .where(
+                thread_tbl.c.parent_session_id == storage.c.session_id,
+                thread_tbl.c.branch_kind == "continuation",
+                thread_tbl.c.is_primary == 1,
+                ~select(tombstones.c.session_id).where(tombstones.c.session_id == thread_tbl.c.session_id).exists(),
+            )
+            .exists()
+        )
     if not shape.include_hidden:
         legacy_where.append(card.c.user_hidden_from_timeline == 0)
         storage_where.append(storage.c.user_hidden_from_timeline == 0)

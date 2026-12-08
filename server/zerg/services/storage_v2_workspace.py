@@ -8,9 +8,11 @@ import json
 import re
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -593,14 +595,16 @@ def _workspace_envelope(
     session_json["session_crons"] = hud["session_crons"]
     session_json["pending_background_agent_count"] = hud["pending_background_agent_count"]
     storage_session = storage.get("session") if storage is not None else None
+    root_sid = str(getattr(session, "thread_root_session_id", None) or session_id)
+    head_sid = str(getattr(session, "thread_head_session_id", None) or session_id)
     return {
         "session": session_json,
         # The server's transcript revision, also when the projection is
         # skipped: the one number a page compares with what it holds.
         "transcript_revision": transcript_revision(session),
         "thread": {
-            "root_session_id": str(session_id),
-            "head_session_id": str(session_id),
+            "root_session_id": root_sid,
+            "head_session_id": head_sid,
             "sessions": [session_json],
         },
         "projection": _projection(
@@ -611,6 +615,8 @@ def _workspace_envelope(
             cursor=cursor,
             page=page,
             items=items,
+            root_session_id=root_sid,
+            head_session_id=head_sid,
         ),
         "workspace_revision": {
             "latest_event_id": latest_event_id,
@@ -640,6 +646,8 @@ def _page_items(
     receipts: list[dict[str, object]],
     facts: list[dict[str, object]],
     media_refs: list[dict[str, object]] | None,
+    closed_override: bool | None = None,
+    api_error_id_prefix: str = "fact:api_error",
 ) -> tuple[list[dict[str, object]], dict[str, dict[str, object]]]:
     """Project one transcript page into served items, and the turn ends it used."""
 
@@ -668,6 +676,11 @@ def _page_items(
     background_tasks = BackgroundTasks.from_facts(facts)
     session_run = getattr(getattr(session, "session_state", None), "run", None)
     cursor_run_ended = getattr(session, "provider", None) == "cursor" and getattr(session_run, "lifecycle", None) == "ended"
+    is_closed = (
+        closed_override
+        if closed_override is not None
+        else (getattr(getattr(session, "runtime_display", None), "lifecycle", None) == "closed")
+    )
     total = int(page.get("total") or 0) if page is not None else 0
     # Only the newest page can vouch that a fact later than all of its events
     # belongs to the turn that ended on its last reply.
@@ -686,7 +699,7 @@ def _page_items(
         projected_item = _event_projection(
             event,
             session_id=session_id,
-            closed=session.runtime_display.lifecycle == "closed",
+            closed=is_closed,
             provider=getattr(session, "provider", None),
             completed_tool_call_ids=completed_tool_call_ids,
             cursor_run_ended=cursor_run_ended,
@@ -732,7 +745,7 @@ def _page_items(
                         "session_id": str(session_id),
                         "timestamp": iso_ts,
                         "event": {
-                            "id": f"fact:api_error:{pos}",
+                            "id": f"{api_error_id_prefix}:{pos}",
                             "cursor": None,
                             "role": "system",
                             "content_text": _format_api_error_text(payload),
@@ -826,24 +839,704 @@ def _projection(
     cursor: str | None,
     page: dict[str, object] | None,
     items: list[dict[str, object]],
+    root_session_id: str | None = None,
+    head_session_id: str | None = None,
+    path_session_ids: list[str] | None = None,
+    transcript_revision_override: int | None = None,
 ) -> dict[str, object]:
     """The served projection for one page: the shape `/events` and `/projection` return."""
 
     total = int(page.get("total") or 0) if page is not None else 0
+    event_item_count = sum(1 for item in items if item.get("kind") == "event")
     return {
-        "root_session_id": str(session_id),
+        "root_session_id": root_session_id or str(session_id),
         "focus_session_id": str(session_id),
-        "head_session_id": str(session_id),
-        "path_session_ids": [str(session_id)],
+        "head_session_id": head_session_id or str(session_id),
+        "path_session_ids": path_session_ids or [str(session_id)],
         "items": items,
         "total": total,
-        "page_offset": (max(0, total - len(items)) if anchor == "tail" and cursor is None else 0),
+        "page_offset": (max(0, total - event_item_count) if anchor == "tail" and cursor is None else 0),
         "branch_mode": branch_mode,
         "abandoned_events": int(page.get("abandoned_events") or 0) if page is not None else 0,
         "generation_id": page.get("generation_id") if page is not None else None,
         "next_cursor": page.get("next_cursor") if page is not None else None,
         "has_more": page.get("has_more") is True if page is not None else False,
-        "transcript_revision": transcript_revision(session),
+        "transcript_revision": (transcript_revision_override if transcript_revision_override is not None else transcript_revision(session)),
+    }
+
+
+_CLONING_NATIVE_FORK_PROVIDERS = frozenset({"claude", "codex"})
+_MAX_FORWARD_CLONE_SKIP_BATCHES = 25
+
+
+@dataclass
+class _SegmentContext:
+    session_id: UUID
+    session: Any
+    session_commit_seq: str
+    storage: dict[str, object] | None
+    storage_result: dict[str, object] | None
+    receipts: list[dict[str, object]]
+    facts: list[dict[str, object]]
+    media_refs: list[dict[str, object]]
+    is_cloning_native_fork: bool
+
+
+def _continuation_path_info(session: Any, focus_session_id: UUID) -> tuple[list[UUID], set[str]]:
+    lineage = getattr(session, "_continuation_lineage", None)
+    if not isinstance(lineage, Mapping):
+        return [focus_session_id], set()
+    raw_path = lineage.get("path_session_ids")
+    if not isinstance(raw_path, list) or len(raw_path) <= 1:
+        return [focus_session_id], set()
+    parsed: list[UUID] = []
+    seen: set[UUID] = set()
+    for raw_sid in raw_path:
+        try:
+            uid = UUID(str(raw_sid))
+        except ValueError:
+            continue
+        if uid not in seen:
+            seen.add(uid)
+            parsed.append(uid)
+    if not parsed or parsed[-1] != focus_session_id:
+        if focus_session_id in seen:
+            parsed = [uid for uid in parsed if uid != focus_session_id]
+        parsed.append(focus_session_id)
+    forked_ids = {str(x) for x in (lineage.get("forked_session_ids") or []) if x}
+    return parsed, forked_ids
+
+
+def _segment_machine_label(session: Any) -> str:
+    caps = getattr(session, "capabilities", None)
+    for candidate in (
+        getattr(caps, "target_machine_name", None) if caps is not None else None,
+        getattr(session, "home_label", None),
+        getattr(session, "device_id", None),
+        getattr(session, "origin_label", None),
+        getattr(session, "environment", None),
+    ):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return "Local"
+
+
+def _seam_projection_item(prev_seg: _SegmentContext, curr_seg: _SegmentContext) -> dict[str, object]:
+    started_at = getattr(curr_seg.session, "started_at", None)
+    ts = started_at.isoformat() if isinstance(started_at, datetime) else datetime.now(UTC).isoformat()
+    return {
+        "kind": "seam",
+        "session_id": str(curr_seg.session_id),
+        "timestamp": ts,
+        "event": None,
+        "action": None,
+        "continued_from_session_id": str(prev_seg.session_id),
+        "continuation_kind": "continuation",
+        "origin_label": _segment_machine_label(curr_seg.session),
+        "parent_origin_label": _segment_machine_label(prev_seg.session),
+        "parent_continuation_kind": getattr(prev_seg.session, "continuation_kind", None),
+        "branched_from_event_id": None,
+    }
+
+
+def _first_receipt_cut_info(seg: _SegmentContext) -> tuple[str | None, datetime | None]:
+    if not seg.is_cloning_native_fork:
+        return None, None
+    receipts_sorted = sorted(
+        seg.receipts,
+        key=lambda r: _parse_ts(r.get("created_at")) or datetime.max.replace(tzinfo=UTC),
+    )
+    first_event_id: str | None = None
+    first_receipt_at: datetime | None = None
+    for receipt in receipts_sorted:
+        if first_receipt_at is None:
+            first_receipt_at = _parse_ts(receipt.get("created_at"))
+        ev_id = receipt.get("event_id")
+        if isinstance(ev_id, str) and ev_id.strip():
+            first_event_id = ev_id.strip()
+            break
+    started_at = _parse_ts(getattr(seg.session, "started_at", None))
+    cut_ts = started_at or first_receipt_at
+    return first_event_id, cut_ts
+
+
+def _cut_cloning_events(
+    events: list[dict[str, object]],
+    *,
+    first_receipt_event_id: str | None,
+    cut_ts: datetime | None,
+) -> tuple[list[dict[str, object]], bool]:
+    """Trim cloned parent prefix events from a Claude/Codex native-fork child slice.
+
+    Returns ``(kept_events, reached_cut_boundary)``.
+    """
+
+    if not events:
+        return [], True
+    if first_receipt_event_id:
+        for idx, ev in enumerate(events):
+            if str(ev.get("event_id") or "") == first_receipt_event_id:
+                return events[idx:], True
+        # Receipt event is not in this slice: either every event here is strictly
+        # older than the child session (cloned parent prefix), or every event is
+        # strictly newer than the first receipt.
+        if cut_ts is not None:
+            newest_ts = _parse_ts(events[-1].get("timestamp"))
+            if newest_ts is not None and newest_ts < cut_ts - timedelta(seconds=10):
+                return [], True
+        return events, False
+
+    # Fallback when Turn 1 receipt has not linked a durable_event_id yet.
+    for idx, ev in enumerate(events):
+        text = str(ev.get("content_text") or "")
+        if "<longhouse_continuation_context>" in text:
+            return events[idx:], True
+        ev_ts = _parse_ts(ev.get("timestamp"))
+        if cut_ts is not None and ev_ts is not None and ev_ts >= cut_ts:
+            return events[idx:], idx > 0
+    return [], True
+
+
+def _segment_estimated_total(seg: _SegmentContext) -> int:
+    if seg.storage is None:
+        return 0
+    st = seg.storage.get("session")
+    if isinstance(st, Mapping):
+        u = int(st.get("user_messages") or 0)
+        a = int(st.get("assistant_messages") or 0)
+        t = int(st.get("tool_calls") or 0)
+        if u + a + t > 0:
+            return u + a + t
+    return int(getattr(seg.session, "user_messages", 0) or 0) + int(getattr(seg.session, "assistant_messages", 0) or 0)
+
+
+def _aggregate_thread_counts(segments: list[_SegmentContext]) -> tuple[int, int, int]:
+    """Sum user/assistant/tool counts across stitched segments without double-counting cloned native forks."""
+
+    user_total = 0
+    assistant_total = 0
+    tool_total = 0
+    for seg in segments:
+        u = int(getattr(seg.session, "user_messages", 0) or 0)
+        a = int(getattr(seg.session, "assistant_messages", 0) or 0)
+        t = int(getattr(seg.session, "tool_calls", 0) or 0)
+        if seg.is_cloning_native_fork:
+            user_total = max(user_total, u)
+            assistant_total = max(assistant_total, a)
+            tool_total = max(tool_total, t)
+        else:
+            user_total += u
+            assistant_total += a
+            tool_total += t
+    return user_total, assistant_total, tool_total
+
+
+async def _resolve_segment_chain(
+    catalogd,
+    *,
+    focus_session_id: UUID,
+    focus_session: Any,
+    focus_commit_seq: str,
+    focus_storage: dict[str, object] | None,
+    focus_storage_result: dict[str, object] | None,
+    owner_id: int,
+    timing: ServerTimingRecorder,
+    with_page: bool,
+) -> list[_SegmentContext]:
+    path_uuids, forked_ids = _continuation_path_info(focus_session, focus_session_id)
+    if len(path_uuids) <= 1:
+        receipts, facts = await _session_provenance(catalogd, focus_session_id, focus_storage)
+        media_refs = (
+            focus_storage_result.get("media_refs")
+            if focus_storage is not None and focus_storage_result is not None and isinstance(focus_storage_result.get("media_refs"), list)
+            else []
+        )
+        return [
+            _SegmentContext(
+                session_id=focus_session_id,
+                session=focus_session,
+                session_commit_seq=focus_commit_seq,
+                storage=focus_storage,
+                storage_result=focus_storage_result,
+                receipts=receipts,
+                facts=facts,
+                media_refs=media_refs,
+                is_cloning_native_fork=False,
+            )
+        ]
+
+    ancestor_ids = path_uuids[:-1]
+
+    async def _safe_resolve(uid: UUID):
+        try:
+            return await _resolve_storage_v2_session(catalogd, uid, owner_id=owner_id, timing=timing, with_page=with_page)
+        except HTTPException:
+            return None
+
+    ancestor_resolved = await asyncio.gather(*(_safe_resolve(uid) for uid in ancestor_ids))
+    raw_entries: list[tuple[UUID, Any, str, dict[str, object] | None, dict[str, object] | None]] = []
+    for res in ancestor_resolved:
+        if res is not None:
+            raw_entries.append(res)
+    raw_entries.append((focus_session_id, focus_session, focus_commit_seq, focus_storage, focus_storage_result))
+
+    provenance_list = await asyncio.gather(*(_session_provenance(catalogd, entry[0], entry[3]) for entry in raw_entries))
+    segments: list[_SegmentContext] = []
+    for idx, ((sid, sess, seq, stor, stor_res), (rec, fct)) in enumerate(zip(raw_entries, provenance_list, strict=True)):
+        media = (
+            stor_res.get("media_refs") if stor is not None and stor_res is not None and isinstance(stor_res.get("media_refs"), list) else []
+        )
+        is_cloning = (
+            idx > 0
+            and str(getattr(sess, "provider", "") or "").strip().lower() in _CLONING_NATIVE_FORK_PROVIDERS
+            and str(sid) in forked_ids
+        )
+        segments.append(
+            _SegmentContext(
+                session_id=sid,
+                session=sess,
+                session_commit_seq=seq,
+                storage=stor,
+                storage_result=stor_res,
+                receipts=rec,
+                facts=fct,
+                media_refs=media,
+                is_cloning_native_fork=is_cloning,
+            )
+        )
+    return segments
+
+
+async def _stitch_projection_page(
+    segments: list[_SegmentContext],
+    *,
+    owner_id: int,
+    branch_mode: str,
+    limit: int,
+    cursor: str | None,
+    anchor: str,
+    timing: ServerTimingRecorder,
+) -> tuple[list[dict[str, object]], dict[str, object], dict[str, dict[str, object]], list[dict[str, object]]]:
+    """Read and stitch one paginated slice across `[S_0 .. S_focus]` with deterministic seams."""
+
+    total_segments = len(segments)
+    seg_index_by_id = {seg.session_id: idx for idx, seg in enumerate(segments)}
+    cut_info_by_idx = {idx: _first_receipt_cut_info(seg) for idx, seg in enumerate(segments)}
+
+    if cursor is not None:
+        try:
+            decoded = decode_render_detail_cursor_token(cursor)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid event cursor.") from exc
+        if decoded.session_id not in seg_index_by_id:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cursor belongs to a different session.")
+        start_idx = seg_index_by_id[decoded.session_id]
+    else:
+        start_idx = total_segments - 1 if anchor == "tail" else 0
+
+    focus_turn_ends: dict[str, dict[str, object]] = {}
+    focus_events: list[dict[str, object]] = []
+    focus_generation_id: str | None = None
+    total_by_seg: dict[int, int] = {}
+    abandoned_by_seg: dict[int, int] = {}
+    latest_event_id: str | None = None
+
+    def _project_seg(idx: int, seg_events: list[dict[str, object]], *, seg_cursor: str | None, seg_total: int, seg_has_more: bool):
+        nonlocal focus_turn_ends
+        seg = segments[idx]
+        seg_page_obj = {"events": seg_events, "total": seg_total, "has_more": seg_has_more}
+        projected, turn_ends = _page_items(
+            owner_id=owner_id,
+            session_id=seg.session_id,
+            session=seg.session,
+            anchor=anchor,
+            cursor=seg_cursor,
+            page=seg_page_obj,
+            receipts=seg.receipts,
+            facts=seg.facts,
+            media_refs=seg.media_refs,
+            closed_override=True if idx < total_segments - 1 else None,
+            api_error_id_prefix=f"fact:{seg.session_id}:api_error",
+        )
+        if idx == total_segments - 1:
+            focus_turn_ends = turn_ends
+        return projected
+
+    next_cursor: str | None = None
+    has_more = False
+
+    if anchor == "tail":
+        blocks_reversed: list[list[dict[str, object]]] = []
+        remaining = limit
+        cur_cursor = cursor
+        idx = start_idx
+        while idx >= 0 and remaining > 0:
+            seg = segments[idx]
+            if seg.storage is None:
+                kept_events: list[dict[str, object]] = []
+                reached_start = True
+                seg_total = 0
+                seg_has_more = False
+            else:
+                seg_page = await read_storage_v2_session_events_page(
+                    session_id=seg.session_id,
+                    owner_id=str(owner_id),
+                    cursor=cur_cursor,
+                    anchor="tail",
+                    limit=remaining,
+                    branch_mode=branch_mode,
+                    timing=timing,
+                )
+                raw_events = list(seg_page.get("events") or [])
+                seg_total = int(seg_page.get("total") or 0)
+                total_by_seg[idx] = seg_total
+                abandoned_by_seg[idx] = int(seg_page.get("abandoned_events") or 0)
+                if idx == total_segments - 1:
+                    focus_generation_id = seg_page.get("generation_id")  # type: ignore[assignment]
+                if seg.is_cloning_native_fork:
+                    first_ev_id, cut_ts = cut_info_by_idx[idx]
+                    kept_events, hit_cut = _cut_cloning_events(raw_events, first_receipt_event_id=first_ev_id, cut_ts=cut_ts)
+                    reached_start = hit_cut or not bool(seg_page.get("has_more"))
+                else:
+                    kept_events = raw_events
+                    reached_start = not bool(seg_page.get("has_more"))
+                seg_has_more = not reached_start
+
+            if kept_events:
+                if idx == total_segments - 1:
+                    focus_events = kept_events
+                if latest_event_id is None:
+                    latest_event_id = str(kept_events[-1]["event_id"])
+                blocks_reversed.append(
+                    _project_seg(idx, kept_events, seg_cursor=cur_cursor, seg_total=seg_total, seg_has_more=seg_has_more)
+                )
+                remaining -= len(kept_events)
+
+            if not reached_start:
+                has_more = True
+                next_cursor = str(kept_events[0]["cursor"]) if kept_events else None
+                break
+
+            # We reached the start of this segment's authored events.
+            if idx > 0:
+                # If cur_cursor was set and yielded 0 authored events, the prior
+                # page already emitted the seam immediately above that cursor.
+                if cur_cursor is None or len(kept_events) > 0:
+                    blocks_reversed.append([_seam_projection_item(segments[idx - 1], seg)])
+                if remaining <= 0:
+                    earlier_has_data = any(segments[j].storage is not None for j in range(idx))
+                    if earlier_has_data and kept_events:
+                        has_more = True
+                        next_cursor = str(kept_events[0]["cursor"])
+                    break
+                idx -= 1
+                cur_cursor = None
+            else:
+                has_more = False
+                next_cursor = None
+                break
+
+        blocks_reversed.reverse()
+        items = [item for block in blocks_reversed for item in block]
+    else:
+        items = []
+        remaining = limit
+        cur_cursor = cursor
+        idx = start_idx
+        while idx < total_segments and remaining > 0:
+            seg = segments[idx]
+            if idx > start_idx:
+                items.append(_seam_projection_item(segments[idx - 1], seg))
+
+            if seg.storage is None:
+                kept_events = []
+                reached_end = True
+                seg_total = 0
+                seg_has_more = False
+            elif seg.is_cloning_native_fork and cur_cursor is None:
+                first_ev_id, cut_ts = cut_info_by_idx[idx]
+                kept_events = []
+                reached_end = True
+                seg_total = 0
+                seg_has_more = False
+                scan_cursor: str | None = None
+                passed_cut = False
+                batch_limit = max(remaining, 100)
+                for _ in range(_MAX_FORWARD_CLONE_SKIP_BATCHES):
+                    seg_page = await read_storage_v2_session_events_page(
+                        session_id=seg.session_id,
+                        owner_id=str(owner_id),
+                        cursor=scan_cursor,
+                        anchor="start",
+                        limit=batch_limit if not passed_cut else max(1, remaining - len(kept_events)),
+                        branch_mode=branch_mode,
+                        timing=timing,
+                    )
+                    seg_total = int(seg_page.get("total") or 0)
+                    total_by_seg[idx] = seg_total
+                    abandoned_by_seg[idx] = int(seg_page.get("abandoned_events") or 0)
+                    if idx == total_segments - 1:
+                        focus_generation_id = seg_page.get("generation_id")  # type: ignore[assignment]
+                    raw_events = list(seg_page.get("events") or [])
+                    page_has_more = bool(seg_page.get("has_more"))
+                    if not passed_cut:
+                        # Look for the first authored event in this forward batch.
+                        cut_idx: int | None = None
+                        if first_ev_id:
+                            for i_ev, ev in enumerate(raw_events):
+                                if str(ev.get("event_id") or "") == first_ev_id:
+                                    cut_idx = i_ev
+                                    break
+                        else:
+                            for i_ev, ev in enumerate(raw_events):
+                                text = str(ev.get("content_text") or "")
+                                ev_ts = _parse_ts(ev.get("timestamp"))
+                                if "<longhouse_continuation_context>" in text or (
+                                    cut_ts is not None and ev_ts is not None and ev_ts >= cut_ts
+                                ):
+                                    cut_idx = i_ev
+                                    break
+                        if cut_idx is not None:
+                            passed_cut = True
+                            authored = raw_events[cut_idx:]
+                            if len(authored) > remaining:
+                                kept_events.extend(authored[:remaining])
+                                reached_end = False
+                                seg_has_more = True
+                                break
+                            kept_events.extend(authored)
+                            if not page_has_more:
+                                reached_end = True
+                                seg_has_more = False
+                                break
+                            if len(kept_events) >= remaining:
+                                reached_end = False
+                                seg_has_more = True
+                                break
+                        elif not page_has_more:
+                            reached_end = True
+                            seg_has_more = False
+                            break
+                    else:
+                        take = remaining - len(kept_events)
+                        if len(raw_events) > take:
+                            kept_events.extend(raw_events[:take])
+                            reached_end = False
+                            seg_has_more = True
+                            break
+                        kept_events.extend(raw_events)
+                        if not page_has_more:
+                            reached_end = True
+                            seg_has_more = False
+                            break
+                        if len(kept_events) >= remaining:
+                            reached_end = False
+                            seg_has_more = True
+                            break
+                    next_scan = seg_page.get("next_cursor")
+                    if not next_scan or next_scan == scan_cursor:
+                        reached_end = True
+                        seg_has_more = False
+                        break
+                    scan_cursor = str(next_scan)
+            else:
+                seg_page = await read_storage_v2_session_events_page(
+                    session_id=seg.session_id,
+                    owner_id=str(owner_id),
+                    cursor=cur_cursor,
+                    anchor="start",
+                    limit=remaining,
+                    branch_mode=branch_mode,
+                    timing=timing,
+                )
+                kept_events = list(seg_page.get("events") or [])
+                seg_total = int(seg_page.get("total") or 0)
+                total_by_seg[idx] = seg_total
+                abandoned_by_seg[idx] = int(seg_page.get("abandoned_events") or 0)
+                if idx == total_segments - 1:
+                    focus_generation_id = seg_page.get("generation_id")  # type: ignore[assignment]
+                reached_end = not bool(seg_page.get("has_more"))
+                seg_has_more = not reached_end
+
+            if kept_events:
+                if idx == total_segments - 1:
+                    focus_events = kept_events
+                latest_event_id = str(kept_events[-1]["event_id"])
+                items.extend(_project_seg(idx, kept_events, seg_cursor=cur_cursor, seg_total=seg_total, seg_has_more=seg_has_more))
+                remaining -= len(kept_events)
+
+            if not reached_end:
+                has_more = True
+                next_cursor = str(kept_events[-1]["cursor"]) if kept_events else None
+                break
+
+            if idx + 1 < total_segments:
+                later_has_data = any(segments[j].storage is not None for j in range(idx + 1, total_segments))
+                if remaining <= 0:
+                    if later_has_data and kept_events:
+                        has_more = True
+                        next_cursor = str(kept_events[-1]["cursor"])
+                    elif not later_has_data:
+                        # Trailing empty control-only head segment(s): attach
+                        # their seam(s) now so the forward stream finishes cleanly.
+                        for j in range(idx + 1, total_segments):
+                            items.append(_seam_projection_item(segments[j - 1], segments[j]))
+                        has_more = False
+                        next_cursor = None
+                    break
+                idx += 1
+                cur_cursor = None
+            else:
+                has_more = False
+                next_cursor = None
+                break
+
+    # Compute combined total across all segments without double-counting cloned forks.
+    stitched_total = 0
+    for idx, seg in enumerate(segments):
+        seg_count = total_by_seg.get(idx, _segment_estimated_total(seg))
+        if seg.is_cloning_native_fork:
+            stitched_total = max(stitched_total, seg_count)
+        else:
+            stitched_total += seg_count
+    event_items_len = sum(1 for item in items if item.get("kind") == "event")
+    stitched_total = max(stitched_total, event_items_len)
+
+    page_meta: dict[str, object] = {
+        "events": focus_events,
+        "total": stitched_total,
+        "abandoned_events": sum(abandoned_by_seg.values()),
+        "generation_id": focus_generation_id,
+        "next_cursor": next_cursor,
+        "has_more": has_more,
+        "latest_event_id": latest_event_id,
+    }
+    return items, page_meta, focus_turn_ends, focus_events
+
+
+def _stitched_workspace_envelope(
+    *,
+    owner_id: int,
+    session_id: UUID,
+    segments: list[_SegmentContext],
+    branch_mode: str,
+    anchor: str,
+    cursor: str | None,
+    items: list[dict[str, object]],
+    page_meta: dict[str, object] | None,
+    focus_turn_ends: dict[str, dict[str, object]],
+    focus_events: list[dict[str, object]],
+    sync_warning: dict[str, object] | None,
+) -> dict[str, object]:
+    focus_seg = segments[-1]
+    session = focus_seg.session
+    storage = focus_seg.storage
+    facts = focus_seg.facts
+    receipts = focus_seg.receipts
+    control_only = all(seg.storage is None for seg in segments)
+    latest_event_id = (
+        str(page_meta.get("latest_event_id"))
+        if isinstance(page_meta, Mapping) and page_meta.get("latest_event_id")
+        else (str(focus_events[-1]["event_id"]) if focus_events else None)
+    )
+    fingerprint_payload = {
+        "session_commit_seq": focus_seg.session_commit_seq,
+        "segment_storage_seqs": [seg.storage.get("commit_seq") if seg.storage is not None else None for seg in segments],
+        "control_only": control_only,
+        "generation_id": page_meta.get("generation_id") if page_meta is not None else None,
+        "latest_event_id": latest_event_id,
+        "next_cursor": page_meta.get("next_cursor") if page_meta is not None else None,
+        "path_session_ids": [str(seg.session_id) for seg in segments],
+    }
+    fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    user_total, assistant_total, tool_total = _aggregate_thread_counts(segments)
+    session_json = session.model_dump(mode="json")
+    session_json["user_messages"] = user_total
+    session_json["assistant_messages"] = assistant_total
+    session_json["tool_calls"] = tool_total
+    session_json["input_receipts"] = receipts
+    session_json["last_turn"] = last_turn(facts, focus_turn_ends)
+    session_json["recap"] = recap(facts)
+    session_json["goal"] = project_goal(facts)
+    session_json["sync_warning"] = sync_warning
+    session_state_obj = getattr(session, "session_state", None)
+    last_user_ts = latest_user_turn_at(
+        getattr(session_state_obj, "last_user_input_at", None),
+        getattr(getattr(session_state_obj, "turn", None), "started_at", None),
+    )
+    for event in reversed(focus_events):
+        if event.get("role") == "user" and event.get("interaction_kind") not in {
+            "compaction_boundary",
+            "provider_notification",
+            "provider_reasoning",
+        }:
+            last_user_ts = latest_user_turn_at(last_user_ts, event.get("timestamp"))
+            break
+    activity_obj = getattr(session_state_obj, "activity", None)
+    session_json["checklist"] = project_checklist(
+        facts,
+        last_user_input_at=last_user_ts,
+        activity_state=getattr(activity_obj, "state", None),
+    )
+    session_json["selected_model"] = getattr(session, "selected_model", None)
+    session_json["selected_effort"] = getattr(session, "selected_effort", None)
+    hud = project_session_hud(
+        facts,
+        None,
+        delegation=getattr(getattr(session, "session_state", None), "delegation", None),
+        fallback_model=session_json["selected_model"],
+        base_hud=session_json,
+    )
+    session_json["usage_latest"] = hud["usage_latest"]
+    session_json["permission_mode"] = hud["permission_mode"]
+    session_json["provider_title"] = hud["provider_title"]
+    session_json["worktree"] = hud["worktree"]
+    session_json["session_crons"] = hud["session_crons"]
+    session_json["pending_background_agent_count"] = hud["pending_background_agent_count"]
+
+    thread_sessions = [(session_json if seg.session_id == session_id else seg.session.model_dump(mode="json")) for seg in segments]
+    root_sid = str(segments[0].session_id)
+    head_sid = str(getattr(session, "thread_head_session_id", None) or session_id)
+    path_sids = [str(seg.session_id) for seg in segments]
+    stitched_rev = sum(transcript_revision(seg.session) for seg in segments)
+    storage_session = storage.get("session") if storage is not None else None
+    return {
+        "session": session_json,
+        "transcript_revision": stitched_rev,
+        "thread": {
+            "root_session_id": root_sid,
+            "head_session_id": head_sid,
+            "sessions": thread_sessions,
+        },
+        "projection": _projection(
+            session_id=session_id,
+            session=session,
+            branch_mode=branch_mode,
+            anchor=anchor,
+            cursor=cursor,
+            page=page_meta,
+            items=items,
+            root_session_id=root_sid,
+            head_session_id=head_sid,
+            path_session_ids=path_sids,
+            transcript_revision_override=stitched_rev,
+        ),
+        "workspace_revision": {
+            "latest_event_id": latest_event_id,
+            "latest_session_updated_at": storage_session.get("updated_at") if isinstance(storage_session, dict) else None,
+            "latest_runtime_signal_at": None,
+            "runtime_version_sum": 0,
+            "pause_request_count": 0,
+            "pause_request_fingerprint": None,
+            "managed_control_count": 1 if session.capabilities.live_control_available or session.capabilities.can_start_turn else 0,
+            "managed_control_fingerprint": None,
+            "live_preview_updated_at": None,
+            "thread_session_count": len(segments),
+            "fingerprint": fingerprint,
+        },
+        "control_only": control_only,
     }
 
 
@@ -1055,6 +1748,51 @@ async def _build_storage_v2_workspace(
     if resolved is None:
         return None
     session_id, session, session_commit_seq, storage, storage_result = resolved
+    path_uuids, _ = _continuation_path_info(session, session_id)
+
+    if len(path_uuids) > 1:
+        segments, sync_warning = await asyncio.gather(
+            _resolve_segment_chain(
+                catalogd,
+                focus_session_id=session_id,
+                focus_session=session,
+                focus_commit_seq=session_commit_seq,
+                focus_storage=storage,
+                focus_storage_result=storage_result,
+                owner_id=owner_id,
+                timing=timing,
+                with_page=include_projection,
+            ),
+            asyncio.to_thread(_session_sync_warning, owner_id=owner_id, device_id=getattr(session, "device_id", None)),
+        )
+        if len(segments) > 1:
+            if include_projection:
+                items, page_meta, focus_turn_ends, focus_events = await _stitch_projection_page(
+                    segments,
+                    owner_id=owner_id,
+                    branch_mode=branch_mode,
+                    limit=limit,
+                    cursor=cursor,
+                    anchor=anchor,
+                    timing=timing,
+                )
+            else:
+                items, page_meta, focus_turn_ends, focus_events = [], None, {}, []
+            envelope = _stitched_workspace_envelope(
+                owner_id=owner_id,
+                session_id=session_id,
+                segments=segments,
+                branch_mode=branch_mode,
+                anchor=anchor,
+                cursor=cursor,
+                items=items,
+                page_meta=page_meta,
+                focus_turn_ends=focus_turn_ends,
+                focus_events=focus_events,
+                sync_warning=sync_warning,
+            )
+            fidelity_canary.observe_workspace(envelope)
+            return envelope
 
     async def _maybe_read_page() -> dict[str, object] | None:
         if storage is None or not include_projection:
@@ -1125,7 +1863,43 @@ async def build_storage_v2_projection(
     resolved = await _resolve_storage_v2_session(catalogd, session_id, owner_id=owner_id, timing=timing)
     if resolved is None:
         return None
-    session_id, session, _session_commit_seq, storage, storage_result = resolved
+    session_id, session, session_commit_seq, storage, storage_result = resolved
+    path_uuids, _ = _continuation_path_info(session, session_id)
+    if len(path_uuids) > 1:
+        segments = await _resolve_segment_chain(
+            catalogd,
+            focus_session_id=session_id,
+            focus_session=session,
+            focus_commit_seq=session_commit_seq,
+            focus_storage=storage,
+            focus_storage_result=storage_result,
+            owner_id=owner_id,
+            timing=timing,
+            with_page=True,
+        )
+        if len(segments) > 1:
+            items, page_meta, _turn_ends, _events = await _stitch_projection_page(
+                segments,
+                owner_id=owner_id,
+                branch_mode=branch_mode,
+                limit=limit,
+                cursor=cursor,
+                anchor=anchor,
+                timing=timing,
+            )
+            return _projection(
+                session_id=session_id,
+                session=session,
+                branch_mode=branch_mode,
+                anchor=anchor,
+                cursor=cursor,
+                page=page_meta,
+                items=items,
+                root_session_id=str(segments[0].session_id),
+                head_session_id=str(getattr(session, "thread_head_session_id", None) or session_id),
+                path_session_ids=[str(seg.session_id) for seg in segments],
+                transcript_revision_override=sum(transcript_revision(seg.session) for seg in segments),
+            )
     page = (
         await read_storage_v2_session_events_page(
             session_id=session_id,
@@ -1192,20 +1966,22 @@ async def read_storage_v2_event_bodies(
     if session is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {session_id} not found")
     provider = getattr(session, "provider", None)
+    path_uuids, _ = _continuation_path_info(session, session_id)
+    authorized_session_ids = set(path_uuids) | {session_id}
 
     async def read_one(token: str) -> dict[str, object] | None:
         try:
             decoded = decode_render_detail_cursor_token(token)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid event cursor.") from exc
-        if decoded.session_id != session_id:
+        if decoded.session_id not in authorized_session_ids:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cursor belongs to a different session.")
         if decoded.event_subordinal >= (1 << 32) - 1:
             return None
         bound = render_detail_cursor_token(replace(decoded, event_subordinal=decoded.event_subordinal + 1))
         try:
             page = await read_storage_v2_session_events_page(
-                session_id=session_id,
+                session_id=decoded.session_id,
                 owner_id=str(owner_id),
                 cursor=bound,
                 anchor="tail",
