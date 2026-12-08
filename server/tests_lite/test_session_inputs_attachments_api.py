@@ -2376,6 +2376,56 @@ async def test_input_attachment_preview_streams_owner_image_by_request_and_posit
 
 
 @pytest.mark.asyncio
+async def test_input_attachment_preview_carries_media_safety_headers(monkeypatch, tmp_path):
+    """A preview is same-origin media: it gets the CSP and an SVG never renders inline."""
+    import zerg.routers.session_inputs_attachments as route
+
+    session_id = uuid4()
+    blobs = []
+    for name, mime in (("a.png", "image/png"), ("b.svg", "image/svg+xml")):
+        path = tmp_path / name
+        path.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>" if mime.endswith("xml") else _PNG_BYTES)
+        blobs.append(
+            StoredAttachment(
+                id=uuid4(),
+                session_input_id="r",
+                session_id=session_id,
+                mime_type=mime,
+                byte_size=path.stat().st_size,
+                sha256="x",
+                blob_path=path,
+                original_filename=name,
+                original_byte_size=None,
+            )
+        )
+
+    async def load_receipt(**kwargs):
+        return SimpleNamespace(id=str(uuid4()))
+
+    async def list_attachments(**kwargs):
+        return blobs
+
+    monkeypatch.setattr(route, "load_live_input_receipt_by_client_request", load_receipt)
+    monkeypatch.setattr(route, "list_catalog_attachments", list_attachments)
+
+    async def fetch(index):
+        return await route.fetch_input_attachment_preview(
+            session_id=str(session_id), client_request_id="req-1", index=index, mt=None, ambient=SimpleNamespace(id=7), db=None
+        )
+
+    png = await fetch(0)
+    assert png.media_type == "image/png"
+    assert png.headers["content-security-policy"]
+    assert png.headers["x-content-type-options"] == "nosniff"
+    assert "content-disposition" not in png.headers
+
+    svg = await fetch(1)
+    assert svg.media_type == "application/octet-stream"
+    assert svg.headers["content-disposition"] == "attachment"
+    assert svg.headers["content-security-policy"]
+
+
+@pytest.mark.asyncio
 async def test_input_attachment_preview_reads_with_a_signed_url_credential_and_no_ambient_caller(monkeypatch, tmp_path):
     """The hosted iOS app has no cookie: the thumbnail URL itself carries the credential."""
     import zerg.routers.session_inputs_attachments as route

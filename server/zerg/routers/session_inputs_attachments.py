@@ -45,6 +45,7 @@ from zerg.metrics import session_input_attachment_blob_fetches_total
 from zerg.metrics import session_input_attachment_bytes
 from zerg.metrics import session_input_attachments_total
 from zerg.models.device_token import DeviceToken
+from zerg.routers.agents_storage_v2 import media_safety_headers
 from zerg.routers.session_chat import SESSION_INPUT_MAX_CHARS
 from zerg.routers.session_chat import SessionInputRequest
 from zerg.routers.session_chat import SessionInputResponse
@@ -357,13 +358,14 @@ async def fetch_input_attachment_preview(
             while chunk := fh.read(64 * 1024):
                 yield chunk
 
+    media_type, safety = media_safety_headers(row.mime_type)
     return StreamingResponse(
         _iter_blob(),
-        media_type=row.mime_type,
+        media_type=media_type,
         headers={
             "Content-Length": str(int(row.byte_size)),
             "Cache-Control": "private, max-age=3600",
-            "X-Content-Type-Options": "nosniff",
+            **safety,
         },
     )
 
