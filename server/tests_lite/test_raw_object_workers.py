@@ -504,6 +504,8 @@ async def test_repair_write_queues_for_a_slot_while_live_fails_fast(tmp_path):
     """A history import's write waits for an occupied slot instead of bouncing:
     a rejection costs the Machine Agent a 5 s pause of all archive work."""
     pool = RawObjectWorkerPool(tmp_path, live_workers=1, repair_workers=1, queue_multiplier=1)
+    # A warm live worker: one still warming up lets a live write wait (the test below).
+    pool._pool_for_lane("live")._generation_first_call = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1
     try:
         assert worker_module.write_queue_deadline("repair") == worker_module.REPAIR_WRITE_QUEUE_DEADLINE_SECONDS
         assert worker_module.write_queue_deadline("live") == worker_module.LIVE_WRITE_QUEUE_DEADLINE_SECONDS
@@ -610,3 +612,39 @@ async def test_lazy_start_and_idle_reap_frees_raw_and_render_workers(tmp_path):
     finally:
         await raw_pool.close()
         await render_pool.close()
+
+
+@pytest.mark.asyncio
+async def test_a_live_write_waits_out_its_worker_warming_up_and_fails_fast_once_warm(tmp_path):
+    """A lane whose worker is still spawning (lazy start, or reaped when idle) holds its slot for the spawn. A live
+    write queued behind that must wait, not be refused after 0.25 s and told to retry in 5 s (2026-12-08: 4 of 6
+    hosted bench live probes on every run). Once the worker is warm, a full live lane fails fast as before."""
+
+    pool = RawObjectWorkerPool(tmp_path, queue_multiplier=1, lazy_start=True)
+    owner = pool._pool_for_lane("live")
+    try:
+        assert owner.warming()
+
+        async def second_write() -> float:
+            started = time.monotonic()
+            async with pool.admission("live"):
+                return time.monotonic() - started
+
+        async with pool.admission("live"):
+            waiter = asyncio.create_task(second_write())
+            await asyncio.sleep(1.0)
+        assert await waiter >= 0.9
+
+        owner._generation_first_call = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1
+        assert not owner.warming()
+        async with pool.admission("live"):
+            started = time.monotonic()
+            with pytest.raises(RawObjectWorkerBusy):
+                await second_write()
+            assert time.monotonic() - started < 1.0
+
+        # A reaped generation is cold again.
+        owner._replace_executor()
+        assert owner.warming()
+    finally:
+        await pool.close()

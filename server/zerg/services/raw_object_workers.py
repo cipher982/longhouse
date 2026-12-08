@@ -43,12 +43,26 @@ from zerg.storage_v2.raw_objects import seal_raw_object
 # counts still bound memory and worker occupancy.
 LIVE_WRITE_QUEUE_DEADLINE_SECONDS = 0.25
 REPAIR_WRITE_QUEUE_DEADLINE_SECONDS = 5.0
+# A lane whose worker is not running yet (lazy start, or reaped after
+# LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS) spends its first write spawning one,
+# about 1.4 s on a hosted tenant, while that write holds a slot. Failing the
+# live writes queued behind it after 0.25 s answered each with a 5 s
+# Retry-After: on 2026-12-08 every hosted shipper bench run had 4 of its 6 live
+# probes refused that way (p50 5.6 s against a 10 s SLA, and failed when one was
+# refused twice). While its worker warms up, a live write waits as long as a
+# refusal would have made it wait; once warm it fails fast again.
+LIVE_COLD_START_QUEUE_DEADLINE_SECONDS = 5.0
+WORKER_WARMUP_SECONDS = 5.0
 
 
-def write_queue_deadline(lane: str, requested: float | None = None) -> float:
+def write_queue_deadline(lane: str, requested: float | None = None, owner: "_OwnedProcessPool | None" = None) -> float:
     if requested is not None:
         return requested
-    return REPAIR_WRITE_QUEUE_DEADLINE_SECONDS if lane == "repair" else LIVE_WRITE_QUEUE_DEADLINE_SECONDS
+    if lane == "repair":
+        return REPAIR_WRITE_QUEUE_DEADLINE_SECONDS
+    if owner is not None and owner.warming():
+        return LIVE_COLD_START_QUEUE_DEADLINE_SECONDS
+    return LIVE_WRITE_QUEUE_DEADLINE_SECONDS
 
 
 class RawObjectWorkerError(RuntimeError):
@@ -237,6 +251,8 @@ class _OwnedProcessPool:
         self._dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="object-worker-submit")
         self._active_calls = 0
         self._last_used_monotonic = monotonic()
+        # When the current executor generation got its first call (None: not yet, so it has no child).
+        self._generation_first_call: float | None = None
         self._closed = False
 
     def _new_executor(self) -> ProcessPoolExecutor:
@@ -263,7 +279,19 @@ class _OwnedProcessPool:
 
         self._active_calls += 1
         self._last_used_monotonic = monotonic()
+        if executor is self.executor and self._generation_first_call is None:
+            self._generation_first_call = self._last_used_monotonic
         return asyncio.ensure_future(self._submit_and_wait(executor, fn, args))
+
+    def warming(self) -> bool:
+        """True until the current generation's child has had WORKER_WARMUP_SECONDS to spawn and import."""
+
+        first = self._generation_first_call
+        return first is None or monotonic() - first < WORKER_WARMUP_SECONDS
+
+    def _replace_executor(self) -> None:
+        self.executor = self._new_executor()
+        self._generation_first_call = None
 
     async def _submit_and_wait(self, executor: ProcessPoolExecutor, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
         try:
@@ -302,7 +330,7 @@ class _OwnedProcessPool:
                 return False
             if monotonic() - self._last_used_monotonic < idle_timeout_seconds:
                 return False
-            self.executor = self._new_executor()
+            self._replace_executor()
             self.retired[executor] = processes
         return await self.retire(executor)
 
@@ -355,7 +383,7 @@ class _OwnedProcessPool:
             if succeeded:
                 if executor in self.retired:
                     if self.executor is executor and not self._closed:
-                        self.executor = self._new_executor()
+                        self._replace_executor()
                     self.retired.pop(executor)
                 if self._cleanup_tasks.get(executor) is cleanup:
                     self._cleanup_tasks.pop(executor)
@@ -509,10 +537,10 @@ class RawObjectWorkerPool:
             raise RawObjectWorkerError("raw worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("raw worker lane must be live or repair")
-        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds)
+        owner = self._pool_for_lane(lane)
+        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if queue_timeout_seconds <= 0 or operation_timeout_seconds <= 0:
             raise ValueError("raw worker deadlines must be positive")
-        owner = self._pool_for_lane(lane)
         if not await owner.recover():
             raise RawObjectWorkerBusy(f"raw {lane} workers are unavailable while child cleanup is pending")
         slots = self._live_slots if lane == "live" else self._repair_slots
@@ -554,8 +582,8 @@ class RawObjectWorkerPool:
             raise RawObjectWorkerError("raw worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("raw worker lane must be live or repair")
-        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds)
         owner = self._pool_for_lane(lane)
+        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if not await owner.recover():
             raise RawObjectWorkerBusy(f"raw {lane} workers are unavailable while child cleanup is pending")
         slots = self._live_slots if lane == "live" else self._repair_slots
@@ -588,10 +616,10 @@ class RawObjectWorkerPool:
             raise RawObjectWorkerError("storage worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("media worker lane must be live or repair")
-        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds)
+        owner = self._pool_for_lane(lane)
+        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if queue_timeout_seconds <= 0 or operation_timeout_seconds <= 0:
             raise ValueError("media worker deadlines must be positive")
-        owner = self._pool_for_lane(lane)
         if not await owner.recover():
             raise RawObjectWorkerBusy(f"media {lane} workers are unavailable while child cleanup is pending")
         slots = self._live_slots if lane == "live" else self._repair_slots
@@ -652,10 +680,10 @@ class RawObjectWorkerPool:
             raise RawObjectWorkerError("raw worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("raw worker lane must be live or repair")
-        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds)
+        owner = self._pool_for_lane(lane)
+        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if queue_timeout_seconds <= 0:
             raise ValueError("raw worker queue deadline must be positive")
-        owner = self._pool_for_lane(lane)
         if not await owner.recover():
             raise RawObjectWorkerBusy(f"raw {lane} workers are unavailable while child cleanup is pending")
         slots = self._live_admission_slots if lane == "live" else self._repair_admission_slots

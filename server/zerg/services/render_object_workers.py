@@ -255,8 +255,8 @@ class RenderObjectWorkerPool:
             raise RenderObjectWorkerError("render worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("render worker lane must be live or repair")
-        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds)
         owner = self._pool_for_lane(lane)
+        queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if not await owner.recover():
             raise RenderObjectWorkerBusy(f"render {lane} workers are unavailable while child cleanup is pending")
         slots = self._live_slots if lane == "live" else self._repair_slots
