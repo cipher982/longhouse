@@ -755,3 +755,60 @@ def test_old_dense_rows_fall_back_to_retained_storage_machine(tmp_path):
         assert [hit["session_id"] for hit in hits] == ["legacy"]
     finally:
         connection.close()
+
+
+def test_incremental_refresh_avoids_full_matrix_copy_and_full_table_scan(tmp_path):
+    """Steady-state refresh_session must mutate inactive slots in place and
+    reuse incremental publication counters without scanning all of session_index."""
+    index, connection = _index(
+        tmp_path,
+        [("existing", 0, [1, 0, 0, 0], "42", "zerg", "claude", "local", "2026-07-01")],
+    )
+    try:
+        vectors_before = index._snapshot.vectors
+        executed_sql: list[str] = []
+
+        class _TracingConnection:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def execute(self, sql, params=()):
+                executed_sql.append(" ".join(sql.split()))
+                return self._inner.execute(sql, params)
+
+        _seed(connection, [("added", 0, [0, 1, 0, 0], "42", "zerg", "claude", "local", "2026-07-02")])
+        index.refresh_session(_TracingConnection(connection), "added")
+
+        assert index._snapshot.vectors is vectors_before
+        assert index.coverage.complete is True
+        assert index.coverage.expected_sessions == 2
+        assert index.coverage.published_sessions == 2
+        assert index.coverage.expected_episodes == 2
+        assert index.coverage.current_episodes == 2
+        assert index.coverage.missing_session_ids == ()
+        # Every LEFT JOIN query must be scoped to a single session_id, never a full corpus scan.
+        left_joins = [sql for sql in executed_sql if "LEFT JOIN embedding_publications" in sql]
+        assert left_joins
+        assert all("WHERE s.session_id=?" in sql for sql in left_joins)
+
+        # A non-refreshing session publication (e.g. search.index.publish.v2) synced via
+        # sync_session_publication must keep counts exact for the next refresh_session.
+        connection.execute(
+            """INSERT INTO session_index(session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,
+               object_set_hash, event_count, user_messages, assistant_messages, tool_calls, is_sidechain, project, provider,
+               environment, started_at, published_at)
+               VALUES ('pending', 'g-pending', '42', 1, 1, 1, 'h', 1, 1, 1, 0, 0, 'zerg', 'claude', 'local', '2026-07-03', '2026-07-03')"""
+        )
+        connection.commit()
+        index.sync_session_publication(connection, "pending")
+
+        executed_sql.clear()
+        index.refresh_session(_TracingConnection(connection), "added")
+        assert index.coverage.complete is False
+        assert index.coverage.expected_sessions == 3
+        assert index.coverage.published_sessions == 2
+        assert index.coverage.missing_session_ids == ("pending",)
+        left_joins = [sql for sql in executed_sql if "LEFT JOIN embedding_publications" in sql]
+        assert all("WHERE s.session_id=?" in sql for sql in left_joins)
+    finally:
+        connection.close()

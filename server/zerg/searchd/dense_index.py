@@ -210,6 +210,9 @@ class ResidentEpisodeIndex:
         self._slots: dict[tuple[str, int], int] = {}
         self._session_slots: dict[str, set[int]] = {}
         self._session_checks: dict[str, tuple[int, int, int, bool]] = {}
+        self._published_expected: dict[str, int] = {}
+        self._missing_sessions: set[str] = set()
+        self._total_expected_episodes: int = 0
 
     @property
     def ready(self) -> bool:
@@ -318,6 +321,15 @@ class ResidentEpisodeIndex:
             (self._model, self._dims),
         ).fetchall()
         valid_rows, coverage, blocking_session_ids, nonrelational_blocking_session_ids = self._validate_coverage(publications, rows)
+        published_expected: dict[str, int] = {}
+        missing_sessions: set[str] = set()
+        for pub in publications:
+            sid = str(pub["session_id"])
+            expected_count = pub["expected_episode_count"]
+            if expected_count is None:
+                missing_sessions.add(sid)
+            else:
+                published_expected[sid] = int(expected_count)
         with self._write_lock:
             self._snapshot = self._build(valid_rows)
             self._slots = {(str(row["session_id"]), int(row["episode_ordinal"])): slot for slot, row in enumerate(valid_rows)}
@@ -325,10 +337,43 @@ class ResidentEpisodeIndex:
             for slot, row in enumerate(valid_rows):
                 self._session_slots.setdefault(str(row["session_id"]), set()).add(slot)
             self._session_checks = {}
+            self._published_expected = published_expected
+            self._missing_sessions = missing_sessions
+            self._total_expected_episodes = sum(published_expected.values())
             self._coverage = coverage
             self._blocking_session_ids = blocking_session_ids
             self._nonrelational_blocking_session_ids = nonrelational_blocking_session_ids
             self._loaded = True
+
+    def sync_session_publication(self, connection, session_id: str) -> None:
+        """Keep incremental publication counters exact after a non-refreshing session mutation."""
+
+        if not self._loaded:
+            return
+        pub = connection.execute(
+            """SELECT s.session_id, p.expected_episode_count FROM session_index s
+                 LEFT JOIN embedding_publications p ON p.session_id=s.session_id
+                  AND p.model=? AND p.dims=? AND p.generation_id=s.generation_id
+                  AND p.revision=s.indexed_through WHERE s.session_id=?""",
+            (self._model, self._dims, session_id),
+        ).fetchone()
+        with self._write_lock:
+            self._apply_session_publication_locked(session_id, pub)
+
+    def _apply_session_publication_locked(self, session_id: str, pub) -> None:
+        prev = self._published_expected.pop(session_id, None)
+        if prev is not None:
+            self._total_expected_episodes -= prev
+        self._missing_sessions.discard(session_id)
+        if pub is None:
+            return
+        expected_count = pub["expected_episode_count"]
+        if expected_count is None:
+            self._missing_sessions.add(session_id)
+        else:
+            count = int(expected_count)
+            self._published_expected[session_id] = count
+            self._total_expected_episodes += count
 
     def refresh_session(self, connection, session_id: str) -> None:
         """Apply one committed session's vectors and filter metadata in place.
@@ -371,70 +416,94 @@ class ResidentEpisodeIndex:
         valid_rows, session_coverage, _, _ = self._validate_coverage(publications, rows)
         if not session_coverage.integrity_ready:
             raise ValueError("committed session has invalid resident embedding rows")
-        summary = connection.execute(
-            """SELECT COUNT(*) AS sessions, COUNT(p.session_id) AS published,
-                      COALESCE(SUM(p.expected_episode_count), 0) AS expected
-                 FROM session_index s LEFT JOIN embedding_publications p
-                   ON p.session_id=s.session_id AND p.model=? AND p.dims=?
-                  AND p.generation_id=s.generation_id AND p.revision=s.indexed_through""",
-            (self._model, self._dims),
-        ).fetchone()
-        missing_session_ids = tuple(
-            str(row["session_id"])
-            for row in connection.execute(
-                """SELECT s.session_id FROM session_index s
-                     LEFT JOIN embedding_publications p
+        # Index-only PK count (~1-2 ms even on a 16 GB corpus) instead of a
+        # full-table LEFT JOIN scan of session_index on every single session
+        # refresh (which took 14-60 s per session and timed out embedding writes).
+        expected_sessions = int(connection.execute("SELECT COUNT(*) FROM session_index").fetchone()[0])
+        pub_row = publications[0] if publications else None
+        with self._write_lock:
+            self._apply_session_publication_locked(session_id, pub_row)
+            counts_in_sync = len(self._published_expected) + len(self._missing_sessions) == expected_sessions
+            if counts_in_sync:
+                published_sessions = len(self._published_expected)
+                expected_episodes = self._total_expected_episodes
+                missing_session_ids = tuple(sorted(self._missing_sessions)[:20])
+            else:
+                published_sessions = None
+                expected_episodes = None
+                missing_session_ids = None
+        if not counts_in_sync:
+            summary = connection.execute(
+                """SELECT COUNT(*) AS sessions, COUNT(p.session_id) AS published,
+                          COALESCE(SUM(p.expected_episode_count), 0) AS expected
+                     FROM session_index s LEFT JOIN embedding_publications p
                        ON p.session_id=s.session_id AND p.model=? AND p.dims=?
-                      AND p.generation_id=s.generation_id AND p.revision=s.indexed_through
-                    WHERE p.session_id IS NULL ORDER BY s.session_id ASC LIMIT 20""",
+                      AND p.generation_id=s.generation_id AND p.revision=s.indexed_through""",
                 (self._model, self._dims),
-            ).fetchall()
-        )
+            ).fetchone()
+            expected_sessions = int(summary["sessions"])
+            published_sessions = int(summary["published"])
+            expected_episodes = int(summary["expected"])
+            missing_session_ids = (
+                tuple(
+                    str(row["session_id"])
+                    for row in connection.execute(
+                        """SELECT s.session_id FROM session_index s
+                             LEFT JOIN embedding_publications p
+                               ON p.session_id=s.session_id AND p.model=? AND p.dims=?
+                              AND p.generation_id=s.generation_id AND p.revision=s.indexed_through
+                            WHERE p.session_id IS NULL ORDER BY s.session_id ASC LIMIT 20""",
+                        (self._model, self._dims),
+                    ).fetchall()
+                )
+                if published_sessions < expected_sessions
+                else ()
+            )
+        assert published_sessions is not None and expected_episodes is not None and missing_session_ids is not None
         with self._write_lock:
             try:
-                snapshot = self._copy_snapshot(self._snapshot)
-                slots = self._slots.copy()
-                session_slots = {key: value.copy() for key, value in self._session_slots.items()}
-                old_slots = session_slots.pop(session_id, set())
+                snapshot = self._snapshot
+                old_slots = set(self._session_slots.get(session_id, ()))
+                free_indices = np.flatnonzero(~snapshot.active)
+                # Write replacement rows into currently inactive slots BEFORE
+                # flipping any active bit or touching old_slots, so a mid-write
+                # failure leaves self._snapshot completely untouched without
+                # copying a 100 MB+ matrix on every steady-state refresh.
+                if len(valid_rows) > free_indices.size:
+                    snapshot = self._grow(snapshot, snapshot.count + len(valid_rows))
+                    free_indices = np.flatnonzero(~snapshot.active)
+                new_slot_list: list[tuple[int, object]] = []
+                for slot_idx, row in zip(free_indices[: len(valid_rows)].tolist(), valid_rows):
+                    self._write_slot(snapshot, slot_idx, row)
+                    new_slot_list.append((slot_idx, row))
                 for slot in old_slots:
                     snapshot.active[slot] = False
-                    slots.pop((str(snapshot.session_ids[slot]), int(snapshot.episode_ordinals[slot])), None)
-                post_update_count = snapshot.count + len(valid_rows) - len(old_slots)
-                if len(valid_rows) > int((~snapshot.active).sum()):
-                    snapshot = self._grow(snapshot, post_update_count)
-                free_slots = iter(np.flatnonzero(~snapshot.active).tolist())
+                    self._slots.pop((str(snapshot.session_ids[slot]), int(snapshot.episode_ordinals[slot])), None)
+                self._session_slots.pop(session_id, None)
                 new_slots: set[int] = set()
-                for row in valid_rows:
-                    slot = next(free_slots)
-                    self._write_slot(snapshot, slot, row)
+                for slot, row in new_slot_list:
                     snapshot.active[slot] = True
-                    slots[(str(row["session_id"]), int(row["episode_ordinal"]))] = slot
+                    self._slots[(str(row["session_id"]), int(row["episode_ordinal"]))] = slot
                     new_slots.add(slot)
                 if new_slots:
-                    session_slots[session_id] = new_slots
+                    self._session_slots[session_id] = new_slots
+                post_update_count = snapshot.count + len(valid_rows) - len(old_slots)
                 snapshot = replace(snapshot, count=post_update_count)
-                expected = int(summary["expected"])
                 coverage = replace(
                     self._coverage,
-                    complete=int(summary["sessions"]) == int(summary["published"]) and snapshot.count == expected,
-                    expected_sessions=int(summary["sessions"]),
-                    published_sessions=int(summary["published"]),
-                    expected_episodes=expected,
+                    complete=expected_sessions == published_sessions and snapshot.count == expected_episodes,
+                    expected_sessions=expected_sessions,
+                    published_sessions=published_sessions,
+                    expected_episodes=expected_episodes,
                     current_episodes=snapshot.count,
                     missing_session_ids=missing_session_ids,
                     stale=False,
                 )
                 self._snapshot = snapshot
-                self._slots = slots
-                self._session_slots = session_slots
                 self._coverage = coverage
             except BaseException:
                 self._coverage = replace(self._coverage, integrity_ready=False, stale=True)
                 raise
-
-    @staticmethod
-    def _copy_snapshot(snapshot: _Snapshot) -> _Snapshot:
-        return _Snapshot(**{name: value.copy() if isinstance(value, np.ndarray) else value for name, value in vars(snapshot).items()})
 
     def _grow(self, snapshot: _Snapshot, minimum_count: int) -> _Snapshot:
         capacity = max(snapshot.vectors.shape[0] * 2, minimum_count, 8)

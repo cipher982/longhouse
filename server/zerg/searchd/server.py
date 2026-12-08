@@ -571,6 +571,12 @@ class SearchDaemon:
             return result
         dense_index.invalidate(allow_stale_reads=not self._dense_known_unservable)
         if not should_refresh:
+            mutation_session_id = kwargs.get("session_id")
+            if isinstance(mutation_session_id, str):
+                await asyncio.get_running_loop().run_in_executor(
+                    executor,
+                    lambda sid=mutation_session_id: dense_index.sync_session_publication(self._connection, sid),
+                )
             # Partial embedding batches are durable but not yet a publishable
             # session snapshot. Keep serving the last truthful resident view
             # and rebuild once, after the final complete batch.
