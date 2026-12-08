@@ -39,7 +39,7 @@ const STATE_DIR_NAME: &str = "managed-local/pi-helm";
 const EXTENSION_FILE_NAME: &str = "longhouse-pi-helm.ts";
 const CONTROL_READY_NOTICE_DELAY: Duration = Duration::from_secs(10);
 const SOCKET_READ_TIMEOUT: Duration = Duration::from_secs(8);
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const COMMAND_TIMEOUT: Duration = crate::helm_control::LAUNCHER_ACK_TIMEOUT;
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 const MAX_PENDING_COMMANDS: usize = 64;
 

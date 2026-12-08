@@ -12,7 +12,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long an OMP or Pi launcher waits for its extension to acknowledge a
+/// forwarded command before it answers `command_indeterminate` itself.
+pub(crate) const LAUNCHER_ACK_TIMEOUT: Duration = Duration::from_secs(8);
+/// How long this client waits for the launcher's reply. It outlasts the
+/// launcher's own wait so a slow extension reaches the user as the launcher's
+/// precise answer, not as this side's timeout racing it.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(12);
 const SOCKET_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_FRAME_BYTES: usize = 512 * 1024;
 
@@ -63,6 +69,13 @@ impl HelmControlError {
 
     pub(crate) fn failed(message: impl std::fmt::Display) -> Self {
         Self::new("command_failed", message.to_string())
+    }
+
+    /// The request may have reached the launcher, but no reply says whether it
+    /// was delivered. Resending could deliver it twice, so the server must not
+    /// offer a plain retry.
+    pub(crate) fn indeterminate(message: impl std::fmt::Display) -> Self {
+        Self::new("command_indeterminate", message.to_string())
     }
 
     /// The grant names an execution owner this launch no longer has.
@@ -126,10 +139,11 @@ pub(crate) async fn round_trip(
     .map_err(|error| {
         HelmControlError::not_attached(format!("{label} socket connect failed: {error}"))
     })?;
-    stream
-        .write_all(&bytes)
-        .await
-        .map_err(HelmControlError::failed)?;
+    // From the first byte written on, the launcher may have acted on the
+    // request, so a failure is indeterminate rather than retryable.
+    stream.write_all(&bytes).await.map_err(|error| {
+        HelmControlError::indeterminate(format!("{label} socket write failed: {error}"))
+    })?;
     stream.shutdown().await.ok();
     let mut reply = Vec::new();
     tokio::time::timeout(
@@ -139,14 +153,23 @@ pub(crate) async fn round_trip(
             .read_to_end(&mut reply),
     )
     .await
-    .map_err(|_| HelmControlError::failed(format!("{label} command timed out")))?
-    .map_err(HelmControlError::failed)?;
+    .map_err(|_| {
+        HelmControlError::indeterminate(format!(
+            "{label} reply timed out after {}s; delivery outcome is unknown",
+            COMMAND_TIMEOUT.as_secs()
+        ))
+    })?
+    .map_err(|error| {
+        HelmControlError::indeterminate(format!("{label} reply read failed: {error}"))
+    })?;
     if reply.len() > MAX_FRAME_BYTES {
-        return Err(HelmControlError::failed(format!(
+        return Err(HelmControlError::indeterminate(format!(
             "{label} reply exceeds frame limit"
         )));
     }
-    let value: Value = serde_json::from_slice(&reply).map_err(HelmControlError::failed)?;
+    let value: Value = serde_json::from_slice(&reply).map_err(|error| {
+        HelmControlError::indeterminate(format!("{label} reply is unreadable: {error}"))
+    })?;
     if value.get("ok").and_then(Value::as_bool) != Some(true) {
         let error = value.get("error");
         return Err(HelmControlError::new(
@@ -162,4 +185,32 @@ pub(crate) async fn round_trip(
         ));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    #[tokio::test]
+    async fn a_lost_reply_after_the_request_was_written_is_indeterminate() {
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("helm.sock");
+        let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(12)).await;
+            drop(stream);
+        });
+        let error = round_trip(
+            "OMP Helm",
+            &socket_path,
+            &serde_json::json!({"command": "send", "text": "hello"}),
+        )
+        .await
+        .unwrap_err();
+        server.abort();
+        assert_eq!(error.code(), "command_indeterminate", "{error}");
+    }
 }

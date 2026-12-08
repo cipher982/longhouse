@@ -57,7 +57,7 @@ fn omp_ready_timeout() -> Duration {
         .unwrap_or(OMP_READY_TIMEOUT)
 }
 const EXTENSION_NOT_LOADED: &str = "extension_not_loaded";
-const COMMAND_TIMEOUT: Duration = Duration::from_secs(8);
+const COMMAND_TIMEOUT: Duration = crate::helm_control::LAUNCHER_ACK_TIMEOUT;
 const NATIVE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 const TRANSITION_RECONCILE_GRACE: Duration = Duration::from_secs(5);
 /// Why a launch's own session ended when its provider resumed another one.
