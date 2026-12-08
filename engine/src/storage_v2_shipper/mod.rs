@@ -6434,6 +6434,91 @@ mod tests {
         server.await.unwrap();
     }
 
+    /// A user can delete a session that is still running. The host answers
+    /// every envelope for it 410 `session_deleted`, and used to get the same
+    /// envelope back forever. Now the first refusal drops it, and the
+    /// session's later turns are passed over locally instead of re-sent.
+    #[tokio::test]
+    async fn a_deleted_session_stops_shipping_and_is_not_sent_again() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let requests = Arc::new(AtomicUsize::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::clone(&requests);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut socket).await;
+                seen.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"detail":{"code":"session_deleted","message":"session was deleted","details":{}}}"#;
+                let response = format!(
+                    "HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("018f0c3a-7b2d-7f10-8a11-123456789abc.jsonl");
+        let line = |uuid: &str, text: &str| {
+            format!("{{\"type\":\"user\",\"uuid\":\"{uuid}\",\"timestamp\":\"2026-07-12T12:00:00Z\",\"message\":{{\"content\":\"{text}\"}}}}\n")
+        };
+        fs::write(&path, line("u1", "hello")).unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let config = ShipperConfig {
+            api_url: format!("http://{address}"),
+            timeout_seconds: 5,
+            ..ShipperConfig::default()
+        };
+        let client = ShipperClient::with_compression(&config, CompressionAlgo::Gzip).unwrap();
+        async fn ship(
+            conn: &mut Connection,
+            client: &ShipperClient,
+            path: &Path,
+        ) -> Result<Option<StorageV2ShipOutcome>> {
+            ship_next_envelope(
+                conn,
+                client,
+                &capabilities(),
+                path,
+                "claude",
+                None,
+                "live",
+                Duration::from_secs(5),
+            )
+            .await
+        }
+
+        let first = ship(&mut conn, &client, &path).await;
+        assert!(first.is_ok(), "a 410 is final, not a retry: {first:?}");
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        let pending: i64 = conn
+            .query_row("SELECT COUNT(*) FROM pending_source_envelope", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(pending, 0, "the refused envelope is not kept for a retry");
+
+        // The provider keeps writing the deleted session.
+        let mut body = fs::read(&path).unwrap();
+        body.extend_from_slice(line("u2", "still running").as_bytes());
+        fs::write(&path, &body).unwrap();
+        for _ in 0..3 {
+            let next = ship(&mut conn, &client, &path).await;
+            assert!(matches!(next, Ok(None)), "nothing left to send: {next:?}");
+        }
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            1,
+            "a deleted session's later turns never reach the host"
+        );
+        server.abort();
+    }
+
     /// Stranger walk 2026-12-06: a server older than the engine answers every
     /// envelope 422 "session fields do not match protocol v2". That is not a bad
     /// envelope, so it must not take the six-hour rejected-envelope floor.

@@ -432,6 +432,13 @@ pub(super) async fn examine_blocked_source(
                 return Ok(true);
             }
             Err(error) => {
+                // A deleted session is terminal; the caller drops it.
+                if error
+                    .downcast_ref::<crate::shipping::client::StorageV2SessionDeleted>()
+                    .is_some()
+                {
+                    return Err(error);
+                }
                 // Still refused. A server-older block whose refusal no longer
                 // reads like a version mismatch is an ordinary rejection now:
                 // relabel it so it takes the slow backoff and shows the real

@@ -163,6 +163,23 @@ impl std::fmt::Display for StorageV2EnvelopeRejected {
 
 impl std::error::Error for StorageV2EnvelopeRejected {}
 
+/// The Runtime Host refused an envelope because its session was deleted
+/// (410 `session_deleted`). The host's tombstone is permanent: no retry of
+/// this or any later envelope for the session can be accepted.
+#[derive(Debug, Clone)]
+pub struct StorageV2SessionDeleted {
+    pub message: String,
+    pub response_body: String,
+}
+
+impl std::fmt::Display for StorageV2SessionDeleted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "storage-v2 session deleted: {}", self.message)
+    }
+}
+
+impl std::error::Error for StorageV2SessionDeleted {}
+
 #[derive(Debug, Clone)]
 pub struct StorageV2SourceNotFound {
     pub source_epoch: String,
@@ -1186,6 +1203,9 @@ impl ShipperClient {
             if let Some(rejected) = parse_storage_v2_envelope_rejected(status.as_u16(), &body) {
                 return Err(rejected.into());
             }
+            if let Some(deleted) = parse_storage_v2_session_deleted(status.as_u16(), &body) {
+                return Err(deleted.into());
+            }
             anyhow::bail!("storage-v2 envelope POST returned {status}: {body}");
         }
         self.host_link.observe_serving_evidence(runtime_epoch);
@@ -1310,6 +1330,20 @@ fn parse_storage_v2_envelope_rejected(
     let parsed = serde_json::from_str::<StorageV2ErrorResponse>(body).ok()?;
     Some(StorageV2EnvelopeRejected {
         code: parsed.detail.code,
+        message: parsed.detail.message,
+        response_body: body.to_string(),
+    })
+}
+
+fn parse_storage_v2_session_deleted(status: u16, body: &str) -> Option<StorageV2SessionDeleted> {
+    if status != reqwest::StatusCode::GONE.as_u16() {
+        return None;
+    }
+    let parsed = serde_json::from_str::<StorageV2ErrorResponse>(body).ok()?;
+    if parsed.detail.code != "session_deleted" {
+        return None;
+    }
+    Some(StorageV2SessionDeleted {
         message: parsed.detail.message,
         response_body: body.to_string(),
     })

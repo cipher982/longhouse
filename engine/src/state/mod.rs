@@ -3,6 +3,7 @@ pub mod cursor_store_records;
 pub mod cursor_store_root;
 pub mod db;
 pub mod db_pool;
+pub mod deleted_session;
 pub mod file_identity;
 pub mod file_state;
 pub mod no_absorbing_states;
