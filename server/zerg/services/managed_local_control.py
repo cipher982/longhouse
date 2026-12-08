@@ -891,7 +891,9 @@ async def steer_text_to_managed_local_session(
     # injects into an already-running turn), so persisted-prompt verification
     # here would manufacture false failures. See engine control_channel/dispatch.rs
     # COMMAND_STEER_TEXT.
-    return ManagedLocalSendResult(ok=True, exit_code=0)
+    # The data names the row the steer became where Longhouse chose its id
+    # (OpenCode), so the receipt links by identity.
+    return ManagedLocalSendResult(ok=True, exit_code=0, response_data=dict(data))
 
 
 async def answer_pause_request_on_managed_local_session(

@@ -118,13 +118,22 @@ pub async fn send_text(
     }
     let text_part =
         post_prompt_async(&state, &crate::slash_input::message_text(text), images).await?;
-    Ok(OpenCodeControlResult {
+    Ok(posted_prompt_result(state, text_part))
+}
+
+/// A posted prompt's result: it names the row the prompt becomes, from the
+/// text part id Longhouse chose, so the receipt links by identity.
+fn posted_prompt_result(
+    state: OpenCodeControlState,
+    text_part: Option<String>,
+) -> OpenCodeControlResult {
+    OpenCodeControlResult {
         transcript_event_id: text_part.map(|part_id| {
             crate::opencode_db::stable_event_uuid(&state.provider_session_id, &part_id, "text")
         }),
         provider_session_id: state.provider_session_id,
         command_turn_started: None,
-    })
+    }
 }
 
 /// The TUI's own slash commands (not served by `GET /command`), by the
@@ -347,12 +356,9 @@ pub async fn steer_text(
         qa_fault::wait_until_idle(&state).await?;
         qa_fault::record("opencode_steer_as_queued_follow_up", &state)?;
     }
-    post_prompt_async(&state, text, images).await?;
-    Ok(OpenCodeControlResult {
-        provider_session_id: state.provider_session_id,
-        command_turn_started: None,
-        transcript_event_id: None,
-    })
+    // The row the steer becomes is named before it exists, as for a send.
+    let text_part = post_prompt_async(&state, text, images).await?;
+    Ok(posted_prompt_result(state, text_part))
 }
 
 pub async fn interrupt(session_id: &str) -> Result<OpenCodeControlResult> {
@@ -1445,13 +1451,7 @@ mod tests {
     ) -> Result<OpenCodeControlResult> {
         let state = read_bridge_state(session_id, Some(state_dir))?;
         let text_part = post_prompt_async(&state, text, &[]).await?;
-        Ok(OpenCodeControlResult {
-            transcript_event_id: text_part.map(|part_id| {
-                crate::opencode_db::stable_event_uuid(&state.provider_session_id, &part_id, "text")
-            }),
-            provider_session_id: state.provider_session_id,
-            command_turn_started: None,
-        })
+        Ok(posted_prompt_result(state, text_part))
     }
 
     async fn interrupt_from_state_dir(

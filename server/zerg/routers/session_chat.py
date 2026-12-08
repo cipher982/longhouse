@@ -2457,6 +2457,7 @@ async def _retry_runtime_draining_catalog_input(
                     delivery_status="failed",
                 ),
             )
+        transcript_event_id = dispatched_event_id(result.response_data)
     else:
         is_antigravity = str(getattr(source_session, "provider", "") or "").strip().lower() == "antigravity"
         dispatch_response = await _build_managed_local_chat_response(
@@ -3637,6 +3638,9 @@ async def _create_catalog_session_input_response(
                             live_input_id=receipt_id,
                         ),
                     )
+                else:
+                    # The row the steer became, where Longhouse chose its id.
+                    transcript_event_id = dispatched_event_id(result.response_data)
             if send_now:
                 is_antigravity = str(getattr(source_session, "provider", "") or "").strip().lower() == "antigravity"
                 try:

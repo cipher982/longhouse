@@ -1070,14 +1070,19 @@ pub(super) async fn execute_command(
                 let summary = crate::opencode_control::steer_text(&session_id, &text, &staged)
                     .await
                     .map_err(CommandError::command_failed)?;
-                return Ok(json!({
+                let mut result = json!({
                     "exit_code": 0,
                     "stdout": "",
                     "stderr": "",
                     "provider": "opencode",
                     "transport": crate::opencode_control::OPENCODE_SERVER_BRIDGE_TRANSPORT,
                     "provider_session_id": summary.provider_session_id,
-                }));
+                });
+                if let Some(event_id) = &summary.transcript_event_id {
+                    // Longhouse named the steer's row: the receipt links by it.
+                    result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
+                }
+                return Ok(result);
             }
             if provider == "cursor" {
                 let summary = crate::cursor_helm_control::steer(&session_id, &path_text, None)

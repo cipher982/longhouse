@@ -1756,6 +1756,7 @@ def _patch_image_input(monkeypatch, tmp_path, source_session, *, existing=None):
 
     async def finish(**kwargs):
         log["events"].append(("finish", kwargs.get("status_value") or ("failed" if kwargs.get("error") else "delivered")))
+        log["finished_event_id"] = kwargs.get("durable_event_id")
 
     async def queued_response(**kwargs):
         return SimpleNamespace(outcome="queued", live_input_id=kwargs["receipt_id"])
@@ -1857,7 +1858,8 @@ async def test_helm_steer_with_an_image_enters_the_running_turn_with_its_refs(mo
 
     async def steer(**kwargs):
         seen.update(kwargs)
-        return ManagedLocalSendResult(ok=True, exit_code=0)
+        # The engine named the row the steer became (OpenCode picks it).
+        return ManagedLocalSendResult(ok=True, exit_code=0, response_data={"exit_code": 0, "transcript_event_id": "evt-steer-row"})
 
     monkeypatch.setattr(managed_local_control, "steer_text_to_managed_local_session", steer)
 
@@ -1873,6 +1875,9 @@ async def test_helm_steer_with_an_image_enters_the_running_turn_with_its_refs(mo
     assert log["receipt"]["payload_digest"]
     assert log["receipt"]["intent"] == "steer"
     assert log["events"] == [("record", INPUT_STATUS_DELIVERING), ("store", receipt_id), ("finish", "delivered")]
+    # Settled linked to the row the engine named, not left for text matching.
+    assert log["finished_event_id"] == "evt-steer-row"
+    assert seen["client_request_id"] == "helm-steer-image"
 
 
 @pytest.mark.asyncio
