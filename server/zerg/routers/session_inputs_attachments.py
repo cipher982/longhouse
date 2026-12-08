@@ -259,11 +259,6 @@ async def _create_session_input_with_attachments(
             _record_outcome("rejected_signature")
             raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(exc.detail)) from exc
         files.append(InputUpload(filename=upload.filename, mime_type=str(upload.content_type), data=data))
-    try:
-        await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in files), path="input_attachments")
-    except HTTPException:
-        _record_outcome("rejected_storage")
-        raise
     if intent == INPUT_INTENT_STEER and is_slash_command(text):
         intent = INPUT_INTENT_FOLLOW_UP  # as SessionInputRequest does: a command waits for the turn to end
     uploads = InputUploads.build(text=text, intent=intent, files=files)
@@ -273,6 +268,16 @@ async def _create_session_input_with_attachments(
     except HTTPException as exc:
         _record_outcome("rejected_session")
         raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(exc.detail, code="session_unavailable")) from exc
+
+    # After the ownership check, so a session the caller cannot see is a 404,
+    # never a storage answer.
+    try:
+        await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in files), path="input_attachments", small_write=True)
+    except HTTPException as exc:
+        _record_outcome("rejected_storage")
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        code = str(detail.get("code") or "input_rejected")
+        raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(detail, code=code), headers=exc.headers) from exc
 
     # The JSON schema requires text; an image-only input is valid here.
     body = SessionInputRequest.model_construct(

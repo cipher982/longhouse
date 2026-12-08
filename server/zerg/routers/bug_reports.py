@@ -111,7 +111,7 @@ async def upload_bug_report(
                 data=data,
             )
         )
-    await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in uploads), path="bug_reports")
+    await admit_storage_write(admitted_bytes=sum(len(upload.data) for upload in uploads), path="bug_reports", small_write=True)
     bundle = create_bug_report(
         owner_id=owner_id,
         description=description,

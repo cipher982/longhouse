@@ -142,3 +142,76 @@ def test_native_state_upload_asks_for_admission_before_writing(data_dir, monkeyp
     assert response.status_code == 503
     assert response.json()["detail"]["details"]["reason"] == "stored_byte_ceiling"
     assert response.headers["retry-after"] == "300"
+
+
+@pytest.mark.asyncio
+async def test_small_user_writes_get_headroom_past_the_ceiling_then_a_final_answer(data_dir, monkeypatch):
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "3000")
+    monkeypatch.setenv("LONGHOUSE_SMALL_WRITE_HEADROOM_BYTES", "1000")
+    # 1000 objects + 2175 on disk = 3175: over the ceiling, inside the headroom.
+    _install_snapshot(monkeypatch, disk_bytes=scan_tenant_disk_usage(data_dir).bytes)
+    await agents_storage_v2.admit_storage_write(admitted_bytes=10, path="input_attachments", small_write=True)
+    with pytest.raises(HTTPException) as history:
+        await agents_storage_v2.admit_storage_write(admitted_bytes=10, path="native_state")
+    assert history.value.status_code == 503  # bulk writes still pause, retryably
+
+    # Past the headroom too: a distinct, final answer the phone must not retry.
+    _install_snapshot(monkeypatch, disk_bytes=5_000)
+    with pytest.raises(HTTPException) as full:
+        await agents_storage_v2.admit_storage_write(admitted_bytes=10, path="input_attachments", small_write=True)
+    assert full.value.status_code == 507
+    assert full.value.detail["code"] == "storage_ceiling"
+    assert "out of storage" in full.value.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_image_send_checks_session_ownership_before_storage(data_dir, monkeypatch):
+    import io
+
+    from starlette.datastructures import Headers
+    from starlette.datastructures import UploadFile
+
+    import zerg.routers.session_inputs_attachments as route
+
+    png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00"
+        b"\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9c"
+        b"c\xfc\xcf\xc0P\x0f\x00\x05\x01\x01\x02\xb4\x9d\xb1\xa6\x00\x00\x00"
+        b"\x00IEND\xaeB`\x82"
+    )
+    monkeypatch.setenv("LONGHOUSE_TENANT_STORED_BYTES_CEILING", "3000")
+    monkeypatch.setenv("LONGHOUSE_SMALL_WRITE_HEADROOM_BYTES", "0")
+    _install_snapshot(monkeypatch, disk_bytes=5_000)
+    owned = {"yes": False}
+
+    def load_session(_db, session_id, *, owner_id):
+        if not owned["yes"]:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return SimpleNamespace(id=session_id)
+
+    monkeypatch.setattr(route, "_load_session_for_continuation", load_session)
+
+    async def send():
+        return await route.create_session_input_with_attachments(
+            session_id=str(uuid4()),
+            request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
+            text="look",
+            intent="auto",
+            client_request_id=f"req-{uuid4()}",
+            attachments=[UploadFile(file=io.BytesIO(png), filename="a.png", headers=Headers({"content-type": "image/png"}))],
+            user_agent="Longhouse-iOS",
+            db=None,
+            current_user=SimpleNamespace(id=7),
+        )
+
+    with pytest.raises(HTTPException) as not_yours:
+        await send()
+    assert not_yours.value.status_code == 404
+
+    owned["yes"] = True
+    with pytest.raises(HTTPException) as full:
+        await send()
+    assert full.value.status_code == 507
+    assert full.value.detail["error_code"] == "storage_ceiling"
+    assert full.value.detail["disposition"] == "rejected"
+    assert "out of storage" in full.value.detail["message"]

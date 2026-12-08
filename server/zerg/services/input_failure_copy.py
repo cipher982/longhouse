@@ -106,6 +106,10 @@ def input_failure_sentence(code: object, *, provider: object = None) -> str:
         "provider_auth_required": f"{agent} needs you to sign in again on the machine running this session. Sign in there, then send again.",
         "provider_unsupported": f"Longhouse cannot send messages to this {agent} session from here. Continue it in its terminal.",
         "provider_launch_failed": f"{agent} could not start on the machine running this session. Check that it is installed and signed in there, then send again.",
+        "storage_ceiling": (
+            "This workspace is out of storage, so the image was not saved. "
+            "Send the message without it, or ask the operator to raise the limit."
+        ),
         "too_many_attachments": "This message has more than 4 images attached. Remove some, then send again.",
         "unsupported_attachment_type": "This file type is unsupported. Attach a PNG, JPEG, GIF or WebP image instead.",
         "attachment_oversize": "An attached image exceeds the 2 MB limit. Attach a smaller image, then send again.",

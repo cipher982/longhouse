@@ -16,6 +16,11 @@ from zerg import metrics
 # they run next (control-plane `import-budget.md`).
 IMPORT_BUDGET_FRACTION = 0.5
 IMPORT_BUDGET_RETRY_SECONDS = 900
+# Small user writes (a message's images, a bug report) may go this far past the
+# stored-byte ceiling, so a tenant at its limit can still talk to its agents.
+# Each such write is a few MB; 512 MiB is a lot of screenshots, and the disk
+# watermark still applies to every write.
+DEFAULT_SMALL_WRITE_HEADROOM_BYTES = 512 * 1024 * 1024
 IMPORT_HEADER = "X-Longhouse-Import"
 IMPORT_HEADER_VALUE = "history"
 DEFAULT_MIN_FREE_BYTES = 5 * 1024 * 1024 * 1024
@@ -208,6 +213,7 @@ def evaluate_historical_admission(
     enforce_byte_budget: bool = True,
     import_history: bool = False,
     committed_since_snapshot: int = 0,
+    ceiling_headroom_bytes: int = 0,
 ) -> HistoricalAdmissionDecision:
     """Evaluate shared storage safety and, when requested, historical pacing.
 
@@ -247,7 +253,7 @@ def evaluate_historical_admission(
                 disk_free_ratio=disk.free_ratio,
                 stored_ceiling_bytes=stored_ceiling,
             )
-        if effective_stored >= stored_ceiling:
+        if effective_stored >= stored_ceiling + max(0, ceiling_headroom_bytes):
             return HistoricalAdmissionDecision(
                 False,
                 "stored_byte_ceiling",
@@ -302,6 +308,10 @@ def evaluate_historical_admission(
         stored_bytes=effective_stored,
         stored_ceiling_bytes=stored_ceiling or None,
     )
+
+
+def small_write_headroom_bytes() -> int:
+    return max(0, _env_int("LONGHOUSE_SMALL_WRITE_HEADROOM_BYTES", DEFAULT_SMALL_WRITE_HEADROOM_BYTES))
 
 
 def tenant_stored_bytes_ceiling() -> int:
@@ -364,5 +374,6 @@ __all__ = [
     "record_committed_storage_bytes",
     "reset_historical_admission_for_tests",
     "sample_storage_disk",
+    "small_write_headroom_bytes",
     "tenant_stored_bytes_ceiling",
 ]

@@ -229,6 +229,7 @@ async def admit_storage_write(
     lane: str = "live",
     import_history: bool = False,
     enforce_stored_ceiling: bool = True,
+    small_write: bool = False,
 ) -> None:
     """Refuse a write that would grow the tenant's disk past its limits (503 + Retry-After).
 
@@ -236,10 +237,16 @@ async def admit_storage_write(
     transcript envelopes and media, native-state snapshots, input attachments,
     bug reports, and (disk watermark only) data exports. ``lane="repair"``
     also spends the historical byte budget.
+
+    ``small_write`` is a person's own few-MB write (a message's images, a bug
+    report): it may go ``small_write_headroom_bytes`` past the ceiling, and when
+    even that is spent it is refused with 507 ``storage_ceiling``, which a
+    client must not retry, instead of the retryable 503 history pause.
     """
 
     from zerg.services.historical_admission import committed_bytes_since_snapshot
     from zerg.services.historical_admission import evaluate_historical_admission
+    from zerg.services.historical_admission import small_write_headroom_bytes
     from zerg.services.historical_admission import tenant_stored_bytes_ceiling
     from zerg.services.storage_telemetry_snapshot import get_storage_telemetry_snapshot
 
@@ -256,9 +263,27 @@ async def admit_storage_write(
         enforce_byte_budget=lane == "repair",
         import_history=import_history,
         committed_since_snapshot=committed_bytes_since_snapshot(refreshed_at),
+        ceiling_headroom_bytes=small_write_headroom_bytes() if small_write else 0,
     )
-    if not decision.admitted:
-        _raise_historical_storage_backpressure(decision, path=path, lane=lane)
+    if decision.admitted:
+        return
+    if small_write and decision.reason == "stored_byte_ceiling":
+        from zerg.metrics import historical_admission_rejections_total
+
+        historical_admission_rejections_total.labels(path=path, reason=decision.reason).inc()
+        raise _http_error(
+            status.HTTP_507_INSUFFICIENT_STORAGE,
+            STORAGE_CEILING_CODE,
+            STORAGE_CEILING_MESSAGE,
+            details={"stored_bytes": decision.stored_bytes, "stored_ceiling_bytes": decision.stored_ceiling_bytes},
+        )
+    _raise_historical_storage_backpressure(decision, path=path, lane=lane)
+
+
+STORAGE_CEILING_CODE = "storage_ceiling"
+STORAGE_CEILING_MESSAGE = (
+    "This workspace is out of storage, so the image was not saved. Send the message without it, or ask the operator to raise the limit."
+)
 
 
 def _declared_body_bytes(request: Request) -> int:
