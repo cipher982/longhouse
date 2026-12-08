@@ -41,12 +41,27 @@ def test_host_classification_matches_the_shared_vectors(case):
     _VECTORS["urls"],
     ids=lambda case: f"{case['url']!r}-optin={case['allow_insecure_http']}",
 )
-def test_url_verdicts_match_the_shared_vectors(case):
+def test_url_verdicts_match_the_shared_vectors(case, monkeypatch):
+    # These cases judge the name; a .ts.net name here resolves into the tailnet.
+    monkeypatch.setattr("zerg.services.plaintext_http.resolve_host", lambda _host: ["100.101.102.103"])
     outcome = check_runtime_url(case["url"], allow_insecure_http=case["allow_insecure_http"])
     assert outcome.value == case["verdict"]
     # The string-returning guard agrees: usable verdicts come back, the rest are None.
     normalized = normalize_zerg_url(case["url"], allow_insecure_http=case["allow_insecure_http"])
     assert (normalized is not None) == outcome.usable
+
+
+@pytest.mark.parametrize(
+    "case",
+    _VECTORS["tailscale_names"],
+    ids=lambda case: f"{case['url']}->{','.join(case['resolves_to']) or 'nothing'}-optin={case['allow_insecure_http']}",
+)
+def test_a_tailscale_name_must_resolve_only_into_the_tailnet(case, monkeypatch):
+    resolved = list(case["resolves_to"])
+    monkeypatch.setattr("zerg.services.plaintext_http.resolve_host", lambda _host: resolved)
+    outcome = check_runtime_url(case["url"], allow_insecure_http=case["allow_insecure_http"])
+    assert outcome.value == case["verdict"]
+    assert (normalize_zerg_url(case["url"], allow_insecure_http=case["allow_insecure_http"]) is not None) == outcome.usable
 
 
 def test_the_tailscale_v4_edges_are_exact():

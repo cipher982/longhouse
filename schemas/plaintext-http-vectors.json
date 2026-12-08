@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "rule": "Native clients send the device token and every transcript to the Runtime Host address. https is always allowed. Plaintext http is allowed to loopback (localhost, 127.0.0.0/8, ::1) and to Tailscale addresses (IPv4 100.64.0.0/10, IPv6 fd7a:115c:a1e0::/48, names ending .ts.net), because WireGuard encrypts that transport. Plaintext http to a LAN or private address (RFC1918, link-local 169.254.0.0/16 and fe80::/10, IPv6 unique-local fc00::/7, names ending .local) is refused unless the user opted in (--allow-insecure-http or LONGHOUSE_ALLOW_INSECURE_HTTP=1, persisted in machine state as allow_insecure_http), and is then allowed with a warning. Every other plaintext http address is refused, opt-in or not. The host is judged after userinfo, case-folded, brackets and one trailing dot removed; only canonical dotted-quad IPv4 and standard IPv6 literals count as addresses (IPv4-mapped IPv6 is not), anything else is a name. Non-canonical numeric forms (100.64.1, octal, hex) are deliberately not vectors: a client that normalizes them through a URL parser judges the address it will dial, and one that does not treats them as a name and refuses. A http URL with a backslash in it is invalid. Names (.ts.net, .local) are trusted by suffix, not resolved: where an attacker controls DNS, a poisoned answer could point a client at a host outside the tailnet, so use the 100.x address there. Every client (Python, Rust engine, macOS Desktop app, iOS app) reads this file in its tests; change the rule here first.",
+  "rule": "Native clients send the device token and every transcript to the Runtime Host address. https is always allowed. Plaintext http is allowed to loopback (localhost, 127.0.0.0/8, ::1) and to Tailscale addresses (IPv4 100.64.0.0/10, IPv6 fd7a:115c:a1e0::/48, names ending .ts.net), because WireGuard encrypts that transport. Plaintext http to a LAN or private address (RFC1918, link-local 169.254.0.0/16 and fe80::/10, IPv6 unique-local fc00::/7, names ending .local) is refused unless the user opted in (--allow-insecure-http or LONGHOUSE_ALLOW_INSECURE_HTTP=1, persisted in machine state as allow_insecure_http), and is then allowed with a warning. Every other plaintext http address is refused, opt-in or not. The host is judged after userinfo, case-folded, brackets and one trailing dot removed; only canonical dotted-quad IPv4 and standard IPv6 literals count as addresses (IPv4-mapped IPv6 is not), anything else is a name. Non-canonical numeric forms (100.64.1, octal, hex) are deliberately not vectors: a client that normalizes them through a URL parser judges the address it will dial, and one that does not treats them as a name and refuses. A http URL with a backslash in it is invalid. A .local name is LAN by its suffix. A .ts.net name passes the name check (the hosts and urls cases below judge the name alone), but before plain http goes to it the name must resolve, and every address it resolves to must be a Tailscale address; otherwise (no answer, or any LAN or public address, as a poisoned DNS answer would give) it is treated as a LAN host and needs the opt-in. The tailscale_names cases are that second step; the Python client and the engine (tailscale_route_problem, which also requires a Tailscale interface) apply it. Every client (Python, Rust engine, macOS Desktop app, iOS app) reads this file in its tests; change the rule here first.",
   "verdicts": {
     "allowed": "connect; no warning",
     "allowed_warn": "connect, and print the insecure-transport warning every time",
@@ -72,6 +72,17 @@
     {"host": "demo.longhouse.ai", "class": "public"},
     {"host": "2001:db8::1", "class": "public"},
     {"host": "", "class": "public"}
+  ],
+  "tailscale_names": [
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["100.101.102.103"], "allow_insecure_http": false, "verdict": "allowed"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["100.101.102.103", "fd7a:115c:a1e0::5"], "allow_insecure_http": false, "verdict": "allowed"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["192.168.1.20"], "allow_insecure_http": false, "verdict": "refused_lan"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["192.168.1.20"], "allow_insecure_http": true, "verdict": "allowed_warn"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["100.101.102.103", "203.0.113.7"], "allow_insecure_http": false, "verdict": "refused_lan"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": ["8.8.8.8"], "allow_insecure_http": false, "verdict": "refused_lan"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": [], "allow_insecure_http": false, "verdict": "refused_lan"},
+    {"url": "http://box.tail1234.ts.net:8080", "resolves_to": [], "allow_insecure_http": true, "verdict": "allowed_warn"},
+    {"url": "https://box.tail1234.ts.net", "resolves_to": ["8.8.8.8"], "allow_insecure_http": false, "verdict": "allowed"}
   ],
   "urls": [
     {"url": "https://demo.longhouse.ai", "allow_insecure_http": false, "verdict": "allowed"},

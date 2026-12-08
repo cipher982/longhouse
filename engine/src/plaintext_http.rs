@@ -17,7 +17,9 @@
 //! running. `tailscale_route_problem` is the other half, checked before the
 //! token is sent: the machine has a Tailscale interface up, and a name resolves
 //! only to Tailscale addresses. Without that, plain http to a Tailscale
-//! destination is refused like any other.
+//! destination is refused like any other. The `tailscale_names` vectors pin
+//! the name half; the Python check applies it too (a name that resolves
+//! outside the tailnet is treated as LAN).
 //!
 //! Self-contained on purpose: both the `longhouse` facade and the engine
 //! include this file.
@@ -672,6 +674,28 @@ mod tests {
             None
         );
         assert_eq!(off.lookups.get() + on.lookups.get(), 0);
+    }
+
+    #[test]
+    fn tailscale_name_vectors_match_the_route_check() {
+        // The engine refuses a .ts.net name that does not resolve only into
+        // the tailnet even with the LAN opt-in, so only "allowed" passes here.
+        for case in vectors()["tailscale_names"].as_array().unwrap() {
+            let url = case["url"].as_str().unwrap();
+            let resolved: Vec<&str> = case["resolves_to"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_str().unwrap())
+                .collect();
+            let network = FakeNetwork::new(vec![tunnel("100.64.0.2")], &resolved);
+            let allowed = case["verdict"].as_str() == Some("allowed");
+            assert_eq!(
+                tailscale_route_problem(url, &network).is_none(),
+                allowed,
+                "{case}"
+            );
+        }
     }
 
     #[test]

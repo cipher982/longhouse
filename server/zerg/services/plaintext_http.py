@@ -10,10 +10,13 @@ One rule, four clients: this module, ``engine/src/plaintext_http.rs``,
 ``schemas/plaintext-http-vectors.json`` is the shared case list all four read
 in their tests; change the rule there first.
 
-Names are trusted by their suffix, not resolved: `*.ts.net` (MagicDNS) counts as
-Tailscale and `*.local` as LAN. On a network whose DNS an attacker controls, a
-poisoned answer for such a name could point a client at a host outside the tailnet.
-Use the 100.x address where that matters.
+A `*.ts.net` (MagicDNS) name is not trusted by its suffix alone: plain http to
+one is allowed only when the name resolves, and every address it resolves to is
+a Tailscale address. Otherwise (no answer, or any LAN or public address, as a
+poisoned DNS answer would give) it is treated like a LAN host and needs the
+opt-in. The engine applies the same check before every connect
+(``tailscale_route_problem``); the ``tailscale_names`` vectors are the shared
+cases. `*.local` counts as LAN by its suffix.
 """
 
 from __future__ import annotations
@@ -21,6 +24,8 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import socket
+from collections.abc import Callable
 from enum import Enum
 from urllib.parse import urlparse
 
@@ -108,8 +113,41 @@ def classify_host(host: str) -> HostClass:
     return HostClass.PUBLIC
 
 
-def check_runtime_url(url: object | None, *, allow_insecure_http: bool = False) -> Outcome:
-    """Judge a Runtime Host address under the plaintext-http rule."""
+def resolve_host(host: str) -> list[str]:
+    """Every address ``host`` resolves to; empty when it does not resolve."""
+    try:
+        infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+    except (OSError, UnicodeError):
+        return []
+    return list(dict.fromkeys(str(info[4][0]).split("%", 1)[0] for info in infos))
+
+
+def resolves_only_to_tailscale(host: str, resolve: Callable[[str], list[str]] | None = None) -> bool:
+    """Whether a name resolves, and only to Tailscale addresses."""
+    addresses = (resolve or resolve_host)(host)
+    if not addresses:
+        return False
+    for raw in addresses:
+        try:
+            address = ipaddress.ip_address(raw)
+        except ValueError:
+            return False
+        if _classify_ip(address) is not HostClass.TAILSCALE:
+            return False
+    return True
+
+
+def check_runtime_url(
+    url: object | None,
+    *,
+    allow_insecure_http: bool = False,
+    resolve: Callable[[str], list[str]] | None = None,
+) -> Outcome:
+    """Judge a Runtime Host address under the plaintext-http rule.
+
+    A ``*.ts.net`` name passes only if it resolves only to Tailscale
+    addresses (``resolve``, default the system resolver); else it is a LAN host.
+    """
     if not isinstance(url, str):
         return Outcome.INVALID
     text = url.strip()
@@ -130,6 +168,9 @@ def check_runtime_url(url: object | None, *, allow_insecure_http: bool = False) 
     if "\\" in text:
         return Outcome.INVALID
     host_class = classify_host(host)
+    if host_class is HostClass.TAILSCALE and _parse_ip(host.strip().lower()) is None:
+        if not resolves_only_to_tailscale(host.strip().lower().rstrip("."), resolve):
+            host_class = HostClass.LAN
     if host_class in (HostClass.LOOPBACK, HostClass.TAILSCALE):
         return Outcome.ALLOWED
     if host_class is HostClass.LAN:
@@ -145,7 +186,7 @@ def refusal_message(url: object | None, outcome: Outcome) -> str:
             f"Refusing plaintext {text}: http:// to a LAN address sends the device token and every transcript "
             f"unencrypted. If you trust this network, opt in with {OPT_IN_FLAG} (or {OPT_IN_ENV}=1). "
             "Otherwise use https://, or reach the box over Tailscale, where http:// is allowed "
-            "(a 100.x address or a .ts.net name)."
+            "(a 100.x address, or a .ts.net name that resolves only to Tailscale addresses)."
         )
     if outcome is Outcome.REFUSED_PUBLIC:
         return (
