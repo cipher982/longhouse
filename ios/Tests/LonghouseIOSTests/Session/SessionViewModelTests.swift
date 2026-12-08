@@ -2689,6 +2689,8 @@ struct SessionViewModelTests {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let sentAt = Date()
         let iso = ISO8601DateFormatter()
+        let sentAtText = iso.string(from: sentAt)
+        let eventAtText = iso.string(from: sentAt.addingTimeInterval(1))
         let api = FakeSessionWorkspaceClient(
             workspaces: [before],
             sendResponse: SessionInputResponse(outcome: .sent, inputId: nil, clientRequestId: nil, intent: .auto, queued: []),
@@ -2699,7 +2701,7 @@ struct SessionViewModelTests {
                     firstTimestamp: sentAt.addingTimeInterval(20),
                     total: 80,
                     inputReceiptsJSON: """
-                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": "\(iso.string(from: sentAt))", "event_id": "user-11", "event_at": "\(iso.string(from: sentAt.addingTimeInterval(1)))"}]
+                    [{"client_request_id": "\(clientRequestId ?? "")", "intent": "auto", "status": "delivered", "created_at": "\(sentAtText)", "event_id": "user-11", "event_at": "\(eventAtText)"}]
                     """
                 )
             }
