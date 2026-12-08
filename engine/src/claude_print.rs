@@ -3570,7 +3570,7 @@ if prompt.startswith("scenario=restart-live"):
     deadline = time.time() + 15
     steer_files = []
     while not steer_files and time.time() < deadline:
-        steer_files = list(steer_dir.glob("*.steer.json"))
+        steer_files = [path for path in steer_dir.glob("*.steers/*.json") if not path.name.startswith(".")]
         time.sleep(0.01)
     if not steer_files:
         sys.exit(3)

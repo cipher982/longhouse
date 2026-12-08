@@ -263,17 +263,12 @@ pub async fn send_text(
         // While a turn is running the steer goes only through this session's
         // lifecycle hook (next tool boundary, or Stop keeps the turn going).
         let state_path = state_file_path(&config.session_id, config.state_root.as_deref())?;
-        let steer_path = state_path.with_extension(STEER_REQUEST_EXTENSION);
         let active_path = state_path.with_extension(TURN_ACTIVE_EXTENSION);
         if active_path.exists() {
             let send_id = meta
                 .get("client_request_id")
                 .and_then(serde_json::Value::as_str);
-            std::fs::write(&steer_path, steer_request(&config.text, send_id)).map_err(|err| {
-                ClaudeChannelControlError::CommandFailed(format!(
-                    "failed to record Claude steer request: {err}"
-                ))
-            })?;
+            let steer_path = enqueue_steer(&state_path, &config.text, send_id)?;
             // Stop may have ended the turn between the check and the write; an
             // unclaimed steer then must not surface in some later turn.
             if active_path.exists() || !steer_path.exists() {
@@ -582,15 +577,7 @@ pub fn record_console_steer(
             ))
         })?;
     }
-    std::fs::write(
-        state_path.with_extension(STEER_REQUEST_EXTENSION),
-        steer_request(text, send_id),
-    )
-    .map_err(|err| {
-        ClaudeChannelControlError::CommandFailed(format!(
-            "failed to record Claude steer request: {err}"
-        ))
-    })
+    enqueue_steer(&state_path, text, send_id).map(|_| ())
 }
 
 async fn inject(
@@ -789,7 +776,11 @@ fn terminate_foreground_tool(_claude_pid: i32, _command: &str) -> Option<i32> {
 
 const INTERRUPT_REQUEST_EXTENSION: &str = "interrupt.json";
 const FOREGROUND_TOOL_EXTENSION: &str = "tool.json";
-const STEER_REQUEST_EXTENSION: &str = "steer.json";
+/// Pending steers, one file each, oldest first: a second steer sent before the
+/// first reached a tool boundary used to replace it, and the first was never
+/// delivered. The engine only creates files here; the hook only updates and
+/// removes them, so the two never rewrite the same file.
+const STEER_QUEUE_EXTENSION: &str = "steers";
 const TURN_ACTIVE_EXTENSION: &str = "turn-active.json";
 
 /// The envelope the Runtime Host renders around another session's message
@@ -798,7 +789,7 @@ const TURN_ACTIVE_EXTENSION: &str = "turn-active.json";
 /// call, but it is a coworker's information, not the user's instruction.
 const PEER_ENVELOPE_PREFIX: &str = "[Longhouse directed input]";
 
-/// A pending steer as `steer.json` holds it: the text and, when the send has
+/// A pending steer as its queue file holds it: the text and, when the send has
 /// one, its client_request_id, which the delivered context names.
 fn steer_request(text: &str, send_id: Option<&str>) -> Vec<u8> {
     let mut request = json!({"text": text, "requested_at": Utc::now().to_rfc3339()});
@@ -901,6 +892,61 @@ fn steer_recorded_since(
             .any(|window| window == needle)
 }
 
+fn steer_queue(state_path: &Path) -> PathBuf {
+    state_path.with_extension(STEER_QUEUE_EXTENSION)
+}
+
+/// Add a steer to the session's queue. The file appears whole (written, then
+/// renamed), named so the queue sorts oldest first.
+fn enqueue_steer(
+    state_path: &Path,
+    text: &str,
+    send_id: Option<&str>,
+) -> Result<PathBuf, ClaudeChannelControlError> {
+    let failed = |err: std::io::Error| {
+        ClaudeChannelControlError::CommandFailed(format!(
+            "failed to record Claude steer request: {err}"
+        ))
+    };
+    let queue = steer_queue(state_path);
+    std::fs::create_dir_all(&queue).map_err(failed)?;
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or_default();
+    let name = format!("{nanos:020}-{}.json", uuid::Uuid::new_v4().simple());
+    let staged = queue.join(format!(".{name}"));
+    std::fs::write(&staged, steer_request(text, send_id)).map_err(failed)?;
+    let path = queue.join(name);
+    std::fs::rename(&staged, &path).map_err(failed)?;
+    Ok(path)
+}
+
+/// The oldest queued steer no boundary has delivered yet.
+fn first_undelivered_steer(state_path: &Path) -> Option<(PathBuf, serde_json::Value)> {
+    pending_steers(state_path).into_iter().find_map(|path| {
+        let pending = read_steer(&path)?;
+        (pending.get("boundary_delivery_attempted") != Some(&json!(true)))
+            .then_some((path, pending))
+    })
+}
+
+/// The queued steers, oldest first.
+fn pending_steers(state_path: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(steer_queue(state_path)) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension().is_some_and(|ext| ext == "json")
+                && !path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with('.'))
+        })
+        .collect();
+    paths.sort();
+    paths
+}
+
 fn read_steer(path: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -931,7 +977,7 @@ fn turn_control_at(
     let state_path = state_file_path(session_id, state_root).ok()?;
     let request = state_path.with_extension(INTERRUPT_REQUEST_EXTENSION);
     let tool = state_path.with_extension(FOREGROUND_TOOL_EXTENSION);
-    let steer = state_path.with_extension(STEER_REQUEST_EXTENSION);
+    let steers = steer_queue(&state_path);
     if matches!(event, "SessionStart" | "UserPromptSubmit") {
         // A send through the mod finds its row in this transcript; `/clear`
         // starts a new one, which its SessionStart names.
@@ -953,8 +999,17 @@ fn turn_control_at(
                 // Repeated at every boundary until the turn ends: Claude cancels
                 // a lifecycle hook that overruns its 5-second budget under load,
                 // and a steer consumed by a cancelled hook would be lost.
-                if let Some(mut pending) = read_steer(&steer) {
-                    let text = steer_text(&pending)?;
+                // One steer per boundary, oldest first, so each one is its
+                // own transcript row naming its own send.
+                for path in pending_steers(&state_path) {
+                    let Some(mut pending) = read_steer(&path) else {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    };
+                    let Some(text) = steer_text(&pending) else {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    };
                     let send_id = steer_send_id(&pending).map(str::to_owned);
                     match pending
                         .get("transcript_offset")
@@ -963,8 +1018,8 @@ fn turn_control_at(
                         Some(offset)
                             if steer_recorded_since(input, offset, &text, send_id.as_deref()) =>
                         {
-                            let _ = std::fs::remove_file(&steer);
-                            return None;
+                            let _ = std::fs::remove_file(&path);
+                            continue;
                         }
                         Some(_) => {}
                         None => {
@@ -974,8 +1029,7 @@ fn turn_control_at(
                         }
                     }
                     pending["boundary_delivery_attempted"] = json!(true);
-                    let _ =
-                        std::fs::write(&steer, serde_json::to_vec(&pending).unwrap_or_default());
+                    let _ = std::fs::write(&path, serde_json::to_vec(&pending).unwrap_or_default());
                     return Some(with_steer_notice(
                         json!({
                             "hookSpecificOutput": {
@@ -1023,16 +1077,12 @@ fn turn_control_at(
             }
             None
         }
-        "Stop"
-            if !request.exists()
-                && read_steer(&steer).is_some_and(|pending| {
-                    pending.get("boundary_delivery_attempted") != Some(&json!(true))
-                }) =>
-        {
+        "Stop" if !request.exists() && first_undelivered_steer(&state_path).is_some() => {
             let _ = std::fs::remove_file(&tool);
-            // The steer reached no tool boundary: keep the turn going with it.
-            // The turn stays active, and the marker keeps Stop from blocking twice.
-            let mut pending = read_steer(&steer)?;
+            // A steer reached no tool boundary: keep the turn going with it.
+            // The turn stays active, and the marker keeps Stop from blocking
+            // twice for the same steer; the next one gets its own Stop.
+            let (path, mut pending) = first_undelivered_steer(&state_path)?;
             let text = steer_text(&pending)?;
             let send_id = steer_send_id(&pending).map(str::to_owned);
             if pending.get("transcript_offset").is_none() {
@@ -1041,7 +1091,7 @@ fn turn_control_at(
                 }
             }
             pending["boundary_delivery_attempted"] = json!(true);
-            let _ = std::fs::write(&steer, serde_json::to_vec(&pending).unwrap_or_default());
+            let _ = std::fs::write(&path, serde_json::to_vec(&pending).unwrap_or_default());
             Some(with_steer_notice(
                 json!({"decision": "block", "reason": steer_context(&text, send_id.as_deref())}),
                 &text,
@@ -1059,7 +1109,7 @@ fn turn_control_at(
         "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure" => {
             let _ = std::fs::remove_file(&request);
             let _ = std::fs::remove_file(&tool);
-            let _ = std::fs::remove_file(&steer);
+            let _ = std::fs::remove_dir_all(&steers);
             let active = state_path.with_extension(TURN_ACTIVE_EXTENSION);
             if event == "UserPromptSubmit" {
                 let _ = std::fs::write(active, b"{}");
@@ -1334,6 +1384,17 @@ fn not_attached(session_id: &str, message: &str) -> ClaudeChannelControlError {
 
 #[cfg(test)]
 mod tests {
+    /// Queue a steer file with exactly these bytes, as the engine would.
+    fn put_steer(state: &std::path::Path, raw: &[u8]) {
+        let queue = super::steer_queue(state);
+        std::fs::create_dir_all(&queue).unwrap();
+        let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+        std::fs::write(queue.join(format!("{nanos:020}-test.json")), raw).unwrap();
+    }
+
+    fn steer_pending(state: &std::path::Path) -> bool {
+        !super::pending_steers(state).is_empty()
+    }
 
     /// A peer message on the steer path is framed as peer input, and the
     /// transcript recovers the envelope; the owner's steer keeps its framing.
@@ -1998,7 +2059,7 @@ mod tests {
             .await
             .unwrap();
 
-        let pending = read_steer(&state.with_extension(STEER_REQUEST_EXTENSION)).unwrap();
+        let pending = read_steer(&pending_steers(&state)[0]).unwrap();
         assert_eq!(pending["text"], "look here");
         assert_eq!(steer_send_id(&pending), Some("web-42"));
     }
@@ -2219,8 +2280,7 @@ mod tests {
         let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
         let bash = json!({"tool_name": "Bash", "tool_input": {"command": "sleep 5"}});
-        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
-        let write_steer = || std::fs::write(&steer, br#"{"text":"stop now"}"#).unwrap();
+        let write_steer = || put_steer(&state, br#"{"text":"stop now"}"#);
 
         // Delivered at every PostToolUse (a cancelled hook must not lose it),
         // never at PreToolUse, and Stop then ends the turn normally.
@@ -2244,7 +2304,7 @@ mod tests {
             turn_control_at(SESSION_ID, "Stop", &json!({}), Some(temp.path())),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
         assert!(!state.with_extension(TURN_ACTIVE_EXTENSION).exists());
 
         // No tool boundary: Stop blocks once with the steer, then lets the turn end.
@@ -2257,7 +2317,101 @@ mod tests {
             turn_control_at(SESSION_ID, "Stop", &json!({}), Some(temp.path())),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
+    }
+
+    #[test]
+    fn two_steers_sent_before_a_boundary_are_both_delivered_in_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        enqueue_steer(&state, "first", Some("web-1")).unwrap();
+        enqueue_steer(&state, "second", Some("web-2")).unwrap();
+        let transcript = temp.path().join("transcript.jsonl");
+        std::fs::write(&transcript, b"{\"type\":\"user\"}\n").unwrap();
+        let post = json!({"tool_name": "Bash", "transcript_path": transcript});
+        let delivered = |output: Option<Value>| {
+            let output = output.expect("a steer is delivered");
+            let context = output["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .or(output["reason"].as_str())
+                .unwrap()
+                .to_string();
+            steer_from_context(&context)
+                .map(|(text, id)| (text.to_string(), id.map(str::to_string)))
+                .unwrap()
+        };
+        let record = |context_id: &str| {
+            use std::io::Write as _;
+            let mut log = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&transcript)
+                .unwrap();
+            writeln!(log, "{}", json!({"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [format!("[Longhouse send id: {context_id}]")]}})).unwrap();
+        };
+
+        let first = delivered(turn_control_at(
+            SESSION_ID,
+            "PostToolUse",
+            &post,
+            Some(temp.path()),
+        ));
+        assert_eq!(first, ("first".to_string(), Some("web-1".to_string())));
+        // Not recorded yet (a cancelled hook): the same steer again.
+        let again = delivered(turn_control_at(
+            SESSION_ID,
+            "PostToolUse",
+            &post,
+            Some(temp.path()),
+        ));
+        assert_eq!(again, first);
+        record("web-1");
+        let second = delivered(turn_control_at(
+            SESSION_ID,
+            "PostToolUse",
+            &post,
+            Some(temp.path()),
+        ));
+        assert_eq!(second, ("second".to_string(), Some("web-2".to_string())));
+        record("web-2");
+        assert_eq!(
+            turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())),
+            None
+        );
+        assert!(!steer_pending(&state));
+    }
+
+    #[test]
+    fn stop_keeps_the_turn_going_once_for_each_undelivered_steer() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
+        std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+        enqueue_steer(&state, "first", Some("web-1")).unwrap();
+        enqueue_steer(&state, "second", Some("web-2")).unwrap();
+        let stop = json!({});
+        let reason =
+            |output: Option<Value>| output.unwrap()["reason"].as_str().unwrap().to_string();
+
+        let first = reason(turn_control_at(
+            SESSION_ID,
+            "Stop",
+            &stop,
+            Some(temp.path()),
+        ));
+        assert!(first.ends_with("[Longhouse send id: web-1]"), "{first}");
+        let second = reason(turn_control_at(
+            SESSION_ID,
+            "Stop",
+            &stop,
+            Some(temp.path()),
+        ));
+        assert!(second.ends_with("[Longhouse send id: web-2]"), "{second}");
+        // Both went out: this Stop ends the turn and clears the queue.
+        assert_eq!(
+            turn_control_at(SESSION_ID, "Stop", &stop, Some(temp.path())),
+            None
+        );
+        assert!(!steer_pending(&state));
     }
 
     #[test]
@@ -2265,8 +2419,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
-        std::fs::write(&steer, steer_request("same words", Some("web-77"))).unwrap();
+        put_steer(&state, &steer_request("same words", Some("web-77")));
         let transcript = temp.path().join("transcript.jsonl");
         std::fs::write(&transcript, b"{\"type\":\"user\"}\n").unwrap();
         let post = json!({"tool_name": "Bash", "transcript_path": transcript});
@@ -2298,10 +2451,10 @@ mod tests {
             turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
 
         // The same words from another send are a new steer.
-        std::fs::write(&steer, steer_request("same words", Some("web-78"))).unwrap();
+        put_steer(&state, &steer_request("same words", Some("web-78")));
         let output = turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())).unwrap();
         assert!(output["hookSpecificOutput"]["additionalContext"]
             .as_str()
@@ -2314,8 +2467,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
-        std::fs::write(&steer, br#"{"text":"attach \"this\" too"}"#).unwrap();
+        put_steer(&state, br#"{"text":"attach \"this\" too"}"#);
         let transcript = temp.path().join("transcript.jsonl");
         std::fs::write(&transcript, b"{\"type\":\"user\"}\n").unwrap();
         let post = json!({"tool_name": "Bash", "transcript_path": transcript});
@@ -2346,11 +2498,11 @@ mod tests {
             turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
 
         // Delivered first by Stop (no tool boundary yet), then recorded: the
         // next tool boundary must not deliver it a second time.
-        std::fs::write(&steer, br#"{"text":"stop first"}"#).unwrap();
+        put_steer(&state, br#"{"text":"stop first"}"#);
         let block = turn_control_at(SESSION_ID, "Stop", &post, Some(temp.path())).unwrap();
         let reason = block["reason"].as_str().unwrap().to_string();
         let stop_row = json!({
@@ -2362,13 +2514,13 @@ mod tests {
             turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
 
         // The same words sent again are a new steer: the earlier copy on
         // record must not swallow it.
-        std::fs::write(&steer, br#"{"text":"attach \"this\" too"}"#).unwrap();
+        put_steer(&state, br#"{"text":"attach \"this\" too"}"#);
         assert!(turn_control_at(SESSION_ID, "PostToolUse", &post, Some(temp.path())).is_some());
-        assert!(steer.exists());
+        assert!(steer_pending(&state));
     }
 
     #[test]
@@ -2376,21 +2528,20 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
         let active = state.with_extension(TURN_ACTIVE_EXTENSION);
         let bash = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
         assert_eq!(
             turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())),
             None
         );
-        std::fs::write(&steer, br#"{"text":"look at this image"}"#).unwrap();
+        put_steer(&state, br#"{"text":"look at this image"}"#);
 
         let compact = json!({"source": "compact"});
         assert_eq!(
             turn_control_at(SESSION_ID, "SessionStart", &compact, Some(temp.path())),
             None
         );
-        assert!(steer.exists());
+        assert!(steer_pending(&state));
         assert!(active.exists());
         let output = turn_control_at(SESSION_ID, "PostToolUse", &bash, Some(temp.path())).unwrap();
         assert!(output["hookSpecificOutput"]["additionalContext"]
@@ -2406,7 +2557,7 @@ mod tests {
         // A resumed or new session still starts clean.
         let resume = json!({"source": "resume"});
         turn_control_at(SESSION_ID, "SessionStart", &resume, Some(temp.path()));
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
         assert!(!state.with_extension(INTERRUPT_REQUEST_EXTENSION).exists());
     }
 
@@ -2415,8 +2566,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let state = state_file_path(SESSION_ID, Some(temp.path())).unwrap();
         std::fs::create_dir_all(state.parent().unwrap()).unwrap();
-        let steer = state.with_extension(STEER_REQUEST_EXTENSION);
-        std::fs::write(&steer, br#"{"text":"stale"}"#).unwrap();
+        put_steer(&state, br#"{"text":"stale"}"#);
 
         assert_eq!(
             turn_control_at(
@@ -2427,7 +2577,7 @@ mod tests {
             ),
             None
         );
-        assert!(!steer.exists());
+        assert!(!steer_pending(&state));
         assert!(state.with_extension(TURN_ACTIVE_EXTENSION).exists());
     }
 
