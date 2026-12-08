@@ -1057,6 +1057,10 @@ mod tests {
     #[test]
     fn test_scheduler_snapshot_counts_ready_and_in_flight_by_lane() {
         let mut scheduler = PathScheduler::new(32);
+        // One clock reading for every job: ready queues pop newest first, so
+        // two separate readings that straddle a millisecond would decide which
+        // retry launches. `retry-a` is the newer one on purpose.
+        let observed_at_ms = now_ms();
 
         scheduler.enqueue(
             PathBuf::from("/tmp/live-a.jsonl"),
@@ -1068,7 +1072,7 @@ mod tests {
             "codex",
             WorkPriority::Retry,
             "spool_pending",
-            now_ms(),
+            observed_at_ms,
             Some(1_000),
         );
         scheduler.enqueue_observed_with_estimated_bytes(
@@ -1076,7 +1080,7 @@ mod tests {
             "codex",
             WorkPriority::Retry,
             "spool_pending",
-            now_ms(),
+            observed_at_ms - 1,
             Some(2_000),
         );
         scheduler.enqueue_observed_with_estimated_bytes(
@@ -1084,7 +1088,7 @@ mod tests {
             "codex",
             WorkPriority::Scan,
             "reconciliation_scan",
-            now_ms(),
+            observed_at_ms,
             Some(4_000),
         );
 
@@ -1092,6 +1096,7 @@ mod tests {
         assert_eq!(live.priority, WorkPriority::Live);
         let retry = scheduler.pop_launchable().unwrap();
         assert_eq!(retry.priority, WorkPriority::Retry);
+        assert_eq!(retry.path, PathBuf::from("/tmp/retry-a.jsonl"));
 
         let snapshot = scheduler.snapshot();
         assert_eq!(snapshot.ready_live, 0);

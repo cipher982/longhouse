@@ -357,6 +357,10 @@ pub struct ConsoleInvocation {
     state: Mutex<State>,
     stopped: AtomicBool,
     stopped_notify: tokio::sync::Notify,
+    /// The conversation lock the launch took, released when the invocation is
+    /// marked stopped and before anyone waiting on that wakes. A caller that
+    /// saw the invocation stop can then take the conversation at once.
+    conversation_lock: Mutex<Option<crate::conversation_lock::ConversationLock>>,
 }
 
 impl ConsoleInvocation {
@@ -396,7 +400,17 @@ impl ConsoleInvocation {
             }),
             stopped: AtomicBool::new(false),
             stopped_notify: tokio::sync::Notify::new(),
+            conversation_lock: Mutex::new(None),
         }
+    }
+
+    /// Hold the launch's conversation lock for as long as this invocation's
+    /// provider runs. [`Self::mark_stopped`] releases it.
+    pub fn hold_conversation_lock(&self, lock: crate::conversation_lock::ConversationLock) {
+        *self
+            .conversation_lock
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(lock);
     }
     pub fn from_claim(
         claim: &crate::turn_claims::TurnClaim,
@@ -1185,6 +1199,12 @@ impl ConsoleInvocation {
     }
 
     pub fn mark_stopped(&self) {
+        drop(
+            self.conversation_lock
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take(),
+        );
         self.stopped.store(true, Ordering::Release);
         self.stopped_notify.notify_waiters();
     }

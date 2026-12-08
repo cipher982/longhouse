@@ -9962,7 +9962,14 @@ mod tests {
         // agent-state lock, so a concurrent test cannot empty PATH or move a
         // global tree under it.
         let _guard = crate::console_adapter::agent_state_guard();
-        let child = Command::new("sh").args(["-c", "sleep 30"]).spawn().unwrap();
+        // `sleep` itself, not a shell around it: killing a shell that forked
+        // its command leaves the sleep orphaned. `kill_on_drop` stops it if an
+        // assertion below fails before the explicit kill.
+        let child = Command::new("sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
         let (_events_tx, events_rx) = mpsc::unbounded_channel();
         let (outbound_tx, _outbound_rx) = mpsc::unbounded_channel();
         let mut client = RpcClient {
