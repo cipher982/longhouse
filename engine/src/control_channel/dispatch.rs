@@ -232,6 +232,7 @@ pub(super) async fn execute_command(
                             &text,
                             payload_optional_string(&payload, "client_request_id").as_deref(),
                         )
+                        .await
                         .map_err(|reason| CommandError {
                             code: if reason == "turn_not_steerable" {
                                 reason.clone()

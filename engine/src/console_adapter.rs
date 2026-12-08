@@ -123,6 +123,14 @@ fn claim_liveness_by_start<'a>(
     }
 }
 
+/// How long a steer that reaches a Console turn before the turn can take one
+/// waits for it. The host serves a turn as running from the moment its launch
+/// is acknowledged, while the provider is still starting and before its first
+/// model call; a steer sent then is for this turn, so the adapter waits for the
+/// turn to open instead of refusing it. The host waits 20 s for a steer reply,
+/// and an adapter may still spend a few seconds delivering after the wait.
+pub const STEER_START_GRACE: std::time::Duration = std::time::Duration::from_secs(8);
+
 /// Classify a single claim against the start times of its own processes.
 ///
 /// Console monitors call this every 100 ms, and a claim records every child

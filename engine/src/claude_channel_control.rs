@@ -560,6 +560,22 @@ pub async fn await_late_echo(
     }
 }
 
+/// Whether Claude has taken this session's current prompt since `since`: its
+/// UserPromptSubmit hook (and every tool boundary after it) marks the turn
+/// active, and the turn's Stop clears the mark. A steer recorded before
+/// UserPromptSubmit would be cleared by it as a leftover, so a Console steer
+/// waits for this.
+pub fn console_turn_active_since(session_id: &str, since: std::time::SystemTime) -> bool {
+    state_file_path(session_id, None)
+        .ok()
+        .and_then(|path| {
+            std::fs::metadata(path.with_extension(TURN_ACTIVE_EXTENSION))
+                .and_then(|meta| meta.modified())
+                .ok()
+        })
+        .is_some_and(|modified| modified >= since)
+}
+
 /// Record a steer for a running Claude Console turn. The session's lifecycle
 /// hook delivers it at the next tool boundary, or at Stop keeps the turn going
 /// with it; SessionStart (except compaction's)/UserPromptSubmit clear a
@@ -960,6 +976,15 @@ fn steer_text(steer: &serde_json::Value) -> Option<String> {
 /// Returns the hook output that stops the turn when an interrupt request is
 /// pending. Turn boundaries clear stale requests so an interrupt that arrived
 /// while Claude was idle never stops the next turn.
+/// A Console session may have no state directory yet (it has no channel
+/// bridge), and a Console steer waits for this mark.
+fn mark_turn_active(state_path: &Path) {
+    if let Some(parent) = state_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(state_path.with_extension(TURN_ACTIVE_EXTENSION), b"{}");
+}
+
 pub fn lifecycle_hook_turn_control(
     session_id: &str,
     event: &str,
@@ -993,7 +1018,7 @@ fn turn_control_at(
     }
     match event {
         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" => {
-            let _ = std::fs::write(state_path.with_extension(TURN_ACTIVE_EXTENSION), b"{}");
+            mark_turn_active(&state_path);
             let _ = std::fs::remove_file(&tool);
             if event != "PreToolUse" && !request.exists() {
                 // Repeated at every boundary until the turn ends: Claude cancels
@@ -1110,11 +1135,10 @@ fn turn_control_at(
             let _ = std::fs::remove_file(&request);
             let _ = std::fs::remove_file(&tool);
             let _ = std::fs::remove_dir_all(&steers);
-            let active = state_path.with_extension(TURN_ACTIVE_EXTENSION);
             if event == "UserPromptSubmit" {
-                let _ = std::fs::write(active, b"{}");
+                mark_turn_active(&state_path);
             } else {
-                let _ = std::fs::remove_file(active);
+                let _ = std::fs::remove_file(state_path.with_extension(TURN_ACTIVE_EXTENSION));
             }
             None
         }

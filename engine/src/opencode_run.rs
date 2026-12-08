@@ -2073,8 +2073,8 @@ fn turn_is_over(messages: &[MessageView], submitted: &[String], busy: bool) -> b
 /// May a steer be posted now? Only to a session observed busy and not over. An
 /// idle session starts a turn for whatever is posted to it, so a steer is never
 /// posted to one: idle after the turn ended, idle while it stalls, and idle in
-/// the instant before its loop starts are all refused (the last is the start
-/// race a caller retries). What remains is the gap between this look and the
+/// the instant before its loop starts are all refused here (the last is the
+/// start race `steer_opencode_console_turn` waits out). What remains is the gap between this look and the
 /// post, which `classify_steer` reports rather than hides.
 fn steerable(messages: &[MessageView], submitted: &[String], busy: bool) -> bool {
     busy && !turn_is_over(messages, submitted, busy)
@@ -2146,15 +2146,16 @@ pub async fn steer_opencode_console_turn(
 ) -> std::result::Result<ConsoleSteerOutcome, String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|error| error.to_string())?;
-    let claim = registry.read(run_id).map_err(|_| not_steerable())?;
-    if claim.session_id != session_id
-        || claim.provider != "opencode"
-        || claim.adapter.as_deref() != Some(OPENCODE_RUN_ADAPTER)
-        || claim.state != "spawned"
-        || crate::console_adapter::claim_process_liveness(&claim) != ClaimLiveness::Live
-    {
-        return Err(not_steerable());
-    }
+    let live_claim = || {
+        let claim = registry.read(run_id).ok()?;
+        (claim.session_id == session_id
+            && claim.provider == "opencode"
+            && claim.adapter.as_deref() == Some(OPENCODE_RUN_ADAPTER)
+            && claim.state == "spawned"
+            && crate::console_adapter::claim_process_liveness(&claim) == ClaimLiveness::Live)
+            .then_some(claim)
+    };
+    let claim = live_claim().ok_or_else(not_steerable)?;
     let run_dir = claim
         .stdout_path
         .as_deref()
@@ -2162,26 +2163,47 @@ pub async fn steer_opencode_console_turn(
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .ok_or_else(not_steerable)?;
 
-    let gate = steer_gate(run_id);
-    let _held = gate.lock().await;
-    let mut state = ServeState::load(&run_dir).map_err(|_| not_steerable())?;
-    // No submission recorded yet is the start race: the turn is not steerable
-    // until its prompt is in.
-    let Some(native_session) = state
-        .provider_session_id
-        .clone()
-        .filter(|_| !state.closed && !state.message_ids.is_empty())
-    else {
-        return Err(not_steerable());
+    // The start race: the host serves the turn as running before its prompt is
+    // recorded here, and OpenCode is idle for a moment after the prompt lands,
+    // before its loop starts. A steer then is for this turn, so it waits for
+    // the turn to open rather than being refused.
+    let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
+    let (_held, mut state, native_session, server, messages) = loop {
+        let held = steer_gate(run_id).lock_owned().await;
+        let state = ServeState::load(&run_dir).map_err(|_| not_steerable())?;
+        if state.closed {
+            return Err(not_steerable());
+        }
+        let native_session = state
+            .provider_session_id
+            .clone()
+            .filter(|_| !state.message_ids.is_empty());
+        if let Some(native_session) = native_session {
+            let server = state.server();
+            let (messages, busy) = observe(&server, &native_session).await.map_err(|error| {
+                eprintln!(
+                    "[opencode-run] steer not posted, the session could not be read: {error:#}"
+                );
+                "steer_failed".to_string()
+            })?;
+            if steerable(&messages, &state.message_ids, busy) {
+                break (held, state, native_session, server, messages);
+            }
+            // Idle with nothing answered yet is the instant before the loop
+            // starts; idle with an answer is a turn that ended or stalled.
+            if !matches!(
+                turn_outcome(&messages, &state.message_ids, busy),
+                TurnOutcome::Running
+            ) {
+                return Err(not_steerable());
+            }
+        }
+        drop(held);
+        if Instant::now() >= deadline || live_claim().is_none() {
+            return Err(not_steerable());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
     };
-    let server = state.server();
-    let (messages, busy) = observe(&server, &native_session).await.map_err(|error| {
-        eprintln!("[opencode-run] steer not posted, the session could not be read: {error:#}");
-        "steer_failed".to_string()
-    })?;
-    if !steerable(&messages, &state.message_ids, busy) {
-        return Err(not_steerable());
-    }
 
     let steer_id = mint_message_id();
     if messages.iter().any(|message| message.id >= steer_id) {
@@ -3704,8 +3726,9 @@ mod tests {
             }
         }
 
-        /// Steer once the turn's prompt is recorded. Until then the turn is not
-        /// steerable, which is the start race a caller retries.
+        /// Steer, retrying while the turn is not steerable: the adapter waits
+        /// out the start race only for its grace, and a loaded test machine
+        /// can take longer to record the prompt.
         async fn steer(
             &self,
             run_id: &str,
@@ -4113,6 +4136,24 @@ mod tests {
         let state = served_state(&summary);
         assert_eq!(state.message_ids.len(), 2);
         assert!(state.closed, "a settled run refuses further steers");
+    }
+
+    /// The host serves the turn as running as soon as the launch is
+    /// acknowledged; a steer sent before the prompt is recorded, or while
+    /// OpenCode has not yet started its loop, waits for the turn and enters it.
+    #[tokio::test]
+    async fn a_steer_sent_the_moment_the_turn_starts_waits_for_it_and_is_steered() {
+        let fake = FakeOpenCode::new("steer");
+        let (run_id, _turn, summary) = fake.start(None).await;
+        assert_eq!(
+            steer_opencode_console_turn(&run_id, &fake.session_id, "change of plan", &[]).await,
+            Ok(ConsoleSteerOutcome::Steered)
+        );
+        assert_eq!(
+            terminal_state(&fake.terminal(&run_id).await),
+            "run_completed"
+        );
+        assert_eq!(served_state(&summary).message_ids.len(), 2);
     }
 
     #[tokio::test]

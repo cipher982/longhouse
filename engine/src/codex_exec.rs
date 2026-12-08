@@ -174,6 +174,58 @@ fn codex_console_input_registry() -> &'static Mutex<HashMap<String, Arc<CodexCon
     &REGISTRY
 }
 
+/// The live Codex Console invocation of each Longhouse session, by session id.
+///
+/// The provider thread id is how a later turn normally finds its live worker,
+/// but a turn can arrive without one (the host had not yet recorded the
+/// binding) or under one this worker does not answer to. Such a turn used to
+/// start a second worker, which then failed on this session's conversation
+/// lock: "already has an active Longhouse owner on this machine". The session
+/// is the identity a worker holds that lock under, so it is the key a turn
+/// falls back to.
+fn codex_session_invocations() -> &'static Mutex<HashMap<String, String>> {
+    static REGISTRY: LazyLock<Mutex<HashMap<String, String>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &REGISTRY
+}
+
+/// Holds a session's entry in [`codex_session_invocations`] for one invocation.
+struct CodexSessionInvocation {
+    session_id: String,
+    launch_id: String,
+}
+
+impl CodexSessionInvocation {
+    fn register(session_id: &str, launch_id: &str) -> Self {
+        if let Ok(mut registry) = codex_session_invocations().lock() {
+            registry.insert(session_id.to_string(), launch_id.to_string());
+        }
+        Self {
+            session_id: session_id.to_string(),
+            launch_id: launch_id.to_string(),
+        }
+    }
+}
+
+impl Drop for CodexSessionInvocation {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = codex_session_invocations().lock() {
+            if registry.get(&self.session_id) == Some(&self.launch_id) {
+                registry.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+fn codex_session_invocation(session_id: &str) -> Option<Arc<ConsoleInvocation>> {
+    let launch_id = codex_session_invocations()
+        .lock()
+        .ok()?
+        .get(session_id)
+        .cloned()?;
+    crate::console_lifecycle::lookup_launch(&launch_id)
+}
+
 fn codex_console_input(launch_id: &str) -> Option<Arc<CodexConsoleInput>> {
     codex_console_input_registry()
         .lock()
@@ -297,8 +349,17 @@ async fn console_control(
 }
 
 /// The control channel of `run_id`'s running turn, waiting up to `grace` for one
-/// that is still starting. A run that is neither registered nor starting has
-/// ended (or never began) and is refused at once.
+/// that is not registered yet. Only a run this machine recorded as ended is
+/// refused at once.
+///
+/// A run that is neither registered nor starting used to be refused at once,
+/// as if it had ended. But the host serves a turn as running before every
+/// path here has registered it (the turn start and the steer travel as two
+/// commands, and the host acts on the first one's reply), so a steer sent in
+/// the first seconds of a turn was told the turn was not there, and the
+/// person saw "Not delivered" for a turn they could watch running (self-host
+/// stranger run, 2026-12-08). Waiting costs a refused steer `grace`; the
+/// steer that would have been lost is delivered.
 async fn console_sender(
     run_id: &str,
     grace: Duration,
@@ -317,11 +378,20 @@ async fn console_sender(
             .lock()
             .map_err(|_| "console control registry poisoned".to_string())?
             .contains(run_id);
-        if !starting || std::time::Instant::now() >= deadline {
+        if std::time::Instant::now() >= deadline || (!starting && console_run_ended(run_id)) {
             return Err("turn_not_steerable".to_string());
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
+}
+
+/// Whether this machine recorded `run_id`'s turn as over (its claim is settled).
+fn console_run_ended(run_id: &str) -> bool {
+    crate::turn_claims::default_registry()
+        .and_then(|registry| registry.read(run_id))
+        .is_ok_and(|claim| {
+            claim.state == "terminal" || claim.state == "failed" || claim.terminal_event.is_some()
+        })
 }
 
 async fn console_control_within(
@@ -1555,30 +1625,59 @@ pub async fn start_codex_exec_once(config: CodexExecRunConfig) -> Result<CodexEx
         return bind_codex_wake_turn(config, invocation).await;
     }
     if config.origin == "user" && config.fork_thread_id.is_none() {
-        if let Some(provider_thread_id) = config.resume_thread_id.as_deref() {
-            if let Some(invocation) = crate::console_lifecycle::lookup("codex", provider_thread_id)
+        // The live worker answers to its provider thread; a turn the host sent
+        // without that id (or with one this worker does not hold) still belongs
+        // to the session's own worker, never to a second one beside it.
+        let invocation = config
+            .resume_thread_id
+            .as_deref()
+            .and_then(|thread| crate::console_lifecycle::lookup("codex", thread))
+            .or_else(|| codex_session_invocation(&config.session_id));
+        if let Some(invocation) = invocation {
+            if invocation.state() == InvocationState::Responding
+                && invocation.pending_wake_id().is_none()
             {
-                match invocation.state() {
-                    InvocationState::Parked => {
-                        return adopt_parked_codex_turn(config, invocation).await;
-                    }
-                    InvocationState::Responding => {
-                        let Some(wake_id) = invocation.pending_wake_id() else {
-                            bail!("Codex Console invocation already has an active turn");
-                        };
-                        let mut config = config;
-                        config.wake_id = Some(wake_id);
-                        return bind_codex_wake_turn(config, invocation).await;
-                    }
-                    InvocationState::Closed => {
-                        invocation.wait_stopped().await;
-                        crate::console_lifecycle::unregister(&invocation.launch_id);
-                    }
+                // The turn before this one is still settling (its result is
+                // in, the worker is not parked yet): a message sent as a turn
+                // ends lands here. Wait for the worker to park instead of
+                // refusing the turn.
+                wait_until_not_responding(&invocation, PARK_WAIT).await;
+            }
+            match invocation.state() {
+                InvocationState::Parked => {
+                    return adopt_parked_codex_turn(config, invocation).await;
+                }
+                InvocationState::Responding => {
+                    let Some(wake_id) = invocation.pending_wake_id() else {
+                        bail!("Codex Console invocation already has an active turn");
+                    };
+                    let mut config = config;
+                    config.wake_id = Some(wake_id);
+                    return bind_codex_wake_turn(config, invocation).await;
+                }
+                InvocationState::Closed => {
+                    invocation.wait_stopped().await;
+                    crate::console_lifecycle::unregister(&invocation.launch_id);
                 }
             }
         }
     }
     start_new_codex_exec(config).await
+}
+
+/// Longest a new turn waits for the session's worker to park after its last
+/// turn ended. The same bound a start waits for this machine's own previous
+/// owner to release the conversation.
+const PARK_WAIT: Duration = crate::conversation_lock::OWN_RELEASE_WAIT;
+
+async fn wait_until_not_responding(invocation: &ConsoleInvocation, wait: Duration) {
+    let deadline = tokio::time::Instant::now() + wait;
+    while invocation.state() == InvocationState::Responding
+        && invocation.pending_wake_id().is_none()
+        && tokio::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn start_new_codex_exec(config: CodexExecRunConfig) -> Result<CodexExecRunSummary> {
@@ -2646,6 +2745,7 @@ async fn run_codex_invocation(
         finish_runtime_turn(runtime, &config.session_id, &config.run_id).await;
         return Err(error);
     }
+    let _session_invocation = CodexSessionInvocation::register(&config.session_id, &launch_id);
     if recovered_claim.is_none() {
         if let Err(error) = record_codex_run(
             &config,
@@ -4778,14 +4878,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_for_a_run_that_is_not_starting_is_refused_at_once() {
-        let started = std::time::Instant::now();
-        let outcome = console_control_within("never-started", Duration::from_secs(5), |reply| {
-            ConsoleControl::Interrupt { reply }
+    async fn a_steer_that_arrives_before_its_run_registers_waits_for_it() {
+        // The host serves a turn as running before every start path has
+        // registered it here: a steer in that gap used to be refused at once
+        // as "turn_not_steerable" (self-host stranger run, 2026-12-08).
+        let run_id = "registers-after-the-steer";
+        let registered = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let (steer_tx, mut steer_rx) = mpsc::unbounded_channel::<ConsoleControl>();
+            console_steer_registry()
+                .lock()
+                .unwrap()
+                .insert(run_id.to_string(), steer_tx);
+            let _registration = ConsoleSteerRegistration(run_id.to_string());
+            if let Some(ConsoleControl::Steer { reply, .. }) = steer_rx.recv().await {
+                let _ = reply.send(Ok(()));
+            }
+        });
+        let outcome = console_control_within(run_id, Duration::from_secs(5), |reply| {
+            ConsoleControl::Steer {
+                text: "steer".to_string(),
+                image_paths: Vec::new(),
+                reply,
+            }
         })
         .await;
+        registered.await.unwrap();
+        assert_eq!(outcome, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_run_never_seen_here_is_refused_once_the_grace_runs_out() {
+        let started = std::time::Instant::now();
+        let outcome =
+            console_control_within("never-started", Duration::from_millis(200), |reply| {
+                ConsoleControl::Interrupt { reply }
+            })
+            .await;
         assert_eq!(outcome, Err("turn_not_steerable".to_string()));
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+    }
+
+    #[test]
+    fn a_run_this_machine_settled_counts_as_ended_and_a_live_one_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        temp_env::with_var("LONGHOUSE_HOME", Some(temp.path()), || {
+            let registry = crate::turn_claims::default_registry().unwrap();
+            let (session_id, thread_id) = (
+                uuid::Uuid::new_v4().to_string(),
+                uuid::Uuid::new_v4().to_string(),
+            );
+            let (live, settled) = (
+                uuid::Uuid::new_v4().to_string(),
+                uuid::Uuid::new_v4().to_string(),
+            );
+            for run_id in [&live, &settled] {
+                registry
+                    .claim(run_id, &session_id, &thread_id, None, None, "codex")
+                    .unwrap();
+            }
+            registry
+                .mark_terminal(&settled, "run_completed", None)
+                .unwrap();
+            assert!(console_run_ended(&settled));
+            assert!(!console_run_ended(&live));
+            assert!(!console_run_ended(&uuid::Uuid::new_v4().to_string()));
+        });
     }
 
     #[tokio::test]
@@ -6411,6 +6569,68 @@ for line in sys.stdin:
         wait_for_codex_invocation_closed(&launch_id).await;
         assert_fake_process_group_gone(first.process_group_id.unwrap()).await;
         ScenarioOutcome::Passed
+    }
+
+    /// A turn the host sent without the provider thread id (it had not
+    /// recorded the binding yet) belongs to the session's live worker. It used
+    /// to start a second `codex app-server`, which failed on the session's
+    /// conversation lock: "already has an active Longhouse owner on this
+    /// machine" (self-host stranger run, 2026-12-08).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_turn_without_the_provider_thread_goes_to_the_sessions_live_worker() {
+        let _agent_state = crate::console_adapter::agent_state_guard();
+        let temp = tempfile::tempdir().unwrap();
+        let longhouse_home = temp.path().join("longhouse");
+        let _home = IsolatedLonghouseHome::set(&longhouse_home);
+        let (fake_codex, input_log) = fake_app_server_for_scenario(temp.path(), "UserSend");
+        let (api_url, mut received) = spawn_runtime_capture_server().await;
+        let first_config = scenario_run_config(
+            temp.path(),
+            &api_url,
+            &fake_codex,
+            "start a background command",
+        );
+        claim_codex_test_run(&first_config);
+        let first = start_codex_exec_once(first_config.clone()).await.unwrap();
+        let mut events = Vec::new();
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == first.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        let first_claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&first.run_id)
+            .unwrap();
+        assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
+        let launch_id = first_claim.launch_id.clone().unwrap();
+
+        let mut user_config = scenario_run_config(
+            temp.path(),
+            &api_url,
+            &fake_codex,
+            "a turn with no thread id",
+        );
+        user_config.session_id = first.session_id.clone();
+        user_config.thread_id = first_config.thread_id.clone();
+        user_config.resume_thread_id = None;
+        user_config.origin = "user".to_string();
+        claim_codex_test_run(&user_config);
+        let user_run = start_codex_exec_once(user_config.clone()).await.unwrap();
+        assert_eq!(user_run.pid, first.pid, "the live worker took the turn");
+        wait_for_captured_event(&mut received, &mut events, |event| {
+            event["run_id"] == user_run.run_id && event["kind"] == "terminal_signal"
+        })
+        .await;
+        let user_claim = crate::turn_claims::default_registry()
+            .unwrap()
+            .read(&user_run.run_id)
+            .unwrap();
+        assert!(user_claim.adopted_parked_invocation);
+        assert!(fs::read_to_string(input_log)
+            .unwrap()
+            .contains("a turn with no thread id"));
+        wait_for_codex_invocation_closed(&launch_id).await;
+        assert_fake_process_group_gone(first.process_group_id.unwrap()).await;
     }
 
     async fn assert_fake_process_group_gone(process_group_id: i32) {

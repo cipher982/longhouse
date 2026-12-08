@@ -1534,7 +1534,13 @@ async fn shutdown_recovered_claude_group(claim: &crate::turn_claims::TurnClaim) 
 /// Enter a running Claude Console turn with `text` (see
 /// `claude_channel_control::record_console_steer`). `Err("turn_not_steerable")`
 /// unless this run's recorded Claude process is still the live one.
-pub fn steer_claude_print_turn(
+///
+/// The host serves the turn as running once its input is written, before
+/// Claude has taken it; a steer recorded then would be cleared by the turn's
+/// own UserPromptSubmit. So the steer waits (up to `STEER_START_GRACE`) for
+/// Claude to mark this turn active. Past the grace it is recorded anyway, as
+/// it was before the wait existed; if the turn ends meanwhile it is refused.
+pub async fn steer_claude_print_turn(
     run_id: &str,
     session_id: &str,
     text: &str,
@@ -1542,13 +1548,24 @@ pub fn steer_claude_print_turn(
 ) -> std::result::Result<(), String> {
     let not_steerable = || "turn_not_steerable".to_string();
     let registry = crate::turn_claims::default_registry().map_err(|err| err.to_string())?;
-    let claim = registry.read(run_id).map_err(|_| not_steerable())?;
-    if claim.session_id != session_id
-        || claim.provider != "claude"
-        || claim.adapter.as_deref() != Some(CLAUDE_PRINT_ADAPTER)
-        || claim.state != "spawned"
-    {
-        return Err(not_steerable());
+    let spawned = || {
+        let claim = registry.read(run_id).ok()?;
+        (claim.session_id == session_id
+            && claim.provider == "claude"
+            && claim.adapter.as_deref() == Some(CLAUDE_PRINT_ADAPTER)
+            && claim.state == "spawned")
+            .then_some(claim)
+    };
+    let mut claim = spawned().ok_or_else(not_steerable)?;
+    if let Ok(claimed_at) = chrono::DateTime::parse_from_rfc3339(&claim.claimed_at) {
+        let since = std::time::SystemTime::from(claimed_at);
+        let deadline = Instant::now() + crate::console_adapter::STEER_START_GRACE;
+        while !crate::claude_channel_control::console_turn_active_since(session_id, since)
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            claim = spawned().ok_or_else(not_steerable)?;
+        }
     }
     let (Some(pid), Some(expected_start)) = (claim.pid, claim.process_start_time.as_deref()) else {
         return Err(not_steerable());
@@ -3558,6 +3575,11 @@ if prompt.startswith("scenario=orphan"):
     emit({"type": "system", "subtype": "task_notification", "task_id": "orphan-1", "status": "stopped", "summary": "Background shell command didn't finish before the previous session ended"})
     emit({"type": "result", "subtype": "success", "is_error": False, "num_turns": 0, "result": ""})
     time.sleep(0.6)
+# What the UserPromptSubmit lifecycle hook does when Claude takes the prompt.
+active = pathlib.Path.home() / ".claude" / "channels" / "longhouse" / "sessions" / f"{session_id}.turn-active.json"
+if session_id:
+    active.parent.mkdir(parents=True, exist_ok=True)
+    active.write_text("{}")
 emit({"type": "user", "message": message, "isReplay": True})
 if count <= int((root / "failures").read_text()):
     emit({"type": "assistant", "error": "authentication_failed", "is_api_error_message": True, "message": {"content": [{"type": "text", "text": "Not logged in - Please run /login"}]}})
@@ -4712,6 +4734,73 @@ for _ in sys.stdin:
         assert_fake_groups_gone(&fake).await;
     }
 
+    /// The steer of the stranger run's shape: sent the moment the host serves
+    /// the turn as running, before Claude has taken the prompt. Recorded then,
+    /// UserPromptSubmit would clear it as a leftover; it waits instead.
+    #[tokio::test]
+    async fn a_steer_sent_before_claude_takes_the_prompt_survives_user_prompt_submit() {
+        let _home = FakeHome::new();
+        let session_id = Uuid::new_v4().to_string();
+        let run_id = Uuid::new_v4().to_string();
+        let thread_id = Uuid::new_v4().to_string();
+        let turn_id = Uuid::new_v4().to_string();
+        let registry = crate::turn_claims::default_registry().unwrap();
+        registry
+            .claim(
+                &run_id,
+                &session_id,
+                &thread_id,
+                Some(&turn_id),
+                None,
+                "claude",
+            )
+            .unwrap();
+        let pid = std::process::id();
+        registry
+            .mark_spawned_invocation(
+                &run_id,
+                pid,
+                i32::try_from(pid).unwrap(),
+                crate::turn_claims::process_start_time_for_pid(Some(pid)),
+                CLAUDE_PRINT_ADAPTER,
+                "launch",
+                Some(&session_id),
+                "/dev/null",
+                "/dev/null",
+                json!({}),
+            )
+            .unwrap();
+        let hook_session = session_id.clone();
+        let hook = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            crate::claude_channel_control::lifecycle_hook_turn_control(
+                &hook_session,
+                "UserPromptSubmit",
+                &json!({}),
+            );
+        });
+        let started = Instant::now();
+        steer_claude_print_turn(&run_id, &session_id, "early steer", None)
+            .await
+            .unwrap();
+        hook.await.unwrap();
+        assert!(
+            started.elapsed() < crate::console_adapter::STEER_START_GRACE / 2,
+            "the steer waited for UserPromptSubmit, not for the grace to run out"
+        );
+        let queue = crate::claude_channel_control::default_state_root()
+            .map(PathBuf::from)
+            .unwrap()
+            .join("sessions")
+            .join(format!("{session_id}.steers"));
+        let queued: Vec<Value> = std::fs::read_dir(&queue)
+            .unwrap()
+            .map(|entry| serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap())
+            .collect();
+        assert_eq!(queued.len(), 1, "{queued:?}");
+        assert_eq!(queued[0]["text"], "early steer");
+    }
+
     #[tokio::test]
     async fn console_restart_contract() {
         run_claude_restart_contract().await;
@@ -4755,7 +4844,9 @@ for _ in sys.stdin:
             crate::console_lifecycle::lookup_launch(&first.launch_id).is_some(),
             "the recovered engine must register the live invocation"
         );
-        steer_claude_print_turn(&first.run_id, &session_id, "steer after recovery", None).unwrap();
+        steer_claude_print_turn(&first.run_id, &session_id, "steer after recovery", None)
+            .await
+            .unwrap();
         let completed = wait_for_terminal(&first.run_id).await;
         assert_eq!(
             completed.result.as_ref().unwrap()["terminal_state"],
