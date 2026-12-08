@@ -767,15 +767,20 @@ def main() -> int:
             elapsed = round(time.monotonic() - import_started, 3)
             if first is None and any(provider_id in visible for provider_id in all_ids):
                 first = elapsed
-            recent_session_ids = {visible[provider_id] for provider_id in recent_ids if provider_id in visible}
+            # Recent sessions are asked for by id, not found in the manifest:
+            # offset paging over a list that grows while it is read skips rows,
+            # and on 2026-12-08 it hid 10 of 288 recent sessions for 107 s after
+            # they were open-able. Imported Claude transcripts keep their UUID.
+            recent_session_ids = {visible.get(provider_id, provider_id) for provider_id in recent_ids}
             all_session_ids = {visible[provider_id] for provider_id in all_ids if provider_id in visible}
             if recent is None and recent_ids:
                 confirmed_at = mark_readable(base_url, token, recent_session_ids, recent_readable)
                 if confirmed_at is not None and len(recent_session_ids) == len(recent_ids):
                     recent = round(confirmed_at - import_started, 3)
-            if recent_ids and (not recent_progress or recent_progress[-1][1:] != [len(recent_session_ids), len(recent_readable)]):
-                # (elapsed, recent sessions visible, recent sessions readable)
-                recent_progress.append([elapsed, len(recent_session_ids), len(recent_readable)])
+            visible_recent = sum(1 for provider_id in recent_ids if provider_id in visible)
+            if recent_ids and (not recent_progress or recent_progress[-1][1:] != [visible_recent, len(recent_readable)]):
+                # (elapsed, recent sessions in the manifest, recent sessions open-able)
+                recent_progress.append([elapsed, visible_recent, len(recent_readable)])
             backlog = engine_backlog(engine_db)
             if complete is None and len(all_session_ids) == len(all_ids) and backlog == {"pending_envelopes": 0, "spool_pending": 0, "spool_dead": 0}:
                 complete = elapsed
