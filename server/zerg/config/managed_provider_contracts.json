@@ -4617,7 +4617,7 @@
         "console": {
           "live_reply_text": "known_bad",
           "source": "cursor_print runtime events (stream-json assistant events)",
-          "reason": "Longhouse runs cursor-agent --print without --stream-partial-output, so each assistant event is a whole message: the reply reaches the client only once the model has finished it"
+          "reason": "The engine posts cursor_print's assistant events but the host publishes no live preview from them (make prove cursor/console fails at host_published), and Longhouse runs cursor-agent --print without --stream-partial-output, so each event is a whole message anyway"
         },
         "helm": {
           "live_reply_text": "known_bad",
