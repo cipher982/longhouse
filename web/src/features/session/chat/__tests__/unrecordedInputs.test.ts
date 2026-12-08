@@ -6,6 +6,7 @@ import {
   isSettledDelivery,
   loadedTranscript,
   sentBeforeNewestRow,
+  steerAwaitingRow,
   transcriptShowsSend,
 } from "../unrecordedInputs";
 
@@ -96,5 +97,23 @@ describe("unrecorded inputs", () => {
     expect(sentBeforeNewestRow(receipt({ created_at: "2026-12-08T14:59:00Z" }), loaded)).toBe(true);
     expect(sentBeforeNewestRow(receipt({ created_at: "2026-12-08T15:00:05Z" }), loaded)).toBe(false);
     expect(sentBeforeNewestRow(receipt({ created_at: "2026-12-08T14:59:00Z" }), loadedTranscript([]))).toBe(false);
+  });
+
+  it("keeps a delivered steer with no row at the bottom while the turn it was sent into runs", () => {
+    // Sent 14:43:18 while Claude wrote its reply (saved 14:43:20); Claude
+    // reads it at its Stop hook and writes its row after the reply.
+    const reply = { ...userRow("reply", "done", "2026-12-08T14:43:20Z"), event: { ...userRow("reply", "done", "2026-12-08T14:43:20Z").event, role: "assistant" } } as TimelineItem;
+    const loaded = loadedTranscript([userRow("turn", "start", "2026-12-08T14:40:00Z"), reply]);
+    const steer = receipt({ intent: "steer", created_at: "2026-12-08T14:43:18Z" });
+    expect(sentBeforeNewestRow(steer, loaded)).toBe(true);
+    expect(steerAwaitingRow(steer, loaded, true)).toBe(true);
+    // The session stopped: the steer stands at its send time.
+    expect(steerAwaitingRow(steer, loaded, false)).toBe(false);
+    // A newer user row started another turn: the steer's turn is over.
+    const later = loadedTranscript([userRow("turn", "start", "2026-12-08T14:40:00Z"), reply, userRow("next", "next", "2026-12-08T14:50:00Z")]);
+    expect(steerAwaitingRow(steer, later, true)).toBe(false);
+    // Only steers, and only before they are linked.
+    expect(steerAwaitingRow({ ...steer, intent: "auto" }, loaded, true)).toBe(false);
+    expect(steerAwaitingRow({ ...steer, durable_event_id: "evt-1" }, loaded, true)).toBe(false);
   });
 });

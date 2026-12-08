@@ -690,7 +690,8 @@ struct SessionView: View {
                 return nil
             },
             excluding: Set(localInputs.map(\.clientRequestId)),
-            loadedFrom: firstLoadedDate
+            loadedFrom: firstLoadedDate,
+            sessionRunning: viewModel.detail?.isSessionExecuting ?? false
         )
         return localInputs + placedReceiptInputs
     }

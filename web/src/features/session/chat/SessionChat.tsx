@@ -102,6 +102,7 @@ import {
   isSettledDelivery,
   loadedTranscript,
   sentBeforeNewestRow,
+  steerAwaitingRow,
   transcriptShowsSend,
 } from "./unrecordedInputs";
 import "./session-chat.css";
@@ -2945,10 +2946,11 @@ export function SessionChat({
         isSettledDelivery(row) &&
         row.created_at &&
         !failedBeforeRecorded(row) &&
-        !sentBeforeNewestRow(row, loaded)
+        (!sentBeforeNewestRow(row, loaded) || steerAwaitingRow(row, loaded, isSessionExecuting))
       ) {
-        // Delivered after every row this page has read: its event may be on
-        // the way, so it waits at the bottom, below anything it came after.
+        // Delivered after every row this page has read, or a steer its running
+        // turn has not written down yet: its event may be on the way, so it
+        // waits at the bottom, below anything it came after.
         inFlight.push({
           key,
           clientRequestId,
@@ -3151,6 +3153,7 @@ export function SessionChat({
   }, [
     isComposerDisabled,
     isManagedLocal,
+    isSessionExecuting,
     isSubmitting,
     loaded,
     ownsManagedInputs,

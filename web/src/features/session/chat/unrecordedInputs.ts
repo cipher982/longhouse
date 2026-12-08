@@ -38,6 +38,8 @@ export interface LoadedTranscript {
   requestIds: ReadonlySet<string>;
   /** The newest saved row's time (live previews excluded), or NaN when nothing is loaded. */
   newestMs: number;
+  /** The newest loaded user row's time on the head branch, or NaN when none is loaded. */
+  newestUserMs: number;
 }
 
 function timeMs(value: string | null | undefined): number {
@@ -64,15 +66,17 @@ export function loadedTranscript(items: readonly TimelineItem[] | null | undefin
   const eventIds = new Set<string>();
   const requestIds = new Set<string>();
   let newestMs = Number.NaN;
+  let newestUserMs = Number.NaN;
   for (const item of items ?? []) {
     const at = isLivePreviewTimelineItem(item) ? Number.NaN : itemTimeMs(item);
     if (Number.isFinite(at) && !(at <= newestMs)) newestMs = at;
     if (item.kind !== "message" || item.event.role !== "user" || item.event.is_head_branch === false) continue;
+    if (Number.isFinite(at) && !(at <= newestUserMs)) newestUserMs = at;
     eventIds.add(String(item.event.id));
     const requestId = item.event.input_origin?.client_request_id;
     if (requestId) requestIds.add(requestId);
   }
-  return { eventIds, requestIds, newestMs };
+  return { eventIds, requestIds, newestMs, newestUserMs };
 }
 
 /**
@@ -110,4 +114,17 @@ export function transcriptShowsSend(
 export function sentBeforeNewestRow(send: QueuedInputSummary, loaded: LoadedTranscript): boolean {
   const at = timeMs(send.created_at);
   return Number.isFinite(at) && Number.isFinite(loaded.newestMs) && at <= loaded.newestMs;
+}
+
+/**
+ * A delivered steer whose row has not been written yet. Claude reads a steer
+ * at its next tool boundary or at its Stop hook, so the row lands later in the
+ * turn it was sent into, after rows saved since it was sent: it waits at the
+ * bottom while that turn runs. The turn is over once the session stops or a
+ * newer user row starts another; then the steer stands at its send time.
+ */
+export function steerAwaitingRow(send: QueuedInputSummary, loaded: LoadedTranscript, sessionRunning: boolean): boolean {
+  if (!sessionRunning || send.intent !== "steer" || send.durable_event_id) return false;
+  const at = timeMs(send.created_at);
+  return Number.isFinite(at) && !(at < loaded.newestUserMs);
 }

@@ -331,6 +331,27 @@ struct SessionInputReconciliationTests {
         #expect(SessionViewModel.resolvedSubmittedInputIds(submittedInputs: [input("steer")], events: [reply, echo], receipts: [steer]) == ["steer"])
     }
 
+    /// The same report, before Claude has written the steer's row: delivered
+    /// (queued for the Stop hook), not linked, the reply already loaded. While
+    /// the session runs it waits at the tail; once the session stops, or a
+    /// newer user row starts another turn, it stands at its send time.
+    @Test
+    func unlinkedSteerWaitsAtTheTailWhileItsTurnRuns() {
+        let start = userEvent("start", text: "build it", at: "2026-12-08T14:40:00Z")
+        let reply = assistantEvent("reply", at: "2026-12-08T14:43:20Z")
+        let steer = served("steer", text: "also check the iOS path", at: "2026-12-08T14:43:18Z", intent: "steer", turnState: nil)
+        let loaded = LoadedTranscript(events: [start, reply])
+        let running = UnrecordedInputs.placedInputs(receipts: [steer], loaded: loaded, excluding: [], sessionRunning: true)
+        #expect(running.map(\.placedAtSendTime) == [false])
+        let stopped = UnrecordedInputs.placedInputs(receipts: [steer], loaded: loaded, excluding: [], sessionRunning: false)
+        #expect(stopped.map(\.placedAtSendTime) == [true])
+        let next = LoadedTranscript(events: [start, reply, userEvent("next", text: "next", at: "2026-12-08T14:50:00Z")])
+        let nextTurn = UnrecordedInputs.placedInputs(receipts: [steer], loaded: next, excluding: [], sessionRunning: true)
+        #expect(nextTurn.map(\.placedAtSendTime) == [true])
+        let send = served("send", text: "updates?", at: "2026-12-08T14:43:18Z", turnState: nil)
+        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: loaded, excluding: [], sessionRunning: true).map(\.placedAtSendTime) == [true])
+    }
+
     /// A delivered send with no event stands at its send time only once the
     /// page has read past it; before that its event may still come.
     @Test

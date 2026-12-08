@@ -176,6 +176,8 @@ struct LoadedTranscript: Sendable {
     var requestIds: Set<String> = []
     /// The newest saved row's time (live previews excluded), nil when nothing is loaded.
     var newest: Date?
+    /// The newest loaded user row's time on the head branch, nil when none is loaded.
+    var newestUser: Date?
 
     init(events: [SessionEvent]) {
         for event in events where event.eventOrigin != "live_provisional" {
@@ -183,6 +185,9 @@ struct LoadedTranscript: Sendable {
                 newest = at
             }
             guard event.role == "user", event.isHeadBranch else { continue }
+            if let at = LonghouseDateParser.parse(event.timestamp), newestUser.map({ at > $0 }) ?? true {
+                newestUser = at
+            }
             eventIds.insert(event.id)
             if let id = event.inputOrigin?.clientRequestId { requestIds.insert(id) }
         }
@@ -249,6 +254,23 @@ enum UnrecordedInputs {
     nonisolated static func sentBeforeNewestRow(_ createdAt: Date, loaded: LoadedTranscript) -> Bool {
         guard let newest = loaded.newest else { return false }
         return createdAt <= newest
+    }
+
+    /// A delivered steer whose row has not been written yet. Claude reads a
+    /// steer at its next tool boundary or at its Stop hook, so the row lands
+    /// later in the turn it was sent into, after rows saved since it was sent:
+    /// it waits at the tail while that turn runs. The turn is over once the
+    /// session stops or a newer user row starts another; then the steer stands
+    /// at its send time. Same rule as the web's `steerAwaitingRow`.
+    nonisolated static func steerAwaitingRow(
+        _ receipt: SessionInputReceipt,
+        createdAt: Date,
+        loaded: LoadedTranscript,
+        sessionRunning: Bool
+    ) -> Bool {
+        guard sessionRunning, receipt.intent == "steer", receipt.eventId == nil else { return false }
+        guard let newestUser = loaded.newestUser else { return true }
+        return createdAt >= newestUser
     }
 
     private nonisolated static let completionPrefixes = ["Background task finished: ", "Background agent finished: "]
@@ -328,7 +350,8 @@ enum UnrecordedInputs {
         loaded: LoadedTranscript,
         notificationEvents: [SessionEvent] = [],
         excluding ownClientRequestIds: Set<String>,
-        loadedFrom: Date? = nil
+        loadedFrom: Date? = nil,
+        sessionRunning: Bool = false
     ) -> [SubmittedInput] {
         let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
         return receipts.compactMap { receipt in
@@ -365,7 +388,8 @@ enum UnrecordedInputs {
             )
             if let createdAt {
                 input.placedAtSendTime = isNotice || lost
-                    || (!linked && sentBeforeNewestRow(createdAt, loaded: loaded))
+                    || (!linked && sentBeforeNewestRow(createdAt, loaded: loaded)
+                        && !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning))
             }
             return input
         }
