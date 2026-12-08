@@ -1163,7 +1163,7 @@ class CatalogDaemon:
         ),
         "machine.models.list.v2": _Route(
             "_list_machine_models",
-            frozenset({"device_id", "limit", "owner_id", "provider"}),
+            frozenset({"device_id", "limit", "owner_id"}),
             "machine.models.list.v2 has invalid parameters",
         ),
         "session.provider_recency.list.v2": _Route(
@@ -3577,8 +3577,6 @@ class CatalogDaemon:
             return self._error(request, "invalid_request", "owner_id must be a positive integer")
         if not isinstance(params["device_id"], str) or not 1 <= len(params["device_id"]) <= 255:
             return self._error(request, "invalid_request", "device_id must contain 1 to 255 characters")
-        if not isinstance(params["provider"], str) or not 1 <= len(params["provider"]) <= 64:
-            return self._error(request, "invalid_request", "provider must contain 1 to 64 characters")
         if type(params["limit"]) is not int or not 1 <= params["limit"] <= 50:
             return self._error(request, "invalid_request", "limit must be an integer from 1 through 50")
         assert self._store is not None

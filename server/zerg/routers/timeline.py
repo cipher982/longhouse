@@ -313,20 +313,17 @@ def list_browser_machine_workspaces(
     )
 
 
-@router.get("/machines/{device_id}/providers/{provider}/models", response_model=MachineModelsResponse)
+@router.get("/machines/{device_id}/models", response_model=MachineModelsResponse)
 def list_browser_machine_models(
     device_id: str,
-    provider: str,
-    limit: int = Query(12, ge=1, le=50, description="Max history rows to return"),
+    limit: int = Query(12, ge=1, le=50, description="Max history rows per provider"),
     current_user=Depends(get_current_browser_caller),
 ) -> MachineModelsResponse:
-    """Browser launch-picker models. Same body shape as the agents route."""
-    owner_id = int(current_user.owner_id)
+    """Every provider's picker models for one machine. Clients keep it and revalidate in the background."""
     return machine_model_choices(
         get_machine_control_channel_registry(),
-        owner_id=owner_id,
+        owner_id=int(current_user.owner_id),
         device_id=device_id,
-        provider=provider,
         limit=limit,
     )
 

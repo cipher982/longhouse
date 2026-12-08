@@ -211,17 +211,8 @@ def machine_workspaces(
     )
 
 
-def machine_models(
-    *,
-    owner_id: int,
-    device_id: str,
-    provider: str,
-    limit: int,
-) -> dict[str, Any]:
-    return _call(
-        "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": device_id, "provider": provider, "limit": limit},
-    )
+def machine_models(*, owner_id: int, device_id: str, limit: int) -> dict[str, Any]:
+    return _call("machine.models.list.v2", {"owner_id": owner_id, "device_id": device_id, "limit": limit})
 
 
 def provider_recency(*, owner_id: int, days_back: int) -> dict[str, Any]:

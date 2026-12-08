@@ -1,4 +1,4 @@
-"""The launch picker's model list for one machine and provider.
+"""The model picker's lists for one machine, every provider at once.
 
 Two sources, merged here and nowhere else:
 
@@ -10,7 +10,10 @@ Two sources, merged here and nowhere else:
 - **What Longhouse saw run.** Usage facts and Console launches, newest
   first (catalogd ``machine.models.list.v2``).
 
-Clients render the result in order and hold no provider knowledge.
+Every provider comes back in one response: a client reads it once per machine,
+keeps it, and switches agents without asking again. The machine's own lists are
+in memory here; history is one catalog read. Clients render the result in order
+and hold no provider knowledge.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from typing import Mapping
 from zerg.schemas.machines import MachineModel
 from zerg.schemas.machines import MachineModelDefault
 from zerg.schemas.machines import MachineModelsResponse
+from zerg.schemas.machines import MachineProviderModels
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_models as machine_model_history
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
@@ -46,26 +50,14 @@ def _borrowed_list(
     return device_id, []
 
 
-def machine_model_choices(
+def _provider_models(
     registry: MachineControlChannelRegistry,
     *,
     owner_id: int,
     device_id: str,
     provider: str,
-    limit: int,
-) -> MachineModelsResponse:
-    # History only ranks and extends the machine's own list, so a slow or
-    # unavailable catalog must not hide the models the machine reported.
-    try:
-        history = machine_model_history(
-            owner_id=owner_id,
-            device_id=device_id,
-            provider=provider,
-            limit=limit,
-        ).get("models", [])
-    except CatalogReadError as exc:
-        logger.warning("Model history unavailable device=%s provider=%s code=%s", device_id, provider, exc.code)
-        history = []
+    history: list[Mapping[str, Any]],
+) -> MachineProviderModels:
     last_used = {str(row["model"]).casefold(): row for row in history}
 
     own = registry.provider_models(owner_id=owner_id, device_id=device_id, provider=provider) or {}
@@ -111,9 +103,38 @@ def machine_model_choices(
                 last_used_at=row["last_used_at"],
             )
         )
+    return MachineProviderModels(provider=provider, default=default, models=rows)
+
+
+def machine_model_choices(
+    registry: MachineControlChannelRegistry,
+    *,
+    owner_id: int,
+    device_id: str,
+    limit: int,
+) -> MachineModelsResponse:
+    """Every provider's picker rows for one machine, in one read."""
+
+    # History only ranks and extends the machine's own lists, so a slow or
+    # unavailable catalog must not hide the models the machine reported.
+    try:
+        history = machine_model_history(owner_id=owner_id, device_id=device_id, limit=limit).get("providers", {})
+    except CatalogReadError as exc:
+        logger.warning("Model history unavailable device=%s code=%s", device_id, exc.code)
+        history = {}
+    providers = set(history)
+    for info in registry.list_for_owner(owner_id=owner_id):
+        providers.update(info.provider_models)
     return MachineModelsResponse(
         device_id=device_id,
-        provider=provider,
-        default=default,
-        models=rows,
+        providers=[
+            _provider_models(
+                registry,
+                owner_id=owner_id,
+                device_id=device_id,
+                provider=provider,
+                history=list(history.get(provider) or []),
+            )
+            for provider in sorted(providers)
+        ],
     )

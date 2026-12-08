@@ -340,34 +340,28 @@ def test_recent_models_dedupes_orders_and_serves_both_machine_routes(live_catalo
 
     direct = live_catalog.rpc(
         "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": "cinder", "provider": "codex", "limit": 12},
+        {"owner_id": owner_id, "device_id": "cinder", "limit": 12},
     )
-    assert [item["model"] for item in direct["models"]] == ["model-a", "Model-B"]
-    assert all(item["last_used_at"] for item in direct["models"])
+    assert [item["model"] for item in direct["providers"]["codex"]] == ["model-a", "Model-B"]
+    assert all(item["last_used_at"] for item in direct["providers"]["codex"])
 
     with live_catalog.http_client() as client:
-        agents = client.get(
-            "/agents/machines/cinder/providers/codex/models",
-            params={"limit": 12},
-            headers={"X-Agents-Token": token},
-        )
-        assert agents.status_code == 200, agents.text
-        assert [item["model"] for item in agents.json()["models"]] == ["model-a", "Model-B"]
         browser = client.get(
-            "/timeline/machines/cinder/providers/codex/models",
+            "/timeline/machines/cinder/models",
             params={"limit": 12},
             cookies={"longhouse_session": live_catalog.browser_cookie(owner_id=owner_id, email="recent-models@example.test")},
         )
         assert browser.status_code == 200, browser.text
-        assert [item["model"] for item in browser.json()["models"]] == ["model-a", "Model-B"]
+        body = browser.json()
+        assert body["device_id"] == "cinder"
+        (codex,) = [entry for entry in body["providers"] if entry["provider"] == "codex"]
+        assert [item["model"] for item in codex["models"]] == ["model-a", "Model-B"]
         # Display names use the session header's naming, so the composer's
         # model chip and usage_latest.label never disagree. No machine is
         # connected here, so every row is history and there is no default.
-        for response in (agents, browser):
-            body = response.json()
-            assert [item["label"] for item in body["models"]] == ["model a", "model b"]
-            assert {item["source"] for item in body["models"]} == {"history"}
-            assert body["default"] is None
+        assert [item["label"] for item in codex["models"]] == ["model a", "model b"]
+        assert {item["source"] for item in codex["models"]} == {"history"}
+        assert codex["default"] is None
 
 
 def test_console_launch_models_count_as_history_for_providers_without_usage(live_catalog):
@@ -408,9 +402,9 @@ def test_console_launch_models_count_as_history_for_providers_without_usage(live
 
     result = live_catalog.rpc(
         "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": "cinder", "provider": "cursor", "limit": 12},
+        {"owner_id": owner_id, "device_id": "cinder", "limit": 12},
     )
-    assert [(row["model"], row["device_id"]) for row in result["models"]] == [("kimi-k3", "cinder"), ("grok-4.7", "cinder")]
+    assert [(row["model"], row["device_id"]) for row in result["providers"]["cursor"]] == [("kimi-k3", "cinder"), ("grok-4.7", "cinder")]
 
 
 class _ReportRegistry:
@@ -435,8 +429,9 @@ class _ReportRegistry:
 def _choices(monkeypatch, registry, *, device_id: str, provider: str, history: list[dict[str, object]]):
     from zerg.services import machine_models
 
-    monkeypatch.setattr(machine_models, "machine_model_history", lambda **_kwargs: {"models": history})
-    return machine_models.machine_model_choices(registry, owner_id=1, device_id=device_id, provider=provider, limit=12)
+    monkeypatch.setattr(machine_models, "machine_model_history", lambda **_kwargs: {"providers": {provider: history}})
+    result = machine_models.machine_model_choices(registry, owner_id=1, device_id=device_id, limit=12)
+    return next(entry for entry in result.providers if entry.provider == provider)
 
 
 def test_machine_list_leads_history_follows_and_default_is_named(monkeypatch):
@@ -511,7 +506,7 @@ def test_slow_history_still_serves_the_machines_own_list(monkeypatch):
 
     registry = _ReportRegistry({"cube-ws": {"claude": {"default": {"model": "opus"}, "models": [{"model": "claude-opus-5-5"}]}}})
     monkeypatch.setattr(machine_models, "machine_model_history", unavailable)
-    result = machine_models.machine_model_choices(registry, owner_id=1, device_id="cube-ws", provider="claude", limit=12)
+    (result,) = machine_models.machine_model_choices(registry, owner_id=1, device_id="cube-ws", limit=12).providers
     assert result.default is not None and result.default.model == "opus"
     assert [(row.model, row.source, row.last_used_at) for row in result.models] == [("claude-opus-5-5", "machine", None)]
 
@@ -636,9 +631,9 @@ def test_recent_models_borrows_from_other_enrolled_machines_with_local_first(liv
 
     result = live_catalog.rpc(
         "machine.models.list.v2",
-        {"owner_id": owner_id, "device_id": "cube-ws", "provider": "claude", "limit": 12},
+        {"owner_id": owner_id, "device_id": "cube-ws", "limit": 12},
     )
-    assert [(m["model"], m["device_id"]) for m in result["models"]] == [
+    assert [(m["model"], m["device_id"]) for m in result["providers"]["claude"]] == [
         ("claude-haiku-5-5", "cube-ws"),
         ("claude-opus-5-5", "cinder"),
         ("claude-sonnet-5-5", "cinder"),

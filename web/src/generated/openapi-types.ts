@@ -1475,7 +1475,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/timeline/machines/{device_id}/providers/{provider}/models": {
+    "/api/timeline/machines/{device_id}/models": {
         parameters: {
             query?: never;
             header?: never;
@@ -1484,9 +1484,9 @@ export interface paths {
         };
         /**
          * List Browser Machine Models
-         * @description Browser launch-picker models. Same body shape as the agents route.
+         * @description Every provider's picker models for one machine. Clients keep it and revalidate in the background.
          */
-        get: operations["list_browser_machine_models_timeline_machines__device_id__providers__provider__models_get"];
+        get: operations["list_browser_machine_models_timeline_machines__device_id__models_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2010,26 +2010,6 @@ export interface paths {
          * @description Frecency-ranked recent workspaces for the launch picker, scoped to one machine.
          */
         get: operations["list_machine_workspaces_agents_machines__device_id__workspaces_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/{device_id}/providers/{provider}/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Machine Models
-         * @description The launch picker's models for one machine and provider (see services/machine_models.py).
-         */
-        get: operations["list_machine_models_agents_machines__device_id__providers__provider__models_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5183,17 +5163,10 @@ export interface components {
              */
             device_id: string;
             /**
-             * Provider
-             * @description Provider CLI the models are for.
+             * Providers
+             * @description Every provider the machine reported or the owner ran, by provider id. One read serves the whole picker.
              */
-            provider: string;
-            /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
-            default?: components["schemas"]["MachineModelDefault"] | null;
-            /**
-             * Models
-             * @description Machine rows in provider order, then history rows newest first.
-             */
-            models?: components["schemas"]["MachineModel"][];
+            providers?: components["schemas"]["MachineProviderModels"][];
         };
         /** MachinePresenceIn */
         MachinePresenceIn: {
@@ -5254,6 +5227,21 @@ export interface components {
             project: string;
             /** Sessions */
             sessions: number;
+        };
+        /** MachineProviderModels */
+        MachineProviderModels: {
+            /**
+             * Provider
+             * @description Provider CLI the models are for.
+             */
+            provider: string;
+            /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
+            default?: components["schemas"]["MachineModelDefault"] | null;
+            /**
+             * Models
+             * @description Machine rows in provider order, then history rows newest first.
+             */
+            models?: components["schemas"]["MachineModel"][];
         };
         /** MachineResourceUsage */
         MachineResourceUsage: {
@@ -13374,16 +13362,15 @@ export interface operations {
             };
         };
     };
-    list_browser_machine_models_timeline_machines__device_id__providers__provider__models_get: {
+    list_browser_machine_models_timeline_machines__device_id__models_get: {
         parameters: {
             query?: {
-                /** @description Max history rows to return */
+                /** @description Max history rows per provider */
                 limit?: number;
             };
             header?: never;
             path: {
                 device_id: string;
-                provider: string;
             };
             cookie?: never;
         };
@@ -14455,41 +14442,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceSuggestionsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_machine_models_agents_machines__device_id__providers__provider__models_get: {
-        parameters: {
-            query?: {
-                /** @description Max history rows to return */
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                device_id: string;
-                provider: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineModelsResponse"];
                 };
             };
             /** @description Validation Error */

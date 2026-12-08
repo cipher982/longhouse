@@ -243,13 +243,20 @@ class MachineModelDefault(UTCBaseModel):
     label: str = Field(..., description="What the CLI runs when Longhouse sends no model.")
 
 
-class MachineModelsResponse(UTCBaseModel):
-    device_id: str = Field(..., description="Machine the models are for.")
+class MachineProviderModels(UTCBaseModel):
     provider: str = Field(..., description="Provider CLI the models are for.")
     default: MachineModelDefault | None = Field(
         None, description="What this machine's CLI runs with no model sent; null when the machine has not said."
     )
     models: list[MachineModel] = Field(default_factory=list, description="Machine rows in provider order, then history rows newest first.")
+
+
+class MachineModelsResponse(UTCBaseModel):
+    device_id: str = Field(..., description="Machine the models are for.")
+    providers: list[MachineProviderModels] = Field(
+        default_factory=list,
+        description="Every provider the machine reported or the owner ran, by provider id. One read serves the whole picker.",
+    )
 
 
 class ArchiveBacklogResponse(UTCBaseModel):
