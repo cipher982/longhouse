@@ -11,14 +11,18 @@ report field.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import sqlite3
 import zipfile
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 from uuid import uuid4
 
+import numpy as np
 import pytest
 from tests_lite._archive_tier_fixture import make_archive_tier
 from tests_lite.test_user_data_deletion import TENANT
@@ -27,6 +31,8 @@ from tests_lite.test_user_data_deletion import _commit_params
 from tests_lite.test_user_data_deletion import _write_media
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.server import CatalogDaemon
+from zerg.embedding_space import ACTIVE_EMBEDDING_DIMS
+from zerg.embedding_space import ACTIVE_EMBEDDING_MODEL
 from zerg.searchd.server import SearchDaemon
 from zerg.searchd.store import object_set_hash
 from zerg.services import data_export
@@ -102,6 +108,121 @@ async def _index_for_search(search: CatalogClient, *, session_id: UUID, params: 
     )
 
 
+def _unit_vector() -> str:
+    vector = np.zeros(ACTIVE_EMBEDDING_DIMS, dtype=np.float32)
+    vector[0] = 1.0
+    return base64.b64encode(vector.tobytes()).decode("ascii")
+
+
+async def _embed(search: CatalogClient, *, session_id: UUID, generation_id: str) -> None:
+    await search.call(
+        "search.embedding.write.v2",
+        {
+            "session_id": str(session_id),
+            "owner_id": str(OWNER),
+            "generation_id": generation_id,
+            "revision": "1",
+            "model": ACTIVE_EMBEDDING_MODEL,
+            "dims": ACTIVE_EMBEDDING_DIMS,
+            "complete": True,
+            "desired_episode_ordinals": [0],
+            "reused_episodes": [],
+            "episodes": [
+                {
+                    "episode_ordinal": 0,
+                    "event_index_start": 0,
+                    "event_index_end": 1,
+                    "start_order_time_us": 1,
+                    "content_hash": "a" * 64,
+                    "embedding": _unit_vector(),
+                }
+            ],
+        },
+    )
+
+
+async def _embedded_sessions(search: CatalogClient, database: Path) -> set[str]:
+    """Sessions with stored embeddings; the dense query never serves any other."""
+
+    result = await search.call(
+        "search.embedding.query.v2",
+        {
+            "model": ACTIVE_EMBEDDING_MODEL,
+            "owner_id": str(OWNER),
+            "dims": ACTIVE_EMBEDDING_DIMS,
+            "query_embedding": _unit_vector(),
+            "limit": 10,
+            "project": None,
+            "provider": None,
+            "environment": None,
+            "exclude_environments": None,
+            "since_iso": None,
+        },
+    )
+    served = {row["session_id"] for row in result["results"]}
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+    try:
+        stored = {row[0] for row in connection.execute("SELECT DISTINCT session_id FROM episode_embeddings")}
+    finally:
+        connection.close()
+    assert served <= stored
+    return stored
+
+
+async def _send_input_with_image(catalog: CatalogClient, *, session_id: UUID, attachment_root: Path, text: str) -> tuple[str, str]:
+    """A message sent from the web with one image, as the send route stores it."""
+
+    upserted = await catalog.call(
+        "session.input.receipt.upsert.v2",
+        {
+            "receipt": {
+                "owner_id": OWNER,
+                "session_id": str(session_id),
+                "provider": "codex",
+                "text": text,
+                "intent": "follow_up",
+                "status": "delivered",
+                "client_request_id": f"web-{uuid4()}",
+                "device_id": "cinder",
+                "thread_id": None,
+                "archive_session_input_id": None,
+                "control_command_id": None,
+                "delivery_request_id": None,
+                "enqueue_archive_projection": False,
+                "error": None,
+                "expires_at": None,
+            }
+        },
+        timeout_seconds=RPC,
+    )
+    receipt_id = upserted["receipt"]["id"]
+    attachment_id = str(uuid4())
+    blob = attachment_root / str(session_id) / f"{attachment_id}.bin"
+    blob.parent.mkdir(parents=True, exist_ok=True)
+    blob.write_bytes(b"\x89PNG web-sent image")
+    await catalog.call(
+        "session.input.attachment.create.v2",
+        {
+            "attachment": {
+                "id": attachment_id,
+                "input_receipt_id": receipt_id,
+                "owner_id": OWNER,
+                "session_id": str(session_id),
+                "mime_type": "image/png",
+                "byte_size": blob.stat().st_size,
+                "sha256": "c" * 64,
+                "blob_path": f"{session_id}/{attachment_id}.bin",
+                "original_filename": "screenshot.png",
+                "original_byte_size": blob.stat().st_size,
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            },
+            "allow_unbound": False,
+        },
+        timeout_seconds=RPC,
+    )
+    return receipt_id, attachment_id
+
+
 async def _search_hits(search: CatalogClient, query: str) -> int:
     result = await search.call(
         "search.query.v2",
@@ -164,14 +285,21 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
                 catalog, media_hash=media_hash, object_path=media_path, byte_size=media_size, session_id=session_id, now=now
             )
             await _index_for_search(search, session_id=session_id, params=params, text=text, thread_id=thread_id)
+            await _embed(search, session_id=session_id, generation_id=params["render_manifest"]["generation_id"])
+            sent = await _send_input_with_image(
+                catalog, session_id=session_id, attachment_root=tier.attachment_root, text=f"web-sent {session_id}"
+            )
             archive_files = tier.seed_session(session_id, media_payload=f"legacy-png-{session_id}".encode())
             sessions[session_id] = {
+                "sent": sent,
                 "raw": object_root / raw.object_path,
                 "render": object_root / render.object_path,
                 "media": object_root / media_path,
                 **{f"archive_{k}": v for k, v in archive_files.items()},
             }
         assert await _search_hits(search, "needle") == 2
+        search_db = search_root / "search.db"
+        assert await _embedded_sessions(search, search_db) == {str(victim), str(keeper)}
 
         # 1. Export: a zip with both sessions' raw transcript, media and the legacy archive.
         started = data_export.start_export(OWNER)
@@ -188,11 +316,29 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
                 assert archive.read(raw_files[0]).decode().strip() == text
                 assert f"sessions/{session_id}/session.json" in names
                 assert [n for n in names if n.startswith(f"sessions/{session_id}/media/")]
+                # Messages sent from the web, and their images.
+                receipt_id, attachment_id = sessions[session_id]["sent"]
+                inputs = [json.loads(line) for line in archive.read(f"sessions/{session_id}/inputs.jsonl").decode().splitlines()]
+                assert [row["text"] for row in inputs] == [f"web-sent {session_id}"]
+                image = f"inputs/{receipt_id}/{attachment_id}.png"
+                assert inputs[0]["attachments"] == [
+                    {
+                        "id": attachment_id,
+                        "mime_type": "image/png",
+                        "byte_size": len(b"\x89PNG web-sent image"),
+                        "sha256": "c" * 64,
+                        "original_filename": "screenshot.png",
+                        "created_at": inputs[0]["attachments"][0]["created_at"],
+                        "file": image,
+                    }
+                ]
+                assert archive.read(f"sessions/{session_id}/{image}") == b"\x89PNG web-sent image"
             assert "archive/tables/events.jsonl" in names and "archive/tables/source_lines.jsonl" in names
             assert any(n.startswith("archive/chunks/") for n in names)
             assert any(n.startswith("archive/media/") for n in names)
             manifest = json.loads(archive.read("manifest.json"))
             assert manifest["counts"]["sessions"] == 2 and manifest["counts"]["raw_objects"] == 2
+            assert manifest["counts"]["inputs"] == 2 and manifest["counts"]["input_attachments"] == 2
             assert archive.testzip() is None
         # Only the owner can reach it.
         assert data_export.get_export(OWNER + 1, started.export_id) is None
@@ -204,11 +350,13 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
         assert {t.name: t.state for t in report.tiers}["backups"] == "ages_out"
         assert all(t.state in {"deleted", "nothing_there", "ages_out"} for t in report.tiers), report.tiers
         for key, path in sessions[victim].items():
-            assert not path.exists(), key
+            assert key == "sent" or not path.exists(), key
         for key, path in sessions[keeper].items():
-            assert path.exists(), key
+            assert key == "sent" or path.exists(), key
         assert await _search_hits(search, "needle-victim") == 0
         assert await _search_hits(search, "needle-keeper") == 1
+        assert await _embedded_sessions(search, search_db) == {str(keeper)}
+        assert not (tier.attachment_root / str(victim)).exists() or not list((tier.attachment_root / str(victim)).iterdir())
         assert tier.counts()["sessions"] == 1 and tier.counts()["events"] == 1
         assert data_export.delete_all_exports(OWNER) == 1  # the route does this; the zip held the victim
         assert data_export.export_file(OWNER, started.export_id) is None
@@ -217,9 +365,10 @@ async def test_export_then_delete_session_then_account_empties_every_tier(tmp_pa
         account = await delete_account_data(owner_id=OWNER)
         assert account.complete, account.partial
         assert account.sessions_deleted == 2
-        for path in sessions[keeper].values():
-            assert not path.exists()
+        for key, path in sessions[keeper].items():
+            assert key == "sent" or not path.exists(), key
         assert await _search_hits(search, "needle") == 0
+        assert await _embedded_sessions(search, search_db) == set()
         assert tier.counts() == {"sessions": 0, "events": 0, "source_lines": 0, "archive_chunks": 0, "media_objects": 0, "media_refs": 0}
         assert not (tier.archive_root / "tenants").exists()
         assert list(tier.attachment_root.iterdir()) == []

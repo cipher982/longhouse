@@ -1073,6 +1073,11 @@ class CatalogDaemon:
         ),
         "session.input.recent.list.v2": _Route("_list_recent_input_receipts"),
         "session.input.receipts.list.v2": _Route("_list_session_input_receipts"),
+        "session.input.export.list.v2": _Route(
+            "_export_session_inputs",
+            frozenset({"owner_id", "session_id", "after", "limit"}),
+            "session.input.export.list.v2 has invalid parameters",
+        ),
         "session.provider_facts.list.v2": _Route("_list_session_provider_facts"),
         "session.provider_facts.insert.v2": _Route("_insert_session_provider_facts"),
         "storage.session.rebuild_inputs.v2": _Route(
@@ -2928,6 +2933,26 @@ class CatalogDaemon:
             self._store.list_session_input_receipts,
             session_id=request.params["session_id"],
         )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _export_session_inputs(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = request.params
+        if type(params["owner_id"]) is not int or params["owner_id"] <= 0:
+            return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        if not _is_canonical_uuid(params["session_id"]):
+            return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        if type(params["limit"]) is not int or not 1 <= params["limit"] <= 500:
+            return self._error(request, "invalid_request", "limit must be an integer from 1 through 500")
+        after = params["after"]
+        if after is not None:
+            if not (isinstance(after, list) and len(after) == 2 and all(_is_string(value, maximum=255) for value in after)):
+                return self._error(request, "invalid_request", "after must be null or [created_at, id]")
+            try:
+                datetime.fromisoformat(after[0])
+            except ValueError:
+                return self._error(request, "invalid_request", "after[0] must be an ISO timestamp")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.export_session_inputs, **params)
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _list_session_provider_facts(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

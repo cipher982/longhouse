@@ -12,6 +12,10 @@ What goes in the zip:
 * ``sessions/<id>/session.json`` and the raw provider transcript records
   (``raw/*.jsonl``, one provider line per line, plus ``raw/index.jsonl``), and
   the session's media files, from the storage-v2 catalog and object store.
+* ``sessions/<id>/inputs.jsonl`` every message sent to the session from the web,
+  phone or another session, and ``sessions/<id>/inputs/`` the images attached
+  to them that are still on disk (attachment blobs are a short-lived delivery
+  cache, so older ones are listed but gone).
 * ``archive/`` the older archive store: every session-keyed table as JSONL, the
   sealed chunk files, and archive media blobs, when any exist.
 * ``manifest.json`` with counts, written last, and ``README.txt``.
@@ -45,6 +49,7 @@ from zerg.services.archive_purge import archive_database_factory
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.media_store import absolute_media_path
 from zerg.services.raw_object_workers import storage_v2_root
+from zerg.services.session_input_attachments import attachment_blob_root
 from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
 from zerg.storage_v2.raw_objects import read_raw_object_from_store
 
@@ -56,6 +61,8 @@ _RAW_PAGE = 50
 _SESSION_PAGE = 500
 _MAX_MEDIA_BYTES = 64 * 1024 * 1024
 _ROW_BATCH = 2000
+_INPUT_PAGE = 200
+_ATTACHMENT_EXTENSIONS = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}
 
 _TASKS: dict[str, asyncio.Task[None]] = {}
 
@@ -250,7 +257,16 @@ class _Builder:
         self.status = status
         self.directory = directory
         self.zf: zipfile.ZipFile | None = None
-        self.counts = {"sessions": 0, "raw_objects": 0, "raw_records": 0, "media_files": 0, "archive_tables": 0, "archive_files": 0}
+        self.counts = {
+            "sessions": 0,
+            "raw_objects": 0,
+            "raw_records": 0,
+            "media_files": 0,
+            "inputs": 0,
+            "input_attachments": 0,
+            "archive_tables": 0,
+            "archive_files": 0,
+        }
         self.sessions: list[dict[str, Any]] = []
 
     async def _put(self, name: str, data: bytes) -> None:
@@ -373,6 +389,46 @@ class _Builder:
         if index_lines:
             await self._put(f"{prefix}/raw/index.jsonl", ("\n".join(index_lines) + "\n").encode("utf-8"))
         await self._export_media(catalog, session_id, prefix)
+        await self._export_inputs(catalog, owner, session_id, prefix)
+
+    async def _export_inputs(self, catalog: Any, owner: str, session_id: str, prefix: str) -> None:
+        """Messages sent to the session through Longhouse, and their images."""
+
+        blob_root = attachment_blob_root().resolve()
+        lines: list[str] = []
+        after: list[str] | None = None
+        while True:
+            page = await catalog.call(
+                "session.input.export.list.v2",
+                {"owner_id": int(owner), "session_id": session_id, "after": after, "limit": _INPUT_PAGE},
+                timeout_seconds=_RPC_TIMEOUT,
+            )
+            receipts = page.get("receipts") or []
+            for receipt in receipts:
+                attachments = []
+                for attachment in receipt.get("attachments") or []:
+                    blob = (blob_root / str(attachment.get("blob_path") or "")).resolve()
+                    exported = None
+                    if attachment.get("blob_path") and blob.is_relative_to(blob_root) and blob.is_file():
+                        extension = _ATTACHMENT_EXTENSIONS.get(str(attachment.get("mime_type")), ".bin")
+                        exported = f"inputs/{receipt['id']}/{attachment['id']}{extension}"
+                        await self._put(f"{prefix}/{exported}", await asyncio.to_thread(blob.read_bytes))
+                        self.counts["input_attachments"] += 1
+                    attachments.append(
+                        {key: attachment.get(key) for key in ("id", "mime_type", "byte_size", "sha256", "original_filename", "created_at")}
+                        | {"file": exported}
+                    )
+                lines.append(
+                    json.dumps(
+                        {**{key: value for key, value in receipt.items() if key != "owner_id"}, "attachments": attachments}, default=str
+                    )
+                )
+                self.counts["inputs"] += 1
+            if not receipts or page.get("has_more") is not True:
+                break
+            after = [str(receipts[-1]["created_at"]), str(receipts[-1]["id"])]
+        if lines:
+            await self._put(f"{prefix}/inputs.jsonl", ("\n".join(lines) + "\n").encode("utf-8"))
 
     async def _export_media(self, catalog: Any, session_id: str, prefix: str) -> None:
         after_kind: str | None = None
@@ -474,6 +530,8 @@ sessions/<session id>/session.json   what Longhouse knows about the session
 sessions/<session id>/raw/*.jsonl    the provider transcript, one provider line per line
 sessions/<session id>/raw/index.jsonl  which machine and source each raw file came from
 sessions/<session id>/media/         images from the session
+sessions/<session id>/inputs.jsonl   messages you sent to the session from the web, phone or another session
+sessions/<session id>/inputs/        images attached to those messages, while they are still kept
 archive/                             the older archive store (tables as JSONL, chunk files, media), if you have any
 manifest.json                        counts and the session list
 

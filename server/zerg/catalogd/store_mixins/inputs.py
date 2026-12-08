@@ -29,6 +29,7 @@ from zerg.catalogd.store import _input_receipt_dto
 from zerg.catalogd.store import _input_receipt_rows
 from zerg.catalogd.store import _live_control_session_dto
 from zerg.catalogd.store import _read_snapshot
+from zerg.catalogd.store import _RowReceipt
 from zerg.catalogd.store import _write_transaction
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveDirectedInput
@@ -699,6 +700,56 @@ class InputsMixin:
         with _read_snapshot(self.engine) as connection:
             receipts = _input_receipt_rows(connection, session_id=session_id, limit=limit)
             return {"receipts": receipts, "commit_seq": str(_current_commit_seq(connection))}
+
+    def export_session_inputs(
+        self,
+        *,
+        owner_id: int,
+        session_id: str,
+        after: list[str] | None,
+        limit: int,
+    ) -> dict[str, Any]:
+        """Every input the owner sent to a session, oldest first, for a data export.
+
+        Each receipt carries all of its attachment rows, expired ones
+        included: their blobs are a short-lived delivery cache, so the export
+        copies whichever blobs are still on disk and records the rest.
+        """
+
+        table = LiveSessionInputReceipt.__table__
+        attachment_table = LiveSessionInputAttachment.__table__
+        query = select(table).where(table.c.session_id == session_id, table.c.owner_id == owner_id)
+        if after is not None:
+            after_created_at = datetime.fromisoformat(after[0])
+            query = query.where(
+                or_(
+                    table.c.created_at > after_created_at,
+                    (table.c.created_at == after_created_at) & (table.c.id > after[1]),
+                )
+            )
+        with _read_snapshot(self.engine) as connection:
+            rows = connection.execute(query.order_by(table.c.created_at.asc(), table.c.id.asc()).limit(limit + 1)).mappings().all()
+            page = rows[:limit]
+            attachments: dict[str, list[dict[str, Any]]] = {}
+            if page:
+                for row in (
+                    connection.execute(
+                        select(attachment_table)
+                        .where(
+                            attachment_table.c.session_id == session_id,
+                            attachment_table.c.owner_id == owner_id,
+                            attachment_table.c.input_receipt_id.in_([row["id"] for row in page]),
+                        )
+                        .order_by(attachment_table.c.created_at.asc(), attachment_table.c.id.asc())
+                    )
+                    .mappings()
+                    .all()
+                ):
+                    attachments.setdefault(str(row["input_receipt_id"]), []).append(_input_attachment_dto(SimpleNamespace(**row)))
+            return {
+                "receipts": [_input_receipt_dto(_RowReceipt(row), attachments=attachments.get(str(row["id"]), [])) for row in page],
+                "has_more": len(rows) > limit,
+            }
 
     def link_input_receipts_to_events(
         self,
