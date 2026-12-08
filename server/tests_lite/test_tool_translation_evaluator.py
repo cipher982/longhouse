@@ -8,7 +8,6 @@ from typer.testing import CliRunner
 from zerg.cli.main import app
 from zerg.services.agents.models import EventIngest
 from zerg.services.session_views import EventResponse
-from zerg.services.shipper.parser import _extract_assistant_events
 from zerg.services.tool_translation_evaluator import evaluate_codex_archive
 from zerg.services.tool_translation_evaluator import evaluate_manifest
 from zerg.services.tool_translation_evaluator import write_evidence_package
@@ -78,21 +77,8 @@ def test_cli_emits_machine_readable_report_without_payload_values():
     assert "const r = await" not in result.stdout
 
 
-def test_string_tool_input_survives_parser_ingest_and_response_contracts():
+def test_string_tool_input_survives_ingest_and_response_contracts():
     raw_input = 'const r = await tools.exec_command({cmd:"pwd"}); text(r.output);'
-    parsed = list(
-        _extract_assistant_events(
-            {
-                "uuid": "message-1",
-                "timestamp": "2026-07-23T12:00:00Z",
-                "message": {"content": [{"type": "tool_use", "id": "call-1", "name": "exec", "input": raw_input}]},
-            },
-            "session-1",
-            0,
-        )
-    )
-
-    assert parsed[0].tool_input_json == raw_input
     ingest = EventIngest(
         role="assistant",
         tool_name="exec",

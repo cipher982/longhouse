@@ -2,7 +2,7 @@
 
 The session shipping daemon is the Rust engine (longhouse-engine).
 This module provides the supporting Python infrastructure:
-- parser.py: JSONL parsing (used by local session ingestion)
+- parser.py: tool results from one archived Claude line (orphan tool-result repair)
 - hooks.py: Claude Code hook installation + shared workspace MCP helpers
 - token.py: device token / URL persistence
 - service.py: launchd/systemd service management for longhouse-engine
@@ -16,9 +16,6 @@ Usage:
 
 from zerg.services.shipper.hooks import install_codex_hooks
 from zerg.services.shipper.hooks import install_hooks
-from zerg.services.shipper.parser import ParsedEvent
-from zerg.services.shipper.parser import parse_session_file
-from zerg.services.shipper.parser import parse_session_file_full
 from zerg.services.shipper.service import get_service_info
 from zerg.services.shipper.service import get_service_status
 from zerg.services.shipper.service import install_service
@@ -46,9 +43,6 @@ __all__ = [
     "install_service",
     "load_machine_name",
     "load_token",
-    "ParsedEvent",
-    "parse_session_file",
-    "parse_session_file_full",
     "sanitize_machine_name",
     "save_machine_name",
     "save_token",
