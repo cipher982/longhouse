@@ -654,11 +654,11 @@ pub fn run_benchmark_ship(
     let mut conn = open_db(Some(&db_path))?;
 
     let runtime = tokio::runtime::Runtime::new()?;
-    let capabilities = runtime.block_on(async {
-        client
-            .storage_v2_capabilities(machine_id, Some(std::time::Duration::from_secs(10)))
-            .await
-    })?;
+    // The startup negotiation every engine path uses, with its bounded retry: the
+    // hosted bench made one 10 s attempt after an 11-minute build, and a single
+    // connect timeout to a fresh tenant failed the nightly (2026-12-08).
+    let capabilities =
+        runtime.block_on(async { client.negotiate_storage_v2_at_startup(machine_id).await })?;
     // One gate, shared with the daemon. A private copy here would drift from the
     // real refusal -- it already had, naming no minimum host version.
     let capabilities = crate::storage_v2_wire::require_storage_v2_cutover(capabilities, api_url)?;
