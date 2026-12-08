@@ -379,7 +379,9 @@ def search_recall(
             "unpublished_sessions",
             "oldest_lag_seconds",
         }
-        if set(coverage) != required:
+        # The server may report more (indexed_sessions and expected_sessions since 2026-12); these four are the
+        # contract the evaluator judges.
+        if not required <= set(coverage):
             raise ValueError("dense recall returned malformed corpus coverage")
         if (
             not isinstance(coverage["complete"], bool)
