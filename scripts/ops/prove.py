@@ -107,6 +107,8 @@ ASSERTION_CELL = re.compile(r"^[a-z][a-z0-9_]+$")
 PROOF_PRODUCERS = {
     "pi.helm_lifecycle.v1": ("pi", "mock-model"),
     "omp.helm_lifecycle.v1": ("omp", "longhouse-mock/mock-model"),
+    # agy reaches the scripted Gemini endpoint through its own profile; the model only has to be one agy offers.
+    "antigravity.helm_lifecycle.v1": ("antigravity", "gemini-4-hydrogen-low"),
 }
 
 CELL_TIMEOUT_S = 420  # one Terminal Truth cell is 20 to 75 s; a hung provider must not hold the proof host
@@ -155,7 +157,9 @@ def classify(cell: str) -> tuple[str, dict]:
         return "tt", {"provider": provider, "mode": mode, "scenario": scenario, "key": f"{provider}/{mode}"}
     if ASSERTION_CELL.match(cell):
         return "producer", {"assertion": cell}
-    return "bad", {"reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool), web/provider/mode[:scenario] (web/omp/helm:tool) or a producer assertion id (pi_helm_steer_active)"}
+    return "bad", {
+        "reason": "not a cell name: use provider/mode[:scenario] (claude/helm:tool), web/provider/mode[:scenario] (web/omp/helm:tool) or a producer assertion id (pi_helm_steer_active)"
+    }
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -202,7 +206,9 @@ def ensure_commit_on_host(sha: str) -> None:
         cwd=repo_root(), capture_output=True, text=True, timeout=300, check=False,
     )  # fmt: skip
     if pushed.returncode != 0:
-        raise SystemExit(f"prove: cannot get {sha[:12]} to {PROOF_HOST}: fetch said {fetched.stderr.strip()!r}, push said {pushed.stderr.strip()!r}")
+        raise SystemExit(
+            f"prove: cannot get {sha[:12]} to {PROOF_HOST}: fetch said {fetched.stderr.strip()!r}, push said {pushed.stderr.strip()!r}"
+        )
 
 
 def fetch_results(run_id: str) -> Path:
@@ -219,7 +225,7 @@ def orchestrate(args: argparse.Namespace) -> int:
     started = time.monotonic()
     cells = parse_cells(args.cells)
     if not cells:
-        print("prove: no cells (CELLS=\"claude/helm pi_helm_steer_active\")", file=sys.stderr)
+        print('prove: no cells (CELLS="claude/helm pi_helm_steer_active")', file=sys.stderr)
         return 2
     if args.target != "proof":
         print(
@@ -229,7 +235,7 @@ def orchestrate(args: argparse.Namespace) -> int:
         )
         return 2
     if args.fault and (len(cells) != 1 or classify(cells[0])[0] != "producer"):
-        print("prove: FAULT=<name> runs one producer cell (CELLS=\"pi_helm_send_idle\") as a negative control", file=sys.stderr)
+        print('prove: FAULT=<name> runs one producer cell (CELLS="pi_helm_send_idle") as a negative control', file=sys.stderr)
         return 2
     bad = {c: classify(c)[1]["reason"] for c in cells if classify(c)[0] == "bad"}
     if bad:
@@ -279,7 +285,7 @@ def orchestrate(args: argparse.Namespace) -> int:
         verdict_json = ""
         for line in child.stdout:
             if line.startswith("VERDICTS "):
-                verdict_json = line[len("VERDICTS "):]
+                verdict_json = line[len("VERDICTS ") :]
         status = child.wait()
         local = fetch_results(run_id)
         if not verdict_json:
@@ -325,9 +331,9 @@ def fault_wrapper(argv: list[str], env: dict[str, str], fault: str, receipts: Pa
     config = json.dumps({"fault": fault, "receipt": "/run/longhouse-qa/receipts.jsonl"})
     script = (
         "set -e; mkdir -p /run/longhouse-qa; mount -t tmpfs -o mode=0755 tmpfs /run/longhouse-qa; "
-        "printf '%s' \"$1\" > /run/longhouse-qa/fault.json; touch /run/longhouse-qa/receipts.jsonl; chown \"$2\" /run/longhouse-qa/receipts.jsonl; "
-        "shift 2; set +e; runuser -u \"$USER_NAME\" -- \"$@\"; rc=$?; "
-        "cp /run/longhouse-qa/receipts.jsonl \"$RECEIPTS\" 2>/dev/null; chown \"$USER_NAME\" \"$RECEIPTS\" 2>/dev/null; exit $rc"
+        'printf \'%s\' "$1" > /run/longhouse-qa/fault.json; touch /run/longhouse-qa/receipts.jsonl; chown "$2" /run/longhouse-qa/receipts.jsonl; '
+        'shift 2; set +e; runuser -u "$USER_NAME" -- "$@"; rc=$?; '
+        'cp /run/longhouse-qa/receipts.jsonl "$RECEIPTS" 2>/dev/null; chown "$USER_NAME" "$RECEIPTS" 2>/dev/null; exit $rc'
     )
     user = getpass.getuser()
     inner = ["timeout", "-k", "20", str(int(timeout)), "env", "-i", *[f"{k}={v}" for k, v in env.items()], *argv]
@@ -358,14 +364,19 @@ def control_verdict(result: dict, receipts: Path, target: str, fault: str, secon
     elif others:
         verdict, reason = "FAIL", f"inconclusive, preconditions failed ({facts})"
     elif value is True or excused:
-        verdict, reason = "FAIL", f"ORACLE BLIND: the producer {'put it down to the model' if excused else 'passed the target under a fired fault'} ({facts})"
+        verdict, reason = (
+            "FAIL",
+            f"ORACLE BLIND: the producer {'put it down to the model' if excused else 'passed the target under a fired fault'} ({facts})",
+        )
     else:
         verdict, reason = "PASS", f"control caught the fault ({facts})"
     return {"verdict": verdict, "reason": reason, "seconds": seconds, "evidence": evidence}
 
 
 class ProofRun:
-    def __init__(self, run_id: str, sha: str, keep: bool, deadline: int, cell_timeout: int = 0, fault: str = "", real_cursor: bool = False) -> None:
+    def __init__(
+        self, run_id: str, sha: str, keep: bool, deadline: int, cell_timeout: int = 0, fault: str = "", real_cursor: bool = False
+    ) -> None:
         self.run_id, self.sha, self.keep = run_id, sha, keep
         self.fault = fault
         self.base = Path.home() / PROOF_BASE
@@ -422,7 +433,9 @@ class ProofRun:
         timeout = max(5.0, min(timeout, self.remaining()))
         log_path.parent.mkdir(parents=True, exist_ok=True)
         with log_path.open("ab") as sink:
-            proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
+            proc = subprocess.Popen(
+                argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True
+            )
             self.groups.append(proc)
             try:
                 return proc.wait(timeout=timeout)
@@ -449,7 +462,9 @@ class ProofRun:
 
     def sync_venv(self) -> None:
         env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(self.venv)}
-        done = subprocess.run(["uv", "sync", "--frozen", "--project", str(self.tree / "server")], env=env, capture_output=True, text=True, check=False)
+        done = subprocess.run(
+            ["uv", "sync", "--frozen", "--project", str(self.tree / "server")], env=env, capture_output=True, text=True, check=False
+        )
         if done.returncode != 0:
             raise StepFailed(f"uv sync failed: {done.stderr.strip()[-400:]}")
 
@@ -460,7 +475,7 @@ class ProofRun:
             "import importlib, json, re, sys\n"
             "from pathlib import Path\n"
             "want = json.loads(sys.argv[1]); tree = Path(sys.argv[2])\n"
-            "mods = ['zerg.qa.pi_helm_lifecycle', 'zerg.qa.omp_helm_lifecycle']\n"
+            "mods = ['zerg.qa.pi_helm_lifecycle', 'zerg.qa.omp_helm_lifecycle', 'zerg.qa.antigravity_helm_lifecycle']\n"
             "out = {}\n"
             "for mod in mods:\n"
             "    src = (tree/'server'/(mod.replace('.', '/') + '.py')).read_text()\n"
@@ -516,7 +531,20 @@ class ProofRun:
         """The engine and CLI for this commit: a cache hit by input digest, else one build in the persistent worktree."""
 
         rustc = subprocess.run(["rustc", "--version"], capture_output=True, text=True, check=False).stdout.strip()
-        tree_listing = sh("git", "-C", str(self.tree), "ls-tree", "-r", self.sha, "--", "engine", "config", "schemas", "scripts/build", "server/pyproject.toml")
+        tree_listing = sh(
+            "git",
+            "-C",
+            str(self.tree),
+            "ls-tree",
+            "-r",
+            self.sha,
+            "--",
+            "engine",
+            "config",
+            "schemas",
+            "scripts/build",
+            "server/pyproject.toml",
+        )
         digest = hashlib.sha256(f"{tree_listing}\n{rustc}\nci\n{'qa-fault-injection' if self.fault else ''}".encode()).hexdigest()[:24]
         cache = self.base / "bin-cache" / digest
         (self.base / "by-sha").mkdir(parents=True, exist_ok=True)
@@ -563,7 +591,9 @@ class ProofRun:
                 shutil.copy2(artifact, staging / name)
             shutil.rmtree(cache, ignore_errors=True)
             staging.rename(cache)
-        entries = sorted((p for p in (self.base / "bin-cache").iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.stat().st_mtime)
+        entries = sorted(
+            (p for p in (self.base / "bin-cache").iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.stat().st_mtime
+        )
         for old in entries[:-6]:
             shutil.rmtree(old, ignore_errors=True)
         return cache / "longhouse-engine", cache / "longhouse"
@@ -582,7 +612,14 @@ class ProofRun:
         for cell in cells:
             argv += ["--cell", cell["key"]]
         t0 = time.monotonic()
-        code = self.run(argv, cwd=self.tree, env=self.py_env(), log_path=self.out / f"tt-{label}.log", timeout=(self.cell_timeout or CELL_TIMEOUT_S) * max(1, len(cells)), label=f"terminal truth {label}")
+        code = self.run(
+            argv,
+            cwd=self.tree,
+            env=self.py_env(),
+            log_path=self.out / f"tt-{label}.log",
+            timeout=(self.cell_timeout or CELL_TIMEOUT_S) * max(1, len(cells)),
+            label=f"terminal truth {label}",
+        )
         seconds = time.monotonic() - t0
         rows = {}
         if out_json.is_file():
@@ -599,7 +636,12 @@ class ProofRun:
                 verdicts[cell["name"]] = {"verdict": "FAIL", "reason": reason, "seconds": seconds, "evidence": f"tt-{label}.log"}
                 any_fail = True
             else:
-                verdicts[cell["name"]] = {"verdict": "PASS" if row["ok"] else "FAIL", "reason": row["detail"], "seconds": seconds, "evidence": f"tt-{label}.json"}
+                verdicts[cell["name"]] = {
+                    "verdict": "PASS" if row["ok"] else "FAIL",
+                    "reason": row["detail"],
+                    "seconds": seconds,
+                    "evidence": f"tt-{label}.json",
+                }
                 any_fail |= not row["ok"]
         if any_fail:
             self.keep_scratch_evidence(f"tt-{label}")
@@ -630,7 +672,10 @@ class ProofRun:
         if not (cache / "index.html").is_file():
             env = {**self.env_base, "HOME": str(Path.home()), "BUN_INSTALL_CACHE_DIR": str(self.base / "bun-cache")}
             log_path = self.out / "web-build.log"
-            for argv, cwd in (([str(bun), "install", "--frozen-lockfile"], self.tree), ([str(bun), "x", "vite", "build"], self.tree / "web")):
+            for argv, cwd in (
+                ([str(bun), "install", "--frozen-lockfile"], self.tree),
+                ([str(bun), "x", "vite", "build"], self.tree / "web"),
+            ):
                 if self.run(argv, cwd=cwd, env=env, log_path=log_path, timeout=600, label="web build") != 0:
                     raise StepFailed(f"web build failed; log {log_path}")
             staging = cache.with_name(f".{digest}.{os.getpid()}")
@@ -638,7 +683,9 @@ class ProofRun:
             shutil.copytree(self.tree / "web" / "dist", staging)
             shutil.rmtree(cache, ignore_errors=True)
             staging.rename(cache)
-            for old in sorted((p for p in cache.parent.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.stat().st_mtime)[:-4]:
+            for old in sorted(
+                (p for p in cache.parent.iterdir() if p.is_dir() and not p.name.startswith(".")), key=lambda p: p.stat().st_mtime
+            )[:-4]:
                 shutil.rmtree(old, ignore_errors=True)
         os.utime(cache)
         dist = self.tree / "web" / "dist"
@@ -672,7 +719,9 @@ class ProofRun:
                 "--out-dir", str(out_dir)]  # fmt: skip
         env = self.py_env(PLAYWRIGHT_BROWSERS_PATH=str(browsers), UV_CACHE_DIR=str(self.base / "uv-cache"))
         t0 = time.monotonic()
-        code = self.run(argv, cwd=self.tree, env=env, log_path=self.out / f"{label}.log", timeout=self.cell_timeout or CELL_TIMEOUT_S, label=label)
+        code = self.run(
+            argv, cwd=self.tree, env=env, log_path=self.out / f"{label}.log", timeout=self.cell_timeout or CELL_TIMEOUT_S, label=label
+        )
         seconds = time.monotonic() - t0
         results = out_dir / "web-paint-results.json"
         rows = json.loads(results.read_text()) if results.is_file() else []
@@ -699,7 +748,11 @@ class ProofRun:
                 if not path.is_file() or path.is_symlink() or "node_modules" in path.parts or ".cache" in path.parts:
                     continue
                 size = path.stat().st_size
-                if size > 8 * 1024 * 1024 or total + size > 64 * 1024 * 1024 or path.suffix not in {".log", ".json", ".raw", ".txt", ".jsonl", ".md"}:
+                if (
+                    size > 8 * 1024 * 1024
+                    or total + size > 64 * 1024 * 1024
+                    or path.suffix not in {".log", ".json", ".raw", ".txt", ".jsonl", ".md"}
+                ):
                     continue
                 target = dest / path.relative_to(self.scratch)
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -708,7 +761,9 @@ class ProofRun:
             except OSError:
                 continue
 
-    def run_producer(self, producer_id: str, module: str, info: dict, cells: list[dict], engine: Path, cli: Path, pins: dict, verdicts: dict[str, dict]) -> None:
+    def run_producer(
+        self, producer_id: str, module: str, info: dict, cells: list[dict], engine: Path, cli: Path, pins: dict, verdicts: dict[str, dict]
+    ) -> None:
         provider, model = PROOF_PRODUCERS[producer_id]
         evidence = self.out / "producers" / producer_id / "ev"
         driver_log = self.out / "producers" / producer_id / "run.log"
@@ -716,7 +771,7 @@ class ProofRun:
             self.venv_python(), str(self.tool_path), "--producer-driver",
             "--scratch", str(self.scratch / "producer"), "--evidence-root", str(evidence), "--module", module, "--variant", cells[0]["variant"],
             "--repo-root", str(self.tree), "--engine", str(engine), "--longhouse-cli", str(cli),
-            "--provider-bin", shutil.which(provider, path=self.env_base["PATH"]) or provider,
+            "--provider-bin", shutil.which(pins[provider].get("binary") or provider, path=self.env_base["PATH"]) or provider,
             "--provider-version", pins[provider]["version"], "--model", model,
         ]  # fmt: skip
         timeout = self.cell_timeout or PRODUCER_TIMEOUT_S
@@ -725,7 +780,14 @@ class ProofRun:
         if self.fault:
             argv = fault_wrapper(argv, env, self.fault, receipts, timeout)
         t0 = time.monotonic()
-        code = self.run(argv, cwd=self.tree, env=env if not self.fault else {"PATH": env["PATH"]}, log_path=driver_log, timeout=timeout + (60 if self.fault else 0), label=producer_id)
+        code = self.run(
+            argv,
+            cwd=self.tree,
+            env=env if not self.fault else {"PATH": env["PATH"]},
+            log_path=driver_log,
+            timeout=timeout + (60 if self.fault else 0),
+            label=producer_id,
+        )
         seconds = time.monotonic() - t0
         result_path = evidence / "result.json"
         result = None
@@ -779,7 +841,9 @@ class ProofRun:
             shutil.rmtree(self.scratch, ignore_errors=True)
             shutil.rmtree(self.venv, ignore_errors=True)
             if self.tree.exists():
-                subprocess.run(["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.tree)], capture_output=True, check=False)
+                subprocess.run(
+                    ["git", "-C", str(self.repo), "worktree", "remove", "--force", str(self.tree)], capture_output=True, check=False
+                )
                 shutil.rmtree(self.tree, ignore_errors=True)
             subprocess.run(["git", "-C", str(self.repo), "worktree", "prune"], capture_output=True, check=False)
         gone = self.keep or not (self.scratch.exists() or self.venv.exists() or self.tree.exists())
@@ -926,9 +990,11 @@ def sweep_old_runs(base: Path, keep_id: str) -> None:
     trees = base / "trees"
     if trees.is_dir():
         for tree in trees.glob("run-*"):
-            rid = tree.name[len("run-"):]
+            rid = tree.name[len("run-") :]
             if rid != keep_id and time.time() - tree.stat().st_mtime > 6 * 3600:
-                subprocess.run(["git", "-C", str(base / "repo.git"), "worktree", "remove", "--force", str(tree)], capture_output=True, check=False)
+                subprocess.run(
+                    ["git", "-C", str(base / "repo.git"), "worktree", "remove", "--force", str(tree)], capture_output=True, check=False
+                )
                 shutil.rmtree(tree, ignore_errors=True)
     for scratch in [*Path("/dev/shm").glob("prove-*"), *Path("/dev/shm").glob("lp" + "[0-9a-f]" * 6)]:
         with contextlib.suppress(OSError):
@@ -972,7 +1038,12 @@ def on_host(args: argparse.Namespace) -> int:
             for cell in producer_cells:
                 info = resolved.get(cell["assertion"])
                 if info is None:
-                    verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "unknown cell: no producer of this commit has this assertion id", "seconds": 0, "evidence": ""}
+                    verdicts[cell["name"]] = {
+                        "verdict": "FAIL",
+                        "reason": "unknown cell: no producer of this commit has this assertion id",
+                        "seconds": 0,
+                        "evidence": "",
+                    }
                 elif info["producer_id"] not in PROOF_PRODUCERS or "scripted_model" not in info["evidence_classes"]:
                     verdicts[cell["name"]] = {
                         "verdict": "FAIL", "seconds": 0, "evidence": "",
@@ -1001,18 +1072,33 @@ def on_host(args: argparse.Namespace) -> int:
                     for (scenario, warm), cells in groups.items():
                         if run.remaining() < 30:
                             for cell in cells:
-                                verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "run deadline reached before this cell started", "seconds": 0, "evidence": ""}
+                                verdicts[cell["name"]] = {
+                                    "verdict": "FAIL",
+                                    "reason": "run deadline reached before this cell started",
+                                    "seconds": 0,
+                                    "evidence": "",
+                                }
                             continue
                         run.run_tt_group(scenario, warm, cells, engine, cli, verdicts)
                     for cell in web:
                         if run.remaining() < 30:
-                            verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "run deadline reached before this cell started", "seconds": 0, "evidence": ""}
+                            verdicts[cell["name"]] = {
+                                "verdict": "FAIL",
+                                "reason": "run deadline reached before this cell started",
+                                "seconds": 0,
+                                "evidence": "",
+                            }
                             continue
                         run.run_web_cell(cell, engine, cli, browsers, verdicts)
                     for producer_id, cells in runnable_producers.items():
                         if run.remaining() < 30:
                             for cell in cells:
-                                verdicts[cell["name"]] = {"verdict": "FAIL", "reason": "run deadline reached before this cell started", "seconds": 0, "evidence": ""}
+                                verdicts[cell["name"]] = {
+                                    "verdict": "FAIL",
+                                    "reason": "run deadline reached before this cell started",
+                                    "seconds": 0,
+                                    "evidence": "",
+                                }
                             continue
                         run.run_producer(producer_id, cells[0]["module"], cells[0], cells, engine, cli, pins, verdicts)
         except StepFailed as exc:
@@ -1024,7 +1110,10 @@ def on_host(args: argparse.Namespace) -> int:
     finally:
         cleanup = run.teardown()
         report = {
-            "cells": [{"cell": name, **verdicts.get(name, {"verdict": "FAIL", "reason": "no verdict", "seconds": 0, "evidence": ""})} for name in order],
+            "cells": [
+                {"cell": name, **verdicts.get(name, {"verdict": "FAIL", "reason": "no verdict", "seconds": 0, "evidence": ""})}
+                for name in order
+            ],
             "cleanup": cleanup,
             "phases": run.phases,
             "engine": run.engine_note,
@@ -1069,16 +1158,45 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--cells", default=os.environ.get("CELLS", ""))
     parser.add_argument("--sha", default=os.environ.get("SHA") or "HEAD")
-    parser.add_argument("--target", default=os.environ.get("TARGET") or "proof", help="proof (default: the proof host); factory and wisp are not built")
+    parser.add_argument(
+        "--target", default=os.environ.get("TARGET") or "proof", help="proof (default: the proof host); factory and wisp are not built"
+    )
     parser.add_argument("--deadline", type=int, default=DEFAULT_DEADLINE_S, help="seconds the whole run may take, teardown included")
-    parser.add_argument("--cell-timeout", type=int, default=0, help="seconds one cell (or producer run) may take; default %d for a Terminal Truth cell, %d for a producer" % (CELL_TIMEOUT_S, PRODUCER_TIMEOUT_S))
-    parser.add_argument("--fault", default=os.environ.get("FAULT") or "", help="run ONE producer cell as a negative control: the QA engine is told this fault through the engine-only channel (the producer is not), and PASS means the oracle caught it")
-    parser.add_argument("--real-cursor", action="store_true", help="run the Cursor slash_command cell against the real cursor-agent signed in on the proof host (bills that Cursor account)")
-    parser.add_argument("--keep", action="store_true", help="leave the proof host's scratch, venv and worktree for debugging (swept after 6 h)")
+    parser.add_argument(
+        "--cell-timeout",
+        type=int,
+        default=0,
+        help="seconds one cell (or producer run) may take; default %d for a Terminal Truth cell, %d for a producer"
+        % (CELL_TIMEOUT_S, PRODUCER_TIMEOUT_S),
+    )
+    parser.add_argument(
+        "--fault",
+        default=os.environ.get("FAULT") or "",
+        help="run ONE producer cell as a negative control: the QA engine is told this fault through the engine-only channel (the producer is not), and PASS means the oracle caught it",
+    )
+    parser.add_argument(
+        "--real-cursor",
+        action="store_true",
+        help="run the Cursor slash_command cell against the real cursor-agent signed in on the proof host (bills that Cursor account)",
+    )
+    parser.add_argument(
+        "--keep", action="store_true", help="leave the proof host's scratch, venv and worktree for debugging (swept after 6 h)"
+    )
     parser.add_argument("--on-host", action="store_true", help="internal: the proof host half")
     parser.add_argument("--run-id")
     parser.add_argument("--producer-driver", action="store_true", help="internal")
-    for name in ("scratch", "evidence-root", "module", "variant", "repo-root", "engine", "longhouse-cli", "provider-bin", "provider-version", "model"):
+    for name in (
+        "scratch",
+        "evidence-root",
+        "module",
+        "variant",
+        "repo-root",
+        "engine",
+        "longhouse-cli",
+        "provider-bin",
+        "provider-version",
+        "model",
+    ):
         parser.add_argument(f"--{name}", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.producer_driver:

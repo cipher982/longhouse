@@ -64,6 +64,11 @@ def test_the_helm_fixture_answers_every_step_with_its_own_turn() -> None:
     assert _plan(turns, leaked).turn_id == "interrupt-tool-result"
     recovered = history + [_model("x"), _user(f"Reply with exactly {recover}")]
     assert _plan(turns, recovered).turn_id == "recover"
+    # After a cold resume the reopened conversation still carries every earlier turn.
+    resumed = _marker("RESUMED")
+    reopened = recovered + [_model(recover), _user(f"Reply with exactly {resumed}")]
+    assert _plan(turns, reopened).turn_id == "resumed"
+    assert _plan(turns, reopened).text == resumed
 
 
 def test_every_helm_turn_the_receipt_expects_exists_in_the_fixture() -> None:
@@ -236,6 +241,7 @@ def test_the_cells_follow_the_lifecycle_report() -> None:
             "steer_active": {"passed": True},
             "interrupt": {"passed": True},
             "terminate_owned": {"passed": True},
+            "cold_resume": {"passed": True},
         },
     }
     assert all(helm.lifecycle_assertions(report, cleanup_ok=True).values())
@@ -273,3 +279,68 @@ def test_terminal_queries_cover_osc_colors_and_kitty_keyboard_probe() -> None:
     assert queries[b"\x1b]10;?"] == b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\"
     assert queries[b"\x1b]11;?"] == b"\x1b]11;rgb:0000/0000/0000\x1b\\"
     assert queries[b"\x1b[?u"] == b"\x1b[?0u"
+
+
+def _resume(**overrides):
+    session_id = "11111111-1111-4111-8111-111111111111"
+    launch, resumed = _marker("LAUNCH"), _marker("RESUMED")
+    before = {"session_id": session_id, "conversation_id": "c0nv", "transcript_path": "/t.jsonl", "run_id": "run-1"}
+    arguments = {
+        "session_id": session_id,
+        "before": before,
+        "after": {**before, "run_id": "run-2"},
+        "requests": [f"{launch} {resumed}"],
+        "launch_marker": launch,
+        "resumed_marker": resumed,
+        "answered": True,
+        "resume_offered": True,
+        "exit_code": None,
+    }
+    arguments.update(overrides)
+    return helm.cold_resume_held(**arguments)
+
+
+def test_a_cold_resume_that_reopened_the_conversation_passes() -> None:
+    assert _resume()["passed"] is True
+
+
+def test_a_cold_resume_into_another_conversation_does_not_pass() -> None:
+    verdict = _resume(
+        after={
+            "session_id": "11111111-1111-4111-8111-111111111111",
+            "conversation_id": "other",
+            "transcript_path": "/t.jsonl",
+            "run_id": "run-2",
+        }
+    )
+    assert verdict["failure_code"] == "resume_opened_another_conversation"
+
+
+def test_a_cold_resume_whose_model_never_saw_the_history_does_not_pass() -> None:
+    verdict = _resume(requests=["only the resumed prompt"])
+    assert verdict["failure_code"] == "resume_lost_the_history"
+
+
+def test_a_cold_resume_the_launcher_refused_does_not_pass() -> None:
+    assert _resume(exit_code=1)["failure_code"] == "resume_launcher_exited"
+    assert _resume(resume_offered=False)["failure_code"] == "resume_not_offered"
+    assert (
+        _resume(
+            after={
+                "session_id": "11111111-1111-4111-8111-111111111111",
+                "conversation_id": "c0nv",
+                "transcript_path": "/t.jsonl",
+                "run_id": "run-1",
+            }
+        )["passed"]
+        is False
+    )
+
+
+def test_the_launch_turn_end_is_read_after_its_reply() -> None:
+    marker = _marker("LAUNCH")
+    end = {"role": "system", "item": {"kind": "turn_end", "end_reason": "completed"}}
+    reply = {"role": "assistant", "content_text": marker}
+    assert helm._turn_end_served({"events": [{"role": "user", "content_text": marker}, reply, end]}, marker) is True
+    assert helm._turn_end_served({"events": [end, reply]}, marker) is False
+    assert helm._turn_end_served({"events": [reply]}, marker) is False

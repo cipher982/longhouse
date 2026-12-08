@@ -53,7 +53,7 @@ HELM_PREFIX = "LH_ANTIGRAVITY_HELM"
 HELM_INTERRUPT_TOOL_OUTPUT = "AGY_HELM_INTERRUPT_DONE_8"
 HELM_STEER_SLEEP_SECONDS = 15
 HELM_INTERRUPT_SLEEP_SECONDS = 8
-HELM_EXPECTED_TURNS = frozenset({"launch", "idle", "send-first", "sent", "steer-first", "steered", "interrupt", "recover"})
+HELM_EXPECTED_TURNS = frozenset({"launch", "idle", "send-first", "sent", "steer-first", "steered", "interrupt", "recover", "resumed"})
 
 _steer_tag: str | None = None
 
@@ -134,6 +134,8 @@ def helm_script(tag: str) -> dict[str, Any]:
 
     echo = "{{input_marker}}"
     turns: list[dict[str, Any]] = [
+        # The first turn after a cold resume: its request carries every earlier turn only if agy reopened the conversation.
+        {"id": "resumed", "match": f"{HELM_PREFIX}_RESUMED_", "match_scope": "any_user", "reply": echo},
         {"id": "recover", "match": f"{HELM_PREFIX}_RECOVER_", "match_scope": "any_user", "reply": echo},
         # An interrupted tool's output must never reach the model; if it does the interrupt did not hold, and the
         # oracle reads this turn as served.

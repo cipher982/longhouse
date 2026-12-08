@@ -20,8 +20,10 @@ An idle send that is not claimed leaves the engine waiting its 15 s claim window
 Terminate is asserted on the served run: the launcher sees agy's exit and reports the run's end, so after a remote terminate
 the served run must read ended, not just the owned process group gone.
 
-Helm resume is not a cell: ``session.resume.helm`` is ``policy_disabled`` for Antigravity (the launcher refuses
-``--conversation`` and ``-c``), and ``antigravity.resume_policy.v1`` proves the refusal.
+Cold resume runs last: after the terminate, ``longhouse antigravity --resume-session <id>`` must reopen the same agy
+conversation (``agy --conversation <full id>``) as a new run of the same Longhouse session. It is judged on what agy did:
+the hook binds the same conversation, and the first model request after the resume carries the launch turn, which only
+a reopened conversation still holds. The launch turn's end must also be served (``turn.end``, read from agy's planner).
 """
 
 from __future__ import annotations
@@ -64,6 +66,7 @@ from zerg.qa.producer_shell import Run
 from zerg.qa.provider_release_identity import sha256_file
 from zerg.qa.pty_session import ProviderPtySession
 from zerg.qa.resume_assurance import ProducerRegistration
+from zerg.qa.resume_assurance import execution_variant_key
 from zerg.qa.wait_kind import FIELD as WAITED_ON_FIELD
 from zerg.qa.wait_kind import PROVIDER_TURN
 from zerg.qa.wait_kind import RUNTIME_HOST
@@ -80,13 +83,17 @@ ASSERTIONS = (
     "antigravity_helm_steer_active",
     "antigravity_helm_interrupt",
     "antigravity_helm_terminate_owned",
+    "antigravity_helm_cold_resume",
 )
+
+# One execution key per cell, so `make prove` can name any cell of this producer.
+_VARIANTS = tuple(execution_variant_key(provider=PROVIDER, assertion_id=item, scenario_id=SCENARIO_ID, variant=None) for item in ASSERTIONS)
 
 REGISTRATION = ProducerRegistration(
     producer_id="antigravity.helm_lifecycle.v1",
-    producer_revision=2,
+    producer_revision=3,
     scenario_id=SCENARIO_ID,
-    scenario_revision=2,
+    scenario_revision=3,
     assertion_cells=tuple((item, None) for item in ASSERTIONS),
     providers=(PROVIDER,),
     platforms=("linux",),
@@ -102,6 +109,7 @@ REGISTRATION = ProducerRegistration(
         "interrupt_ended_turn_at_invocation_boundary",
         "remote_terminate_provider_group_dead",
         "remote_terminate_served_run_ended",
+        "cold_resume_reopened_the_same_conversation",
     ),
     acquisition_methods=("staged_release", "observed_install"),
     credential_binding_ids=(),
@@ -298,6 +306,53 @@ def interrupt_held(
     return verdict
 
 
+def cold_resume_held(
+    *,
+    session_id: str,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+    requests: list[str],
+    launch_marker: str,
+    resumed_marker: str,
+    answered: bool,
+    resume_offered: bool,
+    exit_code: int | None,
+) -> dict[str, Any]:
+    """A cold resume reopened the session's own conversation as a new run.
+
+    agy decides which conversation it opens, so the oracle reads agy: the hook bound the same conversation id and
+    transcript, and the model request that answered the resumed prompt carried the launch turn. A new conversation
+    would hold only the resumed prompt.
+    """
+
+    conversation = str(before.get("conversation_id") or "")
+    with_history = [body for body in requests if resumed_marker in body and launch_marker in body]
+    verdict = {
+        "resume_offered": resume_offered,
+        "launcher_exit_code": exit_code,
+        "same_session_state": str(after.get("session_id") or "") == session_id,
+        "same_conversation": bool(conversation) and str(after.get("conversation_id") or "") == conversation,
+        "same_transcript": bool(before.get("transcript_path")) and after.get("transcript_path") == before.get("transcript_path"),
+        "new_run": bool(after.get("run_id")) and after.get("run_id") != before.get("run_id"),
+        "history_reached_the_model": bool(with_history),
+        "resumed_reply_archived": answered,
+    }
+    verdict["passed"] = exit_code is None and all(value is True for key, value in verdict.items() if key != "launcher_exit_code")
+    if exit_code is not None:
+        verdict["failure_code"] = "resume_launcher_exited"
+    elif not resume_offered:
+        verdict["failure_code"] = "resume_not_offered"
+    elif not verdict["same_conversation"]:
+        verdict["failure_code"] = "resume_opened_another_conversation"
+    elif not verdict["new_run"]:
+        verdict["failure_code"] = "resume_reused_the_old_run"
+    elif not verdict["history_reached_the_model"]:
+        verdict["failure_code"] = "resume_lost_the_history"
+    elif not answered:
+        verdict["failure_code"] = "resumed_reply_missing"
+    return verdict
+
+
 def lifecycle_assertions(report: Mapping[str, Any], *, cleanup_ok: bool) -> dict[str, bool]:
     lifecycle = report.get("lifecycle") if isinstance(report.get("lifecycle"), dict) else {}
 
@@ -309,14 +364,14 @@ def lifecycle_assertions(report: Mapping[str, Any], *, cleanup_ok: bool) -> dict
             return value.get("passed") is True
         return all(item is True for item in value.values())
 
-    passed = report.get("status") == "passed"
     return {
         "antigravity_helm_launch_registration": held("launch_registration"),
         "antigravity_helm_send_idle": held("send_idle"),
         "antigravity_helm_send_active": held("send_active"),
         "antigravity_helm_steer_active": held("steer_active"),
         "antigravity_helm_interrupt": held("interrupt"),
-        "antigravity_helm_terminate_owned": passed and held("terminate_owned") and cleanup_ok,
+        "antigravity_helm_terminate_owned": held("terminate_owned") and cleanup_ok,
+        "antigravity_helm_cold_resume": held("cold_resume") and cleanup_ok,
     }
 
 
@@ -350,6 +405,29 @@ def _screen(terminal_path: Path) -> str:
 
 def _marker(kind: str) -> str:
     return f"{PREFIX}_{kind}_{uuid4().hex}"
+
+
+def _turn_end_served(events: Mapping[str, Any] | None, marker: str) -> bool:
+    """The turn that answered ``marker`` ends with a served completed turn end after the reply."""
+
+    rows = [row for row in ((events or {}).get("events") or []) if isinstance(row, dict)]
+    reply = next(
+        (index for index, row in enumerate(rows) if row.get("role") == "assistant" and marker in str(row.get("content_text") or "")),
+        None,
+    )
+    if reply is None:
+        return False
+    return any(
+        isinstance(row.get("item"), dict) and row["item"].get("kind") == "turn_end" and row["item"].get("end_reason") == "completed"
+        for row in rows[reply:]
+    )
+
+
+def _resume_state(state: Mapping[str, Any] | None) -> str | None:
+    control = (state or {}).get("control")
+    actions = control.get("actions") if isinstance(control, dict) else None
+    resume = actions.get("resume") if isinstance(actions, dict) else None
+    return resume.get("state") if isinstance(resume, dict) else None
 
 
 # The child process imports it; it lives in the neutral package.
@@ -437,18 +515,21 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
         workspace.mkdir(parents=True, exist_ok=True)
         timeout = args.timeout_secs
 
+        launch_argv = [
+            str(args.longhouse_cli),
+            "antigravity",
+            "--cwd",
+            str(workspace),
+            "--url",
+            api_url,
+            "--token",
+            token,
+            "--antigravity-bin",
+            str(args.provider_bin),
+        ]
         terminal = ProviderPtySession.start(
             argv=[
-                str(args.longhouse_cli),
-                "antigravity",
-                "--cwd",
-                str(workspace),
-                "--url",
-                api_url,
-                "--token",
-                token,
-                "--antigravity-bin",
-                str(args.provider_bin),
+                *launch_argv,
                 "--",
                 # Helm adds no permission flag: the harness stands in for a user who chose to skip prompts, which the
                 # scripted model's tool calls need.
@@ -508,7 +589,8 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
         def hosted_events() -> dict[str, Any] | None:
             return api_get(
                 f"/api/agents/sessions/{session_id}/events",
-                params={"context_mode": "forensic", "branch_mode": "head", "limit": 100},
+                # Oldest first: by the resumed turn the session holds well over 100 rows.
+                params={"context_mode": "forensic", "branch_mode": "head", "limit": 1000},
             )
 
         def served_state() -> dict[str, Any] | None:
@@ -566,6 +648,8 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
             "first_reply_archived": True,
             "provider_process_recorded": provider_pid is not None,
             "send_control_served": _can_send_canonical(control),
+            # agy writes no turn-end record; the parser reads it from the answer-only planner step.
+            "turn_end_served": bool(poll(lambda: _turn_end_served(hosted_events(), launch_marker), timeout=30, interval=0.5)),
         }
 
         # Idle send: nothing is running, so no hook fires; the launcher must claim the message and start a turn.
@@ -722,6 +806,61 @@ def _reach(run: Run, args: argparse.Namespace) -> None:
             group_dead=group_dead,
             run_lifecycle=_run_lifecycle(final_state),
         )
+
+        # Cold resume: the person runs the Resume command the ended session offers.
+        before_resume = hook_state()
+        resume_offered = bool(
+            poll(
+                lambda: (_resume_state(current) == "available") if (current := served_state()) else False,
+                timeout=min(timeout, 60.0),
+                interval=0.5,
+            )
+        )
+        lifecycle["resume_offered_state"] = {"resume": _resume_state(served_state())}
+        terminal.close()
+        terminal = ProviderPtySession.start(
+            argv=[*launch_argv, "--resume-session", session_id, "--", "--dangerously-skip-permissions"],
+            cwd=workspace,
+            env=environment,
+            terminal_path=root / "terminal-resume.raw",
+            rows=50,
+            columns=160,
+        )
+        answered_queries.clear()
+        report.pop("workspace_trust_accepted", None)
+        exit_code: int | None = None
+        try:
+            _wait(ready_prompt, timeout=timeout, description="the resumed Antigravity prompt", waited_on=PROVIDER_TURN)
+        except RuntimeError:
+            exit_code = terminal.process.returncode if not terminal.alive() else None
+            if exit_code is None:
+                raise
+        resumed_marker = _marker("RESUMED")
+        resumed_answered = False
+        if exit_code is None:
+            terminal.submit_line(f"Reply with exactly {resumed_marker}")
+            resumed_answered = bool(poll(lambda: answered(resumed_marker), timeout=timeout, interval=0.25))
+        after_resume = hook_state()
+        provider_pid = int(after_resume.get("provider_pid") or 0) or provider_pid
+        report["resumed_provider_pid"] = provider_pid
+        lifecycle["cold_resume"] = cold_resume_held(
+            session_id=session_id,
+            before=before_resume,
+            after=after_resume,
+            requests=model_requests(lane.dump_dir),
+            launch_marker=launch_marker,
+            resumed_marker=resumed_marker,
+            answered=resumed_answered,
+            resume_offered=resume_offered,
+            exit_code=exit_code,
+        )
+        if exit_code is None:
+            settled()
+            # Stop the resumed owner the way the first one was stopped.
+            httpx.post(f"{api_url}/api/agents/sessions/{session_id}/terminate-live", headers=headers, timeout=30)
+            if provider_pid is not None:
+                wait_pid_dead(provider_pid)
+                wait_process_group_dead(provider_pid)
         report.update({"status": "passed" if all(isinstance(v, dict) and v.get("passed", True) for v in lifecycle.values()) else "failed"})
     except Exception as exc:  # noqa: BLE001 - the report carries what was observed up to the failure
         report.update(failed_report(exc))
@@ -814,6 +953,7 @@ PRODUCER = Producer(
         ("provider_bin", "antigravity_binary_missing"),
     ),
     runtime_host=True,
+    variants=_VARIANTS,
     add_arguments=_add_arguments,
 )
 
