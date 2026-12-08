@@ -303,7 +303,12 @@ from zerg.middleware.access_log import AccessLogMiddleware
 
 app.add_middleware(AccessLogMiddleware)
 
+from zerg.middleware.forwarded_proto import ForwardedProtoMiddleware
 from zerg.middleware.request_metrics import RequestMetricsMiddleware
+
+# Before anything reads the scheme (HSTS, redirects); see the module for why
+# only the scheme and never the client address.
+app.add_middleware(ForwardedProtoMiddleware)
 
 # Outermost, so the histogram includes every middleware's cost. It reads the
 # route template the inner routers stamp on the shared scope.

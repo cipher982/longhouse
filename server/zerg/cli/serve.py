@@ -88,28 +88,6 @@ def _host_is_public(host: str) -> bool:
         return True
 
 
-# A hosted Runtime Host publishes no port: its only peers are on Docker
-# networks the host agent creates (zerg-caddy on the tenant's own ingress
-# network, the canary proxy), so a private address is always our own proxy,
-# which sets X-Forwarded-Proto. Without this, uvicorn trusts loopback only and
-# every redirect a tenant generates (a trailing slash, a login bounce) says
-# http:// even though the browser came in over https.
-HOSTED_FORWARDED_ALLOW_IPS = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7"
-
-
-def forwarded_allow_ips() -> str | None:
-    """Peers whose X-Forwarded-Proto and X-Forwarded-For uvicorn honors.
-
-    ``None`` keeps uvicorn's own default: ``FORWARDED_ALLOW_IPS`` when set
-    (a self-hosted TLS proxy on another machine or container), else loopback.
-    """
-    if os.getenv("FORWARDED_ALLOW_IPS", "").strip():
-        return None
-    if os.getenv("CONTROL_PLANE_URL", "").strip():
-        return HOSTED_FORWARDED_ALLOW_IPS
-    return None
-
-
 def warn_plain_http_bind(host: str, public_url: str | None) -> None:
     """Warn when the server is reachable off this machine without https in front.
 
@@ -894,7 +872,6 @@ def serve(
         reload=reload,
         workers=workers if not reload else 1,
         log_level="info",
-        forwarded_allow_ips=forwarded_allow_ips(),
         # Per-request access logs (presence/heartbeat polls) drown the
         # structured application records in the journal; uvicorn.error still
         # logs real server failures. Uvicorn's own log config is applied at
