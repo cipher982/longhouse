@@ -477,7 +477,9 @@ request.setTimeout(10000, () => request.destroy(new Error("callback timed out"))
 EOF
 chmod 755 "$HOME_DIR/traps/open"
 ln -s open "$HOME_DIR/traps/xdg-open"
-smoke_command 60 "$installed" auth --url "http://127.0.0.1:$RUNTIME_PORT" --browser >/dev/null
+# On Linux the CLI opens a browser only when there is a display to draw on
+# (otherwise it prints the URL and waits); the stand-in needs one to be called.
+smoke_command 60 env DISPLAY=:99 "$installed" auth --url "http://127.0.0.1:$RUNTIME_PORT" --browser >/dev/null
 [[ "$(cat "$HOME_DIR/.longhouse/machine/device-token")" == "zdt_browser_fixture_token" ]]
 
 smoke_command 60 env LONGHOUSE_DEVICE_TOKEN=native-installer-smoke-token \
