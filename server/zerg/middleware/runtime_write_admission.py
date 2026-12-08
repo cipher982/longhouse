@@ -25,6 +25,10 @@ from starlette.types import Send
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _INTERNAL_CONTROL_PREFIXES = ("/internal/deployments/", "/api/internal/deployments/")
 _RUNTIME_WEBSOCKET_PATHS = frozenset({"/api/agents/control/ws", "/api/ws"})
+# Paths that read data. Every other GET or HEAD is the web app's shell (the SPA
+# page, its hashed assets, config.js), which needs no catalog, so a page load
+# during a warm handoff is served at once instead of held and then refused.
+_DATA_PATH_PREFIXES = ("/api/", "/s/", "/metrics", "/internal/")
 _REQUEST_BODY_DISCARD_TIMEOUT_SECONDS = 1.0
 # The predecessor releases the catalog within about a second of its stop; a
 # held request that outlives this bound gets a typed retryable 503 instead,
@@ -95,6 +99,13 @@ async def _await_catalog_handoff() -> bool:
     return runtime.initially_opened
 
 
+def _is_web_shell(scope: Scope) -> bool:
+    if scope["type"] != "http" or scope.get("method") not in {"GET", "HEAD"}:
+        return False
+    path = scope.get("path", "")
+    return path != "/api" and not path.startswith(_DATA_PATH_PREFIXES)
+
+
 def _restarting_payload(path: str) -> dict:
     from zerg.services.runtime_admission import runtime_admission
 
@@ -154,7 +165,7 @@ class RuntimeWriteAdmissionMiddleware:
         path = scope.get("path", "")
         if scope["type"] == "http" and _wants_event_stream(scope) and await _end_stream_with_lifecycle(scope, receive, send):
             return
-        if scope["type"] in {"http", "websocket"} and not path.startswith(_INTERNAL_CONTROL_PREFIXES):
+        if scope["type"] in {"http", "websocket"} and not path.startswith(_INTERNAL_CONTROL_PREFIXES) and not _is_web_shell(scope):
             if not await _await_catalog_handoff():
                 content = _restarting_payload(path)
                 if scope["type"] == "websocket":

@@ -217,6 +217,43 @@ async def test_request_on_a_warm_candidate_is_held_until_its_first_reopen(monkey
 
 
 @pytest.mark.asyncio
+async def test_web_shell_on_a_warm_candidate_is_served_without_waiting(monkeypatch, tmp_path) -> None:
+    # A page load during a deploy must not wait on the catalog: the SPA page,
+    # its assets and config.js need none. Data paths still wait.
+    from zerg.services import runtime_admission as admission_module
+
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
+    runtime = RuntimeAdmission()
+    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    handoff = _handoff(tmp_path)
+    handoff.directory.mkdir(parents=True)
+    handoff_module.reset_catalog_handoff_for_tests(handoff)
+    served: list[str] = []
+
+    async def app(scope, receive, send):
+        served.append(scope["path"])
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        pass
+
+    middleware = RuntimeWriteAdmissionMiddleware(app)
+    for path in ("/", "/timeline", "/sessions/abc", "/assets/index-abc123.js", "/config.js"):
+        await asyncio.wait_for(middleware({"type": "http", "method": "GET", "path": path}, receive, send), timeout=1)
+    assert served == ["/", "/timeline", "/sessions/abc", "/assets/index-abc123.js", "/config.js"]
+
+    for path in ("/api/health", "/s/abc123"):
+        task = asyncio.create_task(middleware({"type": "http", "method": "GET", "path": path}, receive, send))
+        await asyncio.sleep(0.05)
+        assert path not in served, f"{path} reads data and must wait for the catalog"
+        task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_held_request_gets_a_typed_retryable_503_when_the_catalog_never_opens(monkeypatch, tmp_path) -> None:
     from zerg.middleware import runtime_write_admission as middleware_module
     from zerg.services import runtime_admission as admission_module

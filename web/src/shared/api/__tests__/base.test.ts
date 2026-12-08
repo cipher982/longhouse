@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 const { fetchWithRefreshMock } = vi.hoisted(() => ({
   fetchWithRefreshMock: vi.fn(),
 }));
@@ -124,5 +124,78 @@ describe("host-link API observations", () => {
       state: "serving",
       claim: null,
     });
+  });
+});
+
+describe("request across a tenant restart", () => {
+  beforeEach(() => fetchWithRefreshMock.mockReset());
+  afterEach(() => {
+    vi.useRealTimers();
+    fetchWithRefreshMock.mockReset();
+  });
+
+  const restarting = () =>
+    new Response(JSON.stringify({ code: "runtime_restarting", retryable: true }), {
+      status: 503,
+      headers: { "Content-Type": "application/json", "Retry-After": "2" },
+    });
+  const ok = () =>
+    new Response(JSON.stringify({ sessions: [] }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  it("waits out a short 503 on a read and returns the real answer", async () => {
+    vi.useFakeTimers();
+    fetchWithRefreshMock
+      .mockResolvedValueOnce(restarting())
+      .mockResolvedValueOnce(new Response("bad gateway", { status: 502 }))
+      .mockResolvedValueOnce(ok());
+
+    const pending = request<{ sessions: unknown[] }>("/agents/sessions");
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(pending).resolves.toEqual({ sessions: [] });
+    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("rides out a dropped connection on a read", async () => {
+    vi.useFakeTimers();
+    fetchWithRefreshMock
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(ok());
+
+    const pending = request("/agents/sessions");
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toEqual({ sessions: [] });
+  });
+
+  it("gives the 503 to the caller once the budget is spent", async () => {
+    vi.useFakeTimers();
+    fetchWithRefreshMock.mockImplementation(async () => restarting());
+
+    const pending = request("/agents/sessions");
+    const settled = expect(pending).rejects.toMatchObject({ status: 503 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await settled;
+    const calls = fetchWithRefreshMock.mock.calls.length;
+    expect(calls).toBeGreaterThan(2);
+    expect(calls).toBeLessThan(12);
+  });
+
+  it("never repeats a write", async () => {
+    fetchWithRefreshMock.mockResolvedValueOnce(restarting());
+    await expect(request("/sessions/s-1/input", { method: "POST" })).rejects.toMatchObject({ status: 503 });
+    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not retry an app 503 without Retry-After", async () => {
+    fetchWithRefreshMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "embeddings unavailable" }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(request("/agents/recall")).rejects.toMatchObject({ status: 503 });
+    expect(fetchWithRefreshMock).toHaveBeenCalledTimes(1);
   });
 });

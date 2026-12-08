@@ -129,6 +129,72 @@ export function buildUrl(path: string): string {
   return `${prefix}${normalizedPath}`;
 }
 
+/**
+ * A tenant restart (a deploy) answers reads with a 503 carrying Retry-After,
+ * or the edge answers 502, for a few seconds. A read is safe to repeat, so it
+ * waits that out here instead of surfacing an error the user would see. Writes
+ * are not repeated: their callers own retry and queueing. Past the budget the
+ * last answer goes to the caller as usual, where React Query's retry and the
+ * host-link banner take over.
+ */
+export const RESTART_RETRY_BUDGET_MS = 12_000;
+const RESTART_RETRY_MAX_DELAY_MS = 4_000;
+const RESTART_RETRY_MIN_DELAY_MS = 500;
+
+function isRestartAnswer(response: Response): boolean {
+  if (response.status === 502) return true;
+  return response.status === 503 && response.headers.has("retry-after");
+}
+
+function restartDelayMs(response: Response | null, attempt: number): number {
+  const hinted = response ? parseRetryAfterSeconds(response.headers.get("retry-after")) : null;
+  const base = hinted != null ? hinted * 1_000 : RESTART_RETRY_MIN_DELAY_MS * 2 ** attempt;
+  const jittered = base * (0.8 + Math.random() * 0.4);
+  return Math.min(RESTART_RETRY_MAX_DELAY_MS, Math.max(RESTART_RETRY_MIN_DELAY_MS, Math.round(jittered)));
+}
+
+function sleep(ms: number, signal: AbortSignal | null | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchRidingOutRestart(url: string, init: RequestInit): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD") return fetchWithRefresh(url, init);
+  const deadline = Date.now() + RESTART_RETRY_BUDGET_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    let response: Response;
+    try {
+      response = await fetchWithRefresh(url, init);
+    } catch (error) {
+      // fetch rejects with a TypeError when the connection drops mid-restart.
+      if (!(error instanceof TypeError) || init.signal?.aborted) throw error;
+      const delay = restartDelayMs(null, attempt);
+      if (Date.now() + delay > deadline) throw error;
+      await sleep(delay, init.signal);
+      continue;
+    }
+    if (!isRestartAnswer(response)) return response;
+    const delay = restartDelayMs(response, attempt);
+    if (Date.now() + delay > deadline) return response;
+    void response.body?.cancel().catch(() => undefined);
+    await sleep(delay, init.signal);
+  }
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = buildUrl(path);
   const headers = new Headers(init?.headers);
@@ -142,7 +208,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     headers.set("X-Test-Worker", String(testWorkerHeader));
   }
 
-  const response = await fetchWithRefresh(url, {
+  const response = await fetchRidingOutRestart(url, {
     ...init,
     headers,
     credentials: 'include',

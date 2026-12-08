@@ -509,7 +509,9 @@ export function AuthGuard({ children }: AuthGuardProps) {
 
   // Show service unavailable screen when backend is not reachable
   if (serviceStatus === 'unavailable' || serviceStatus === 'checking') {
-    if (serviceStatus === 'checking' && retryCount === 0) {
+    // One failed check is usually a deploy restarting the tenant, which is
+    // over in seconds; keep the plain loading screen until a retry fails too.
+    if (retryCount <= 1) {
       return (
         <div style={{
           display: 'flex', alignItems: 'center', justifyContent: 'center',
