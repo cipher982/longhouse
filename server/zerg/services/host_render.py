@@ -20,6 +20,8 @@ import logging
 from collections import defaultdict
 from dataclasses import asdict
 from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -33,11 +35,14 @@ from zerg.services.render_shadow import NormalizerWorker
 from zerg.services.render_shadow import _epoch_request
 from zerg.services.render_shadow import host_render_spec
 from zerg.services.render_shadow import lossy_difference
+from zerg.services.session_input_links import user_input_candidates
 from zerg.storage_v2.render_objects import SEMANTIC_PROJECTION_VERSION
 
 logger = logging.getLogger(__name__)
 
 COMMIT_CHUNK = 500
+# The catalog takes at most this many link candidates per call.
+LINK_CHUNK = 1_000
 # Providers whose render the host builds from one envelope and its witness
 # alone; the engine's HOST_RENDERS_ALONE stops shipping their render. Codex,
 # Pi and OMP read their file header from earlier in the epoch and Antigravity
@@ -137,6 +142,7 @@ async def host_rebuild_session(
         epochs[(row["machine_id"], row["provider"], row["opaque_source_id"], row["source_epoch"])].append(row)
     owner_id = str(inputs["owner_id"]) if inputs.get("owner_id") is not None else None
     manifest_cache: dict[str, dict[str, dict[str, object]]] = {}
+    host_records: list[Any] = []
 
     async def served_rows(envelope_id: str) -> list[dict[str, Any]]:
         served = served_objects.get(envelope_id)
@@ -229,6 +235,7 @@ async def host_rebuild_session(
                 if lossy or len(compared["differences"]) < 5:
                     compared["differences"].append({"envelope_id": row["envelope_id"], "lossy": lossy, "difference": difference})
                 continue
+            host_records.extend(spec.records)
             sealed = await render_workers.seal(spec, lane="repair")
             objects.append(
                 {
@@ -301,6 +308,8 @@ async def host_rebuild_session(
             },
         )
         result = {"current": answer.get("current"), "written": result["written"] + int(answer.get("written") or 0)}
+    if result["current"]:
+        await _link_sends(catalog, session_id, host_records)
     if result["written"] and result["current"]:
         _wake_clients(session_id, provider=str(inputs.get("provider") or ""))
     logger.info(
@@ -318,6 +327,25 @@ async def host_rebuild_session(
         "host_envelopes": host_envelopes,
         "unrebuilt_epochs": compared["unrebuilt_epochs"],
     }
+
+
+async def _link_sends(catalog: CatalogClient, session_id: str, records: list[Any]) -> None:
+    """Link delivered sends to the user rows a rebuild rendered.
+
+    Ingest links each batch it commits; a row that only a rebuild renders (a
+    parser fix that surfaces a steer, say) would otherwise leave its send
+    unlinked forever. Linking is enrichment: a failure leaves the render served.
+    """
+    candidates = user_input_candidates(records)
+    observed_at = datetime.now(UTC).isoformat()
+    try:
+        for start in range(0, len(candidates), LINK_CHUNK):
+            await catalog.call(
+                "session.input.link_events.v2",
+                {"session_id": session_id, "candidates": candidates[start : start + LINK_CHUNK], "observed_at": observed_at},
+            )
+    except Exception:
+        logger.warning("host render session=%s could not link its sends", session_id, exc_info=True)
 
 
 def _wake_clients(session_id: str, *, provider: str) -> None:

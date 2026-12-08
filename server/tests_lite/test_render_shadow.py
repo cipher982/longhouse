@@ -901,6 +901,50 @@ async def test_a_render_filled_in_by_a_rebuild_is_ready_indexed_and_announced(mo
 
 
 @pytest.mark.asyncio
+async def test_a_user_row_a_rebuild_renders_links_the_send_it_was(monkeypatch, tmp_path):
+    """A row only a rebuild renders (a parser fix surfacing a steer) still names its send."""
+    import sqlite3
+
+    from zerg.services.host_render import host_rebuild_session
+
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "0")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-host-link-") as stack:
+        session_id, _payload_unused = await _commit(stack, witnessed=True, laptop_render=False)
+        database = stack.object_root.parent / "catalog.db"
+        with sqlite3.connect(database) as connection:
+            # Sent a second before the row's time; ingest never saw the row.
+            connection.execute(
+                "insert into live_session_input_receipts (id, owner_id, session_id, provider, client_request_id, intent, status, text, created_at, updated_at)"
+                " values (?, 1, ?, 'codex', 'web-steer-1', 'steer', 'delivered', 'hello', '2024-07-12 10:33:19', '2024-07-12 10:33:19')",
+                (str(uuid4()), session_id),
+            )
+        monkeypatch.setenv(
+            "FAKE_NORMALIZER_GENERATION",
+            json.dumps({"generation_id": str(uuid4()), "parser_revision": "engine-parser-v2", "ordering_revision": "semantic-order-v2"}),
+        )
+        laptop_records = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())["render"][
+            "records"
+        ]
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=laptop_records))
+        try:
+            result = await host_rebuild_session(
+                catalog=stack.catalog,
+                raw_workers=stack.raw_workers,
+                render_workers=stack.render_workers,
+                worker=worker,
+                session_id=session_id,
+            )
+        finally:
+            await worker.close()
+        assert result["current"]
+        with sqlite3.connect(database) as connection:
+            linked = connection.execute(
+                "select durable_event_id from live_session_input_receipts where client_request_id = 'web-steer-1'"
+            ).fetchone()[0]
+        assert linked == "user-1"
+
+
+@pytest.mark.asyncio
 async def test_a_missing_only_rebuild_replaces_laptop_renders_in_the_host_generation_once(monkeypatch, tmp_path):
     """Review Gemini F5: only a host render in the host's generation counts as done."""
     from zerg.services.host_render import host_rebuild_session
