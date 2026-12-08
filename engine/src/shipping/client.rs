@@ -87,6 +87,9 @@ pub struct StorageV2Backpressure {
     /// The refusal was `import_budget_reached` for imported history: holds
     /// history only and must not penalize non-history repair traffic.
     pub import_budget_reached: bool,
+    /// Why the host refused, for counting: `storage_lane_busy`, `rate_limited`,
+    /// `import_budget_reached`, a restart code, or the catalog error code.
+    pub reason: String,
 }
 
 impl std::fmt::Display for StorageV2Backpressure {
@@ -469,6 +472,7 @@ impl ShipperClient {
             retry_after: remaining,
             restart_code: None,
             import_budget_reached: true,
+            reason: "import_budget_reached".to_string(),
         })
     }
 
@@ -1387,6 +1391,7 @@ fn parse_storage_v2_backpressure(
                 .min(crate::import_history::MAX_BUDGET_HOLD),
             restart_code: None,
             import_budget_reached: true,
+            reason: "import_budget_reached".to_string(),
         });
     }
     let typed_runtime_unavailable = serde_json::from_str::<serde_json::Value>(body)
@@ -1422,6 +1427,7 @@ fn parse_storage_v2_backpressure(
                 .unwrap_or(Duration::from_secs(5)),
             restart_code: None,
             import_budget_reached: false,
+            reason: "rate_limited".to_string(),
         });
     }
     if status_code != 503
@@ -1432,6 +1438,15 @@ fn parse_storage_v2_backpressure(
     {
         return None;
     }
+    let reason = if let Some(code) = &typed_runtime_unavailable {
+        code.clone()
+    } else if typed_busy || body.contains("storage_lane_busy") {
+        "storage_lane_busy".to_string()
+    } else {
+        catalog_error
+            .map(|response| response.detail.code)
+            .unwrap_or_else(|| "unknown".to_string())
+    };
     Some(StorageV2Backpressure {
         lane: lane.to_string(),
         retry_after: parse_retry_after_seconds(headers)
@@ -1439,6 +1454,7 @@ fn parse_storage_v2_backpressure(
             .unwrap_or(Duration::from_secs(5)),
         restart_code: typed_runtime_unavailable,
         import_budget_reached: false,
+        reason,
     })
 }
 
@@ -2013,6 +2029,7 @@ mod tests {
             .expect("typed storage saturation should be backpressure");
         assert_eq!(detail.lane, "repair");
         assert_eq!(detail.retry_after, Duration::from_secs(7));
+        assert_eq!(detail.reason, "storage_lane_busy");
         assert!(parse_storage_v2_backpressure(500, &headers, "{}", "repair").is_none());
     }
 
@@ -2025,6 +2042,7 @@ mod tests {
             .expect("the device ingest limiter must preserve the envelope for retry");
         assert_eq!(detail.lane, "live");
         assert_eq!(detail.retry_after, Duration::from_secs(7));
+        assert_eq!(detail.reason, "rate_limited");
     }
 
     /// A catalogd deadline expiry is transient, and storage-v2 writes are keyed

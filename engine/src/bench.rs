@@ -391,6 +391,8 @@ pub struct ShipLaneStats {
     pub retry_wait_total_ms: f64,
     pub retry_wait_p50_ms: Option<f64>,
     pub retry_wait_p95_ms: Option<f64>,
+    /// Refusals by the reason the host gave (`storage_lane_busy`, `rate_limited`, ...).
+    pub backpressure_reasons: std::collections::BTreeMap<String, usize>,
     terminal_failures: [usize; 8],
 }
 
@@ -449,6 +451,7 @@ struct ShipSample {
     latency_ms: f64,
     attempts: usize,
     backpressure_responses: usize,
+    backpressure_reasons: std::collections::BTreeMap<String, usize>,
     retries: usize,
     request_ms: f64,
     retry_wait_ms: f64,
@@ -465,6 +468,12 @@ impl ShipLaneStats {
         for sample in samples {
             stats.attempts += sample.attempts;
             stats.backpressure_responses += sample.backpressure_responses;
+            for (reason, count) in &sample.backpressure_reasons {
+                *stats
+                    .backpressure_reasons
+                    .entry(reason.clone())
+                    .or_default() += count;
+            }
             stats.retries += sample.retries;
             stats.request_total_ms += sample.request_ms;
             stats.retry_wait_total_ms += sample.retry_wait_ms;
@@ -489,6 +498,14 @@ impl ShipLaneStats {
             "{lane} attempts: {} across {} completed envelopes; backpressure {}; retries {}",
             self.attempts, self.completed_envelopes, self.backpressure_responses, self.retries
         );
+        if !self.backpressure_reasons.is_empty() {
+            let reasons: Vec<String> = self
+                .backpressure_reasons
+                .iter()
+                .map(|(reason, count)| format!("{reason}={count}"))
+                .collect();
+            eprintln!("{lane} backpressure reasons: {}", reasons.join(" "));
+        }
         for (label, total, p50, p95) in [
             (
                 "request time",
@@ -812,6 +829,10 @@ pub fn run_benchmark_ship(
                             break result;
                         };
                         sample.backpressure_responses += 1;
+                        *sample
+                            .backpressure_reasons
+                            .entry(backpressure.reason.clone())
+                            .or_default() += 1;
                         if sample.retries >= 2 {
                             break result;
                         }
@@ -870,6 +891,10 @@ pub fn run_benchmark_ship(
                             break result;
                         };
                         sample.backpressure_responses += 1;
+                        *sample
+                            .backpressure_reasons
+                            .entry(backpressure.reason.clone())
+                            .or_default() += 1;
                         if sample.retries >= 2 {
                             break result;
                         }
