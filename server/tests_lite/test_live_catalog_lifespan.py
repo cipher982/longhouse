@@ -213,5 +213,5 @@ async def test_lifespan_stops_searchd_and_catalogd_when_later_startup_fails(monk
         async with lifespan_module.lifespan(FastAPI()):
             pass
 
-    assert calls[:2] == ["catalogd_start", "searchd_start"]
+    assert calls[:4] == ["catalogd_start", "raw_start", "render_start", "searchd_start"]
     assert calls[-4:] == ["raw_stop", "render_stop", "searchd_stop", "catalogd_stop"]
