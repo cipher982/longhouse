@@ -172,7 +172,8 @@ function stop(code) {
   }
 }
 const timer = setTimeout(() => {
-  console.error(`native smoke command exceeded ${seconds}s`);
+  // Name the command: a bare timeout left no way to tell which step hung.
+  console.error(`native smoke command exceeded ${seconds}s: ${[executable, ...args].map((part) => require("path").basename(part)).join(" ")}`);
   stop(124);
 }, Number(seconds) * 1000);
 process.on("SIGTERM", () => stop(143));
