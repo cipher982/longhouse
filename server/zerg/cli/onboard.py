@@ -22,8 +22,8 @@ from pathlib import Path
 
 import httpx
 import typer
-from click import Choice
 
+from zerg.cli.acquisition import first_run_notice
 from zerg.cli.config_file import get_config_path
 from zerg.cli.config_file import load_config
 from zerg.cli.config_file import save_loaded_config
@@ -33,8 +33,12 @@ from zerg.cli.serve import warn_plain_http_bind
 from zerg.native_device_entrypoints import available_native_managed_launch_commands
 from zerg.provider_contract.provider_cli_contract import PROVIDER_CLI_BINARY_BY_PROVIDER
 from zerg.services.local_runtime_installer import install_local_runtime
+from zerg.services.runtime_artifacts import RuntimeComponent
 from zerg.services.runtime_artifacts import desktop_app_canonical_bundle_path
+from zerg.services.runtime_artifacts import ensure_runtime_binary
+from zerg.services.shipper import get_zerg_url
 from zerg.services.shipper import load_token
+from zerg.services.shipper import save_zerg_url
 
 
 class Topology(str, Enum):
@@ -427,6 +431,47 @@ def _choose_import_scope() -> None:
         )
 
 
+NATIVE_INSTALLER = "curl -fsSL https://get.longhouse.ai/install.sh | bash"
+
+
+def _machine_agent_repair_hint() -> str:
+    """`longhouse machine repair` exists only once the native pair is installed."""
+    if _has_command("longhouse"):
+        return "longhouse machine repair --repair-service"
+    return f"{NATIVE_INSTALLER}   (installs the native Machine Agent)"
+
+
+def _ensure_engine_for_import() -> None:
+    """Fetch the released longhouse-engine so the one-shot import can run without a service."""
+    try:
+        engine = ensure_runtime_binary(RuntimeComponent.ENGINE)
+        typer.secho(f"  [OK] longhouse-engine ready for imports ({engine.path})", fg=typer.colors.GREEN)
+    except Exception as error:
+        typer.secho(f"  [WARN] Could not install longhouse-engine: {error}", fg=typer.colors.YELLOW)
+        typer.echo(f"         Install the native Machine Agent: {NATIVE_INSTALLER}")
+
+
+def _remember_local_runtime(api_url: str) -> None:
+    """Point this machine's CLI at the local trial so `recall`, `tail` and `sessions` just work.
+
+    The Machine Agent install stores the address too, but a box without a
+    service manager (a container, WSL without systemd) or `--no-shipper` never
+    reaches it. A machine already connected to another Runtime Host keeps it.
+    """
+    try:
+        stored = get_zerg_url()
+        if not stored:
+            save_zerg_url(api_url)
+            stored = api_url
+    except Exception as error:
+        typer.secho(f"  [WARN] Could not store {api_url} for the longhouse-server commands: {error}", fg=typer.colors.YELLOW)
+        return
+    if stored.rstrip("/") == api_url.rstrip("/"):
+        typer.secho(f"  [OK] longhouse-server recall, tail and sessions read {api_url}", fg=typer.colors.GREEN)
+    else:
+        typer.echo(f"  [--] This machine stays connected to {stored}; add --url {api_url} to read the local trial")
+
+
 def _run_initial_import(api_url: str) -> tuple[bool, str]:
     """Run a one-shot import so existing sessions become visible immediately."""
     try:
@@ -443,6 +488,20 @@ def _run_initial_import(api_url: str) -> tuple[bool, str]:
 
     detail = (result.stderr or "").strip() or (result.stdout or "").strip() or "longhouse-server ship exited non-zero"
     return False, detail
+
+
+def _prompt_topology_choice() -> str:
+    """Ask 1 or 2 until the answer is one of them.
+
+    A plain string prompt on purpose: typer 0.29 vendors its own click, so a
+    `click.Choice` from the separately installed click fails its type check
+    (AssertionError at the first prompt of every fresh install).
+    """
+    while True:
+        answer = str(typer.prompt("Choose", default="1")).strip()
+        if answer in ("1", "2"):
+            return answer
+        typer.echo("  Type 1 or 2.")
 
 
 app = typer.Typer(help="Default local quickstart")
@@ -521,7 +580,7 @@ def onboard(
         typer.echo("  2. Connect to existing Longhouse (agent on this machine, server on a VPS, homelab, or Mac mini)")
         typer.echo("")
 
-        choice = typer.prompt("Choose", type=Choice(["1", "2"], case_sensitive=False), default="1")
+        choice = _prompt_topology_choice()
 
         if choice == "2":
             # Remote server path
@@ -599,6 +658,10 @@ def onboard(
                 typer.secho(f"  [OK] Local runtime responding at {api_url}", fg=typer.colors.GREEN)
             else:
                 typer.echo("  Starting local runtime...")
+                # `serve` runs captured below, so its first-run telemetry notice is printed here.
+                notice = first_run_notice("serve_started")
+                if notice:
+                    typer.echo(f"  {notice}")
                 # `serve` runs captured below, so its own warning never reaches this terminal.
                 warn_plain_http_bind(host, None)
 
@@ -654,14 +717,17 @@ def onboard(
                     )
             except Exception as e:
                 typer.secho(f"  [WARN] Could not install machine agent: {e}", fg=typer.colors.YELLOW)
-                typer.echo("         Run manually: longhouse machine repair --repair-service")
+                typer.echo(f"         Run manually: {_machine_agent_repair_hint()}")
         else:
             typer.secho(
-                "  [--] Background machine-agent install is not available in this environment",
+                "  [--] Not installing the background Machine Agent here (no systemd or launchd user service, or running in CI)",
                 fg=typer.colors.YELLOW,
             )
-            typer.echo("       Use: longhouse machine repair --repair-service")
-            typer.echo("       Or import once with: longhouse-server ship")
+            typer.echo("       Import again any time with: longhouse-server ship")
+            if _has_command("longhouse"):
+                typer.echo("       With a systemd user session: longhouse machine repair --repair-service")
+            if has_any_cli and server_healthy:
+                _ensure_engine_for_import()
 
         if has_any_cli and server_healthy:
             _choose_import_scope()
@@ -694,6 +760,8 @@ def onboard(
         typer.secho(f"  [OK] Config saved: {config_path}", fg=typer.colors.GREEN)
     except Exception as e:
         typer.secho(f"  [WARN] Could not save config: {e}", fg=typer.colors.YELLOW)
+    if not skip_local_server:
+        _remember_local_runtime(api_url)
 
     typer.echo("")
 
@@ -746,8 +814,12 @@ def onboard(
         typer.echo(f"  Install one of {installable}, then start a Longhouse session")
     typer.echo("")
     typer.echo("Repair tools (only if you need them later):")
-    typer.echo("  longhouse local-health           Diagnose local setup issues")
-    typer.echo("  longhouse machine repair         Repair a configured machine agent, desktop app, and automatic imports")
+    if _has_command("longhouse"):
+        typer.echo("  longhouse local-health           Diagnose local setup issues")
+        typer.echo("  longhouse machine repair         Repair a configured machine agent, desktop app, and automatic imports")
+    else:
+        typer.echo(f"  {NATIVE_INSTALLER}")
+        typer.echo("                                   Install the native Machine Agent (longhouse local-health, machine repair)")
     typer.echo("")
     typer.echo("Advanced:")
     typer.echo("  longhouse-server ship            Import existing sessions once")

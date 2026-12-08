@@ -832,7 +832,11 @@ def serve(
 
     try:
         from zerg.cli.acquisition import emit_acquisition_event_once
+        from zerg.cli.acquisition import first_run_notice
 
+        notice = first_run_notice("serve_started")
+        if notice:
+            typer.secho(notice, fg=typer.colors.BRIGHT_BLACK, err=True)
         topology = "demo" if demo or demo_fresh else ("self_host_runtime" if public_url or is_public_interface else "local_runtime")
         emit_acquisition_event_once(
             "serve_started",

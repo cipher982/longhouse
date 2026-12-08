@@ -31,6 +31,10 @@ packaging:
   - 'server/zerg/**'
   - 'web/**'
   - 'scripts/qa/test-wheel-package.sh'
+  - 'scripts/qa/check-wheel.py'
+  - 'scripts/qa/wheel-fresh-install-smoke.sh'
+  # The repository README is the wheel's PyPI long description.
+  - 'README.md'
 
 ios:
   - 'ios/**'

@@ -113,16 +113,35 @@ def emit_acquisition_event(
         return _post(payload)
 
 
+TELEMETRY_NOTICE = (
+    "Longhouse sends one anonymous first-run event (version, OS, CPU type, a random install id; "
+    "never prompts, paths or session contents) to control.longhouse.ai. "
+    "Opt out: LONGHOUSE_TELEMETRY=0 or DO_NOT_TRACK=1."
+)
+
+
+def _seen_events() -> set[str]:
+    path = _once_marker_path()
+    try:
+        return set(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else set()
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def first_run_notice(event_key: str) -> str | None:
+    """The one-line notice to print before `event_key` is first sent, or None when nothing will be."""
+    if not telemetry_enabled() or event_key in _seen_events():
+        return None
+    return TELEMETRY_NOTICE
+
+
 def emit_acquisition_event_once(event_key: str, event_name: str, **kwargs: Any) -> None:
     if not telemetry_enabled():
         return
 
     path = _once_marker_path()
     try:
-        if path.exists():
-            seen = set(json.loads(path.read_text(encoding="utf-8")))
-        else:
-            seen = set()
+        seen = _seen_events()
         if event_key in seen:
             return
         if not emit_acquisition_event(event_name, **{**kwargs, "background": False}):

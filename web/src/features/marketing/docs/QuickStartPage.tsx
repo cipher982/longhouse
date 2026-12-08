@@ -23,7 +23,7 @@ export default function QuickStartPage() {
       </p>
       <CodeBlock title="terminal">
         {`curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you have uv
-uv tool install longhouse
+uv tool install --python 3.12 longhouse
 longhouse-server onboard`}
       </CodeBlock>
       <p>
@@ -129,7 +129,7 @@ longhouse machine scope --since all            # everything, newest first (the d
       <div className="docs-callout">
         <p>
           <strong>No sessions yet?</strong> Run{" "}
-          <code>uv tool install longhouse && longhouse-server serve --demo</code>{" "}
+          <code>uv tool install --python 3.12 longhouse && longhouse-server serve --demo</code>{" "}
           for a safe preview.
         </p>
       </div>

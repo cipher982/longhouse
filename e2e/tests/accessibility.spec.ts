@@ -10,7 +10,8 @@ import AxeBuilder from '@axe-core/playwright';
  */
 
 const PAGES_TO_TEST = [
-  { name: 'landing', path: '/', needsAuth: false },
+  // A Runtime Host's "/" is the timeline; the landing page lives at /landing.
+  { name: 'landing', path: '/landing', needsAuth: false },
   { name: 'timeline', path: '/timeline', needsAuth: true },
   { name: 'settings', path: '/settings', needsAuth: true },
 ];

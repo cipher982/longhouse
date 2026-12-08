@@ -27,7 +27,9 @@ The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARC
 
 ## Install
 
-**Shell installer** (macOS, Linux, WSL):
+Longhouse runs on macOS (Apple silicon), Linux (x64 and arm64, glibc 2.35 or newer), and Windows through WSL.
+
+**Shell installer**:
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL=https://you.longhouse.ai bash
@@ -35,13 +37,16 @@ curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL=https://you.longh
 
 It installs the native pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications`.
 
-**No Runtime Host yet?** Run one on this machine as a trial. It serves `http://127.0.0.1:8080` and stops when the machine does.
+**No Runtime Host yet?** Run one on this machine as a trial. It serves `http://127.0.0.1:8080` with sign-in off and stops when the machine does.
 
 ```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you already have uv
-uv tool install longhouse                          # installs longhouse-server
-longhouse-server onboard                           # starts it, installs the Machine Agent, asks what to import
+curl -fsSL https://get.longhouse.ai/install.sh | bash   # the native Machine Agent: longhouse, longhouse-engine
+curl -LsSf https://astral.sh/uv/install.sh | sh         # skip if you already have uv
+uv tool install --python 3.12 longhouse                 # installs longhouse-server
+longhouse-server onboard                                # starts it, connects this machine, asks what to import
 ```
+
+Skip the first line if `longhouse` is already installed. Without the native pair, `onboard` still downloads `longhouse-engine` to import your sessions, but the `longhouse` commands below (`machine scope`, `local-health`, managed launches) are missing. Keep `--python 3.12`: on a machine without Python, uv otherwise picks the newest Python, which some dependencies do not ship for yet. `onboard` leaves `longhouse-server recall`, `tail` and `sessions` pointed at the trial, and `http://127.0.0.1:8080` opens on the timeline.
 
 ### What gets imported
 
@@ -86,6 +91,7 @@ The web UI is at `http://localhost:8080` for a local Runtime Host. Server-side c
 ```bash
 longhouse-server status --json
 longhouse-server recall "that auth refresh bug from last week"
+longhouse-server sessions list
 longhouse-server tail <session-id>
 ```
 
@@ -97,7 +103,7 @@ On the always-on box:
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you already have uv
-uv tool install longhouse
+uv tool install --python 3.12 longhouse
 
 export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"   # prompts for a password
 export JWT_SECRET=$(openssl rand -hex 32)
@@ -126,7 +132,7 @@ longhouse auth --url http://100.x.y.z:8080             # on each dev machine (or
 longhouse machine repair --repair-service
 ```
 
-Other plain `http://` is refused. A LAN address (`192.168.x`, `10.x`, `172.16-31.x`, `*.local`) works only after you opt in with `longhouse auth --url http://192.168.1.20:8080 --allow-insecure-http` or `LONGHOUSE_ALLOW_INSECURE_HTTP=1`; the opt-in is stored with the address and warns on every use. A public address needs `https://`.
+Other plain `http://` is refused. A LAN address (`192.168.x`, `10.x`, `172.16-31.x`, `*.local`) works only after you opt in with `longhouse auth --url http://192.168.1.20:8080 --allow-insecure-http` or `LONGHOUSE_ALLOW_INSECURE_HTTP=1`; the opt-in is stored with the address and warns on every use. When you open the Runtime Host itself over plain http on a LAN address, the connect commands on its Machines and Devices pages already include `LONGHOUSE_ALLOW_INSECURE_HTTP=1` and say so. A public address needs `https://`.
 
 ## Repair
 
@@ -139,6 +145,10 @@ longhouse machine repair --repair-service               # install or repair its 
 
 `longhouse --help` lists the device commands and `longhouse-server --help` the Runtime Host ones.
 
+## Telemetry
+
+The shell installer and the first `longhouse-server serve` (which `onboard` runs) send anonymous install events to `control.longhouse.ai`: the installer reports that it started, how far it got and whether it worked; `serve` reports its first start once. Each event carries the event name, Longhouse version, OS, CPU type and a random install id; installer events add the shell and libc names. They never carry prompts, paths, secrets or session contents, and each prints a line saying so before it sends. Turn it off with `LONGHOUSE_TELEMETRY=0` or `DO_NOT_TRACK=1`; CI runs send nothing.
+
 ## Status
 
 Pre-release and under active development. Providers with archive and managed control paths: Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and OMP. The iOS client (`ios/`) handles APNs push when a session needs you; the beta is on TestFlight: <https://testflight.apple.com/join/CmEd5kY7>. Release process: [`RELEASE.md`](RELEASE.md).
@@ -150,9 +160,11 @@ Built by [David W. Rose](https://drose.io/) ([cipher982](https://github.com/ciph
 ```bash
 git clone https://github.com/cipher982/longhouse.git
 cd longhouse
-make dev    # local web UI with hot reload against your linked Runtime Host
-make test   # backend unit tests
+make dev-demo   # disposable local Runtime Host with seeded demo data and the web UI; no account needed
+make test       # backend unit tests
 ```
+
+`make dev` runs the web UI with hot reload against a Runtime Host this machine is already connected to with `longhouse auth`.
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) covers setup, test tiers, codegen, and the code map. Issues: <https://github.com/cipher982/longhouse/issues>
 

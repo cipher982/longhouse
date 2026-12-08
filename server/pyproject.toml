@@ -5,9 +5,31 @@ description = "Keep Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and O
 authors = [
     {name = "David Rose", email = "david.github@drose.io"}
 ]
-requires-python = ">=3.12"
-readme = "README.md"
-license = {text = "Apache-2.0"}
+# Capped at the newest Python every binary dependency (onnxruntime first) ships
+# wheels for: `uv tool install longhouse` on a box without Python downloads the
+# newest one this allows, and on 3.15 onnxruntime had no wheel to install.
+requires-python = ">=3.12,<3.15"
+# The repository README, with its relative links made absolute
+# (LonghouseMetadataHook in hatch_build.py), is the PyPI page.
+dynamic = ["readme"]
+license = "Apache-2.0"
+# Symlinks to the repository's own files: license-files may not leave server/.
+license-files = ["LICENSE", "NOTICE"]
+keywords = ["claude-code", "codex", "coding-agents", "agent-sessions", "self-hosted", "cursor", "opencode"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+    "Topic :: Software Development :: Debuggers",
+]
 
 # Core dependencies — what every Longhouse user needs
 dependencies = [
@@ -26,8 +48,10 @@ dependencies = [
     "PyJWT[crypto]>=2.13.0",
     "boto3>=1.35.0",
     "numpy>=2.4.1",
-    "click>=8.2",
-    "typer>=0.9.0",
+    # typer 0.29 vendors its own click; nothing here imports click directly.
+    # Capped below the next minor: 0.29 broke a working prompt, and a fresh
+    # `uv tool install longhouse` takes whatever is newest.
+    "typer>=0.29.3,<0.30",
     "tiktoken>=0.7.0",
     "mcp>=1.28.1,<2",
     "pyyaml>=6.0",
@@ -38,6 +62,12 @@ dependencies = [
     "tokenizers>=0.23.1",
     "msgspec>=0.22.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/cipher982/longhouse"
+Source = "https://github.com/cipher982/longhouse"
+Issues = "https://github.com/cipher982/longhouse/issues"
+Changelog = "https://github.com/cipher982/longhouse/releases"
 
 [project.optional-dependencies]
 # Dev/test tools — not shipped in production images
@@ -65,6 +95,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.hooks.custom]
+path = "hatch_build.py"
+
+[tool.hatch.metadata.hooks.custom]
 path = "hatch_build.py"
 
 [tool.hatch.metadata]

@@ -25,11 +25,8 @@ test.describe('Infrastructure - Core', () => {
   test('frontend loads successfully', async ({ page }) => {
     await page.goto('/');
 
-    // Root serves the landing page (no redirect).
-    await expect(page).toHaveURL(/\/$/);
-
-    // Wait for landing page to mount.
-    await expect(page.locator('.landing-page')).toBeVisible({ timeout: 15000 });
+    // A Runtime Host opens on the timeline, not the marketing page.
+    await expect(page).toHaveURL(/\/timeline$/, { timeout: 15000 });
 
     // Verify page has a title
     const title = await page.title();

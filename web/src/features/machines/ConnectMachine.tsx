@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router";
 import { copyToClipboard } from "@/shared/lib/clipboard";
-import { connectMachineCommand } from "./connectCommands";
+import { connectMachineCommand, insecureHttpNote } from "./connectCommands";
 import { Button } from "@/shared/ui";
 import "./ConnectMachine.css";
 
@@ -13,6 +13,7 @@ import "./ConnectMachine.css";
  */
 export default function ConnectMachine() {
   const command = connectMachineCommand();
+  const insecureNote = insecureHttpNote();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -32,6 +33,11 @@ export default function ConnectMachine() {
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
+      {insecureNote && (
+        <p className="connect-machine-hint" data-testid="insecure-http-note">
+          {insecureNote}
+        </p>
+      )}
       <p className="connect-machine-hint">
         It installs Longhouse and opens this site so you can approve the machine. Sessions appear here as
         they import.

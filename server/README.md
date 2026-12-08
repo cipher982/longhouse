@@ -5,7 +5,7 @@ FastAPI backend and CLI package for Longhouse.
 ## Install
 
 ```bash
-uv tool install longhouse
+uv tool install --python 3.12 longhouse
 longhouse-server serve
 ```
 

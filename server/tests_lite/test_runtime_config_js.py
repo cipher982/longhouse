@@ -82,3 +82,14 @@ def test_config_js_includes_runtime_umami_values(monkeypatch):
     assert 'window.__UMAMI_SCRIPT_SRC__="https://analytics.example/script.js";' in response.text
     assert 'window.__UMAMI_DOMAINS__="longhouse.ai";' in response.text
     assert 'window.__UMAMI_TAG__="prod";' in response.text
+
+
+def test_config_js_sends_an_auth_disabled_local_trial_to_the_timeline(monkeypatch):
+    """The README's local trial runs with auth disabled; its "/" opened on the marketing page."""
+    monkeypatch.setattr(_settings, "single_tenant", True)
+    monkeypatch.setattr(_settings, "auth_disabled", True)
+
+    with TestClient(app) as client:
+        response = client.get("/config.js")
+
+    assert "window.__SINGLE_TENANT__=true;" in response.text

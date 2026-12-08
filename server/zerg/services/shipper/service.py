@@ -228,7 +228,10 @@ def get_engine_executable() -> str:
     if path_fallback:
         return path_fallback.launch_path
 
-    raise RuntimeError("longhouse-engine not found. Install it from https://longhouse.ai/install or run `make install-engine`.")
+    raise RuntimeError(
+        "longhouse-engine not found. Install the native Machine Agent with: curl -fsSL https://get.longhouse.ai/install.sh | bash "
+        "(from a source checkout: make install-engine)."
+    )
 
 
 def _get_launchd_plist_path() -> Path:

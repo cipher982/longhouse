@@ -7,12 +7,15 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 from uuid import UUID
 
 import typer
 
 from zerg.cli.plaintext_guard import enforce_plaintext_rule
 from zerg.provider_contract.longhouse_paths import resolve_longhouse_home_from_provider_home
+from zerg.services.plaintext_http import HostClass
+from zerg.services.plaintext_http import classify_host
 from zerg.services.shipper import get_zerg_url
 from zerg.services.shipper import load_token
 
@@ -45,16 +48,33 @@ def load_api_credentials(
     state_root = resolve_longhouse_home_from_provider_home(config_dir) if config_dir_is_provider_home and config_dir else config_dir
     resolved_url = (url or resolve_url(state_root) or "").strip()
     if not resolved_url:
-        typer.secho("No Longhouse URL configured. Run 'longhouse auth' first.", fg=typer.colors.RED)
+        typer.secho(f"No Longhouse URL configured. {CONNECT_HINT}", fg=typer.colors.RED)
         raise typer.Exit(code=exit_code)
 
     resolved_token = (token or resolve_token(state_root) or "").strip()
-    if not resolved_token:
-        typer.secho("No device token found. Run 'longhouse auth' first.", fg=typer.colors.RED)
+    if not resolved_token and not tokenless_runtime_url(resolved_url):
+        typer.secho(f"No device token found for {resolved_url}. Run 'longhouse auth --url {resolved_url}' first.", fg=typer.colors.RED)
         raise typer.Exit(code=exit_code)
 
     enforce_plaintext_rule(resolved_url, state_root, exit_code=exit_code)
     return resolved_url, resolved_token
+
+
+CONNECT_HINT = "Run 'longhouse-server onboard' for a local trial, or 'longhouse auth --url <url>' to connect to a Runtime Host."
+
+
+def tokenless_runtime_url(url: str) -> bool:
+    """A loopback Runtime Host may be asked without a device token.
+
+    The local trial (`longhouse-server onboard`) serves on loopback with auth
+    disabled and never mints one, so its own CLI reads it tokenless. A loopback
+    server that does require sign-in answers 401, and the command says so.
+    """
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return False
+    return classify_host(host) is HostClass.LOOPBACK
 
 
 def parse_uuid_or_exit(

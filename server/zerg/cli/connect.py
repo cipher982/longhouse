@@ -17,7 +17,8 @@ from pathlib import Path
 import httpx
 import typer
 
-from zerg.cli.plaintext_guard import enforce_plaintext_rule
+from zerg.cli._common import CONNECT_HINT
+from zerg.cli._common import load_api_credentials
 from zerg.provider_contract.longhouse_paths import resolve_longhouse_home_from_provider_home
 from zerg.services.plaintext_http import OPT_IN_ENV
 from zerg.services.plaintext_http import OPT_IN_FLAG
@@ -35,6 +36,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(message)s",
     datefmt="%H:%M:%S",
 )
+# httpx logs every request at INFO; in a terminal command that line is noise above the answer.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 def _resolve_configured_url(
@@ -62,9 +65,7 @@ def _resolve_configured_url(
             raise typer.Exit(code=1)
 
     typer.secho("No Longhouse URL configured.", fg=typer.colors.RED)
-    typer.echo(
-        "Run `longhouse-server onboard` for a local setup, `longhouse auth --url <url>` for a remote instance, or pass `--url` explicitly."
-    )
+    typer.echo(f"{CONNECT_HINT} Or pass --url.")
     raise typer.Exit(code=1)
 
 
@@ -111,9 +112,9 @@ def ship(
         help="Suppress output (for hook usage)",
     ),
 ) -> None:
-    """One-shot: ship all new Claude Code sessions to Longhouse.
+    """One-shot: import the sessions this machine's import scope allows, from every supported provider.
 
-    Use --file to ship a single session file (designed for Claude Code hook integration).
+    Use --file to ship a single session file (used by provider hooks).
     """
     if verbose:
         logging.getLogger().setLevel(logging.DEBUG)
@@ -234,18 +235,7 @@ def recall(
     """
     config_dir = resolve_longhouse_home_from_provider_home(claude_dir) if claude_dir else None
 
-    # Load stored credentials if not provided
-    if not url:
-        url = get_zerg_url(config_dir)
-        if not url:
-            typer.secho("No Longhouse URL configured. Run 'longhouse auth' first.", fg=typer.colors.RED)
-            raise typer.Exit(code=1)
-    if not token:
-        token = load_token(config_dir)
-        if not token:
-            typer.secho("No device token found. Run 'longhouse auth' first.", fg=typer.colors.RED)
-            raise typer.Exit(code=1)
-    enforce_plaintext_rule(url, config_dir)
+    url, token = load_api_credentials(url=url, token=token, config_dir=config_dir, resolve_url=get_zerg_url, resolve_token=load_token)
 
     # Build query params
     params: dict = {
@@ -274,7 +264,7 @@ def recall(
         raise typer.Exit(code=1)
 
     if response.status_code == 401:
-        typer.secho("Authentication failed. Run 'longhouse auth' to re-authenticate.", fg=typer.colors.RED)
+        typer.secho(f"{url} needs a device token. Run 'longhouse auth --url {url}' to connect this machine.", fg=typer.colors.RED)
         raise typer.Exit(code=1)
     if response.status_code != 200:
         typer.secho(f"API error: {response.status_code} {response.text[:200]}", fg=typer.colors.RED)
@@ -365,12 +355,7 @@ def recall_context(
     """Open one recall result with a bounded conversation window."""
 
     config_dir = resolve_longhouse_home_from_provider_home(claude_dir) if claude_dir else None
-    url = url or get_zerg_url(config_dir)
-    token = token or load_token(config_dir)
-    if not url or not token:
-        typer.secho("Longhouse URL and device token are required. Run 'longhouse auth' first.", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
-    enforce_plaintext_rule(url, config_dir)
+    url, token = load_api_credentials(url=url, token=token, config_dir=config_dir, resolve_url=get_zerg_url, resolve_token=load_token)
 
     try:
         with httpx.Client(timeout=15) as client:

@@ -138,3 +138,22 @@ def test_install_metadata_event_classifies_package_ref_kind(monkeypatch, tmp_pat
         "local_path",
     ]
     assert all("longhouse.whl" not in str(call["props"]) for call in calls)
+
+
+def test_first_run_notice_says_what_is_sent_until_it_was_sent(monkeypatch, tmp_path):
+    """`serve` and `onboard` posted serve_started without ever saying so."""
+    monkeypatch.setenv("LONGHOUSE_HOME", str(tmp_path / ".longhouse"))
+    monkeypatch.delenv("LONGHOUSE_TELEMETRY", raising=False)
+    monkeypatch.delenv("DO_NOT_TRACK", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(acquisition.httpx, "post", lambda *args, **kwargs: _Response(204))
+
+    notice = acquisition.first_run_notice("serve_started")
+    assert notice is not None
+    assert "DO_NOT_TRACK=1" in notice and "LONGHOUSE_TELEMETRY=0" in notice
+
+    acquisition.emit_acquisition_event_once("serve_started", "runtime_first_start", command="serve")
+    assert acquisition.first_run_notice("serve_started") is None
+
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
+    assert acquisition.first_run_notice("other_event") is None

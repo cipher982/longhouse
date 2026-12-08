@@ -4,6 +4,7 @@ import os
 import re
 from types import SimpleNamespace
 
+import pytest
 from cryptography.fernet import Fernet
 from typer.testing import CliRunner
 
@@ -18,6 +19,16 @@ from zerg.cli.main import app
 
 def _strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", text)
+
+
+@pytest.fixture(autouse=True)
+def _machine_state(monkeypatch):
+    """Onboard stores the trial's address and may fetch the engine; keep both off the real machine."""
+    stored: dict[str, str] = {}
+    monkeypatch.setattr(onboard_cli, "get_zerg_url", lambda: stored.get("url"))
+    monkeypatch.setattr(onboard_cli, "save_zerg_url", lambda url: stored.__setitem__("url", url))
+    monkeypatch.setattr(onboard_cli, "ensure_runtime_binary", lambda component: SimpleNamespace(path="/x/longhouse-engine"))
+    return stored
 
 
 def _install_result(*, hook_warning: str | None = None, desktop_app: bool = False) -> SimpleNamespace:
@@ -219,8 +230,12 @@ def test_onboard_in_ci_skips_service_manager_install(monkeypatch, tmp_path):
     result = runner.invoke(app, ["onboard"], input="\n")
 
     assert result.exit_code == 0, result.output
-    assert "[--] Background machine-agent install is not available in this environment" in result.output
-    assert "Use: longhouse machine repair --repair-service" in result.output
+    assert "Not installing the background Machine Agent here" in result.output
+    assert "Import again any time with: longhouse-server ship" in result.output
+    # A uv-only box has no `longhouse`, so it is not told to run one.
+    assert "longhouse machine repair" not in result.output.split("Repair tools")[0]
+    assert "[OK] longhouse-engine ready for imports" in result.output
+    assert "curl -fsSL https://get.longhouse.ai/install.sh | bash" in result.output.split("Repair tools")[1]
     assert ["longhouse-server", "ship", "--url", "http://127.0.0.1:8080"] in subprocess_calls
     assert install_calls == []
 
@@ -400,7 +415,7 @@ def test_onboard_never_advertises_a_verb_the_native_facade_dropped(monkeypatch, 
     runner = CliRunner()
 
     monkeypatch.delenv("CI", raising=False)
-    monkeypatch.setattr(onboard_cli, "_has_command", lambda cmd: cmd == "claude")
+    monkeypatch.setattr(onboard_cli, "_has_command", lambda cmd: cmd in ("claude", "longhouse"))
     monkeypatch.setattr(onboard_cli, "_has_launchd", lambda: True)
     monkeypatch.setattr(onboard_cli, "_has_systemd", lambda: False)
     monkeypatch.setattr(onboard_cli, "_is_server_running", lambda: (False, None))
@@ -537,3 +552,50 @@ def test_onboard_honours_an_explicit_import_scope_even_over_an_earlier_choice(mo
     monkeypatch.setenv("LONGHOUSE_IMPORT_SCOPE", "all")
     onboard_cli._choose_import_scope()
     assert calls[-1] == ["/x/longhouse", "machine", "scope", "--since", "all"]
+
+
+def _local_trial_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.setattr(onboard_cli, "_has_command", lambda cmd: False)
+    monkeypatch.setattr(onboard_cli, "_has_launchd", lambda: False)
+    monkeypatch.setattr(onboard_cli, "_has_systemd", lambda: False)
+    monkeypatch.setattr(onboard_cli, "_is_server_running", lambda: (True, 4242))
+    monkeypatch.setattr(onboard_cli, "_check_server_health", lambda *args, **kwargs: True)
+    monkeypatch.setattr(onboard_cli, "_has_gui", lambda: False)
+    monkeypatch.setattr(onboard_cli, "verify_shell_path", lambda: [])
+    monkeypatch.setattr(onboard_cli, "get_config_path", lambda: tmp_path / "config.toml")
+    monkeypatch.setattr(onboard_cli, "load_config", lambda config_path=None: config_file_cli.LonghouseConfig())
+    monkeypatch.setattr(onboard_cli, "save_loaded_config", lambda config, config_path=None: None)
+
+
+def test_onboard_points_the_cli_at_the_local_trial(monkeypatch, tmp_path, _machine_state):
+    """`recall`, `tail` and `sessions list` said "No Longhouse URL configured" after a working trial."""
+    _local_trial_env(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(app, ["onboard", "--topology", "local", "--port", "8123", "--no-shipper"])
+
+    assert result.exit_code == 0, result.output
+    assert _machine_state == {"url": "http://127.0.0.1:8123"}
+    assert "longhouse-server recall, tail and sessions read http://127.0.0.1:8123" in _strip_ansi(result.output)
+
+
+def test_onboard_keeps_a_machine_connected_elsewhere(monkeypatch, tmp_path, _machine_state):
+    _local_trial_env(monkeypatch, tmp_path)
+    _machine_state["url"] = "https://me.longhouse.ai"
+
+    result = CliRunner().invoke(app, ["onboard", "--topology", "local", "--no-shipper"])
+
+    assert result.exit_code == 0, result.output
+    assert _machine_state == {"url": "https://me.longhouse.ai"}
+    assert "add --url http://127.0.0.1:8080 to read the local trial" in _strip_ansi(result.output)
+
+
+def test_onboard_topology_prompt_asks_again_on_a_wrong_answer(monkeypatch, tmp_path, _machine_state):
+    """The prompt crashed with AssertionError on typer 0.29 (vendored click vs click.Choice)."""
+    _local_trial_env(monkeypatch, tmp_path)
+
+    result = CliRunner().invoke(app, ["onboard", "--no-shipper"], input="3\n1\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Type 1 or 2." in result.output
+    assert _machine_state == {"url": "http://127.0.0.1:8080"}

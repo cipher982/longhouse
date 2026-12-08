@@ -389,8 +389,10 @@ async def serve_config_js():
         "WS_BASE_URL": ws_host or "",
         "__APP_MODE__": _settings.app_mode.value,
         "__GOOGLE_CLIENT_ID__": google_client_id,
-        # In dev mode (auth disabled), expose landing page by reporting single_tenant=false
-        "__SINGLE_TENANT__": False if _settings.auth_disabled else _settings.single_tenant,
+        # A Runtime Host is one person's, auth or not: "/" is the timeline. The
+        # local trial runs with auth disabled and must not open on marketing;
+        # the landing page stays reachable at /landing.
+        "__SINGLE_TENANT__": _settings.single_tenant,
         "__EMBEDDINGS_AVAILABLE__": _emb_avail_bool,
         "__UMAMI_WEBSITE_ID__": _settings.umami_website_id or "",
         "__UMAMI_SCRIPT_SRC__": _settings.umami_script_src or "",

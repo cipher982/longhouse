@@ -37,3 +37,6 @@ echo "📦 Building Longhouse wheel..."
 
 echo "🧪 Validating wheel archive..."
 python3 "$ROOT_DIR/scripts/qa/check-wheel.py" "$SERVER_DIR"/dist/longhouse-*.whl
+
+echo "🧪 Installing the wheel with fresh resolution and walking the local trial..."
+"$ROOT_DIR/scripts/qa/wheel-fresh-install-smoke.sh" "$SERVER_DIR"/dist/longhouse-*.whl

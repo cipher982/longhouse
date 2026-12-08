@@ -885,13 +885,13 @@ print_success() {
         echo "  2. Choose 'Sign in to connect this Mac'"
         echo "  3. Start a session in any coding agent; it appears in the timeline (existing sessions import newest first up to your workspace's import limit; change with: longhouse machine scope)"
         echo "  (No Longhouse address yet? Run a local one on this Mac:"
-        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install longhouse && longhouse-server onboard)"
+        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install --python 3.12 longhouse && longhouse-server onboard)"
     else
         echo "Next:"
         echo "  1. Run longhouse auth --url <your Longhouse address>"
         echo "  2. Run longhouse machine repair --repair-service"
         echo "  (No Longhouse address yet? Run a local one on this machine:"
-        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install longhouse && longhouse-server onboard)"
+        echo "   curl -LsSf https://astral.sh/uv/install.sh | sh && uv tool install --python 3.12 longhouse && longhouse-server onboard)"
         if has_command claude; then
             # Claude Console turns stay unavailable until the native lifecycle
             # hook is installed; nothing else tells a Linux user that.
@@ -975,7 +975,7 @@ connect_this_machine() {
         local device_args=()
         [[ -n "${LONGHOUSE_MACHINE_NAME:-}" ]] && device_args=(--device "$LONGHOUSE_MACHINE_NAME")
         if ! "$longhouse_bin" auth --url "$url" ${device_args[@]+"${device_args[@]}"}; then
-            error "Could not store the device token; create a new one on the Devices page and rerun"
+            error "Could not connect this machine to ${url} with that device token (the reason is printed above)."
             return 1
         fi
     else
@@ -1090,12 +1090,14 @@ choose_import_scope() {
 # Main installation flow
 main() {
     echo -e "${BOLD}"
-    echo "  _                    _                          "
-    echo " | |    ___  _ __   __| | _   _  ___  _   _  ___  "
-    echo " | |   / _ \| '_ \ / _\` || | | |/ __|| | | |/ __| "
-    echo " | |__| (_) | | | | (_| || |_| |\__ \| |_| |\__ \ "
-    echo " |_____\___/|_| |_|\__, | \__,_||___/ \__,_||___/ "
-    echo "                   |___/                          "
+    cat <<'BANNER'
+  _                      _
+ | |    ___  _ __   __ _| |__   ___  _   _ ___  ___
+ | |   / _ \| '_ \ / _` | '_ \ / _ \| | | / __|/ _ \
+ | |__| (_) | | | | (_| | | | | (_) | |_| \__ \  __/
+ |_____\___/|_| |_|\__, |_| |_|\___/ \__,_|___/\___|
+                   |___/
+BANNER
     echo -e "${NC}"
     echo "One-liner installer v1.0"
     echo ""

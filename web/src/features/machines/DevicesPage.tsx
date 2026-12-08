@@ -21,7 +21,7 @@ import { useConfirm } from "@/shared/ui/confirm";
 import { useEscapeKey } from "@/shared/hooks/useEscapeKey";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { useAuth } from "@/features/auth/auth";
-import { connectMachineCommand, connectServerCommand } from "./connectCommands";
+import { connectMachineCommand, connectServerCommand, insecureHttpNote } from "./connectCommands";
 import { isReauthRequired, reauthReturnTo } from "./reauth";
 import "./DevicesPage.css";
 import { SettingsTabs } from "@/app/navigation/SettingsTabs";
@@ -284,6 +284,11 @@ export default function DevicesPage() {
               Copy
             </Button>
           </div>
+          {insecureHttpNote() && (
+            <p className="token-reveal-hint" data-testid="insecure-http-note">
+              {insecureHttpNote()}
+            </p>
+          )}
         </div>
       )}
 
