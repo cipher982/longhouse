@@ -116,7 +116,8 @@ struct SubmittedInput: Identifiable, Sendable {
     var runId: String?
     var deliveryStatus: String?
     var linkedEventId: String?
-    var linkedCreatedAt: Date?
+    /// When the linked event happened (its receipt's `event_at`, else the send time).
+    var linkedEventAt: Date?
     var lastError: String?
     let createdAt: Date
     /// A served receipt the transcript does not show, standing at `createdAt`
@@ -138,7 +139,7 @@ struct SubmittedInput: Identifiable, Sendable {
         runId: String? = nil,
         deliveryStatus: String? = nil,
         linkedEventId: String? = nil,
-        linkedCreatedAt: Date? = nil,
+        linkedEventAt: Date? = nil,
         lastError: String?,
         createdAt: Date
     ) {
@@ -156,7 +157,7 @@ struct SubmittedInput: Identifiable, Sendable {
         self.runId = runId
         self.deliveryStatus = deliveryStatus
         self.linkedEventId = linkedEventId
-        self.linkedCreatedAt = linkedCreatedAt
+        self.linkedEventAt = linkedEventAt
         self.lastError = lastError
         self.createdAt = createdAt
     }
@@ -167,11 +168,43 @@ struct TurnEndedInput: Equatable, Sendable {
     let text: String
 }
 
+/// What the loaded transcript says about sends: which rows it holds, and up to when.
+struct LoadedTranscript: Sendable {
+    /// Ids of the loaded user rows on the head branch.
+    var eventIds: Set<String> = []
+    /// Request ids the server stamped on loaded user rows (`input_origin`).
+    var requestIds: Set<String> = []
+    /// The newest saved row's time (live previews excluded), nil when nothing is loaded.
+    var newest: Date?
+
+    init(events: [SessionEvent]) {
+        for event in events where event.eventOrigin != "live_provisional" {
+            if let at = LonghouseDateParser.parse(event.timestamp), newest.map({ at > $0 }) ?? true {
+                newest = at
+            }
+            guard event.role == "user", event.isHeadBranch else { continue }
+            eventIds.insert(event.id)
+            if let id = event.inputOrigin?.clientRequestId { requestIds.insert(id) }
+        }
+    }
+
+    init(items: [SessionProjectionItem]) {
+        self.init(events: items.compactMap(\.event))
+        // A row with no event (a folded group) still says how far the page reaches.
+        for item in items where item.event == nil {
+            if let at = LonghouseDateParser.parse(item.timestamp), newest.map({ at > $0 }) ?? true {
+                newest = at
+            }
+        }
+    }
+}
+
 /// A delivered user send or steer is shown exactly once: by its transcript row
-/// when the provider recorded it, otherwise by its served receipt at the time it
-/// was sent, on every client and not only the one that sent it. The web client
-/// (web/src/features/session/chat/unrecordedInputs.ts) still treats any linked
-/// receipt as shown; the loaded-timeline rule below is iOS-only until it lands.
+/// when the provider recorded it, otherwise by its served receipt, on every
+/// client and not only the one that sent it. Which one is decided from server
+/// facts alone (the receipt's link and the ids the server stamps on a row), as
+/// on the web (web/src/features/session/chat/unrecordedInputs.ts). Text is never
+/// compared: the server's linker owns that for providers that carry no id.
 enum UnrecordedInputs {
     nonisolated static let lostDetail = "the run ended before the agent read it"
     nonisolated private static let terminalTurnStates: Set<String> = ["completed", "failed", "cancelled"]
@@ -188,94 +221,34 @@ enum UnrecordedInputs {
         receipt.status == "delivered" && receipt.turnState == "failed"
     }
 
-    // The server linker's text equality (session_input_links.normalize_input_text).
-    // The server serves user rows without the engine's attachment and report
-    // notes (split_engine_suffixes), and a receipt holds only what was typed.
-    nonisolated(unsafe) private static let channelWrapper = try! NSRegularExpression(
-        pattern: #"^<channel\b(?=[^>]*\ssource=(?:"longhouse(?:-channel)?"|'longhouse(?:-channel)?'))[^>]*>\n?([\s\S]*?)\n?</channel>\z"#
-    )
-    nonisolated(unsafe) private static let engineSuffixes: [NSRegularExpression] = [
-        #"(?:\s*\[image attached(?:: [^\]\r\n]+)?\])+\s*\z"#,
-    ].map { try! NSRegularExpression(pattern: $0) }
-    nonisolated(unsafe) private static let whitespace = try! NSRegularExpression(pattern: #"\s+"#)
-
-    nonisolated static func normalize(_ value: String?) -> String {
-        var text = value ?? ""
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let match = channelWrapper.firstMatch(
-            in: trimmed,
-            range: NSRange(trimmed.startIndex..., in: trimmed)
-        ), let body = Range(match.range(at: 1), in: trimmed) {
-            text = String(trimmed[body]).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        for pattern in engineSuffixes + [whitespace] {
-            text = pattern.stringByReplacingMatches(
-                in: text,
-                range: NSRange(text.startIndex..., in: text),
-                withTemplate: pattern === whitespace ? " " : ""
-            )
-        }
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Whether the loaded transcript shows a send linked to `eventId`: the
+    /// event is loaded, or it is no newer than the newest saved row this page
+    /// has read (on an older page, or drawn as something other than a user
+    /// message). A linked event newer than everything read has not reached
+    /// this page yet, so the send keeps its row until it does: the Stop-hook
+    /// steer read after a reply that was saved after it was sent (2026-12-08).
+    /// `at` is the event's time, or the send's for a receipt linked before the
+    /// server recorded event times.
+    nonisolated static func linkedEventShown(eventId: String, at: Date?, loaded: LoadedTranscript) -> Bool {
+        if loaded.eventIds.contains(eventId) { return true }
+        guard let at, let newest = loaded.newest else { return false }
+        return at <= newest
     }
 
-    /// Client request ids of receipts the loaded transcript already shows,
-    /// linked or not (the server's linker refuses an ambiguous resend). Each
-    /// user row stands for one receipt: the newest unclaimed one with the same
-    /// text sent no later than 5 s after it.
-    nonisolated static func shownByTranscript(
-        receipts: [SessionInputReceipt],
-        userEvents: [SessionEvent],
-        windowStart: Date? = nil
-    ) -> Set<String> {
-        // A linked receipt counts as shown once its echo is in the loaded
-        // timeline. An echo older than the loaded window is off the page, so it
-        // is settled, and an undated one is taken to be behind the window. A
-        // newer echo that has not loaded yet is still on its way, and its
-        // optimistic row must stay until it does. The window starts at the
-        // oldest loaded event of any kind, because a long tool-call tail can
-        // load with no user row in it.
-        let headEvents = userEvents.filter(\.isHeadBranch)
-        let loadedEventIds = Set(headEvents.map(\.id))
-        let start = windowStart ?? userEvents
-            .filter(\.isHeadBranch)
-            .compactMap { LonghouseDateParser.parse($0.timestamp) }
-            .min()
-        var shown = Set(receipts.compactMap { receipt -> String? in
-            guard let eventId = receipt.eventId, let id = receipt.clientRequestId else { return nil }
-            if loadedEventIds.contains(eventId) { return id }
-            guard let start else { return nil }
-            guard let raw = receipt.createdAt else { return id }
-            // Unreadable time: placement needs a readable one, so keep the row.
-            guard let createdAt = LonghouseDateParser.parse(raw) else { return nil }
-            return createdAt < start ? id : nil
-        })
-        let candidates: [(id: String, text: String, at: Date)] = receipts
-            .compactMap { receipt in
-                guard receipt.eventId == nil,
-                      let id = receipt.clientRequestId,
-                      let at = receipt.createdAt.flatMap(LonghouseDateParser.parse)
-                else { return nil }
-                return (id, normalize(receipt.text), at)
-            }
-            .sorted { $0.at > $1.at }
-        let rows = userEvents
-            .filter(\.isHeadBranch)
-            .compactMap { event in LonghouseDateParser.parse(event.timestamp).map { (event, $0) } }
-            .sorted { $0.1 < $1.1 }
-        for (event, eventAt) in rows {
-            if let origin = event.inputOrigin, origin.clientRequestId != nil || origin.sessionInputId != nil {
-                if let id = origin.clientRequestId { shown.insert(id) }
-                continue
-            }
-            let text = normalize(event.contentText)
-            guard !text.isEmpty else { continue }
-            if let match = candidates.first(where: {
-                !shown.contains($0.id) && $0.text == text && $0.at <= eventAt.addingTimeInterval(5)
-            }) {
-                shown.insert(match.id)
-            }
-        }
-        return shown
+    /// Whether the loaded transcript shows this send, so its own row must not.
+    nonisolated static func transcriptShows(_ receipt: SessionInputReceipt, loaded: LoadedTranscript) -> Bool {
+        if let id = receipt.clientRequestId, loaded.requestIds.contains(id) { return true }
+        guard let eventId = receipt.eventId else { return false }
+        let at = (receipt.eventAt ?? receipt.createdAt).flatMap(LonghouseDateParser.parse)
+        return linkedEventShown(eventId: eventId, at: at, loaded: loaded)
+    }
+
+    /// The page has read a saved row newer than this send. Until it has, a
+    /// delivered send with no event may still get one, so it is not yet placed
+    /// at its send time among the transcript rows.
+    nonisolated static func sentBeforeNewestRow(_ createdAt: Date, loaded: LoadedTranscript) -> Bool {
+        guard let newest = loaded.newest else { return false }
+        return createdAt <= newest
     }
 
     private nonisolated static let completionPrefixes = ["Background task finished: ", "Background agent finished: "]
@@ -342,28 +315,31 @@ enum UnrecordedInputs {
     }
 
     /// Served receipts the transcript does not show, including background
-    /// completions and Longhouse notices, placed at their recorded time.
-    /// `excluding` is this client's own optimistic rows,
-    /// which still render themselves. `loadedFrom` is the first loaded row's
-    /// time while older rows remain unloaded: a receipt older than it waits
-    /// for that page instead of claiming the top.
+    /// completions and Longhouse notices. A notice, or a delivered send the
+    /// transcript has moved past without recording, stands at its send time
+    /// among the transcript rows; a send whose event this page has not read
+    /// yet waits at the tail, where that event will land. `excluding` is this
+    /// client's own optimistic rows, which still render themselves.
+    /// `loadedFrom` is the first loaded row's time while older rows remain
+    /// unloaded: a receipt older than it waits for that page instead of
+    /// claiming the top.
     nonisolated static func placedInputs(
         receipts: [SessionInputReceipt],
-        userEvents: [SessionEvent],
+        loaded: LoadedTranscript,
         notificationEvents: [SessionEvent] = [],
         excluding ownClientRequestIds: Set<String>,
-        loadedFrom: Date? = nil,
-        windowStart: Date? = nil
+        loadedFrom: Date? = nil
     ) -> [SubmittedInput] {
-        let shown = shownByTranscript(receipts: receipts, userEvents: userEvents, windowStart: windowStart)
-            .union(shownByNotifications(receipts: receipts, events: notificationEvents))
+        let shownByNotice = shownByNotifications(receipts: receipts, events: notificationEvents)
         return receipts.compactMap { receipt in
             let origin = receipt.origin ?? "user"
             let isNotice = origin == "wake" || origin == "longhouse"
+            let linked = !isNotice && receipt.eventId != nil
             guard origin == "user" || isNotice,
-                  isNotice || isSettledDelivery(receipt),
+                  isNotice || linked || isSettledDelivery(receipt),
                   let id = receipt.clientRequestId,
-                  !shown.contains(id),
+                  !transcriptShows(receipt, loaded: loaded),
+                  !shownByNotice.contains(id),
                   !ownClientRequestIds.contains(id),
                   let text = receipt.text, !text.isEmpty
             else { return nil }
@@ -373,7 +349,7 @@ enum UnrecordedInputs {
             guard isNotice || createdAt != nil
             else { return nil }
             if let createdAt, let loadedFrom, createdAt < loadedFrom { return nil }
-            let lost = !isNotice && failedBeforeRecorded(receipt)
+            let lost = !isNotice && !linked && failedBeforeRecorded(receipt)
             var input = SubmittedInput(
                 id: "receipt:\(id)",
                 clientRequestId: id,
@@ -383,10 +359,14 @@ enum UnrecordedInputs {
                 phase: lost ? .failed : .sent,
                 serverInputId: nil,
                 deliveryStatus: receipt.status,
+                linkedEventId: receipt.eventId,
                 lastError: lost ? lostDetail : nil,
                 createdAt: createdAt ?? .distantPast
             )
-            input.placedAtSendTime = createdAt != nil
+            if let createdAt {
+                input.placedAtSendTime = isNotice || lost
+                    || (!linked && sentBeforeNewestRow(createdAt, loaded: loaded))
+            }
             return input
         }
     }

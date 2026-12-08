@@ -823,3 +823,36 @@ def test_user_input_candidates_carry_the_send_a_row_names():
     candidates = user_input_candidates(records)
     assert candidates[0]["input_id"] == "web-9"
     assert "input_id" not in candidates[1]
+
+
+def test_a_linked_send_records_when_its_event_happened(tmp_path):
+    """Clients tell "older than my page" from "not read yet" by the event's own time."""
+    engine = create_catalog_engine(tmp_path / "event-at.db")
+    initialize_catalog_schema(engine)
+    session_id = uuid4()
+    sent_at = datetime(2026, 12, 8, 14, 43, 18, tzinfo=UTC)
+    read_at = sent_at + timedelta(seconds=3)
+    _seed_delivered_receipt(engine, session_id=session_id, text="look again", client_request_id="web-1", created_at=sent_at)
+    _seed_delivered_receipt(engine, session_id=session_id, text="named at delivery", client_request_id="web-2", created_at=sent_at)
+    with Session(engine) as db:
+        # The Machine Agent named this send's row at delivery, before ingest saw it.
+        row = db.query(LiveSessionInputReceipt).filter_by(client_request_id="web-2").one()
+        row.durable_event_id = "claude-row-2"
+        db.commit()
+    try:
+        store = CatalogStore(engine)
+        store.link_input_receipts_to_events(
+            session_id=str(session_id),
+            candidates=[
+                {**_candidate("claude-hook-1", "look again", read_at), "input_id": "web-1"},
+                _candidate("claude-row-2", "named at delivery", read_at + timedelta(seconds=1)),
+            ],
+            observed_at=read_at,
+        )
+        receipts = {row["client_request_id"]: row for row in store.list_session_input_receipts(session_id=str(session_id))["receipts"]}
+
+        assert receipts["web-1"]["durable_event_id"] == "claude-hook-1"
+        assert datetime.fromisoformat(receipts["web-1"]["durable_event_at"]) == read_at
+        assert datetime.fromisoformat(receipts["web-2"]["durable_event_at"]) == read_at + timedelta(seconds=1)
+    finally:
+        engine.dispose()

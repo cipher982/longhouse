@@ -3989,7 +3989,7 @@ final class SessionViewModel: ObservableObject {
         deliveryStatus: String? = nil,
         appliedIntent: String? = nil,
         linkedEventId: String? = nil,
-        linkedCreatedAt: Date? = nil,
+        linkedEventAt: Date? = nil,
         lastError: String?
     ) {
         guard let index = submittedInputs.firstIndex(where: { $0.id == id }) else { return }
@@ -4001,7 +4001,7 @@ final class SessionViewModel: ObservableObject {
         if let deliveryStatus { submittedInputs[index].deliveryStatus = deliveryStatus }
         if let appliedIntent { submittedInputs[index].appliedIntent = appliedIntent }
         if let linkedEventId { submittedInputs[index].linkedEventId = linkedEventId }
-        if let linkedCreatedAt { submittedInputs[index].linkedCreatedAt = linkedCreatedAt }
+        if let linkedEventAt { submittedInputs[index].linkedEventAt = linkedEventAt }
         submittedInputs[index].lastError = lastError
     }
 
@@ -4010,17 +4010,11 @@ final class SessionViewModel: ObservableObject {
         receipt: SessionInputReceiptState,
         eventId: String
     ) {
-        let linkedAt = receipt.createdAt.flatMap(LonghouseDateParser.parse) ?? intent.createdAt
-        let loadedUserEventIds = Set(lastWorkspaceEvents.filter { $0.role == "user" }.map(\.id))
-        let windowStart = lastWorkspaceEvents
-            .filter(\.isHeadBranch)
-            .compactMap { LonghouseDateParser.parse($0.timestamp) }
-            .min()
-        if Self.isLinkedEventShownOrBehindWindow(
+        let linkedAt = (receipt.eventAt ?? receipt.createdAt).flatMap(LonghouseDateParser.parse) ?? intent.createdAt
+        if UnrecordedInputs.linkedEventShown(
             eventId: eventId,
-            createdAt: linkedAt,
-            loadedUserEventIds: loadedUserEventIds,
-            windowStart: windowStart
+            at: linkedAt,
+            loaded: LoadedTranscript(events: lastWorkspaceEvents)
         ) {
             pendingInputStore.remove(intent)
             submittedInputs.removeAll { $0.clientRequestId == intent.clientRequestId }
@@ -4038,25 +4032,10 @@ final class SessionViewModel: ObservableObject {
             runId: receipt.turn?.runId,
             deliveryStatus: receipt.deliveryStatus,
             linkedEventId: eventId,
-            linkedCreatedAt: linkedAt,
+            linkedEventAt: linkedAt,
             lastError: nil
         )
     }
-
-    static func isLinkedEventShownOrBehindWindow(
-        eventId: String,
-        createdAt: Date,
-        loadedUserEventIds: Set<String>,
-        windowStart: Date?
-    ) -> Bool {
-        if loadedUserEventIds.contains(eventId) {
-            return true
-        }
-        guard let windowStart else { return false }
-        return createdAt < windowStart
-    }
-
-
 
     private func reconcileSubmittedInputs(with events: [SessionEvent]) {
         guard !submittedInputs.isEmpty else { return }
@@ -4094,33 +4073,27 @@ final class SessionViewModel: ObservableObject {
 
     /// An optimistic send row is resolved by its served receipt. The server
     /// links each delivered receipt to the durable user event it became at
-    /// ingest, so the receipt says the echo exists even when a long turn has
-    /// already pushed that event out of the loaded tail. A loaded event stamped
-    /// with the same origin is the same fact seen from the page. Where the
-    /// server's linker refused an ambiguous resend, a loaded row with the same
-    /// text written after that receipt was accepted stands for it, one row per
-    /// receipt (`UnrecordedInputs.shownByTranscript`); the local draft's own
-    /// text never decides. A settled receipt with no row hands the row over to
-    /// the served receipt, which every client places at its send time.
+    /// ingest and stamps that row with the send's request id, so the receipt
+    /// says the echo exists even when a long turn has already pushed that
+    /// event out of the loaded tail (`UnrecordedInputs.transcriptShows`). A
+    /// loaded event stamped with the same origin is the same fact seen from the
+    /// page. Text never decides: the server's linker owns that. A settled
+    /// receipt with no row hands the row over to the served receipt.
     static func resolvedSubmittedInputIds(
         submittedInputs: [SubmittedInput],
         events: [SessionEvent],
         receipts: [SessionInputReceipt]
     ) -> Set<String> {
-        let userEvents = events.filter { $0.role == "user" }
-        let loadedUserEventIds = Set(userEvents.map(\.id))
-        let windowStart = events
-            .filter(\.isHeadBranch)
-            .compactMap { LonghouseDateParser.parse($0.timestamp) }
-            .min()
-        let linkedRequestIds = UnrecordedInputs.shownByTranscript(
-            receipts: receipts,
-            userEvents: userEvents,
-            windowStart: windowStart
-        )
+        let loaded = LoadedTranscript(events: events)
+        let linkedRequestIds = Set(receipts.compactMap { receipt -> String? in
+            guard let id = receipt.clientRequestId,
+                  UnrecordedInputs.transcriptShows(receipt, loaded: loaded)
+            else { return nil }
+            return id
+        })
         // Delivered and settled, with no transcript row: the served receipt now
-        // stands at its send time for every client, so this phone's own row
-        // hands over to it instead of sitting at the tail as "Sent" forever.
+        // owns the row for every client (UnrecordedInputs.placedInputs), so
+        // this phone's own row hands over to it.
         let settledRequestIds = Set(receipts.compactMap { receipt -> String? in
             guard receipt.eventId == nil,
                   receipt.createdAt.flatMap(LonghouseDateParser.parse) != nil,
@@ -4148,11 +4121,10 @@ final class SessionViewModel: ObservableObject {
                 continue
             }
             if let linkedEventId = input.linkedEventId,
-               Self.isLinkedEventShownOrBehindWindow(
+               UnrecordedInputs.linkedEventShown(
                    eventId: linkedEventId,
-                   createdAt: input.linkedCreatedAt ?? input.createdAt,
-                   loadedUserEventIds: loadedUserEventIds,
-                   windowStart: windowStart
+                   at: input.linkedEventAt ?? input.createdAt,
+                   loaded: loaded
                ) {
                 resolved.insert(input.id)
                 continue

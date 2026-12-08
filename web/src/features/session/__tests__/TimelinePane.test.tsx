@@ -2188,14 +2188,16 @@ describe("TimelinePane outbox", () => {
       expect(rowsWithText()).toEqual(before);
     });
 
-    it("matches an echo without a request id by its text, and keeps the node", () => {
+    it("ties an echo to its send only by the request id the server stamps, never by its words", () => {
+      // The server stamps a row once it links the send; until then a row with
+      // the same words is not the send's, so both stay.
       const { rerender } = render(<TimelinePane {...paneProps} items={[earlier]} outbox={[send]} />);
       const before = rowsWithText();
       rerender(<TimelinePane {...paneProps} items={[earlier, echo(false)]} outbox={[send]} />);
+      expect(rowsWithText()).toHaveLength(2);
+      expect(screen.getByTestId("session-outbox-row")).toBe(before[0]);
+      rerender(<TimelinePane {...paneProps} items={[earlier, echo(true)]} outbox={[send]} />);
       expect(rowsWithText()).toEqual(before);
-      rerender(<TimelinePane {...paneProps} items={[earlier, echo(false)]} outbox={[]} />);
-      expect(rowsWithText()).toEqual(before);
-      expect(before[0]).toHaveTextContent("Longhouse");
     });
 
     it("never takes an older row with the same words for a new send's echo", () => {

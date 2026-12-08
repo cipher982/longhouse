@@ -1,14 +1,15 @@
 import type { QueuedInputSummary } from "@/shared/api/sessionChat";
 import { parseUTC } from "@/shared/lib/dateUtils";
-import type { AgentEventId } from "@/shared/api/agents";
 import type { TimelineItem } from "@/shared/session/model/types";
+import { isLivePreviewTimelineItem } from "@/shared/session/model/timelineModel";
 
 /**
  * A delivered user send or steer is shown exactly once: by its transcript row
  * when the provider recorded it, otherwise by its server receipt at the time
- * it was sent. These helpers decide which, from the receipts and the loaded
- * transcript alone, so every client that loads the session agrees, not only
- * the one that sent it.
+ * it was sent. Which one is decided from server facts alone (the receipt's
+ * link and the ids the server stamps on a row), so every client that loads the
+ * session agrees. Text is never compared: the server's linker owns that for
+ * the providers that cannot carry an id.
  */
 
 const TERMINAL_TURN_STATES = new Set(["completed", "failed", "cancelled"]);
@@ -29,135 +30,84 @@ export function failedBeforeRecorded(row: QueuedInputSummary): boolean {
   return row.status === "delivered" && row.turn?.state === "failed";
 }
 
-// Mirrors server/zerg/services/session_input_links.py normalize_input_text and
-// claude_channel_text.py: the same text equality the server's linker uses. The
-// server already serves user rows without the engine's attachment and report
-// notes (split_engine_suffixes), and a receipt holds only what was typed.
-const CHANNEL_WRAPPER =
-  /^<channel\b(?=[^>]*\ssource=(?:"longhouse(?:-channel)?"|'longhouse(?:-channel)?'))[^>]*>\n?([\s\S]*?)\n?<\/channel>$/;
-const IMAGE_MARKERS = /(?:\s*\[image attached(?:: [^\]\r\n]+)?\])+\s*$/;
-
-export function normalizeInputText(value: string | null | undefined): string {
-  const raw = value ?? "";
-  const unwrapped = CHANNEL_WRAPPER.exec(raw.trim())?.[1]?.trim() ?? raw;
-  return unwrapped
-    .replace(IMAGE_MARKERS, "")
-    .replace(/\s+/g, " ")
-    .trim();
+/** What the loaded transcript says about sends: which rows it holds, and up to when. */
+export interface LoadedTranscript {
+  /** Ids of the loaded user rows on the head branch. */
+  eventIds: ReadonlySet<string>;
+  /** Request ids the server stamped on loaded user rows (`input_origin`). */
+  requestIds: ReadonlySet<string>;
+  /** The newest saved row's time (live previews excluded), or NaN when nothing is loaded. */
+  newestMs: number;
 }
-
-// The server links an event that starts up to 5 s before the receipt's clock.
-const LINK_SKEW_MS = 5_000;
-/**
- * Clock allowance for a row already loaded when its send first appeared:
- * enough for skew between the provider's clock and the send's, far less than
- * the seconds between a "yes" typed in the terminal and the same words sent.
- */
-const FIRST_SIGHT_SKEW_MS = 1_000;
-/** Sends of the same words this close to their row pair in send order. */
-const RECENT_SEND_MS = 60_000;
 
 function timeMs(value: string | null | undefined): number {
-  if (!value) return Number.NaN;
-  return parseUTC(value).getTime();
+  return value ? parseUTC(value).getTime() : Number.NaN;
 }
 
-/** A send the chat still holds, as the transcript pane matches it. */
-export interface SendForMatch {
-  /** The React key the send and its echo share. */
-  sendKey: string;
-  clientRequestId: string;
-  /** The receipt's id, which a transcript row may carry instead of the request id. */
-  inputId?: number | null;
-  text: string;
-  /** When it was sent or received: client clock for a send, server clock for a receipt. */
-  at: string | null | undefined;
+function itemTimeMs(item: TimelineItem): number {
+  switch (item.kind) {
+    case "message":
+    case "reasoning":
+    case "compaction":
+    case "provider_notification":
+      return timeMs(item.event.timestamp);
+    case "tool":
+      return timeMs(item.interaction.timestamp);
+    case "activity_group":
+      return timeMs(item.group.timestamp);
+    default:
+      return Number.NaN;
+  }
+}
+
+export function loadedTranscript(items: readonly TimelineItem[] | null | undefined): LoadedTranscript {
+  const eventIds = new Set<string>();
+  const requestIds = new Set<string>();
+  let newestMs = Number.NaN;
+  for (const item of items ?? []) {
+    const at = isLivePreviewTimelineItem(item) ? Number.NaN : itemTimeMs(item);
+    if (Number.isFinite(at) && !(at <= newestMs)) newestMs = at;
+    if (item.kind !== "message" || item.event.role !== "user" || item.event.is_head_branch === false) continue;
+    eventIds.add(String(item.event.id));
+    const requestId = item.event.input_origin?.client_request_id;
+    if (requestId) requestIds.add(requestId);
+  }
+  return { eventIds, requestIds, newestMs };
 }
 
 /**
- * Which loaded transcript row echoes each send. A row stamped with the
- * send's request id (or its receipt's id) is its echo. A row with no
- * Longhouse ids may echo a send by the same text when it is not bound to a
- * different send (`boundTo`) and is not older than the send by more than the
- * clock allowance. A row already loaded when the send first appeared
- * (`loadedAtFirstSight`) gets only a second's allowance: it must be stamped
- * about when the send was, as after a reload. Each row echoes at most one send (the rule
- * for picking which is below). Without the first-sight rule a "yes" sent
- * seconds after a "yes" typed in the terminal was taken for the older row
- * and vanished on send.
+ * Whether the transcript shows this send, so its own row must not: a loaded
+ * row is its linked event or carries its request id, or its linked event is
+ * no newer than the newest saved row this page has read (on an older page, or
+ * drawn as something other than a user message, a slash command's action row
+ * say). A linked event newer than everything read has not reached this page
+ * yet, so the send's row stays until it does: the Stop-hook steer sent at
+ * 14:43:18 and read by Claude at 14:43:21, after a reply saved at 14:43:20
+ * (2026-12-08). A receipt linked before the server recorded event times is
+ * judged by when it was sent.
  */
-export function matchSendsToTranscript(
-  sends: readonly SendForMatch[],
-  items: readonly TimelineItem[] | null | undefined,
-  {
-    loadedAtFirstSight,
-    boundTo,
-  }: {
-    loadedAtFirstSight: ReadonlyMap<string, ReadonlySet<string>>;
-    boundTo: ReadonlyMap<string, string>;
+export function transcriptShowsSend(
+  send: {
+    client_request_id?: string | null;
+    durable_event_id?: string | null;
+    event_at?: string | null;
+    created_at?: string | null;
   },
-): Map<string, AgentEventId> {
-  const matched = new Map<string, AgentEventId>();
-  if (!items?.length || sends.length === 0) return matched;
-  const userRows = items
-    .flatMap((item) =>
-      item.kind === "message" &&
-      item.event.role === "user" &&
-      item.event.is_head_branch !== false
-        ? [item.event]
-        : [],
-    )
-    .sort((a, b) => timeMs(a.timestamp) - timeMs(b.timestamp));
-  const byRequestId = new Map<string, AgentEventId>();
-  const byInputId = new Map<number, AgentEventId>();
-  for (const event of userRows) {
-    const requestId = event.input_origin?.client_request_id;
-    const inputId = event.input_origin?.session_input_id;
-    if (requestId && !byRequestId.has(requestId)) byRequestId.set(requestId, event.id);
-    if (inputId != null && !byInputId.has(inputId)) byInputId.set(inputId, event.id);
-  }
-  const claimed = new Set<string>();
-  const unmatched: SendForMatch[] = [];
-  for (const send of sends) {
-    const eventId =
-      byRequestId.get(send.clientRequestId) ??
-      (send.inputId != null ? byInputId.get(send.inputId) : undefined);
-    if (eventId !== undefined) {
-      matched.set(send.sendKey, eventId);
-      claimed.add(String(eventId));
-    } else {
-      unmatched.push(send);
-    }
-  }
-  unmatched.sort((a, b) => (timeMs(a.at) || 0) - (timeMs(b.at) || 0));
-  // Rows oldest first; each takes one send with the same words that it may
-  // echo. Among those, the oldest sent within the last minute (two quick
-  // sends of the same words keep their order), else the newest (a send that
-  // was lost does not take its resend's row).
-  for (const event of userRows) {
-    if (unmatched.length === 0) break;
-    const id = String(event.id);
-    const origin = event.input_origin;
-    if (origin?.client_request_id || origin?.session_input_id != null) continue;
-    if (claimed.has(id)) continue;
-    const text = normalizeInputText(event.content_text);
-    if (!text) continue;
-    const eventAt = timeMs(event.timestamp);
-    const bound = boundTo.get(id);
-    const eligible = unmatched.filter((send) => {
-      if (bound !== undefined && bound !== send.sendKey) return false;
-      if (normalizeInputText(send.text) !== text) return false;
-      const sentAt = timeMs(send.at);
-      if (!Number.isFinite(sentAt)) return true;
-      const allowance = loadedAtFirstSight.get(send.sendKey)?.has(id) ? FIRST_SIGHT_SKEW_MS : LINK_SKEW_MS;
-      return eventAt >= sentAt - allowance;
-    });
-    if (eligible.length === 0) continue;
-    const recent = eligible.filter((send) => !(eventAt - timeMs(send.at) > RECENT_SEND_MS));
-    const send = recent[0] ?? eligible[eligible.length - 1];
-    matched.set(send.sendKey, event.id);
-    claimed.add(id);
-    unmatched.splice(unmatched.indexOf(send), 1);
-  }
-  return matched;
+  loaded: LoadedTranscript,
+): boolean {
+  if (send.client_request_id && loaded.requestIds.has(send.client_request_id)) return true;
+  if (!send.durable_event_id) return false;
+  if (loaded.eventIds.has(send.durable_event_id)) return true;
+  const at = timeMs(send.event_at ?? send.created_at);
+  return Number.isFinite(at) && Number.isFinite(loaded.newestMs) && at <= loaded.newestMs;
+}
+
+/**
+ * The page has read a saved row newer than this send. Until it has, a
+ * delivered send with no event may still get one, so it is not yet placed
+ * at its send time among the transcript rows.
+ */
+export function sentBeforeNewestRow(send: QueuedInputSummary, loaded: LoadedTranscript): boolean {
+  const at = timeMs(send.created_at);
+  return Number.isFinite(at) && Number.isFinite(loaded.newestMs) && at <= loaded.newestMs;
 }

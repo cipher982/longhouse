@@ -670,21 +670,16 @@ struct SessionView: View {
         } else {
             localInputs = hostUpdateInputs
         }
-        // All served receipts, including completion notices, stand at their
-        // recorded time instead of collecting beneath newer messages.
-        let userEvents = viewModel.items.compactMap { item -> SessionEvent? in
-            guard let event = item.event, event.role == "user",
-                  !["compaction_boundary", "provider_notification", "provider_reasoning"].contains(event.interactionKind)
-            else { return nil }
-            return event
-        }
+        // Served receipts the transcript does not show, including completion
+        // notices: at their recorded time once the transcript has moved past
+        // them, at the tail while their event is still on its way.
         // One older than the loaded rows waits for that page, while one exists.
         let firstLoadedDate = viewModel.hasOlderHistory
             ? viewModel.items.first.flatMap { LonghouseDateParser.parse($0.timestamp) }
             : nil
         let placedReceiptInputs = UnrecordedInputs.placedInputs(
             receipts: viewModel.detail?.inputReceipts ?? [],
-            userEvents: userEvents,
+            loaded: LoadedTranscript(items: viewModel.items),
             notificationEvents: viewModel.items.compactMap { item in
                 guard let event = item.event else { return nil }
                 if event.interactionKind == "provider_notification" { return event }
@@ -695,8 +690,7 @@ struct SessionView: View {
                 return nil
             },
             excluding: Set(localInputs.map(\.clientRequestId)),
-            loadedFrom: firstLoadedDate,
-            windowStart: viewModel.items.first.flatMap { LonghouseDateParser.parse($0.timestamp) }
+            loadedFrom: firstLoadedDate
         )
         return localInputs + placedReceiptInputs
     }

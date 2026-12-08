@@ -523,6 +523,8 @@ struct LonghouseAPI: Sendable {
             ?? (record["durable_event_id"] as? String)
         let createdAt = (record["created_at"] as? String)
             ?? (record["createdAt"] as? String)
+        let eventAt = (record["event_at"] as? String)
+            ?? (record["eventAt"] as? String)
         return SessionInputReceiptState(
             clientRequestId: clientRequestId,
             intent: intent,
@@ -533,6 +535,7 @@ struct LonghouseAPI: Sendable {
             liveInputId: liveInputId,
             turn: turn,
             eventId: eventId,
+            eventAt: eventAt,
             createdAt: createdAt,
             error: error,
             errorCode: errorCode,

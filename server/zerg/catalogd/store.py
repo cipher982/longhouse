@@ -1896,6 +1896,7 @@ def _input_receipt_dto(
         "payload_digest": getattr(receipt, "payload_digest", None),
         "archive_session_input_id": receipt.archive_session_input_id,
         "durable_event_id": getattr(receipt, "durable_event_id", None),
+        "durable_event_at": _encode_datetime(getattr(receipt, "durable_event_at", None)),
         "delivery_request_id": receipt.delivery_request_id,
         "error_json": receipt.error_json,
         "turn": turn_identity,

@@ -123,7 +123,7 @@ struct SessionInputReconciliationTests {
             receipts: [steer]
         )
         #expect(resolved.isEmpty)
-        #expect(UnrecordedInputs.shownByTranscript(receipts: [steer], userEvents: [older]).isEmpty)
+        #expect(!UnrecordedInputs.transcriptShows(steer, loaded: LoadedTranscript(events: [older])))
     }
 
     @Test
@@ -137,7 +137,7 @@ struct SessionInputReconciliationTests {
             receipts: [steer]
         )
         #expect(resolved == ["steer"])
-        let placed = UnrecordedInputs.placedInputs(receipts: [steer], userEvents: [steerEcho], excluding: [])
+        let placed = UnrecordedInputs.placedInputs(receipts: [steer], loaded: LoadedTranscript(events: [steerEcho]), excluding: [])
         #expect(placed.isEmpty)
     }
 
@@ -196,7 +196,7 @@ struct SessionInputReconciliationTests {
         let laterEvent = assistantEvent("later-1", at: "2026-10-08T04:10:00Z")
         var linked = input("req-1", phase: .sent, turnId: "turn-1")
         linked.linkedEventId = "echo-1"
-        linked.linkedCreatedAt = LonghouseDateParser.parse("2026-10-07T23:00:00Z")
+        linked.linkedEventAt = LonghouseDateParser.parse("2026-10-07T23:00:00Z")
         let resolved = SessionViewModel.resolvedSubmittedInputIds(
             submittedInputs: [linked],
             events: [laterEvent],
@@ -299,18 +299,47 @@ struct SessionInputReconciliationTests {
         #expect(resolved == ["done"])
     }
 
-    /// Bug C: the lost 13:17 send and its 15:01 resend share text; the one
-    /// transcript row stands for the resend only.
+    /// Bug C's lost 13:17 send and its 15:01 resend share text. A row the
+    /// server did not link stands for neither: words never tie a row to a send.
     @Test
-    func transcriptRowStandsForTheNewestSameTextReceiptBeforeIt() {
-        let shown = UnrecordedInputs.shownByTranscript(
-            receipts: [
-                served("ios-lost", text: "keep pushing", at: "2026-10-07T13:17:33Z"),
-                served("web-resend", text: "keep pushing", at: "2026-10-07T15:01:28Z"),
-            ],
-            userEvents: [userEvent("e1", text: "keep  pushing", at: "2026-10-07T15:01:30Z")]
+    func sameWordsNeverTieARowToASend() {
+        let loaded = LoadedTranscript(events: [userEvent("e1", text: "keep pushing", at: "2026-10-07T15:01:30Z")])
+        #expect(!UnrecordedInputs.transcriptShows(served("ios-lost", text: "keep pushing", at: "2026-10-07T13:17:33Z"), loaded: loaded))
+        #expect(!UnrecordedInputs.transcriptShows(served("web-resend", text: "keep pushing", at: "2026-10-07T15:01:28Z"), loaded: loaded))
+    }
+
+    /// David's report 2026-12-08: a steer sent while the last reply was being
+    /// written. Claude read it at its Stop hook, after the reply was saved, so
+    /// its row is newer than the reply. Until the page reads that row the send
+    /// waits at the tail, below the reply; then the row replaces it.
+    @Test
+    func stopHookSteerWaitsAtTheTailUntilItsEventIsRead() {
+        let reply = assistantEvent("reply", at: "2026-12-08T14:43:20Z")
+        let steer = SessionInputReceipt(
+            clientRequestId: "steer", intent: "steer", status: "delivered",
+            createdAt: "2026-12-08T14:43:18Z", eventId: "steer-echo", eventAt: "2026-12-08T14:43:21Z",
+            text: "also check the iOS path", origin: "user", turnState: nil
         )
-        #expect(shown == ["web-resend"])
+        let before = LoadedTranscript(events: [reply])
+        let waiting = UnrecordedInputs.placedInputs(receipts: [steer], loaded: before, excluding: [])
+        #expect(waiting.map(\.clientRequestId) == ["steer"])
+        #expect(waiting.allSatisfy { !$0.placedAtSendTime })
+        #expect(SessionViewModel.resolvedSubmittedInputIds(submittedInputs: [input("steer")], events: [reply], receipts: [steer]).isEmpty)
+
+        let echo = userEvent("steer-echo", text: "also check the iOS path", at: "2026-12-08T14:43:21Z")
+        #expect(UnrecordedInputs.placedInputs(receipts: [steer], loaded: LoadedTranscript(events: [reply, echo]), excluding: []).isEmpty)
+        #expect(SessionViewModel.resolvedSubmittedInputIds(submittedInputs: [input("steer")], events: [reply, echo], receipts: [steer]) == ["steer"])
+    }
+
+    /// A delivered send with no event stands at its send time only once the
+    /// page has read past it; before that its event may still come.
+    @Test
+    func unrecordedSendIsPlacedByTimeOnlyOnceThePageReadsPastIt() {
+        let send = served("late", text: "updates?", at: "2026-10-07T00:46:24Z", turnState: nil)
+        let older = LoadedTranscript(events: [userEvent("e0", text: "earlier", at: "2026-10-07T00:40:00Z")])
+        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: older, excluding: []).map(\.placedAtSendTime) == [false])
+        let newer = LoadedTranscript(events: [userEvent("e9", text: "later", at: "2026-10-07T00:50:00Z")])
+        #expect(UnrecordedInputs.placedInputs(receipts: [send], loaded: newer, excluding: []).map(\.placedAtSendTime) == [true])
     }
 
     @Test
@@ -320,11 +349,11 @@ struct SessionInputReconciliationTests {
                 served("ios-steer", text: "TLDR please", at: "2026-10-07T04:35:20Z", intent: "steer", turnState: nil),
                 served("ios-lost", text: "keep pushing", at: "2026-10-07T13:17:33Z", turnState: "failed"),
                 served("web-linked", text: "linked", at: "2026-10-07T03:37:05Z", eventId: "evt-1"),
-                served("ios-echoed", text: "echoed", at: "2026-10-07T05:18:54Z"),
+                served("ios-echoed", text: "echoed", at: "2026-10-07T05:18:54Z", eventId: "e1"),
                 served("ios-mine", text: "mine", at: "2026-10-07T06:00:00Z"),
                 served("ios-running", text: "running", at: "2026-10-07T07:00:00Z", turnState: "active"),
             ],
-            userEvents: [userEvent("e1", text: "echoed", at: "2026-10-07T05:18:56Z")],
+            loaded: LoadedTranscript(events: [userEvent("e1", text: "echoed", at: "2026-10-07T05:18:56Z")]),
             excluding: ["ios-mine"]
         )
         #expect(placed.map(\.clientRequestId) == ["ios-steer", "ios-lost"])
@@ -341,11 +370,11 @@ struct SessionInputReconciliationTests {
             served("wake:loaded", text: "Recent task finished", at: "2026-10-08T04:10:00Z", origin: "wake"),
         ]
         let placed = UnrecordedInputs.placedInputs(
-            receipts: receipts, userEvents: [], excluding: [],
+            receipts: receipts, loaded: LoadedTranscript(events: []), excluding: [],
             loadedFrom: LonghouseDateParser.parse("2026-10-08T04:00:00Z")
         )
         #expect(placed.map(\.clientRequestId) == ["wake:loaded"])
-        let all = UnrecordedInputs.placedInputs(receipts: receipts, userEvents: [], excluding: [])
+        let all = UnrecordedInputs.placedInputs(receipts: receipts, loaded: LoadedTranscript(events: []), excluding: [])
         #expect(Set(all.map(\.clientRequestId)) == ["wake:old", "wake:loaded"])
     }
 
@@ -368,7 +397,7 @@ struct SessionInputReconciliationTests {
         let wrappedEvent = notification("native-wrapped", text: "Background command \"Run checks\" completed (exit code 0)", at: "2026-10-08T04:10:00Z")
         let wrappedInputs = UnrecordedInputs.placedInputs(
             receipts: [served("wake:wrapped", text: "Background task finished: \(wrapped)", at: "2026-10-08T04:10:01Z", origin: "wake")],
-            userEvents: [], notificationEvents: [wrappedEvent], excluding: []
+            loaded: LoadedTranscript(events: []), notificationEvents: [wrappedEvent], excluding: []
         )
         #expect(wrappedInputs.isEmpty)
         // The engine keeps 180 scalars of a Claude task summary.
@@ -377,7 +406,7 @@ struct SessionInputReconciliationTests {
         let cappedEvent = notification("native-capped", text: full, at: "2026-10-08T04:10:00Z")
         let cappedInputs = UnrecordedInputs.placedInputs(
             receipts: [served("wake:capped", text: "Background agent finished: " + capped, at: "2026-10-08T04:10:01Z", origin: "wake")],
-            userEvents: [], notificationEvents: [cappedEvent], excluding: []
+            loaded: LoadedTranscript(events: []), notificationEvents: [cappedEvent], excluding: []
         )
         #expect(cappedInputs.isEmpty)
     }
@@ -387,7 +416,7 @@ struct SessionInputReconciliationTests {
         let event = notification("native", text: "Run checks and deploy", at: "2026-10-08T04:10:00Z")
         let inputs = UnrecordedInputs.placedInputs(
             receipts: [served("wake:short", text: "Background task finished: Run checks", at: "2026-10-08T04:10:01Z", origin: "wake")],
-            userEvents: [], notificationEvents: [event], excluding: []
+            loaded: LoadedTranscript(events: []), notificationEvents: [event], excluding: []
         )
         #expect(inputs.map(\.clientRequestId) == ["wake:short"])
     }
@@ -402,18 +431,18 @@ struct SessionInputReconciliationTests {
         ]
         let oneNotice = [notification("native", text: body, at: "2026-10-08T04:10:00Z")]
         let ambiguousReceipts = UnrecordedInputs.placedInputs(
-            receipts: receipts, userEvents: [], notificationEvents: oneNotice, excluding: []
+            receipts: receipts, loaded: LoadedTranscript(events: []), notificationEvents: oneNotice, excluding: []
         )
         #expect(ambiguousReceipts.map(\.clientRequestId) == ["wake:one", "wake:two"])
         let ambiguousEvents = UnrecordedInputs.placedInputs(
-            receipts: [receipts[1]], userEvents: [],
+            receipts: [receipts[1]], loaded: LoadedTranscript(events: []),
             notificationEvents: oneNotice + [notification("native-again", text: body, at: "2026-10-08T04:10:01Z")],
             excluding: []
         )
         #expect(ambiguousEvents.map(\.clientRequestId) == ["wake:two"])
         let outsideWindow = UnrecordedInputs.placedInputs(
             receipts: [served("wake:late", text: "Background task finished: \(body)", at: "2026-10-08T04:10:05.001Z", origin: "wake")],
-            userEvents: [], notificationEvents: oneNotice, excluding: []
+            loaded: LoadedTranscript(events: []), notificationEvents: oneNotice, excluding: []
         )
         #expect(outsideWindow.map(\.clientRequestId) == ["wake:late"])
     }

@@ -1136,6 +1136,7 @@ def link_input_receipts_in_transaction(
     from zerg.services.session_input_links import normalize_input_text
 
     table = LiveSessionInputReceipt.__table__
+    all_candidates = list(candidates)
     linked = _link_candidates_by_identity(connection, session_id=session_id, candidates=candidates, observed_at=observed_at)
     taken = {
         str(event_id)
@@ -1234,11 +1235,38 @@ def link_input_receipts_in_transaction(
             remaining_receipts.remove(receipt_id)
         # A candidate is removed implicitly by remaining_receipts; the
         # next iteration recomputes competing pairs.
+    _fill_linked_event_times(connection, session_id=session_id, candidates=all_candidates)
     commit_seq = _advance_commit_seq(connection, observed_at) if linked else _current_commit_seq(connection)
     if linked:
         # A link names who sent a user row (its input_origin).
         _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=int(commit_seq))
     return {"linked": linked, "commit_seq": str(commit_seq)}
+
+
+def _fill_linked_event_times(connection, *, session_id: str, candidates: list[dict[str, Any]]) -> None:
+    """Record when each linked event happened, the first time it is in a batch.
+
+    However a receipt was linked (by identity, by text, or by the Machine
+    Agent naming the row at delivery), its event passes through ingest with
+    its time. Clients compare that time with the page they have loaded.
+    """
+
+    table = LiveSessionInputReceipt.__table__
+    for candidate in candidates:
+        at = candidate["timestamp"]
+        if isinstance(at, str):
+            at = datetime.fromisoformat(at)
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=UTC)
+        connection.execute(
+            update(table)
+            .where(
+                table.c.session_id == session_id,
+                table.c.durable_event_id == str(candidate["event_id"]),
+                table.c.durable_event_at.is_(None),
+            )
+            .values(durable_event_at=at)
+        )
 
 
 # A send's row lands within seconds of its receipt; a Console turn can wait in
@@ -1316,7 +1344,10 @@ def _set_identity_link(connection, *, receipt_id: str, session_id: str, event_id
     connection.execute(
         update(table)
         .where(table.c.session_id == session_id, table.c.durable_event_id == event_id, table.c.id != receipt_id)
-        .values(durable_event_id=None, updated_at=observed_at)
+        .values(durable_event_id=None, durable_event_at=None, updated_at=observed_at)
+    )
+    connection.execute(
+        update(table).where(table.c.id == receipt_id, table.c.durable_event_id.is_distinct_from(event_id)).values(durable_event_at=None)
     )
     connection.execute(
         update(table)

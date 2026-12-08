@@ -253,6 +253,10 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
     let origin: String?
     /// The durable user event this send became, once ingest linked it.
     let eventId: String?
+    /// When that event happened (provider clock), once ingest has seen it. A
+    /// client that has not loaded the event tells "on an older page" from
+    /// "not read yet" by it.
+    let eventAt: String?
     /// The Console turn this send started, if it started one. `failed` on a
     /// send with no transcript row means the agent never read it.
     let turnState: String?
@@ -263,6 +267,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         status: String,
         createdAt: String?,
         eventId: String?,
+        eventAt: String? = nil,
         text: String? = nil,
         origin: String? = nil,
         turnState: String? = nil
@@ -274,6 +279,7 @@ struct SessionInputReceipt: Codable, Hashable, Sendable {
         self.text = text
         self.origin = origin
         self.eventId = eventId
+        self.eventAt = eventAt
         self.turnState = turnState
     }
 }
@@ -332,6 +338,8 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     let liveInputId: String?
     let turn: ConsoleTurnReceipt?
     let eventId: String?
+    /// When the linked event happened (provider clock), once ingest has seen it.
+    let eventAt: String?
     let createdAt: String?
     /// The stored failure, `<code>: <detail>`: for logic, never shown.
     let error: String?
@@ -352,6 +360,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         liveInputId: String? = nil,
         turn: ConsoleTurnReceipt? = nil,
         eventId: String? = nil,
+        eventAt: String? = nil,
         createdAt: String? = nil,
         error: String? = nil,
         errorCode: String? = nil,
@@ -366,6 +375,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.liveInputId = liveInputId
         self.turn = turn
         self.eventId = eventId
+        self.eventAt = eventAt
         self.createdAt = createdAt
         self.error = error
         self.errorCode = errorCode
@@ -381,6 +391,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         case liveInputId
         case turn
         case eventId
+        case eventAt
         case createdAt
         case error
         case errorCode
@@ -406,6 +417,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
             liveInputId: try container.decodeIfPresent(String.self, forKey: .liveInputId),
             turn: try container.decodeIfPresent(ConsoleTurnReceipt.self, forKey: .turn),
             eventId: try container.decodeIfPresent(String.self, forKey: .eventId),
+            eventAt: try container.decodeIfPresent(String.self, forKey: .eventAt),
             createdAt: try container.decodeIfPresent(String.self, forKey: .createdAt),
             error: error,
             errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),

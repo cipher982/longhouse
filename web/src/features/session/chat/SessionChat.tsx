@@ -52,7 +52,6 @@ import {
   getToolIntentLabel,
   isToolIntentAuthored,
   getToolSummary,
-  isLivePreviewTimelineItem,
   isToolInteractionRunning,
   formatTurnDuration,
 } from "@/shared/session/model";
@@ -100,9 +99,10 @@ import {
 import {
   failedBeforeRecorded,
   isSettledDelivery,
-  matchSendsToTranscript,
+  loadedTranscript,
+  sentBeforeNewestRow,
+  transcriptShowsSend,
 } from "./unrecordedInputs";
-import { parseUTC } from "@/shared/lib/dateUtils";
 import "./session-chat.css";
 
 interface PendingManagedLocalInput {
@@ -717,44 +717,8 @@ function inTranscript(row: { durable_event_id?: string | null } | null | undefin
   return Boolean(row?.durable_event_id);
 }
 
-// A receipt linked to its transcript event says the transcript has the
-// message, but this browser may not have loaded that row yet: the server
-// links the receipt and ingests the row in a race, and the read that brings
-// the row in takes time. Until the loaded rows show it, the receipt keeps the
-// user's row on screen, for at most this long after this browser first saw
-// it linked (this browser's clock, so a skewed clock cannot shorten it).
-const LINKED_RECEIPT_BRIDGE_MS = 60_000;
-// Only a recent send is bridged: an old linked receipt loaded with the page
-// is history the transcript already shows. Loose on purpose, since it
-// compares the server's clock with this browser's.
 /** A connected page's one read after a send, in case the stream dropped its wake. */
 const SEND_SAFETY_READ_MS = 5_000;
-const LINKED_RECEIPT_RECENT_MS = 10 * 60_000;
-
-function bridgeReceiptKey(row: QueuedInputSummary): string | null {
-  return row.client_request_id ?? row.live_input_id ?? (row.id != null ? String(row.id) : null);
-}
-
-function linkedReceiptBridgeEndsAt(
-  row: QueuedInputSummary,
-  firstSeenLinkedAt: Map<string, number>,
-  now: number,
-): number | null {
-  if (!inTranscript(row) || !row.created_at) return null;
-  if (row.origin === "wake" || row.origin === "longhouse") {
-    return null;
-  }
-  const created = parseUTC(row.created_at).getTime();
-  if (!Number.isFinite(created) || now - created > LINKED_RECEIPT_RECENT_MS) return null;
-  const key = bridgeReceiptKey(row);
-  if (!key) return null;
-  let seen = firstSeenLinkedAt.get(key);
-  if (seen === undefined) {
-    seen = now;
-    firstSeenLinkedAt.set(key, seen);
-  }
-  return seen + LINKED_RECEIPT_BRIDGE_MS;
-}
 
 const NONTERMINAL_CONSOLE_TURN_STATES = new Set([
   "queued",
@@ -1077,6 +1041,13 @@ export function SessionChat({
             };
           },
         );
+        // A send restored after a reload brings its images' bytes back.
+        for (const pending of recovered) {
+          rememberSendPreviews(
+            pending.clientRequestId,
+            pending.attachments.map((attachment) => attachment.blob),
+          );
+        }
         setPendingManagedLocalInputs(recovered);
       })
       .catch((storageError) => {
@@ -1170,45 +1141,9 @@ export function SessionChat({
   // A send whose POST is still out: its own answer will say what happened,
   // so its receipt is not polled meanwhile.
   const postsInFlightRef = useRef(new Set<string>());
-  // Receipts the loaded rows show although the server never linked them,
-  // matched by the same rules as the transcript pane (matchSendsToTranscript):
-  // each receipt remembers which user rows were loaded when it first
-  // appeared, so an older row with the same words is never taken for it.
-  const receiptFirstSightRef = useRef(new Map<string, ReadonlySet<string>>());
-  const receiptsShownInTranscript = useCallback(
-    (rows: readonly QueuedInputSummary[]): Set<QueuedInputSummary> => {
-      const shown = new Set<QueuedInputSummary>();
-      const keyed = rows.filter((row) => row.client_request_id);
-      const firstSight = receiptFirstSightRef.current;
-      // Not before the transcript has loaded (see TimelinePane).
-      let loadedUserRows: Set<string> | null = null;
-      for (const row of keyed) {
-        const key = row.client_request_id!;
-        if (firstSight.has(key) || !timelineItems?.length) continue;
-        loadedUserRows ??= new Set(
-          (timelineItems ?? []).flatMap((item) =>
-            item.kind === "message" && item.event.role === "user" ? [String(item.event.id)] : [],
-          ),
-        );
-        firstSight.set(key, loadedUserRows);
-      }
-      if (!timelineItems?.length || keyed.length === 0) return shown;
-      const matches = matchSendsToTranscript(
-        keyed.map((row) => ({
-          sendKey: row.client_request_id!,
-          clientRequestId: row.client_request_id!,
-          inputId: row.id,
-          text: row.text,
-          at: row.created_at,
-        })),
-        timelineItems,
-        { loadedAtFirstSight: firstSight, boundTo: new Map() },
-      );
-      for (const row of keyed) if (matches.has(row.client_request_id!)) shown.add(row);
-      return shown;
-    },
-    [timelineItems],
-  );
+  // What the loaded rows show of the sends: which events and request ids,
+  // and the newest saved row's time (see transcriptShowsSend).
+  const loaded = useMemo(() => loadedTranscript(timelineItems), [timelineItems]);
 
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0 || !timelineItems) return;
@@ -1423,11 +1358,6 @@ export function SessionChat({
 
   useEffect(() => {
     const listed = queuedInputsQuery.data ?? [];
-    const shownByTranscript = new Set(
-      Array.from(receiptsShownInTranscript(listed)).map(
-        (row) => row.client_request_id,
-      ),
-    );
     const linkedIds = pendingManagedLocalInputs
       .filter((pending) => ACCEPTED_INPUT_PHASES.has(pending.phase))
       .filter((pending) => {
@@ -1436,12 +1366,12 @@ export function SessionChat({
         );
         const receipt =
           exactInputRows.get(pending.clientRequestId) ?? listedReceipt;
-        // The transcript shows it, or its delivery settled and the served
+        // The transcript has it, or its delivery settled and the served
         // receipt list now carries it: either way the server's record owns
         // the row from here, for this browser and every other client alike.
         return (
           inTranscript(receipt) ||
-          shownByTranscript.has(pending.clientRequestId) ||
+          loaded.requestIds.has(pending.clientRequestId) ||
           (pending.phase === "delivered" &&
             listedReceipt?.created_at != null &&
             isSettledDelivery(listedReceipt) &&
@@ -1480,12 +1410,11 @@ export function SessionChat({
     );
   }, [
     exactInputRows,
+    loaded,
     pendingManagedLocalInputs,
     queryClient,
     queuedInputsQuery.data,
-    receiptsShownInTranscript,
     session.id,
-    timelineItems,
   ]);
   useEffect(() => {
     if (pendingManagedLocalInputs.length === 0) return;
@@ -2840,24 +2769,9 @@ export function SessionChat({
     }
     return merged;
   }, [exactInputRows, queuedInputsQuery.data]);
-  // Re-render when a linked receipt's bridge window closes.
-  const [bridgeClock, setBridgeClock] = useState(0);
-  const firstSeenLinkedAtRef = useRef(new Map<string, number>());
-  useEffect(() => {
-    const now = Date.now();
-    const next = Math.min(
-      ...receiptRows
-        .map((row) => linkedReceiptBridgeEndsAt(row, firstSeenLinkedAtRef.current, now))
-        .filter((at): at is number => at != null && at > now),
-    );
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => setBridgeClock((tick) => tick + 1), next - now + 50);
-    return () => clearTimeout(timer);
-  }, [bridgeClock, receiptRows]);
   const outboxEntries = useMemo<OutboxEntry[]>(() => {
     if (!ownsManagedInputs) return [];
     const rows = receiptRows;
-    const now = Date.now();
     const canEditInComposer = isManagedLocal && !isComposerDisabled;
     const copyAction = (text: string) => ({
       label: "Copy",
@@ -2899,34 +2813,13 @@ export function SessionChat({
     const placed: OutboxEntry[] = [];
 
     const dismissedReceipts = readDismissedInputIds(session.id);
-    const shownByTranscript = receiptsShownInTranscript(rows);
-    const newestLoadedMs = Math.max(
-      Number.NEGATIVE_INFINITY,
-      ...(timelineItems ?? []).flatMap((item) =>
-        item.kind === "message" && !isLivePreviewTimelineItem(item)
-          ? [parseUTC(item.event.timestamp).getTime()]
-          : item.kind === "tool"
-            ? [parseUTC(item.interaction.timestamp).getTime()]
-            : item.kind === "activity_group"
-              ? [parseUTC(item.group.timestamp).getTime()]
-              : [],
-      ),
-    );
     for (const row of rows) {
       const clientRequestId = row.client_request_id;
-      // A linked receipt the loaded rows do not show yet stays, so the
-      // user's row never blanks between the link and the transcript read. A
-      // transcript that has not reached the send yet cannot be showing it, so
-      // the row waits for as long as that takes.
-      const transcriptBehind =
-        Boolean(row.created_at) &&
-        Number.isFinite(newestLoadedMs) &&
-        newestLoadedMs < parseUTC(row.created_at!).getTime() &&
-        (row.origin ?? "user") === "user";
-      const bridgeEndsAt = linkedReceiptBridgeEndsAt(row, firstSeenLinkedAtRef.current, now);
+      // The loaded rows show it: its own row would be a second copy. A linked
+      // send whose event this page has not read yet keeps its row until the
+      // read brings the event in, so the user's message never blanks.
       if (
-        (inTranscript(row) && !transcriptBehind && !(bridgeEndsAt != null && now < bridgeEndsAt)) ||
-        shownByTranscript.has(row) ||
+        transcriptShowsSend(row, loaded) ||
         isEndedTurnSteer(row) ||
         (clientRequestId &&
           (pendingIds.has(clientRequestId) || dismissedReceipts.has(clientRequestId)))
@@ -2952,6 +2845,21 @@ export function SessionChat({
           attachments,
           state: "delivered",
           origin,
+        });
+        continue;
+      }
+      if (inTranscript(row)) {
+        // Linked to an event this page has not read yet. The event is newer
+        // than every loaded row (or the page would show it), so the send
+        // waits at the bottom, where its event will land, whatever its turn
+        // says: never at its send time, above a reply saved after it.
+        inFlight.push({
+          key,
+          clientRequestId,
+          sentAt: row.created_at ?? null,
+          text: row.text,
+          attachments,
+          state: "delivered",
         });
         continue;
       }
@@ -3028,11 +2936,27 @@ export function SessionChat({
           state: waitingState(row.intent),
           actions: [cancelAction(row)],
         });
+      } else if (
+        isSettledDelivery(row) &&
+        row.created_at &&
+        !failedBeforeRecorded(row) &&
+        !sentBeforeNewestRow(row, loaded)
+      ) {
+        // Delivered after every row this page has read: its event may be on
+        // the way, so it waits at the bottom, below anything it came after.
+        inFlight.push({
+          key,
+          clientRequestId,
+          sentAt: row.created_at,
+          text: row.text,
+          attachments,
+          state: "delivered",
+        });
       } else if (isSettledDelivery(row) && row.created_at) {
-        // Delivered, and the transcript does not show it: a steer the
-        // provider never wrote down, a send from another client, or one its
-        // run lost. The receipt is the only record, so it stands at the time
-        // it was sent, among the transcript rows, for every client.
+        // Delivered, the transcript has moved past it and does not show it:
+        // a steer the provider never wrote down, a send from another client,
+        // or one its run lost. The receipt is the only record, so it stands
+        // at the time it was sent, among the transcript rows, for every client.
         const lost = failedBeforeRecorded(row);
         placed.push({
           key,
@@ -3077,11 +3001,6 @@ export function SessionChat({
     for (const pending of pendingManagedLocalInputs) {
       const key = `pending:${pending.clientRequestId}`;
       const receipt = receiptFor(pending.clientRequestId);
-      // A send restored from storage after a reload brings its bytes back.
-      rememberSendPreviews(
-        pending.clientRequestId,
-        pending.attachments.map((attachment) => attachment.blob),
-      );
       const summaries =
         pending.attachmentSummaries ??
         summarizeInputAttachments(pending.attachments);
@@ -3224,19 +3143,15 @@ export function SessionChat({
       });
     }
     return [...placed, ...failed, ...inFlight, ...queued];
-    // bridgeClock: recompute when a linked receipt's bridge window closes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
-    bridgeClock,
     isComposerDisabled,
     isManagedLocal,
     isSubmitting,
+    loaded,
     ownsManagedInputs,
     pendingManagedLocalInputs,
     receiptRows,
-    receiptsShownInTranscript,
     session.id,
-    timelineItems,
     turnEndedDraft,
   ]);
   // Before paint, so the transcript shows a send in the same frame the

@@ -542,6 +542,9 @@ class QueuedInputSummary(BaseModel):
     live_input_id: str | None = None
     client_request_id: str | None = None
     durable_event_id: str | None = None
+    # When the linked event happened (provider clock), once ingest has seen
+    # it: a client that has not loaded the event compares this with its page.
+    event_at: datetime | None = None
     text: str
     origin: str = "user"
     intent: InputIntent
@@ -1816,6 +1819,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         origin=receipt.origin,
         client_request_id=receipt.client_request_id,
         durable_event_id=receipt.durable_event_id,
+        event_at=receipt.durable_event_at,
         text=receipt.text,
         intent=receipt.intent if receipt.intent in VALID_INTENTS else INPUT_INTENT_AUTO,
         status=receipt.status,
@@ -4153,7 +4157,7 @@ async def list_session_inputs_endpoint(
             separators=(",", ":"),
         )
         value = (
-            f"{r.id}:{r.live_input_id}:{r.client_request_id}:{r.durable_event_id}:"
+            f"{r.id}:{r.live_input_id}:{r.client_request_id}:{r.durable_event_id}:{r.event_at}:"
             f"{r.status}:{r.disposition}:{r.delivery_status}:"
             f"{turn.turn_id if turn else ''}:{turn.receipt_id if turn else ''}:"
             f"{turn.run_id if turn else ''}:{turn.state if turn else ''}:{turn.is_fresh if turn else ''}:"

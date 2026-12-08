@@ -80,6 +80,7 @@ class LiveInputReceiptSnapshot:
     payload_digest: str | None = None
     archive_session_input_id: int | None = None
     durable_event_id: str | None = None
+    durable_event_at: datetime | None = None
     delivery_request_id: str | None = None
     error_json: str | None = None
     turn: dict[str, Any] | None = None
@@ -117,6 +118,7 @@ def _snapshot(row: LiveSessionInputReceipt) -> LiveInputReceiptSnapshot:
         origin=str(getattr(row, "origin", None) or "user"),
         archive_session_input_id=(int(row.archive_session_input_id) if row.archive_session_input_id is not None else None),
         durable_event_id=getattr(row, "durable_event_id", None),
+        durable_event_at=normalize_utc(getattr(row, "durable_event_at", None)) if getattr(row, "durable_event_at", None) else None,
         delivery_request_id=row.delivery_request_id,
         error_json=row.error_json,
         created_at=normalize_utc(row.created_at),
@@ -141,6 +143,7 @@ def _snapshot_from_rpc(value: dict[str, Any]) -> LiveInputReceiptSnapshot:
         payload_digest=value.get("payload_digest"),
         archive_session_input_id=value.get("archive_session_input_id"),
         durable_event_id=str(value["durable_event_id"]) if value.get("durable_event_id") is not None else None,
+        durable_event_at=(normalize_utc(datetime.fromisoformat(value["durable_event_at"])) if value.get("durable_event_at") else None),
         delivery_request_id=value.get("delivery_request_id"),
         error_json=value.get("error_json"),
         attachments=tuple(

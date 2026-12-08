@@ -121,6 +121,7 @@ struct APISessionInputReceiptResponse: Codable, Hashable, Sendable {
     let origin: String?
     let createdAt: String?
     let eventId: String?
+    let eventAt: String?
     let turnState: String?
 }
 
@@ -879,6 +880,7 @@ struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let liveInputId: String?
     let clientRequestId: String?
     let durableEventId: String?
+    let eventAt: String?
     let text: String
     let origin: String?
     let intent: String

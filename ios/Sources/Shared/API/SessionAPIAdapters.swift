@@ -571,6 +571,7 @@ extension APISessionInputReceiptResponse {
             status: status,
             createdAt: createdAt,
             eventId: eventId,
+            eventAt: eventAt,
             text: text,
             origin: origin ?? "user",
             turnState: turnState

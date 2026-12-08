@@ -88,7 +88,6 @@ import { PlainTextBody } from "./PlainTextBody";
 import { OUTBOX_STATE_LABEL, OutboxRow, type OutboxAttachmentSummary, type OutboxEntry } from "./OutboxRow";
 import { localSendPreviews } from "./chat/sendPreviews";
 import { opensFullScreen, useImageLightbox } from "@/shared/ui/ImageLightbox";
-import { matchSendsToTranscript, type SendForMatch } from "./chat/unrecordedInputs";
 import { hasLiteBodies, useFullToolInteraction, useToolBodyPrefetch } from "./liteBodies";
 import type { AgentEvent, AgentEventMediaRef, AgentEventTurnEnd } from "@/shared/api/agents";
 import { errorDetails } from "@/shared/ui/errorDetails";
@@ -1574,7 +1573,7 @@ function ToolRow(props: {
 }
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
-/** Sends whose first sight of the loaded rows is remembered. */
+/** Sends whose preview snapshot (preExistingPreviewsBySendRef) is remembered. */
 const FIRST_SIGHT_LIMIT = 100;
 
 export const TimelinePane = memo(function TimelinePane({
@@ -2221,58 +2220,10 @@ export const TimelinePane = memo(function TimelinePane({
 
   // One send, one row. A send's row and its transcript echo share the React
   // key `send:<client_request_id>`, and in the render where the loaded rows
-  // show the echo the outbox row is dropped. The echo is found by the
-  // request id the server stamps on it, or by the same text match the chat
-  // uses for echoes the server could not link; a row matched by text keeps
-  // that key for as long as this pane lives.
-  const sendKeyByEventRef = useRef(new Map<string, string>());
-  // The user rows loaded when each send first appeared: none of them can be
-  // its echo. Keyed by send key, so it survives the pending-to-receipt handoff.
-  const loadedAtFirstSightRef = useRef(new Map<string, Set<string>>());
-  const echoedSendKeys = useMemo(() => {
-    const sends: SendForMatch[] = outbox.flatMap((entry) =>
-      entry.clientRequestId && entry.origin !== "wake" && entry.origin !== "longhouse"
-        ? [
-            {
-              sendKey: sendKey(entry.clientRequestId),
-              clientRequestId: entry.clientRequestId,
-              text: entry.text,
-              at: entry.at ?? entry.sentAt ?? null,
-            },
-          ]
-        : [],
-    );
-    // First sight is kept after a send leaves the outbox: if it comes back
-    // (its echo briefly unloaded), it must not take the rows loaded now,
-    // its own echo among them, as already there. Oldest entries go first.
-    const firstSight = loadedAtFirstSightRef.current;
-    while (firstSight.size > FIRST_SIGHT_LIMIT) firstSight.delete(firstSight.keys().next().value!);
-    if (sends.length === 0) return new Set<string>();
-    // Taken from every loaded row, not the filtered ones, and not before
-    // the transcript has loaded: an empty snapshot would give an older row
-    // with the same words the full allowance once it shows.
-    let loadedUserRows: Set<string> | null = null;
-    for (const send of sends) {
-      if (firstSight.has(send.sendKey) || items.length === 0) continue;
-      loadedUserRows ??= new Set(
-        items.flatMap((item) =>
-          item.kind === "message" && item.event.role === "user" ? [String(item.event.id)] : [],
-        ),
-      );
-      firstSight.set(send.sendKey, loadedUserRows);
-    }
-    const matches = matchSendsToTranscript(sends, filteredItems, {
-      loadedAtFirstSight: firstSight,
-      boundTo: sendKeyByEventRef.current,
-    });
-    for (const [key, eventId] of matches) {
-      sendKeyByEventRef.current.set(String(eventId), key);
-    }
-    return new Set(matches.keys());
-  }, [filteredItems, items, outbox]);
-  // Send keys that a row stamped with its request id already holds: a row
-  // bound by text never takes one of those, so no two rows share a key.
-  const stampedSendKeys = useMemo(
+  // show the echo the outbox row is dropped. The echo is the row the server
+  // stamped with the send's request id; nothing else, no words and no clock,
+  // ties a row to a send (the chat drops the rest, see transcriptShowsSend).
+  const echoedSendKeys = useMemo(
     () =>
       new Set(
         filteredItems.flatMap((item) =>
@@ -2590,9 +2541,7 @@ export const TimelinePane = memo(function TimelinePane({
     if (event.role === "assistant") return replyKeyByEventRef.current.get(String(event.id)) ?? event.id;
     if (event.role !== "user" || event.is_head_branch === false) return event.id;
     const requestId = event.input_origin?.client_request_id;
-    if (requestId) return sendKey(requestId);
-    const bound = sendKeyByEventRef.current.get(String(event.id));
-    return bound && !stampedSendKeys.has(bound) ? bound : event.id;
+    return requestId ? sendKey(requestId) : event.id;
   }
 
   const renderTimelineItem = (

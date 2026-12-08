@@ -191,6 +191,25 @@ function renderSessionChat(
   };
 }
 
+/** A saved user row as a loaded page holds it. */
+function loadedUserRow(id: number, timestamp = "2026-10-07T05:00:00Z"): TimelineItem {
+  return {
+    kind: "message",
+    event: {
+      id,
+      role: "user",
+      content_text: `row ${id}`,
+      tool_name: null,
+      tool_input_json: null,
+      tool_output_text: null,
+      tool_call_id: null,
+      timestamp,
+      in_active_context: true,
+      is_head_branch: true,
+    },
+  };
+}
+
 function makeLonghouseUserItem({
   sessionInputId,
   clientRequestId,
@@ -2312,7 +2331,7 @@ describe("SessionChat", () => {
           { client_request_id: "ios-steer", text: "TLDR please", intent: "steer", status: "delivered", turn: null, created_at: "2026-10-07T04:35:20Z" },
           { client_request_id: "ios-lost", text: "keep pushing", intent: "auto", status: "delivered", turn: turn("failed"), created_at: "2026-10-07T13:17:33Z" },
           { client_request_id: "web-linked", durable_event_id: "evt-1", text: "linked", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T03:37:05Z" },
-          { client_request_id: "ios-echoed", text: "echoed", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T05:18:54Z" },
+          { client_request_id: "ios-echoed", durable_event_id: "7", text: "echoed", intent: "auto", status: "delivered", turn: turn("completed"), created_at: "2026-10-07T05:18:54Z" },
           { client_request_id: "wake:1", text: "Background task finished", intent: "auto", status: "delivered", origin: "wake", turn: { ...turn("completed"), origin: "wake" }, created_at: "2026-10-07T05:30:00Z" },
         ]);
       }
@@ -2897,10 +2916,18 @@ describe("SessionChat", () => {
         }
         return Promise.reject(new Error(`Unexpected request: ${path}`));
       });
-      renderSessionChat({ chatMode: "managed_local", timelineItems: [], onOutboxChange });
+      const view = renderSessionChat({ chatMode: "managed_local", timelineItems: [], onOutboxChange });
 
       await user.type(screen.getByRole("textbox"), "updates?");
       await user.click(screen.getByRole("button", { name: /send/i }));
+      // Nothing newer is loaded, so its row may still come: it waits at the bottom.
+      await waitFor(() => {
+        const [entry] = lastOutbox(onOutboxChange);
+        expect(entry).toMatchObject({ key: expect.stringMatching(/^receipt:/), text: "updates?", state: "delivered" });
+        expect(entry.at).toBeUndefined();
+      });
+      // The transcript moves past it without its row: it stands at its send time.
+      view.rerenderSessionChat({ timelineItems: [loadedUserRow(9, "2026-10-07T00:50:00Z")] });
       await waitFor(() =>
         expect(lastOutbox(onOutboxChange)).toEqual([
           expect.objectContaining({
@@ -4389,7 +4416,7 @@ describe("SessionChat", () => {
         text: `answered input ${id}`,
         intent: "auto",
         status,
-        durable_event_id: `event-${id}`,
+        durable_event_id: String(id),
         turn: { turn_id: `turn-${id}`, run_id: `run-${id}`, state, is_fresh: false },
         created_at: null,
         attachments: [],
@@ -4413,7 +4440,7 @@ describe("SessionChat", () => {
       const view = renderSessionChat(
         {
           chatMode: "managed_local",
-          timelineItems: [],
+          timelineItems: [loadedUserRow(72), loadedUserRow(73), loadedUserRow(74)],
           onOutboxChange,
           session: makeSession({ provider: "codex" }),
         },
@@ -4447,7 +4474,7 @@ describe("SessionChat", () => {
               text: "start the turn",
               intent: "auto",
               status: "delivered",
-              ...(linked ? { durable_event_id: "event-81" } : {}),
+              ...(linked ? { durable_event_id: "81" } : {}),
               turn: {
                 turn_id: "turn-81",
                 run_id: "run-81",
@@ -4489,13 +4516,20 @@ describe("SessionChat", () => {
       });
 
       // The transcript has the message; the run-end never arrived, so the
-      // turn reads active and stale. That is not "Not confirmed".
+      // turn reads active and stale. That is not "Not confirmed". The row
+      // stays until this page reads the event, then the event replaces it.
       linked = true;
       await act(async () => {
         await view.queryClient.invalidateQueries({
           queryKey: ["session-input", "sess-1", clientRequestId],
         });
       });
+      await waitFor(() => {
+        expect(lastOutbox(onOutboxChange)).toMatchObject([
+          { key: expect.stringMatching(/^receipt:/), text: "start the turn" },
+        ]);
+      });
+      view.rerenderSessionChat({ timelineItems: [loadedUserRow(81)] });
       await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toEqual([]);
       });
@@ -4518,7 +4552,7 @@ describe("SessionChat", () => {
               intent: "auto",
               status: "delivering",
               last_error: "provider_delivery_unknown: lost the ack",
-              durable_event_id: "a1",
+              durable_event_id: "73",
               turn: { turn_id: "t1", run_id: "r1", state: "active", is_fresh: false },
               created_at: null,
               attachments: [],
@@ -4530,7 +4564,7 @@ describe("SessionChat", () => {
               intent: "auto",
               status: "failed",
               last_error: "provider exited",
-              durable_event_id: "a2",
+              durable_event_id: "74",
               turn: { turn_id: "t2", run_id: "r2", state: "failed", is_fresh: false },
               created_at: null,
               attachments: [],
@@ -4545,7 +4579,7 @@ describe("SessionChat", () => {
       const view = renderSessionChat(
         {
           chatMode: "managed_local",
-          timelineItems: [],
+          timelineItems: [loadedUserRow(73), loadedUserRow(74)],
           session: makeSession({ provider: "codex" }),
         },
         { queryClient },
@@ -4691,7 +4725,7 @@ describe("SessionChat", () => {
         text: "no transcript echo yet",
         intent: "auto",
         status: "delivered",
-        durable_event_id: "event-44",
+        durable_event_id: "44",
         attachments: [
           { filename: "reference.png", mime_type: "image/png", byte_size: 3 },
         ],
@@ -4701,8 +4735,16 @@ describe("SessionChat", () => {
           queryKey: ["session-input", "sess-1", clientRequestId],
         });
       });
+      // Linked: the server's record owns the row now, and it waits for this
+      // page to read the event, then the event replaces it.
       await waitFor(() => {
         expect(window.localStorage.getItem(key)).toBeNull();
+        expect(lastOutbox(onOutboxChange)).toMatchObject([
+          { state: "delivered", text: "no transcript echo yet" },
+        ]);
+      });
+      reopened.rerenderSessionChat({ timelineItems: [loadedUserRow(44)] });
+      await waitFor(() => {
         expect(lastOutbox(onOutboxChange)).toEqual([]);
       });
       reopened.unmount();

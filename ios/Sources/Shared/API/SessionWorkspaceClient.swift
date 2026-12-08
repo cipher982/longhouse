@@ -135,7 +135,9 @@ extension SessionWorkspaceClient {
             // carried separately as deliveryStatus.
             disposition: .accepted,
             deliveryStatus: receipt.status,
-            eventId: receipt.eventId
+            eventId: receipt.eventId,
+            eventAt: receipt.eventAt,
+            createdAt: receipt.createdAt
         )
     }
 

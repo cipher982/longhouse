@@ -174,6 +174,7 @@ def input_receipts_from_rows(receipts: object) -> list[dict[str, Any]]:
                 "origin": str(receipt.get("origin") or "user"),
                 "created_at": receipt.get("created_at"),
                 "event_id": receipt.get("durable_event_id"),
+                "event_at": receipt.get("durable_event_at"),
                 "turn_state": receipt.get("turn_state"),
                 "attachments": [dict(item) for item in receipt.get("attachments") or [] if isinstance(item, dict)],
                 # Internal to the workspace projection (a failed turn's notice

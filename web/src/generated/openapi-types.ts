@@ -6231,6 +6231,8 @@ export interface components {
             client_request_id?: string | null;
             /** Durable Event Id */
             durable_event_id?: string | null;
+            /** Event At */
+            event_at?: string | null;
             /** Text */
             text: string;
             /**
@@ -7629,6 +7631,11 @@ export interface components {
              * @description Durable transcript event this send became, once linked
              */
             event_id?: string | null;
+            /**
+             * Event At
+             * @description When that event happened (provider clock), once ingest has seen it; compare with the loaded page
+             */
+            event_at?: string | null;
             /**
              * Turn State
              * @description State of the Console turn this send started, if any: queued|starting|active|draining|completed|failed|cancelled

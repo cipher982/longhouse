@@ -736,6 +736,10 @@ class LiveSessionInputReceipt(LiveBase):
     # identity instead of guessing, even when the echo is outside the page
     # it has loaded.
     durable_event_id = Column(String(128), nullable=True, index=True)
+    # When that event happened, on the provider's clock: a client that has not
+    # loaded the event tells "older than my page" from "not read yet" by it.
+    # Filled at ingest, the first time the linked event is in a batch.
+    durable_event_at = Column(DateTime(timezone=True), nullable=True)
     control_command_id = Column(String(96), nullable=True, index=True)
     delivery_request_id = Column(String(64), nullable=True, index=True)
     # How many dispatch attempts this receipt has consumed.
