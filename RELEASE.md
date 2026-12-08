@@ -26,8 +26,8 @@ make release DRY_RUN=1            # every step except the tag, the release, the 
 make release WATCH=1              # follow it once a minute until it ends (or: make release-watch RUN=<id>)
 ```
 
-Usually nobody runs this: a green Release on main that changed what ships
-starts Cut Release by itself (below). `make release` dispatches the Cut Release workflow
+Usually nobody runs this: a nightly Cut Release (08:17 UTC) releases main
+when it changed what ships (below). `make release` dispatches the Cut Release workflow
 (`.github/workflows/cut-release.yml`) and returns. The release runs in GitHub
 Actions from start to finish; nothing runs on a laptop. It is shipped when the
 run is green; anything short of that is a failed release, not a partial one.
