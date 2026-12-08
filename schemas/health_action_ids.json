@@ -58,6 +58,7 @@
     "storage_v2_sources_blocked": "inspect_storage_source",
     "storage_v2_sources_proof_unknown": "inspect_storage_source",
     "storage_v2_sources_unresolved": "inspect_storage_source",
+    "transcript_records_skipped": "inspect_shipping",
     "transport_unavailable": "inspect_transport"
   }
 }

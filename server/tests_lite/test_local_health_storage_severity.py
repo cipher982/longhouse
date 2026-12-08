@@ -605,3 +605,50 @@ def test_active_managed_launch_recovery_is_amber_and_actionable():
         managed_recovery_active_count=1,
         managed_recovery_scan_error=False,
     ) == (False, True)
+
+
+def _skipped_record_classification(skipped_at: datetime):
+    return _classify_health(
+        service={"status": "running"},
+        engine_status={
+            "exists": True,
+            "age_seconds": 1,
+            "payload": {
+                "storage_v2_outbox": {
+                    "pending_count": 0,
+                    "blocked_source_count": 0,
+                    "reconciling_blocked_source_count": 0,
+                    "unresolved_blocked_source_count": 0,
+                    "skipped_record_count": 1,
+                    "skipped_record_bytes": 40 * 1024 * 1024,
+                    "latest_skipped_record_at": skipped_at.isoformat(),
+                    "latest_skipped_record_path": "/tmp/transcript.jsonl",
+                }
+            },
+        },
+        transport_sample=None,
+        transport_assessment=None,
+        outbox={"file_count": 0},
+        launch_readiness={"state": "ready", "reasons": [], "suggested_actions": []},
+        archive_repair={},
+        managed_summary={},
+        managed_sessions=[],
+    )
+
+
+def test_a_recent_skipped_transcript_record_is_degraded_and_says_what_happened():
+    state, severity, headline, reasons, actions = _skipped_record_classification(datetime.now(timezone.utc) - timedelta(hours=1))
+
+    assert (state, severity) == ("degraded", "yellow")
+    assert reasons == ["transcript_records_skipped"]
+    assert headline == "A transcript record was too large to sync"
+    assert _suggested_action_ids(reasons) == ["inspect_shipping"]
+    assert any("too large to sync was skipped in /tmp/transcript.jsonl" in action for action in actions)
+    assert not any("—" in text for text in [headline, *actions])
+
+
+def test_an_old_skipped_transcript_record_no_longer_holds_the_machine_yellow():
+    state, _severity, _headline, reasons, _actions = _skipped_record_classification(datetime.now(timezone.utc) - timedelta(days=8))
+
+    assert "transcript_records_skipped" not in reasons
+    assert state == "healthy"

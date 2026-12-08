@@ -1125,6 +1125,9 @@ const UNCONFIGURED_CONSEQUENCE_REASONS: &[&str] = &[
     "heartbeat_stale",
 ];
 
+/// How long after a transcript record was skipped local health still says so.
+const SKIPPED_RECORD_ATTENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
+
 /// Reasons that make a machine broken rather than degraded.
 /// `storage_v2_sources_unresolved` is only reported when retained evidence is
 /// at risk, and `managed_launch_recovery_unreadable` when the recovery scan
@@ -2011,6 +2014,21 @@ fn native_health_from_parts(
             }),
         None => false,
     };
+    // A transcript record too large to sync went out as a notice instead.
+    // Nothing is stuck, but bytes were left out, so say so while the skip is
+    // recent; an old one does not keep the machine yellow for good.
+    let transcript_records_skipped = storage_outbox.is_some_and(|value| {
+        value
+            .get("skipped_record_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+            && value
+                .get("latest_skipped_record_at")
+                .and_then(Value::as_str)
+                .and_then(rfc3339_age_seconds)
+                .is_some_and(|age| age <= SKIPPED_RECORD_ATTENTION_SECONDS)
+    });
     let archive_backlog = object
         .and_then(|value| value.get("archive_backlog"))
         .and_then(Value::as_object);
@@ -2190,6 +2208,9 @@ fn native_health_from_parts(
     if archive_repair_paused {
         reasons.push("archive_repair_paused".to_string());
     }
+    if transcript_records_skipped {
+        reasons.push("transcript_records_skipped".to_string());
+    }
     if blocked_source_count > 0 && !storage_block_requires_repair {
         reasons.push("storage_v2_sources_blocked".to_string());
         if storage_outbox
@@ -2316,6 +2337,11 @@ fn native_health_from_parts(
         "The local Machine Agent stopped reporting"
     } else if reasons.iter().any(|reason| reason == "ship_stalled") {
         "Pending uploads are not making progress"
+    } else if reasons
+        .iter()
+        .any(|reason| reason == "transcript_records_skipped")
+    {
+        "A transcript record was too large to sync"
     } else {
         match health_state.as_str() {
             "healthy" => "Longhouse native health is healthy",
@@ -2537,6 +2563,13 @@ fn native_desktop_action_text(action_id: &str, reasons: &[String]) -> String {
         "inspect_runtime_event_outbox" => {
             "Inspect runtime_event_outbox in engine-status.json and read Machine Agent logs; do not remove queued event files.".to_string()
         }
+        "inspect_shipping"
+            if reasons
+                .iter()
+                .any(|reason| reason == "transcript_records_skipped") =>
+        {
+            "A transcript record too large to sync was skipped. The rest of the session synced, and its timeline shows a notice where the record was. Details: longhouse local-health --json (storage_v2_outbox).".to_string()
+        }
         "inspect_shipping" => {
             "Inspect shipping evidence with: longhouse shipping inspect --json".to_string()
         }
@@ -2723,8 +2756,13 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             | "ship_stalled"
             | "rate_limited"
             | "retryable_client_errors" => "inspect_transport",
-            "payload_rejected" | "payload_too_large" | "parse_errors" | "spool_dead"
-            | "spool_dead_letters" | "outbox_stuck" => "inspect_shipping",
+            "payload_rejected"
+            | "payload_too_large"
+            | "parse_errors"
+            | "spool_dead"
+            | "spool_dead_letters"
+            | "outbox_stuck"
+            | "transcript_records_skipped" => "inspect_shipping",
             "archive_dead_lettered" | "archive_repair_paused" => "inspect_archive",
             "disk_critically_low" | "disk_low" | "disk_full" => "free_disk_space",
             "managed_session_control_degraded"
@@ -7365,6 +7403,51 @@ mod tests {
             .contains(&"archive_repair_paused".to_string()));
         assert!(native_desktop_suggested_action_ids(&health.reasons)
             .contains(&"inspect_archive".to_string()));
+    }
+
+    #[test]
+    fn native_local_health_reports_a_recent_skipped_transcript_record_only_while_recent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent").join("engine-status.json");
+        let health_at = |skipped_at: chrono::DateTime<chrono::Utc>| {
+            native_health_from_parts(
+                &path,
+                true,
+                Some(2),
+                Some(json!({
+                    "storage_v2_outbox": {
+                        "pending_count": 0,
+                        "blocked_source_count": 0,
+                        "reconciling_blocked_source_count": 0,
+                        "unresolved_blocked_source_count": 0,
+                        "skipped_record_count": 1,
+                        "skipped_record_bytes": 40 * 1024 * 1024,
+                        "latest_skipped_record_at": skipped_at.to_rfc3339(),
+                        "latest_skipped_record_path": "/tmp/transcript.jsonl"
+                    },
+                    "ship_attempts_10m": 0
+                })),
+                None,
+            )
+        };
+
+        let recent = health_at(chrono::Utc::now() - chrono::Duration::hours(1));
+        assert_eq!(recent.health_state, "degraded");
+        assert!(recent
+            .reasons
+            .contains(&"transcript_records_skipped".to_string()));
+        assert_eq!(
+            native_desktop_suggested_action_ids(&["transcript_records_skipped".to_string()]),
+            vec!["inspect_shipping".to_string()]
+        );
+        let text = native_desktop_action_text("inspect_shipping", &recent.reasons);
+        assert!(text.contains("too large to sync was skipped"), "{text}");
+        assert!(!text.contains('\u{2014}'));
+
+        let old = health_at(chrono::Utc::now() - chrono::Duration::days(8));
+        assert!(!old
+            .reasons
+            .contains(&"transcript_records_skipped".to_string()));
     }
 
     #[test]

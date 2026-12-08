@@ -937,3 +937,47 @@ def test_machine_health_prioritizes_unknown_before_healthy_when_limited(live_cat
     payload = response.json()
     assert payload["total"] == 2
     assert [(machine["device_id"], machine["status"]) for machine in payload["machines"]] == [("unknown-machine", "unknown")]
+
+
+def _skipped_record_heartbeat(received_at: datetime, skipped_at: datetime) -> SimpleNamespace:
+    return SimpleNamespace(
+        received_at=received_at,
+        raw_json=json.dumps(
+            {
+                "storage_v2_outbox": {
+                    "blocked_source_count": 0,
+                    "reconciling_blocked_source_count": 0,
+                    "unresolved_blocked_source_count": 0,
+                    "skipped_record_count": 1,
+                    "skipped_record_bytes": 40 * 1024 * 1024,
+                    "latest_skipped_record_at": skipped_at.isoformat(),
+                    "latest_skipped_record_path": "/tmp/transcript.jsonl",
+                }
+            }
+        ),
+    )
+
+
+def test_hosted_machine_health_reports_a_recent_skipped_transcript_record_as_degraded():
+    pinned_now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+    facts = machine_health_service._local_health_facts_from_heartbeat(
+        _skipped_record_heartbeat(pinned_now, pinned_now - timedelta(hours=2))
+    )
+
+    assert facts["reasons"] == ("transcript_records_skipped",)
+    assert facts["broken_reasons"] == ()
+    assert facts["degraded_reasons"] == ("transcript_records_skipped",)
+    assert machine_health_service.suggested_action_ids_for_machine_reasons(facts["reasons"]) == ("inspect_shipping",)
+    status = machine_health_service._overlay_local_health_status("healthy", "healthy", "ok", local_facts=facts)
+    assert status == (
+        "degraded",
+        "transcript_records_skipped",
+        "A transcript record too large to sync was skipped. The rest of the session synced.",
+    )
+
+
+def test_hosted_machine_health_lets_an_old_skipped_transcript_record_go():
+    pinned_now = datetime(2026, 12, 7, 12, 0, 0, tzinfo=timezone.utc)
+    facts = machine_health_service._local_health_facts_from_heartbeat(_skipped_record_heartbeat(pinned_now, pinned_now - timedelta(days=8)))
+
+    assert facts["reasons"] == ()

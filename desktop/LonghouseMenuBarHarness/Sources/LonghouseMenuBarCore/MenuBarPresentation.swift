@@ -222,6 +222,10 @@ extension HealthSnapshot {
             // here says Longhouse is behind (2026-11-16: five hours of 503s
             // under "Durable upload Clear").
             "runtime_events_backlogged",
+            // A transcript record too large to sync went out as a notice.
+            // Nothing is stuck, but bytes were left out; the engine raises
+            // this only while the skip is recent.
+            "transcript_records_skipped",
         ]).union(menuBarTransportAttentionReasons)
         let transportAttentionReason = reasons.first {
             menuBarTransportAttentionReasons.contains($0)
@@ -355,6 +359,8 @@ extension HealthSnapshot {
                 return "Remote control unavailable for \(degraded) session\(degraded == 1 ? "" : "s")"
             case .inspect where orphanBridgeCount > 0:
                 return "\(orphanBridgeCount) background process\(orphanBridgeCount == 1 ? "" : "es") need cleanup"
+            case .inspect where reasons.contains("transcript_records_skipped"):
+                return "A transcript record was too large to sync"
             case .inspect:
                 return "Historical archive needs review"
             case .unavailable where localStatusStale && !localEvidenceUnavailable:

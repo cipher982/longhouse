@@ -70,6 +70,7 @@ _MACHINE_ACTION_IDS_BY_REASON: dict[str, str] = {
     "storage_v2_sources_unresolved": "inspect_storage_source",
     "storage_v2_sources_proof_unknown": "inspect_storage_source",
     "storage_v2_outbox_unreadable": "inspect_storage_outbox",
+    "transcript_records_skipped": "inspect_shipping",
     "managed_session_control_degraded": "inspect_managed_session",
     "managed_session_detached": "inspect_managed_session",
     "managed_unknown_phase": "inspect_managed_session",
@@ -461,6 +462,28 @@ def _storage_outbox_error(value: Any, *, present: bool) -> str | None:
     return "storage_v2_outbox error is not a string"
 
 
+# How long after a transcript record was skipped machine health still says so.
+_SKIPPED_RECORD_ATTENTION = timedelta(days=7)
+
+
+def _skipped_record_is_recent(storage: dict[str, Any], *, observed_at: datetime) -> bool:
+    """Whether the engine skipped an oversized transcript record recently.
+
+    The record shipped as a notice, so nothing is stuck; the machine is only
+    marked degraded for a while so the skip is seen, not for good.
+    """
+    if _nonnegative_int(storage.get("skipped_record_count")) == 0:
+        return False
+    latest = storage.get("latest_skipped_record_at")
+    if not isinstance(latest, str):
+        return False
+    try:
+        skipped_at = normalize_utc(datetime.fromisoformat(latest.replace("Z", "+00:00")))
+    except ValueError:
+        return False
+    return skipped_at is not None and observed_at - skipped_at <= _SKIPPED_RECORD_ATTENTION
+
+
 def _local_health_facts_from_heartbeat(row: Any) -> dict[str, Any]:
     """Reduce local health facts shipped in a heartbeat for hosted readers.
 
@@ -515,6 +538,12 @@ def _local_health_facts_from_heartbeat(row: Any) -> dict[str, Any]:
         if _storage_outbox_error(storage.get("error"), present="error" in storage):
             reasons.append("storage_v2_outbox_unreadable")
             broken_reasons.append("storage_v2_outbox_unreadable")
+        # Judged against when the heartbeat was sent, so an old heartbeat
+        # read later still says what it said then.
+        observed_at = normalize_utc(getattr(row, "received_at", None)) or utc_now()
+        if _skipped_record_is_recent(storage, observed_at=observed_at):
+            reasons.append("transcript_records_skipped")
+            degraded_reasons.append("transcript_records_skipped")
 
     if recovery_present and recovery is None:
         reasons.append("managed_launch_recovery_unreadable")
@@ -575,6 +604,12 @@ def _overlay_local_health_status(
         return "broken", reason, f"Local machine recovery requires attention: {reason}."
     if status == "healthy" and degraded_reasons:
         reason = degraded_reasons[0]
+        if reason == "transcript_records_skipped":
+            return (
+                "degraded",
+                reason,
+                "A transcript record too large to sync was skipped. The rest of the session synced.",
+            )
         return "degraded", reason, f"Local machine health is degraded: {reason}."
     return status, status_reason, status_summary
 

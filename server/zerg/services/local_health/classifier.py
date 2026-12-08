@@ -57,6 +57,7 @@ _ACTION_IDS_BY_REASON: dict[str, str] = {
     "storage_v2_sources_unresolved": "inspect_storage_source",
     "storage_v2_sources_proof_unknown": "inspect_storage_source",
     "storage_v2_outbox_unreadable": "inspect_storage_outbox",
+    "transcript_records_skipped": "inspect_shipping",
     "reported_offline": "inspect_transport",
     "transport_unavailable": "inspect_transport",
     "server_errors": "inspect_transport",
@@ -103,6 +104,31 @@ def _suggested_action_ids(reasons: list[str]) -> list[str]:
     if reasons and not action_ids:
         action_ids.append("inspect_local_health")
     return action_ids
+
+
+# How long after a transcript record was skipped local health still says so.
+SKIPPED_RECORD_ATTENTION = timedelta(days=7)
+
+
+def _recent_skipped_records(storage_v2_outbox: dict[str, Any], *, now: datetime | None = None) -> int:
+    """Skipped oversized records, while the latest skip is recent.
+
+    The engine ships a record too large to sync as a notice and counts it in
+    the storage outbox. Nothing is stuck, but bytes were left out, so local
+    health says so for a while; an old skip does not keep a machine yellow.
+    """
+    count = _nonnegative_int(storage_v2_outbox.get("skipped_record_count"))
+    latest = storage_v2_outbox.get("latest_skipped_record_at")
+    if count == 0 or not isinstance(latest, str):
+        return 0
+    try:
+        skipped_at = datetime.fromisoformat(latest.replace("Z", "+00:00"))
+    except ValueError:
+        return 0
+    if skipped_at.tzinfo is None:
+        skipped_at = skipped_at.replace(tzinfo=timezone.utc)
+    observed_now = now or datetime.now(timezone.utc)
+    return count if observed_now - skipped_at <= SKIPPED_RECORD_ATTENTION else 0
 
 
 def _nonnegative_int(value: Any) -> int:
@@ -159,6 +185,8 @@ class _HealthClassificationContext:
     storage_latest_block_source_epoch: str | None
     storage_latest_unresolved_block_source_epoch: str | None
     storage_outbox_error: str | None
+    storage_recent_skipped_records: int
+    storage_latest_skipped_record_path: str | None
     disk_free_bytes: Any
     outbox_count: int
     outbox_oldest: Any
@@ -546,8 +574,11 @@ def _health_flags(
     managed_recovery_active_count: int = 0,
     managed_recovery_scan_error: bool = False,
     engine_projection_stale: bool = False,
+    transcript_records_skipped: bool = False,
 ) -> tuple[bool, bool]:
     broken, degraded = _launch_health_flags(launch_state)
+    if transcript_records_skipped:
+        degraded = True
     if canonical_sessions_missing or canonical_sessions_invalid:
         degraded = True
     if engine_projection_stale:
@@ -717,6 +748,8 @@ def _degraded_health_headline(
             headline = f"{managed_detached} sessions lost remote control"
     elif "managed_session_control_degraded" in reasons:
         headline = "Managed session control is degraded"
+    elif "transcript_records_skipped" in reasons:
+        headline = "A transcript record was too large to sync"
     return headline
 
 
@@ -804,6 +837,8 @@ def _health_classification_context(
         storage_block_proof_unknown=storage_block_proof_unknown,
         storage_latest_block_source_epoch=latest_block_source_epoch,
         storage_latest_unresolved_block_source_epoch=latest_unresolved_block_source_epoch,
+        storage_recent_skipped_records=_recent_skipped_records(storage_v2_outbox),
+        storage_latest_skipped_record_path=str(storage_v2_outbox.get("latest_skipped_record_path") or "").strip() or None,
         storage_outbox_error=(
             "storage_v2_outbox payload is not an object"
             if storage_outbox_payload_invalid
@@ -917,6 +952,14 @@ def _collect_health_reasons(
     if context.storage_block_proof_unknown:
         reasons.append("storage_v2_sources_proof_unknown")
         _with_action(actions, "Update Longhouse and inspect the retained source evidence.")
+    if context.storage_recent_skipped_records > 0:
+        reasons.append("transcript_records_skipped")
+        where = f" in {context.storage_latest_skipped_record_path}" if context.storage_latest_skipped_record_path else ""
+        _with_action(
+            actions,
+            f"A transcript record too large to sync was skipped{where}. The rest of the session synced, "
+            "and its timeline shows a notice where the record was.",
+        )
     if context.storage_outbox_error:
         reasons.append("storage_v2_outbox_unreadable")
         _with_action(actions, "Run: longhouse local-health --json")
@@ -1175,6 +1218,7 @@ def _classify_health(
         managed_recovery_exhausted_count=context.managed_recovery_exhausted_count,
         managed_recovery_active_count=context.managed_recovery_active_count,
         managed_recovery_scan_error=context.managed_recovery_scan_error,
+        transcript_records_skipped=context.storage_recent_skipped_records > 0,
     )
     if "engine_reconciliation_failed" in reasons:
         degraded = True

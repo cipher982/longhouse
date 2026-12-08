@@ -1114,6 +1114,20 @@ struct LonghouseMenuBarCoreTests {
     }
 
     @Test
+    func skippedTranscriptRecordIsInspectableWithItsOwnHeadline() {
+        let snapshot = presentationSnapshot(
+            reasons: ["transcript_records_skipped"],
+            sessions: [],
+            suggestedActionIds: ["inspect_shipping"]
+        )
+
+        let presentation = snapshot.menuBarPresentation(relativeTo: Date(timeIntervalSince1970: 0))
+
+        #expect(presentation.promotion == .inspect)
+        #expect(presentation.headline == "A transcript record was too large to sync")
+    }
+
+    @Test
     func archivePauseIsInspectableNotNormal() {
         let snapshot = presentationSnapshot(
             reasons: ["archive_repair_paused"], sessions: [],
