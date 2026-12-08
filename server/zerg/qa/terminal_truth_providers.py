@@ -233,6 +233,14 @@ class ScriptedModel:
             return sum(1 for r in receipt["requests"] if r["status"] == "served" and r["matched_turn_id"] in turn_ids)
         return 0
 
+    def received_requests(self, turn_ids: Sequence[str]) -> int:
+        """Requests that reached the model for one of ``turn_ids``, answered yet or not."""
+
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            receipt = json.loads((self.root / "model-receipt.json").read_text())
+            return sum(1 for r in receipt["requests"] if r["matched_turn_id"] in turn_ids)
+        return 0
+
 
 @dataclass(frozen=True)
 class ProviderDriver:

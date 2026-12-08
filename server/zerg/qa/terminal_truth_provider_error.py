@@ -78,7 +78,8 @@ CRASH_HOLD_S = 900.0
 MODEL_WAIT_S = 90.0  # the first message to the model answering it with the failure
 # The failure to the timeline and the headline. A class the provider retries is shown once the provider gives up, which
 # for Claude is ten retries with backoff.
-SHOWN_WAIT_S = {"rate_limit": 240.0, "server": 240.0, "network": 240.0}
+# Claude retries a rejected key ten times too (its StopFailure fires after the last), about three minutes.
+SHOWN_WAIT_S = {"auth": 300.0, "rate_limit": 240.0, "server": 240.0, "network": 240.0}
 SHOWN_WAIT_DEFAULT_S = 90.0
 RECOVER_WAIT_S = 300.0  # a provider that retries the failure (Antigravity: nine attempts) answers once it gives up
 # What the served headline must not say once a provider failed: that the agent is fine and waiting, or finished.
@@ -326,11 +327,13 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
     view: dict[str, Any] = {}
     try:
         session, sid = _open_session(pas, plan, api, workspace_dir, recording, timing, drivers, ready_timeout)
-        failed = _wait(lambda: served([plan.turn_id("fail")]) >= 1, MODEL_WAIT_S)
+        # A crash cell's reply is held open, so its request is only ever received, never served.
+        reached = pas.model.received_requests if plan.error == CRASH else served
+        failed = _wait(lambda: reached([plan.turn_id("fail")]) >= 1, MODEL_WAIT_S)
         checks.append(("model_failed", f"the model answers the first message with a {plan.error} failure", failed, ""))
         if not failed:
             raise RuntimeError("the first message never reached the model")
-        out["model_requests"] = served([plan.turn_id("fail")])
+        out["model_requests"] = reached([plan.turn_id("fail")])
         if plan.error == CRASH:
             killed = kill_provider(workspace_dir, exclude=[str(pas.engine), sys.executable])
             out["killed"] = killed
