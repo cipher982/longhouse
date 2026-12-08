@@ -110,6 +110,21 @@ pub(crate) async fn steer_local_session(
         .map_err(|error| format!("{}: {}", error.code, error.message))
 }
 
+/// The server names a session by its Longhouse id, a UUID in hyphenated form
+/// (`str(session.id)` on every server send path). Handlers build state, lock
+/// and log file paths from it (Cursor Helm, OpenCode), so anything else is
+/// refused here, once, before a handler can join it onto a directory.
+fn valid_session_id(session_id: String) -> std::result::Result<String, CommandError> {
+    let hyphenated = session_id.len() == 36 && session_id.matches('-').count() == 4;
+    if hyphenated && uuid::Uuid::parse_str(&session_id).is_ok() {
+        return Ok(session_id);
+    }
+    Err(CommandError {
+        code: "invalid_command".to_string(),
+        message: "session_id must be a Longhouse session UUID".to_string(),
+    })
+}
+
 pub(super) async fn execute_command(
     frame: &Value,
     config: &ShipperConfig,
@@ -129,7 +144,7 @@ pub(super) async fn execute_command(
         return run_archive_backlog_control_command(&payload).await;
     }
 
-    let session_id = required_string(frame, "session_id")?;
+    let session_id = valid_session_id(required_string(frame, "session_id")?)?;
     let durable_command_id = frame.get("command_id").and_then(Value::as_str);
 
     match command_type.as_str() {
@@ -1913,7 +1928,7 @@ mod steer_input_tests {
         let receipt = tempfile::NamedTempFile::new().unwrap();
         let frame = json!({
             "command_type": COMMAND_TURN_STEER,
-            "session_id": "agy-session",
+            "session_id": "44444444-4444-4444-8444-444444444444",
             "payload": {"provider": "antigravity", "run_id": "no-such-run", "text": "steer"},
         });
         let config = ShipperConfig::default();

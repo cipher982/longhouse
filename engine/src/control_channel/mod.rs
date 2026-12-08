@@ -2562,7 +2562,7 @@ mod tests {
         let result = handle_command_frame(
             json!({
                 "type": "command",
-                "session_id": "session-1",
+                "session_id": "22222222-2222-4222-8222-222222222222",
                 "command_type": COMMAND_SEND_TEXT,
                 "payload": {"text": "continue"},
             }),
@@ -2582,7 +2582,7 @@ mod tests {
             json!({
                 "type": "command",
                 "command_id": "cmd-1",
-                "session_id": "session-1",
+                "session_id": "22222222-2222-4222-8222-222222222222",
                 "command_type": "session.unknown",
                 "payload": {},
             }),
@@ -2597,13 +2597,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handle_command_frame_refuses_a_session_id_that_is_not_a_uuid() {
+        // Handlers join the session id onto state directories, so a traversal
+        // or any non-UUID shape is refused before a handler sees it.
+        for session_id in ["../x", "../../etc/passwd", "a/b", "session-1"] {
+            for (provider, command_type) in [
+                ("cursor", COMMAND_SEND_TEXT),
+                ("opencode", COMMAND_SEND_TEXT),
+                ("claude", COMMAND_INTERRUPT),
+            ] {
+                let mut cache = command_cache();
+                let result = handle_command_frame(
+                    json!({
+                        "type": "command",
+                        "command_id": "cmd-traversal",
+                        "session_id": session_id,
+                        "command_type": command_type,
+                        "payload": {"provider": provider, "text": "continue"},
+                    }),
+                    &mut cache,
+                    &test_config(),
+                )
+                .await;
+                assert_eq!(result["ok"], false, "{session_id} {provider}: {result}");
+                assert_eq!(
+                    result["error"]["code"], "invalid_command",
+                    "{session_id} {provider}: {result}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn handle_command_frame_rejects_missing_attached_session() {
         let mut cache = command_cache();
         let result = handle_command_frame(
             json!({
                 "type": "command",
                 "command_id": "cmd-missing-session",
-                "session_id": "definitely-missing-control-channel-session",
+                "session_id": "00000000-0000-4000-8000-00000000dead",
                 "command_type": COMMAND_SEND_TEXT,
                 "payload": {"text": "continue"},
             }),
@@ -2624,7 +2656,7 @@ mod tests {
             json!({
                 "type": "command",
                 "command_id": "cmd-malformed-turn-interrupt",
-                "session_id": "session-1",
+                "session_id": "22222222-2222-4222-8222-222222222222",
                 "command_type": COMMAND_TURN_INTERRUPT,
                 "payload": {
                     "provider": "cursor",
@@ -2652,7 +2684,7 @@ mod tests {
             json!({
                 "type": "command",
                 "command_id": "cmd-bad-attachments",
-                "session_id": "definitely-missing-control-channel-session",
+                "session_id": "00000000-0000-4000-8000-00000000dead",
                 "command_type": COMMAND_SEND_TEXT,
                 "payload": {
                     "provider": "codex",
@@ -2836,7 +2868,7 @@ mod tests {
             json!({
                 "type": "command",
                 "command_id": "cmd-duplicate",
-                "session_id": "session-1",
+                "session_id": "22222222-2222-4222-8222-222222222222",
                 "command_type": "session.unknown",
                 "payload": {},
             }),
@@ -2848,7 +2880,7 @@ mod tests {
             json!({
                 "type": "command",
                 "command_id": "cmd-duplicate",
-                "session_id": "definitely-missing-control-channel-session",
+                "session_id": "00000000-0000-4000-8000-00000000dead",
                 "command_type": COMMAND_SEND_TEXT,
                 "payload": {"text": "continue"},
             }),
@@ -2960,7 +2992,7 @@ mod tests {
         let old_home = std::env::var_os("LONGHOUSE_HOME");
         std::env::set_var("LONGHOUSE_HOME", temp.path());
 
-        let session_id = "session-1";
+        let session_id = "22222222-2222-4222-8222-222222222222";
         let inbox_dir = temp
             .path()
             .join("managed-local")
@@ -3042,7 +3074,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let old_home = std::env::var_os("LONGHOUSE_HOME");
         std::env::set_var("LONGHOUSE_HOME", temp.path());
-        let session_id = "session-steer";
+        let session_id = "33333333-3333-4333-8333-333333333333";
         let inbox_dir = temp
             .path()
             .join("managed-local")
