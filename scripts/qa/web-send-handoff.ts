@@ -13,14 +13,23 @@
  *
  *   bun scripts/qa/web-send-handoff.ts [--only=name,name] [--out=dir]
  *
- * Checks per scenario, all measured from the first frame that shows the text:
- *   gap frames        frames with no element showing the text       (budget 0)
- *   duplicate frames  frames with two or more                       (budget 0)
- *   remounts          new DOM nodes after the first one             (budget 0)
+ * The scripted server behaves as the real one does: the ingest that brings a
+ * user row in links its receipt in the same transaction (unless the
+ * delivery linked it already) and records the event's time on it, and every
+ * read stamps a linked row with its send's request id (input_origin).
+ *
+ * Checks per scenario, all measured from the first frame that shows the text.
+ * A scenario may send the same words twice; each send counts once it has
+ * cleared the composer:
+ *   gap frames        frames with fewer rows than sends              (budget 0)
+ *   duplicate frames  frames with more rows than sends               (budget 0)
+ *   remounts          new DOM nodes beyond one per send              (budget 0)
  *   shape changes     header changes other than the delivery status,
  *                     e.g. a time or origin label appearing late   (budget 0)
- *   max jump          largest frame-to-frame move of the row within
+ *   max jump          largest frame-to-frame move of a row within
  *                     the transcript (scrolling is not a move)      (budget 2 px)
+ *   above the reply   frames with a send drawn above the reply that
+ *                     was streaming when it was sent               (budget 0)
  *
  * Output: results.json, frames-<scenario>.json, and a PNG strip of each
  * distinct frame state under --out (default /tmp/agents/web-send-handoff/<stamp>).
@@ -50,6 +59,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const MESSAGE =
   '"Keep it correct for Claude." ok but make sure we arent tilting into just patching one provider. HANDOFF_TOKEN';
 const TOKEN = "HANDOFF_TOKEN";
+const REPLY = "Done: the turn list now reads user rows from the projection. REPLY_TOKEN";
+const REPLY_TOKEN = "REPLY_TOKEN";
 
 const INIT_SCRIPT = `
 (() => {
@@ -100,6 +111,8 @@ const INIT_SCRIPT = `
   // would show up as a new node.
   let baseline = new Set();
   let ingestAt = null;
+  let sent = 0;
+  let wasEmpty = false;
   const label = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
   // The header without its delivery status and actions: the status word is
   // meant to change ("Sending…", "Delivered", then gone); the rest is the row's shape.
@@ -132,9 +145,15 @@ const INIT_SCRIPT = `
       });
     });
     const box = document.querySelector(".session-chat-composer textarea");
+    const composerEmpty = box ? box.value.trim() === "" : false;
+    if (composerEmpty && !wasEmpty) sent += 1;
+    wasEmpty = composerEmpty;
+    const reply = rows.find((el) => (el.textContent || "").includes("${REPLY_TOKEN}"));
     return {
       t: Math.round(performance.now() - t0),
-      composerEmpty: box ? box.value.trim() === "" : false,
+      composerEmpty,
+      sent,
+      replyTop: reply ? Math.round(reply.getBoundingClientRect().top - scrollerTop + (scroller ? scroller.scrollTop : 0)) : null,
       ingestAt,
       scrollTop: scroller ? Math.round(scroller.scrollTop) : 0,
       scrollGap: scroller ? Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) : 0,
@@ -152,6 +171,8 @@ const INIT_SCRIPT = `
       token = t;
       frames = [];
       ingestAt = null;
+      sent = 0;
+      wasEmpty = false;
       baseline = new Set(
         Array.from(document.querySelectorAll(".timeline-pane__rows > *")).filter((el) => (el.textContent || "").includes(t)),
       );
@@ -178,6 +199,10 @@ interface Shown {
 interface Frame {
   t: number;
   composerEmpty: boolean;
+  /** Sends that have cleared the composer so far. */
+  sent: number;
+  /** Where the streamed reply's row is, when one is on screen. */
+  replyTop: number | null;
   ingestAt: number | null;
   scrollTop: number;
   scrollGap: number;
@@ -192,10 +217,13 @@ interface Check {
   pass: boolean;
 }
 
-/** What the scripted server currently says about the one input. */
-interface ServerState {
-  receipt: Record<string, unknown> | null;
-  projectionHasUserRow: boolean;
+/** One send as the scripted server knows it. */
+interface SentInput {
+  clientRequestId: string;
+  postedAt: number;
+  receipt: Record<string, unknown>;
+  /** The id its transcript row gets (served event id == durable_event_id), once known. */
+  eventId: number | null;
 }
 
 /**
@@ -208,14 +236,18 @@ interface Scenario {
   /** Receipt status in the POST answer: delivered already, or still delivering. */
   postStatus: "delivered" | "delivering";
   deliverAt?: number;
-  /** The linker ties the receipt to its transcript event (durable_event_id). */
+  /**
+   * The delivery links the receipt to its event before the row is ingested
+   * (an identity link: the provider named the input). Without it, the ingest
+   * links it.
+   */
   linkAt?: number;
   /** The reply's live thinking preview arrives on the stream. */
   thinkingAt?: number;
-  /** The user's row enters the projection and the stream says "ingest". */
+  /** The user's row enters the projection, linked, and the stream says "ingest". */
   ingestAt: number;
-  /** The ingested row carries input_origin (client_request_id). */
-  ingestOrigin: boolean;
+  /** The user's row's own time, after the send (default: the send's time). */
+  eventLagMs?: number;
   /** Server time to answer a workspace/projection read. */
   fetchLatencyMs: number;
   /**
@@ -233,6 +265,10 @@ interface Scenario {
    * while typing, then followed as a thumbnail from the send row to the echo.
    */
   image?: boolean;
+  /** The same words are sent again this long after the first send's POST answers. */
+  againAt?: number;
+  /** A reply is streaming when the user sends; it is saved at replyAt, timed after the send. */
+  replyAt?: number;
 }
 
 // Rows a pushed delta carries, as the server's PROJECTION_DELTA_WINDOW.
@@ -245,8 +281,7 @@ class Harness {
   fixture = buildSessionProseIdleFixture();
   workspace = structuredClone(this.fixture.workspace) as { projection: Projection } & Record<string, unknown>;
   sessionId = this.fixture.session.id as string;
-  state: ServerState = { receipt: null, projectionHasUserRow: false };
-  clientRequestId: string | null = null;
+  sent: SentInput[] = [];
   postedAt = 0;
   image = false;
   imageBytes: Buffer | null = null;
@@ -304,6 +339,7 @@ class Harness {
           body.has_more = false;
         }
         if (p.endsWith("/projection")) this.note(cursor ? "GET projection delta" : "GET projection");
+        this.stamp((p.endsWith("/workspace") ? (body.projection as Projection) : (body as Projection)).items);
         await sleep(scenario.fetchLatencyMs);
         return this.json(route, body);
       }
@@ -312,20 +348,18 @@ class Harness {
       if (p === `/api/sessions/${this.sessionId}/lock`) return this.json(route, { locked: false });
       if (p === `/api/sessions/${this.sessionId}/input` && method === "POST") {
         const body = JSON.parse(route.request().postData() ?? "{}");
-        this.clientRequestId = body.client_request_id;
         const answer = postAnswer(body.client_request_id, scenario.postStatus);
-        this.state.receipt = answer.receipt;
-        this.postedAt = Date.now();
+        this.posted(body.client_request_id, answer.receipt);
+        answer.body.queued = this.sent.map((input) => input.receipt);
         this.note(`POST answered (${scenario.postStatus})`);
         return this.json(route, answer.body);
       }
       if (p === `/api/sessions/${this.sessionId}/inputs-multipart` && method === "POST") {
         const form = route.request().postDataBuffer()?.toString("latin1") ?? "";
         const crid = /name="client_request_id"\r\n\r\n([^\r\n]+)/.exec(form)?.[1] ?? "missing";
-        this.clientRequestId = crid;
         const answer = postAnswer(crid, scenario.postStatus, this.image ? [{ filename: "qa.webp", mime_type: "image/webp", byte_size: 1024, url: `/api/sessions/${this.sessionId}/input-attachments/${crid}/0` }] : []);
-        this.state.receipt = answer.receipt;
-        this.postedAt = Date.now();
+        this.posted(crid, answer.receipt);
+        answer.body.queued = this.sent.map((input) => input.receipt);
         this.note(`POST multipart answered (${scenario.postStatus})`);
         return this.json(route, answer.body);
       }
@@ -335,7 +369,7 @@ class Harness {
       }
       if (p === `/api/sessions/${this.sessionId}/inputs`) {
         const wanted = url.searchParams.get("client_request_id");
-        const rows = this.state.receipt ? [this.state.receipt] : [];
+        const rows = this.sent.map((input) => input.receipt);
         this.note(wanted ? "GET receipt (exact)" : "GET receipts (list)");
         return this.json(route, wanted ? rows.filter((r) => r.client_request_id === wanted) : rows);
       }
@@ -387,58 +421,96 @@ class Harness {
     });
   }
 
+  /** Server: a send's POST answered. */
+  posted(clientRequestId: string, receipt: Record<string, unknown>) {
+    const postedAt = Date.now();
+    this.sent.push({ clientRequestId, postedAt, receipt, eventId: null });
+    if (!this.postedAt) this.postedAt = postedAt;
+  }
+
+  /**
+   * As every read does: a user row whose receipt is linked to it carries the
+   * send's request id (and, for a send with images, the images as data).
+   */
+  stamp(items: Projection["items"]) {
+    for (const item of items) {
+      const event = item.event as (Record<string, unknown> & { id: number }) | null | undefined;
+      if (!event || event.role !== "user") continue;
+      const input = this.sent.find((sent) => sent.receipt.durable_event_id === String(event.id));
+      if (!input) continue;
+      event.input_origin = {
+        authored_via: "longhouse",
+        origin: "user",
+        client_request_id: input.clientRequestId,
+        session_input_id: null,
+        ...(this.image
+          ? {
+              attachments: [
+                {
+                  filename: "qa.webp",
+                  mime_type: "image/webp",
+                  byte_size: 1024,
+                  url: `/api/sessions/${this.sessionId}/input-attachments/${input.clientRequestId}/0`,
+                },
+              ],
+              attachment_count: 1,
+            }
+          : {}),
+      };
+    }
+  }
+
+  /** Server: a reply streams (the agent's last message, still being written). */
+  replyId = 0;
+  async replyPreview() {
+    this.replyId = this.nextEventId++;
+    await this.emit({
+      change_kind: "transcript_preview",
+      latest_event_id: this.replyId,
+      transcript_preview: { event_id: this.replyId, kind: "reply", role: "assistant", text: REPLY, event_origin: "live_provisional", timestamp: new Date().toISOString(), updated_at: new Date().toISOString() },
+    });
+  }
+
+  /** Server: the streamed reply is saved, timed after the send (it finished after it). */
+  async saveReply(mode: "push" | "lost" | "none") {
+    const event = makeEvent(this.nextEventId++, "assistant", new Date(Date.now() - 100).toISOString(), { content_text: REPLY } as never);
+    await this.ingest(event, mode);
+  }
+
   /** Server: the provider took the input. */
-  deliver() {
-    if (this.state.receipt) this.state.receipt = { ...this.state.receipt, status: "delivered", delivery_status: "delivered" };
+  deliver(input: SentInput) {
+    input.receipt = { ...input.receipt, status: "delivered", delivery_status: "delivered" };
   }
 
-  /** Server: the linker ties the receipt to its transcript event. */
-  link() {
-    if (this.state.receipt) this.state.receipt = { ...this.state.receipt, durable_event_id: "evt-user-uuid" };
+  /** Server: the delivery names the input, so the receipt links before its row is ingested. */
+  link(input: SentInput) {
+    input.eventId ??= this.nextEventId++;
+    input.receipt = { ...input.receipt, durable_event_id: String(input.eventId) };
   }
 
-  /** Server: ingest puts the user's row in the projection and wakes the stream. */
+  /** Server time to answer a workspace/projection read. */
   fetchLatencyMs = 0;
 
-  async ingestUserRow(withOrigin: boolean, mode: "push" | "lost" | "none") {
-    const id = this.nextEventId++;
-    const ts = new Date(this.postedAt).toISOString();
-    const event = makeEvent(id, "user", ts, {
-      content_text: MESSAGE,
-      ...(withOrigin
-        ? {
-            input_origin: {
-              authored_via: "longhouse",
-              origin: "user",
-              client_request_id: this.clientRequestId,
-              session_input_id: null,
-              // As the server serves a send's images: data, never prompt text.
-              ...(this.image
-                ? {
-                    attachments: [
-                      {
-                        filename: "qa.webp",
-                        mime_type: "image/webp",
-                        byte_size: 1024,
-                        url: `/api/sessions/${this.sessionId}/input-attachments/${this.clientRequestId}/0`,
-                      },
-                    ],
-                    attachment_count: 1,
-                  }
-                : {}),
-            },
-          }
-        : {}),
-    } as never);
+  /** Server: ingest puts the user's row in the projection, links its receipt and records the row's time on it. */
+  async ingestUserRow(input: SentInput, lagMs: number, mode: "push" | "lost" | "none") {
+    const ts = new Date(input.postedAt + lagMs).toISOString();
+    this.link(input);
+    const event = makeEvent(input.eventId!, "user", ts, { content_text: MESSAGE } as never);
+    input.receipt = { ...input.receipt, event_at: ts };
+    await this.page.evaluate(() => (window as unknown as { __handoff: { markIngest: () => void } }).__handoff.markIngest());
+    await this.ingest(event, mode);
+  }
+
+  async ingest(event: ReturnType<typeof makeEvent>, mode: "push" | "lost" | "none") {
+    const id = (event as { id: number }).id;
     (event as { cursor?: string }).cursor = `c-${id}`;
     this.workspace.projection.items.push(projectionEvent(event, this.sessionId) as never);
     this.workspace.projection.total = this.workspace.projection.items.length;
-    this.state.projectionHasUserRow = true;
-    await this.page.evaluate(() => (window as unknown as { __handoff: { markIngest: () => void } }).__handoff.markIngest());
     await this.emit({ change_kind: "ingest", latest_event_id: id, transcript_preview: null, ...(mode !== "none" ? { projection_delta: "follows" } : {}) });
     if (mode !== "push") return;
     // The server reads the newest rows beside the frame loop and pushes them.
     const snapshot = structuredClone(this.workspace.projection);
+    this.stamp(snapshot.items);
     setTimeout(() => {
       const items = snapshot.items;
       const tail = items.slice(-PUSH_WINDOW);
@@ -512,6 +584,16 @@ class Harness {
     await this.page.locator(".session-chat-composer textarea").press("Enter");
   }
 
+  /** Send the same words again, and wait for that POST to answer. */
+  async sendAgain() {
+    const before = this.sent.length;
+    await this.page.locator(".session-chat-composer textarea").fill(MESSAGE);
+    await this.page.locator(".session-chat-composer textarea").press("Enter");
+    const deadline = Date.now() + 5_000;
+    while (this.sent.length === before && Date.now() < deadline) await sleep(5);
+    if (this.sent.length === before) throw new Error("the second send never reached POST /input");
+  }
+
   async stop(): Promise<Frame[]> {
     return this.page.evaluate(() => (window as unknown as { __handoff: { stop: () => Frame[] } }).__handoff.stop());
   }
@@ -577,18 +659,30 @@ function postAnswer(
       client_request_id: clientRequestId,
       intent: "auto",
       turn: null,
-      // The real POST answers with the session's recent receipts, this one included.
+      // The real POST answers with the session's recent receipts, this one
+      // included (the route handler fills in the others).
       queued: [receipt],
     },
   };
 }
 
-function steps(s: Scenario): Array<{ at: number; what: string; apply(h: Harness): Promise<void> | void }> {
-  const out: Array<{ at: number; what: string; apply(h: Harness): Promise<void> | void }> = [];
-  if (s.deliverAt != null) out.push({ at: s.deliverAt, what: "receipt delivered", apply: (h) => h.deliver() });
-  if (s.linkAt != null) out.push({ at: s.linkAt, what: "receipt linked to transcript event", apply: (h) => h.link() });
+type Step = { at: number; what: string; apply(h: Harness): Promise<void> | void };
+
+/** The server facts after the first POST answers, in ms; a second send's facts follow its own send. */
+function steps(s: Scenario): Step[] {
+  const out: Step[] = [];
+  const push = s.push ?? "push";
+  if (s.replyAt != null) out.push({ at: s.replyAt, what: "streamed reply saved", apply: (h) => h.saveReply(push) });
   if (s.thinkingAt != null) out.push({ at: s.thinkingAt, what: "thinking preview", apply: (h) => h.thinking("Checking how the turn list reads user rows…") });
-  out.push({ at: s.ingestAt, what: `user row ingested${s.ingestOrigin ? "" : " (no origin)"}`, apply: (h) => h.ingestUserRow(s.ingestOrigin, s.push ?? "push") });
+  const offsets = s.againAt != null ? [0, s.againAt] : [0];
+  offsets.forEach((offset, index) => {
+    const tag = offsets.length > 1 ? ` (send ${index + 1})` : "";
+    const input = (h: Harness) => h.sent[index];
+    if (index > 0) out.push({ at: offset, what: "the same words sent again", apply: (h) => h.sendAgain() });
+    if (s.deliverAt != null) out.push({ at: offset + s.deliverAt, what: `receipt delivered${tag}`, apply: (h) => h.deliver(input(h)) });
+    if (s.linkAt != null) out.push({ at: offset + s.linkAt, what: `receipt linked at delivery${tag}`, apply: (h) => h.link(input(h)) });
+    out.push({ at: offset + s.ingestAt, what: `user row ingested and linked${tag}`, apply: (h) => h.ingestUserRow(input(h), s.eventLagMs ?? 0, push) });
+  });
   return out.sort((a, b) => a.at - b.at);
 }
 
@@ -601,7 +695,6 @@ const named: Scenario[] = [
     linkAt: 300,
     thinkingAt: 400,
     ingestAt: 1600,
-    ingestOrigin: true,
     fetchLatencyMs: 150,
   },
   {
@@ -612,36 +705,24 @@ const named: Scenario[] = [
     linkAt: 900,
     thinkingAt: 1000,
     ingestAt: 1500,
-    ingestOrigin: true,
     fetchLatencyMs: 900,
   },
   {
-    name: "ingest_before_link",
-    about: "The user's row is ingested before the receipt is linked.",
+    name: "linked_at_ingest",
+    about:
+      "No link at delivery (a provider that names no input, e.g. Cursor): the ingest that brings the row links the receipt in the same transaction, so the row arrives stamped and the receipt read that shows the link comes after it.",
     postStatus: "delivered",
-    linkAt: 900,
     thinkingAt: 1100,
     ingestAt: 500,
-    ingestOrigin: true,
-    fetchLatencyMs: 150,
-  },
-  {
-    name: "unlinked_row_no_origin",
-    about: "Receipt delivered, never linked; the ingested row has no input_origin, so the client matches it by text.",
-    postStatus: "delivered",
-    thinkingAt: 400,
-    ingestAt: 1600,
-    ingestOrigin: false,
     fetchLatencyMs: 150,
   },
   {
     name: "repeated_text_after_typed_row",
     about:
-      "The same words ('yes') were typed in the terminal 3 s earlier. The new send's echo has no origin; the older row must not be taken for it.",
+      "The same words ('yes') were typed in the terminal 3 s earlier. The new send's echo is tied to it by id alone; the older row must not be taken for it.",
     postStatus: "delivered",
     thinkingAt: 400,
     ingestAt: 1600,
-    ingestOrigin: false,
     fetchLatencyMs: 150,
     repeatOfTypedRow: true,
   },
@@ -652,7 +733,6 @@ const named: Scenario[] = [
     linkAt: 300,
     thinkingAt: 400,
     ingestAt: 1600,
-    ingestOrigin: true,
     fetchLatencyMs: 150,
     push: "lost",
   },
@@ -664,9 +744,31 @@ const named: Scenario[] = [
     linkAt: 300,
     thinkingAt: 400,
     ingestAt: 1600,
-    ingestOrigin: true,
     fetchLatencyMs: 150,
     image: true,
+  },
+  {
+    name: "stop_hook_steer_linked_before_tail_read",
+    about:
+      "David's report 2026-12-08: a message sent while the agent's last reply was still being written. Claude reads the steer at its Stop hook, after the reply is saved, so the user's row is newer than the reply. The receipt reads delivered and linked while the tail read is still out (900 ms, no push). The send must stay below the reply throughout.",
+    postStatus: "delivering",
+    replyAt: 700,
+    deliverAt: 1500,
+    ingestAt: 1500,
+    eventLagMs: 1400,
+    fetchLatencyMs: 900,
+    push: "none",
+  },
+  {
+    name: "identical_text_twice",
+    about:
+      "The same words sent twice, 0.6 s apart. Each receipt links to its own row by id, so each send hands off to its own echo: two rows throughout, never one or three, and neither moves.",
+    postStatus: "delivered",
+    linkAt: 300,
+    againAt: 600,
+    thinkingAt: 400,
+    ingestAt: 1600,
+    fetchLatencyMs: 150,
   },
 ];
 
@@ -678,18 +780,18 @@ function sweep(): Scenario[] {
     for (const linkAt of [300, 1200, undefined])
       for (const thinkingAt of [400, undefined])
         for (const ingestAt of [150, 900, 2600])
-          for (const fetchLatencyMs of [50, 800])
-            for (const ingestOrigin of [true, false]) {
+          for (const fetchLatencyMs of [50, 800]) {
+            // A delivery-time link only lands before the row is ingested.
+            if (linkAt != null && linkAt >= ingestAt) continue;
             const deliverAt = postStatus === "delivering" ? Math.min(linkAt ?? 700, 700) : undefined;
             out.push({
-              name: `sweep_${postStatus}_link${linkAt ?? "never"}_think${thinkingAt ?? "none"}_ingest${ingestAt}_read${fetchLatencyMs}_${ingestOrigin ? "origin" : "noorigin"}`,
+              name: `sweep_${postStatus}_link${linkAt ?? "atingest"}_think${thinkingAt ?? "none"}_ingest${ingestAt}_read${fetchLatencyMs}`,
               about: "generated ordering",
               postStatus,
               deliverAt,
               linkAt,
               thinkingAt,
               ingestAt,
-              ingestOrigin,
               fetchLatencyMs,
               // Rotates through push, lost push and no push.
               push: (["push", "lost", "none"] as const)[out.length % 3],
@@ -708,12 +810,16 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
   const tail = first < 0 ? [] : frames.slice(first);
   let gaps = 0;
   let dups = 0;
-  let jump = 0;
+  let aboveReply = 0;
+  // Per send, by its place on screen (first sent is highest): its header
+  // labels, its last position, and the node drawing it.
+  const jumps: number[] = [];
+  const heads: string[][] = [];
+  const prevTop: Array<number | null> = [];
   const nodes = new Set<number>();
-  const heads: string[] = [];
   const story: string[] = [];
   let lastSig = "";
-  let prevTop: number | null = null;
+  let sends = 0;
   // The composer clears in the same frame the row appears; a frame with an
   // empty composer and no row is the message vanishing for a moment.
   const cleared = frames.findIndex((f) => f.composerEmpty);
@@ -721,22 +827,28 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
   // Advisory: ingest to the transcript row showing (the row's head names the
   // ask time, not the pending status word).
   const ingestAt = frames.findLast((f) => f.ingestAt != null)?.ingestAt ?? null;
-  const echoed = ingestAt == null ? undefined : frames.find((f) => f.t >= ingestAt && f.shown.length === 1 && !f.shown[0].status);
+  const echoed = ingestAt == null ? undefined : frames.find((f) => f.t >= ingestAt && f.shown.length >= 1 && f.shown.every((s) => !s.status));
   const echoMs = ingestAt == null || !echoed ? null : echoed.t - ingestAt;
   for (const f of tail) {
-    if (f.shown.length === 0) gaps += 1;
-    if (f.shown.length > 1) dups += 1;
+    sends = Math.max(sends, f.sent);
+    if (f.shown.length < f.sent) gaps += 1;
+    if (f.shown.length > f.sent) dups += 1;
+    if (f.replyTop != null && f.shown.some((s) => s.docTop < f.replyTop!)) aboveReply += 1;
     for (const s of f.shown) nodes.add(s.node);
-    const one = f.shown[0];
-    if (one) {
-      const head = one.head.replace(/\d{1,2}:\d{2}( [AP]M)?/, "<time>");
-      if (heads.at(-1) !== head) heads.push(head);
-      if (prevTop !== null && f.shown.length === 1) jump = Math.max(jump, Math.abs(one.docTop - prevTop));
-      prevTop = f.shown.length === 1 ? one.docTop : prevTop;
+    if (f.shown.length === f.sent) {
+      [...f.shown].sort((a, b) => a.docTop - b.docTop).forEach((one, i) => {
+        const head = one.head.replace(/\d{1,2}:\d{2}( [AP]M)?/, "<time>");
+        heads[i] ??= [];
+        if (heads[i].at(-1) !== head) heads[i].push(head);
+        const was = prevTop[i] ?? null;
+        if (was !== null) jumps[i] = Math.max(jumps[i] ?? 0, Math.abs(one.docTop - was));
+        prevTop[i] = one.docTop;
+      });
     }
     const sig = f.shown.length === 0 ? "(nothing)" : f.shown.map((s) => `#${s.node} ${s.kind} "${s.head}"${s.status ? ` [${s.status}]` : ""} y=${s.docTop} h=${s.height} fromEnd=${s.fromEnd}`).join(" + ");
-    if (sig !== lastSig) story.push(`${String(f.t).padStart(5)}ms  ${sig}   [tail ${f.tail}]`);
-    lastSig = sig;
+    const full = `${sig}${f.replyTop != null ? `   reply y=${f.replyTop}` : ""}`;
+    if (full !== lastSig) story.push(`${String(f.t).padStart(5)}ms  ${full}   [tail ${f.tail}]`);
+    lastSig = full;
   }
   if (first < 0) story.push("the sent text never appeared");
   story.push(`echo: ${echoMs == null ? "not seen" : `${echoMs} ms from ingest to transcript row`} (advisory)`);
@@ -746,9 +858,10 @@ function judge(frames: Frame[]): { checks: Check[]; story: string[] } {
       le("cleared, no row", blank, 0, "frames"),
       le("gap frames", gaps, 0, "frames"),
       le("duplicate frames", dups, 0, "frames"),
-      le("remounts", Math.max(0, nodes.size - 1), 0, "nodes"),
-      le("shape changes", Math.max(0, heads.length - 1), 0, "labels"),
-      le("max row jump", jump, 2, "px"),
+      le("remounts", Math.max(0, nodes.size - Math.max(1, sends)), 0, "nodes"),
+      le("shape changes", heads.reduce((sum, labels) => sum + Math.max(0, labels.length - 1), 0), 0, "labels"),
+      le("max row jump", Math.max(0, ...jumps.filter((j) => j != null)), 2, "px"),
+      le("above the reply", aboveReply, 0, "frames"),
     ],
     story,
   };
@@ -772,6 +885,10 @@ try {
       h.image = Boolean(scenario.image);
       await h.open(browser, scenario);
       if (h.image) await h.attachImage(outDir, scenario.name);
+      if (scenario.replyAt != null) {
+        await h.replyPreview();
+        await h.page.getByText(REPLY_TOKEN).first().waitFor({ state: "visible", timeout: 5_000 });
+      }
       await h.send();
       const deadline = Date.now() + 5_000;
       while (!h.postedAt && Date.now() < deadline) await sleep(5);
