@@ -149,7 +149,35 @@ pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result
     drop(file);
     std::fs::rename(&temporary, &target)
         .with_context(|| format!("publishing the payload {}", target.display()))?;
+    #[cfg(test)]
+    test_hooks::after_publish(&target);
     Ok(sealed)
+}
+
+/// A one-shot callback run on the sealing thread right after a payload file is
+/// published, so a test can act exactly where the write and its `fsync` just
+/// happened: probe whether SQLite's writer lock was held across them, or
+/// delete the file the way a concurrent reclaim would.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnOnce(&Path)>;
+
+    thread_local! {
+        static AFTER_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn set_after_publish(hook: impl FnOnce(&Path) + 'static) {
+        AFTER_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn after_publish(target: &Path) {
+        if let Some(hook) = AFTER_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+            hook(target);
+        }
+    }
 }
 
 /// Flush a payload to the OS before it is published. On macOS `sync_all` is

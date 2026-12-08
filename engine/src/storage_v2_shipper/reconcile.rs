@@ -891,8 +891,11 @@ pub(super) async fn reconcile_lost_local_epoch(
         ) {
             return Ok(false);
         }
+        // IMMEDIATE: this transaction reads the cursor and then writes it. A
+        // deferred one upgrading to a writer fails with SQLITE_BUSY at once,
+        // without the busy timeout, if another connection is writing.
         let transaction = conn
-            .transaction()
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .context("open transaction for lost host epoch replay")?;
         crate::state::source_epoch::resync_to_host_watermark(
             &transaction,

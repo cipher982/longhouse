@@ -505,6 +505,29 @@ fn persist_or_load_with_limit(
     candidate: &PendingSourceEnvelope,
     byte_limit: u64,
 ) -> Result<PendingSourceEnvelope> {
+    // Write and fsync both payload files before taking SQLite's writer lock.
+    // Sealing used to happen inside the IMMEDIATE transaction below, so every
+    // prepared envelope held the one writer lock across two file writes, two
+    // fsyncs and two hash-verified reads. During a first import (thousands of
+    // sources, dozens of path jobs, a saturated disk) the writers queued behind
+    // each other's fsyncs past the 5 s busy timeout and failed with "database
+    // is locked". The plain reads here only decide whether sealing is worth
+    // doing; the transaction re-checks everything under the lock.
+    let root = crate::state::payload_store::root_for_connection(conn)?;
+    let presealed = if !exists_for_epoch(conn, candidate.source_epoch)?
+        && pending_outbox_has_capacity(
+            retained_envelope_bytes(conn)?,
+            candidate_payload_bytes(candidate)?,
+            byte_limit,
+        ) {
+        Some((
+            preseal(&root, &candidate.request_body_zstd)?,
+            preseal(&root, &candidate.media_objects_zstd)?,
+        ))
+    } else {
+        None
+    };
+
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let existing = tx
         .query_row(
@@ -521,27 +544,32 @@ fn persist_or_load_with_limit(
         )
         .optional()?;
     if let Some(existing) = existing {
-        let root = crate::state::payload_store::root_for_connection(&tx)?;
-        let hydrated = hydrate_media_from(&root, existing)?;
         tx.commit()?;
-        return Ok(hydrated);
+        // The row is pending and references its payloads, so neither the
+        // acknowledgement reclaim nor the sweep can remove them: hydrate
+        // without the writer lock.
+        return hydrate_media_from(&root, existing);
     }
     // Blocked rows retain the same compressed evidence as active rows. Exempting
     // them made the cap disappear precisely when repeated host refusals caused
     // the durable outbox to grow.
     let current_bytes = retained_envelope_bytes(&tx)?;
-    let candidate_bytes =
-        u64::try_from(candidate.request_body_zstd.len() + candidate.media_objects_zstd.len())
-            .context("pending envelope size exceeds u64")?;
+    let candidate_bytes = candidate_payload_bytes(candidate)?;
     if !pending_outbox_has_capacity(current_bytes, candidate_bytes, byte_limit) {
         bail!("storage-v2 pending outbox byte limit exceeded ({byte_limit} bytes)");
     }
     // Seal both payloads outside the row: an orphan left by a failed insert is
     // swept, while a row without its payload would be an unshippable intent.
+    // Normally they were sealed before the lock and this only confirms the
+    // files are still there.
+    let (request_presealed, media_presealed) = match presealed {
+        Some((request, media)) => (request, media),
+        None => (None, None),
+    };
     let (request_blob, request_path, request_sha256, request_len) =
-        seal_for_row(&tx, &candidate.request_body_zstd)?;
+        keep_sealed_for_row(&root, &candidate.request_body_zstd, request_presealed)?;
     let (media_blob, media_path, media_sha256, media_len) =
-        seal_for_row(&tx, &candidate.media_objects_zstd)?;
+        keep_sealed_for_row(&root, &candidate.media_objects_zstd, media_presealed)?;
     tx.execute(
         "INSERT INTO pending_source_envelope (
             source_epoch, source_path, range_start, range_end, envelope_id,
@@ -587,10 +615,53 @@ fn persist_or_load_with_limit(
             row_to_pending,
         )
         .context("reloading persisted storage-v2 envelope")?;
-    let root = crate::state::payload_store::root_for_connection(&tx)?;
-    let hydrated = hydrate_media_from(&root, persisted)?;
     tx.commit()?;
-    Ok(hydrated)
+    hydrate_media_from(&root, persisted)
+}
+
+fn candidate_payload_bytes(candidate: &PendingSourceEnvelope) -> Result<u64> {
+    u64::try_from(candidate.request_body_zstd.len() + candidate.media_objects_zstd.len())
+        .context("pending envelope size exceeds u64")
+}
+
+/// Seal a payload before the writer lock is taken. Empty bytes have nothing to
+/// freeze (see [`seal_for_row`]).
+fn preseal(
+    root: &Path,
+    bytes: &[u8],
+) -> Result<Option<crate::state::payload_store::SealedPayload>> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    crate::state::payload_store::seal(root, bytes).map(Some)
+}
+
+/// Under the writer lock, the row columns for a payload sealed by [`preseal`].
+///
+/// A file sealed before the lock can be gone by now: payloads are
+/// content-addressed, so another row's acknowledgement reclaim may have removed
+/// the same bytes in between. Both deleters (that reclaim and the startup sweep)
+/// run under the writer lock, so a file present now stays present until this
+/// transaction commits the row that references it. A missing one, or one never
+/// presealed, is sealed here under the lock.
+fn keep_sealed_for_row(
+    root: &Path,
+    bytes: &[u8],
+    presealed: Option<crate::state::payload_store::SealedPayload>,
+) -> Result<(Vec<u8>, Option<String>, Option<String>, i64)> {
+    if bytes.is_empty() {
+        return Ok((Vec::new(), None, None, 0));
+    }
+    let sealed = match presealed {
+        Some(sealed) if crate::state::payload_store::exists(root, &sealed.relative_path) => sealed,
+        _ => crate::state::payload_store::seal(root, bytes)?,
+    };
+    Ok((
+        Vec::new(),
+        Some(sealed.relative_path),
+        Some(sealed.sha256),
+        i64::try_from(sealed.len).context("frozen payload exceeds SQLite INTEGER")?,
+    ))
 }
 
 pub fn mark_attempt(conn: &Connection, source_epoch: Uuid) -> Result<()> {
@@ -4052,6 +4123,62 @@ mod tests {
         assert_eq!(by_path.unwrap().source_epoch, epoch);
         assert_eq!(by_source.unwrap().source_epoch, epoch);
         assert_eq!(by_epoch.unwrap().source_epoch, epoch);
+    }
+
+    /// The first-import "database is locked" errors: every prepared envelope
+    /// used to write and fsync its payload files while holding SQLite's writer
+    /// lock, so on a busy disk the other path jobs' writes queued past the
+    /// 5 s busy timeout. With a zero busy timeout the probe below fails with
+    /// SQLITE_BUSY the moment the lock is held across the seal.
+    #[test]
+    fn sealing_payloads_does_not_hold_the_writer_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("state.db");
+        let mut conn = open_db(Some(&db_path)).unwrap();
+        let epoch = Uuid::new_v4();
+        register_epoch(&conn, epoch, "claude");
+
+        let probe: std::rc::Rc<std::cell::RefCell<Option<rusqlite::Result<()>>>> =
+            Default::default();
+        let observed = probe.clone();
+        let probe_db = db_path.clone();
+        crate::state::payload_store::test_hooks::set_after_publish(move |_| {
+            let other = crate::state::db::open_connection(&probe_db).unwrap();
+            other.busy_timeout(std::time::Duration::ZERO).unwrap();
+            *observed.borrow_mut() = Some(other.execute_batch("BEGIN IMMEDIATE; COMMIT;"));
+        });
+
+        let pending = candidate(epoch, "/tmp/import.jsonl");
+        let persisted = persist_or_load(&mut conn, &pending).unwrap();
+
+        let probe = probe.borrow_mut().take().expect("a payload was sealed");
+        assert!(
+            probe.is_ok(),
+            "another connection must be able to write while a payload is sealed: {probe:?}"
+        );
+        assert_eq!(persisted, pending);
+    }
+
+    #[test]
+    fn a_payload_reclaimed_before_the_lock_is_sealed_again() {
+        // Payloads are content-addressed, so another row's acknowledgement can
+        // reclaim the same bytes between the unlocked seal and the insert. The
+        // row must still be committed with its file on disk.
+        let temp = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&temp.path().join("state.db"))).unwrap();
+        let epoch = Uuid::new_v4();
+        register_epoch(&conn, epoch, "claude");
+        crate::state::payload_store::test_hooks::set_after_publish(|target| {
+            std::fs::remove_file(target).unwrap();
+        });
+
+        let pending = candidate(epoch, "/tmp/reclaimed.jsonl");
+        assert_eq!(persist_or_load(&mut conn, &pending).unwrap(), pending);
+        assert_eq!(
+            super::load_for_epoch(&conn, epoch).unwrap(),
+            Some(pending),
+            "the reloaded row hydrates from a payload that exists"
+        );
     }
 
     /// Register the epoch a pending row points at.
