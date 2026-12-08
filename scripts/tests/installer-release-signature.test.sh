@@ -49,6 +49,13 @@ if [[ -n "$out" ]]; then cp "$FAKE_RELEASE_DIR/$name" "$out"; else cat "$FAKE_RE
 EOF
 chmod 755 "$TEST_ROOT/fakebin/curl"
 
+# What the release job signs: the tag line, then the manifest.
+sign_release() {
+    local dir="$1" tag="$2"
+    { printf 'longhouse release %s\n' "$tag"; cat "$dir/local-runtime-checksums.txt"; } > "$TEST_ROOT/signed"
+    openssl dgst -sha256 -sign "$TEST_ROOT/key.pem" -out "$dir/local-runtime-checksums.txt.sig" "$TEST_ROOT/signed"
+}
+
 make_release() {
     local dir="$TEST_ROOT/release-$1"
     mkdir -p "$dir"
@@ -64,7 +71,7 @@ EOF
     printf '#!/usr/bin/env bash\nexit 0\n' > "$dir/longhouse-sqlite3-$TARGET"
     (cd "$dir" && sha256sum "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET" 2>/dev/null \
         || shasum -a 256 "longhouse-$TARGET" "longhouse-engine-$TARGET" "longhouse-sqlite3-$TARGET") > "$dir/local-runtime-checksums.txt"
-    openssl dgst -sha256 -sign "$TEST_ROOT/key.pem" -out "$dir/local-runtime-checksums.txt.sig" "$dir/local-runtime-checksums.txt"
+    sign_release "$dir" "v$VERSION"
     echo "$dir"
 }
 
@@ -112,4 +119,12 @@ run_installer swapped-binary "$swapped"
 grep -q "Checksum mismatch for longhouse-engine-$TARGET" "$TEST_ROOT/swapped-binary.log" || fail "no checksum error" swapped-binary
 ! installed swapped-binary || fail "a native pair was installed with a swapped binary" swapped-binary
 
-echo "PASS: installer verifies the release signature and every binary"
+# 5. another release's manifest and signature, attached to this tag, are refused (a downgrade served as v9.9.9)
+replayed="$(make_release replayed-tag)"
+sign_release "$replayed" "v9.9.8"
+run_installer replayed-tag "$replayed"
+[[ "$STATUS" != 0 ]] || fail "installed a release whose signature names another tag" replayed-tag
+grep -q "not signed by the Longhouse release key" "$TEST_ROOT/replayed-tag.log" || fail "no signature error" replayed-tag
+! installed replayed-tag || fail "a native pair was installed from another tag's manifest" replayed-tag
+
+echo "PASS: installer verifies the release signature, its tag and every binary"

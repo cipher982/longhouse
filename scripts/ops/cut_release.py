@@ -431,9 +431,12 @@ def checksums_signature_problem(scratch: Path, version: str, public_key: Path = 
     """Why the release's checksum manifest does not verify against the pinned release key, or ""."""
     for name in (CHECKSUMS, f"{CHECKSUMS}.sig"):
         gh_retry("release", "download", version, "-R", REPO, "--pattern", name, "--dir", str(scratch), "--clobber")
+    # The release key signs "longhouse release <tag>" and then the manifest (sign-checksums), binding it to this tag.
+    signed = scratch / f"{CHECKSUMS}.signed"
+    signed.write_bytes(f"longhouse release {version}\n".encode() + (scratch / CHECKSUMS).read_bytes())
     checked = subprocess.run(
         ["openssl", "dgst", "-sha256", "-verify", str(public_key), "-signature", str(scratch / f"{CHECKSUMS}.sig"),
-         str(scratch / CHECKSUMS)],
+         str(signed)],
         capture_output=True, text=True,
     )
     if checked.returncode != 0:

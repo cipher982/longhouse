@@ -454,11 +454,22 @@ def test_the_release_workflows_never_upload_to_a_published_release() -> None:
     publish = (workflows / "publish.yml").read_text(encoding="utf-8")
     assert "github.event.release" not in publish
     assert "bun install --frozen-lockfile" in publish
+    # The pypi environment and its id-token never run repository code: build has neither, publish has no checkout.
+    build_job = publish[publish.index("  build:"):publish.index("  publish:")]
+    publish_job = publish[publish.index("  publish:"):]
+    assert "environment:" not in build_job and "id-token" not in build_job
+    assert "environment: pypi" in publish_job and "id-token: write" in publish_job
+    assert "actions/checkout" not in publish_job and "run: python" not in publish_job and "uv " not in publish_job
+    assert "sha256sum --strict --check" in publish_job
     runtime = (workflows / "local-runtime-release.yml").read_text(encoding="utf-8")
     assert "verify-install-from-release" not in runtime
     sign = runtime[runtime.index("  sign-checksums:"):]
     assert "runs-on: ubuntu-latest" in sign and "environment: release-signing" in sign
     assert "secrets.RELEASE_SIGNING_KEY" in sign and "sha256sum --strict --check" in sign
+    # Every listed binary needs this tag's build provenance from this workflow before anything is signed.
+    assert "gh attestation verify" in sign and "local-runtime-release.yml" in sign and 'refs/tags/$RELEASE_TAG' in sign
+    assert sign.index("gh attestation verify") < sign.index("openssl dgst -sha256 -sign")
+    assert "printf 'longhouse release %s\\n' \"$RELEASE_TAG\"" in sign
 
 
 def test_verify_refuses_a_manifest_the_release_key_did_not_sign() -> None:
@@ -470,12 +481,16 @@ def test_verify_refuses_a_manifest_the_release_key_did_not_sign() -> None:
         subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)], check=True, capture_output=True)
         manifest = root / "local-runtime-checksums.txt"
         manifest.write_text(f"{'a' * 64}  longhouse-engine-linux-x64\n", encoding="utf-8")
-        subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out", f"{manifest}.sig", str(manifest)],
+        signed = root / "signed"  # what sign-checksums signs: the tag line, then the manifest
+        signed.write_bytes(b"longhouse release v0.1.2\n" + manifest.read_bytes())
+        subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out", f"{manifest}.sig", str(signed)],
                        check=True, capture_output=True)
         original = cr.gh_retry
         cr.gh_retry = lambda *args, **kwargs: ""  # the files are already in scratch
         try:
             assert cr.checksums_signature_problem(root, "v0.1.2", pub) == ""
+            # The same manifest and signature under another tag (a downgrade served as v9.9.9) do not verify.
+            assert "not signed by the release key" in cr.checksums_signature_problem(root, "v9.9.9", pub)
             manifest.write_text(f"{'b' * 64}  longhouse-engine-linux-x64\n", encoding="utf-8")
             assert "not signed by the release key" in cr.checksums_signature_problem(root, "v0.1.2", pub)
             # The pinned key never verifies a manifest signed by another key.

@@ -820,6 +820,7 @@ jobs:
     environment: release-signing
     permissions:
       contents: write
+      attestations: read
     env:
       RELEASE_TAG: ${{ inputs.tag_name }}
       GH_TOKEN: ${{ github.token }}
@@ -831,7 +832,10 @@ jobs:
           sparse-checkout: config
           persist-credentials: false
 
-      - name: Check every attached binary against the manifest
+      # The manifest must match every binary, and every binary it lists must carry this tag's build-provenance
+      # attestation from this workflow (the release and release-attach-arm64 jobs above), so a file attached by
+      # hand with a matching manifest line fails here instead of being signed.
+      - name: Check every attached binary against the manifest and its provenance
         run: |
           set -euo pipefail
           mkdir assets
@@ -839,22 +843,35 @@ jobs:
           cd assets
           rm -f local-runtime-checksums.txt.sig
           sha256sum --strict --check local-runtime-checksums.txt
+          while read -r _digest name; do
+            name="${name#\*}"
+            if ! gh attestation verify "$name" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/local-runtime-release.yml" \
+                --source-ref "refs/tags/$RELEASE_TAG" >/dev/null; then
+              echo "::error::$name has no build-provenance attestation from local-runtime-release.yml on $RELEASE_TAG"
+              exit 1
+            fi
+          done < local-runtime-checksums.txt
           for name in *; do
             case "$name" in local-runtime-checksums.txt | *.whl) continue ;; esac
             grep -q "  $name\$" local-runtime-checksums.txt || echo "::warning::$name is attached but not in the manifest; nothing installs it"
           done
 
-      - name: Sign the manifest
+      # What is signed is the line "longhouse release <tag>" and then the manifest, so the signature is valid for
+      # this tag only: this release's manifest and signature attached to another tag do not verify there.
+      - name: Sign the manifest for this tag
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           set -euo pipefail
           key="$RUNNER_TEMP/release-signing.pem"
+          signed="$RUNNER_TEMP/signed-manifest"
+          { printf 'longhouse release %s\n' "$RELEASE_TAG"; cat assets/local-runtime-checksums.txt; } > "$signed"
           (umask 077 && printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key")
-          openssl dgst -sha256 -sign "$key" -out assets/local-runtime-checksums.txt.sig assets/local-runtime-checksums.txt
+          openssl dgst -sha256 -sign "$key" -out assets/local-runtime-checksums.txt.sig "$signed"
           rm -f "$key"
           openssl dgst -sha256 -verify config/release-signing-public-key.pem \
-            -signature assets/local-runtime-checksums.txt.sig assets/local-runtime-checksums.txt
+            -signature assets/local-runtime-checksums.txt.sig "$signed"
 
       - name: Attach the signature to the draft release
         run: gh release upload "$RELEASE_TAG" assets/local-runtime-checksums.txt.sig --clobber --repo "$GITHUB_REPOSITORY"

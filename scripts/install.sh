@@ -269,16 +269,20 @@ MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEn3j33x3m5td020kwXvyetwQ02AEZ
 /wdLet7tlupiG6iRQDfpzQB7JXouK4uwq0l18qODyh+tsYWMbvQhZSXNzQ==
 -----END PUBLIC KEY-----'
 
-# Fail closed unless the release key signed the checksums file.
+# Fail closed unless the release key signed the checksums file for this tag. What it signs is the line
+# "longhouse release vX.Y.Z" and then the checksums file, so one release's manifest and signature copied onto
+# another tag do not verify there (no downgrade served as an upgrade).
 verify_release_signature() {
-    local checksums="$1" signature="$2" key_file
+    local tag="$1" checksums="$2" signature="$3" key_file signed
     if ! has_command openssl; then
         error "openssl is required to verify the Longhouse release signature; install it and run the installer again"
         return 1
     fi
     key_file="$(dirname "$checksums")/release-signing-public-key.pem"
     printf '%s\n' "$RELEASE_SIGNING_PUBLIC_KEY" > "$key_file"
-    openssl dgst -sha256 -verify "$key_file" -signature "$signature" "$checksums" >/dev/null 2>&1
+    signed="$checksums.signed"
+    { printf 'longhouse release %s\n' "$tag"; cat "$checksums"; } > "$signed"
+    openssl dgst -sha256 -verify "$key_file" -signature "$signature" "$signed" >/dev/null 2>&1
 }
 
 # Replace the link itself, not the directory it points at. Both supported
@@ -331,7 +335,7 @@ install_native_pair() {
         sqlite_required=$((10#${BASH_REMATCH[1]} > 0 || 10#${BASH_REMATCH[2]} > 1 || (10#${BASH_REMATCH[2]} == 1 && 10#${BASH_REMATCH[3]} >= 48)))
         info "Downloading Longhouse v$version for $target"
         curl -fsSL "$base_url/local-runtime-checksums.txt" -o "$checksums" && curl -fsSL "$base_url/local-runtime-checksums.txt.sig" -o "$checksums.sig" && curl -fsSL "$base_url/$facade_asset" -o "$tmp_dir/longhouse" && curl -fsSL "$base_url/$engine_asset" -o "$tmp_dir/longhouse-engine" || { rm -rf "$tmp_dir"; return 1; }
-        verify_release_signature "$checksums" "$checksums.sig" || { error "The checksums of Longhouse v$version are not signed by the Longhouse release key; refusing to install"; rm -rf "$tmp_dir"; return 1; }
+        verify_release_signature "v$version" "$checksums" "$checksums.sig" || { error "The checksums of Longhouse v$version are not signed by the Longhouse release key; refusing to install"; rm -rf "$tmp_dir"; return 1; }
         if [[ "$sqlite_required" == "1" ]]; then
             curl -fsSL "$base_url/$sqlite_asset" -o "$tmp_dir/longhouse-sqlite3" || { rm -rf "$tmp_dir"; return 1; }
             verify_release_checksum "$checksums" "$sqlite_asset" "$tmp_dir/longhouse-sqlite3" || { error "Checksum mismatch for $sqlite_asset"; rm -rf "$tmp_dir"; return 1; }
@@ -517,7 +521,7 @@ download_and_install_macos_app_release_asset() {
         return 1
     fi
     if ! curl -fsSL "$base_url/local-runtime-checksums.txt.sig" -o "$checksums_path.sig" \
-        || ! verify_release_signature "$checksums_path" "$checksums_path.sig"; then
+        || ! verify_release_signature "v${cli_version}" "$checksums_path" "$checksums_path.sig"; then
         rm -rf "$tmp_dir"
         error "The checksums of Longhouse v${cli_version} are not signed by the Longhouse release key; refusing to install"
         return 1

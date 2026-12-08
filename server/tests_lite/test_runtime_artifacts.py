@@ -370,8 +370,8 @@ def test_verify_download_checksum_skips_non_release_urls(monkeypatch, tmp_path: 
     runtime_artifacts._verify_download_checksum("https://example.com/custom.zip", artifact_path)
 
 
-# v0.1.95's published checksums, signed with openssl by the release key (local-runtime-checksums.txt.sig on that
-# release): proves the wheel accepts what the release job's openssl produces.
+# v0.1.95's published checksums, signed with openssl by the release key for that tag (local-runtime-checksums.txt.sig
+# on v0.1.95): proves the wheel accepts what the release job's openssl produces.
 SIGNED_V0_1_95_CHECKSUMS = b"""6f8f438d26b3c03872a6a86d04a64784a6e658d5219c3bf2ab4ce4c93e927a96  Longhouse-macos-arm64.dmg
 997d0cd4287b3532cca37ebbe0445eb1aa7c4e615b7140dfbc64d850a8510d01  Longhouse-macos-arm64.zip
 2d47dadb12f33544f9f4682cbd6663876e4ff04ae2122d80ab865180cc19cd4a  local-runtime-macos-packaging.json
@@ -386,7 +386,7 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
 6e1558a28deefdbf989ab702f31fa4cbd03fe232d4904a9a3672e72426e51c34  longhouse-sqlite3-linux-arm64
 """
 SIGNED_V0_1_95_SIGNATURE = bytes.fromhex(
-    "3045022100ea266ac488f8698ce2e3819e14ccd68d901818f5dc3c8b91499a18fcc2b0852a022004c15df3b8081a28a4c159333b0f0a049e52a4ee5c5d4c8f724ad1c07869bb78"
+    "3045022100cb144c364635f7b091596318278666f69893a971399a56856567a7fcee09a50b02202fc0e51eebd0896d039bd45f292e69f8dd3ac5dd0d9cc9366f99c7ea9f260b74"
 )
 
 
@@ -441,8 +441,19 @@ def test_a_signature_from_another_key_is_refused():
     from cryptography.hazmat.primitives.asymmetric import ec
 
     other = ec.generate_private_key(ec.SECP256R1())
-    signature = other.sign(SIGNED_V0_1_95_CHECKSUMS, ec.ECDSA(hashes.SHA256()))
+    signature = other.sign(runtime_artifacts._signed_release_message("v0.1.95", SIGNED_V0_1_95_CHECKSUMS), ec.ECDSA(hashes.SHA256()))
     other_pem = other.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
-    runtime_artifacts._verify_release_checksums_signature(SIGNED_V0_1_95_CHECKSUMS, signature, other_pem)
+    runtime_artifacts._verify_release_checksums_signature("v0.1.95", SIGNED_V0_1_95_CHECKSUMS, signature, other_pem)
     with pytest.raises(RuntimeError, match="not signed"):
-        runtime_artifacts._verify_release_checksums_signature(SIGNED_V0_1_95_CHECKSUMS, signature)
+        runtime_artifacts._verify_release_checksums_signature("v0.1.95", SIGNED_V0_1_95_CHECKSUMS, signature)
+
+
+def test_another_releases_manifest_and_signature_are_refused_under_a_new_tag(monkeypatch):
+    # v0.1.95's real manifest and signature attached to a release tagged v9.9.9: a downgrade served as an upgrade.
+    _serve_release(
+        monkeypatch,
+        {"local-runtime-checksums.txt": SIGNED_V0_1_95_CHECKSUMS, "local-runtime-checksums.txt.sig": SIGNED_V0_1_95_SIGNATURE},
+    )
+    with pytest.raises(RuntimeError, match="not signed by the Longhouse release key for v9.9.9"):
+        runtime_artifacts._load_release_checksums("v9.9.9")
+    runtime_artifacts._load_release_checksums.cache_clear()

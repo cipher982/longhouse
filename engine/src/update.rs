@@ -1191,17 +1191,29 @@ fn p256_point_from_pem(pem: &str) -> Result<Vec<u8>> {
     Ok(point.to_vec())
 }
 
-/// Refuse a checksums file that the release key did not sign.
+/// What the release key signs: the release's tag, then the checksums file. Binding the tag means a release's
+/// manifest and signature copied onto another tag do not verify there, so nobody who can attach assets can serve
+/// an old (or any other) release under a newer version.
+fn signed_release_message(tag: &str, checksums: &[u8]) -> Vec<u8> {
+    let mut message = format!("longhouse release {tag}\n").into_bytes();
+    message.extend_from_slice(checksums);
+    message
+}
+
+/// Refuse a checksums file that the release key did not sign for this tag.
 fn verify_checksums_signature(
+    tag: &str,
     checksums: &[u8],
     signature: &[u8],
     public_key_pem: &str,
 ) -> Result<()> {
     let point = p256_point_from_pem(public_key_pem)?;
     ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point)
-        .verify(checksums, signature)
+        .verify(&signed_release_message(tag, checksums), signature)
         .map_err(|_| {
-            anyhow::anyhow!("release checksums are not signed by the Longhouse release key")
+            anyhow::anyhow!(
+                "release checksums are not signed by the Longhouse release key for {tag}"
+            )
         })
 }
 
@@ -1360,8 +1372,13 @@ pub async fn stage_release(client: &reqwest::Client, version: &str) -> Result<st
         manifest[1].len()
     );
     // The checksums vouch for the binaries only once the release key vouches for the checksums.
-    verify_checksums_signature(&manifest[0], &manifest[1], RELEASE_SIGNING_PUBLIC_KEY_PEM)
-        .with_context(|| format!("refusing v{version}"))?;
+    verify_checksums_signature(
+        &format!("v{version}"),
+        &manifest[0],
+        &manifest[1],
+        RELEASE_SIGNING_PUBLIC_KEY_PEM,
+    )
+    .with_context(|| format!("refusing v{version}"))?;
     let checksums =
         String::from_utf8(manifest[0].to_vec()).context("release checksums are not UTF-8")?;
 
@@ -2511,8 +2528,8 @@ mod tests {
         assert!(message.contains("available:"), "{message}");
     }
 
-    /// v0.1.95's published checksums, signed with openssl by the release key (local-runtime-checksums.txt.sig on
-    /// that release). Proves the engine accepts what the release job's openssl produces.
+    /// v0.1.95's published checksums, signed with openssl by the release key for that tag
+    /// (local-runtime-checksums.txt.sig on v0.1.95). Proves the engine accepts what the release job's openssl produces.
     const SIGNED_V0_1_95_CHECKSUMS: &str = "6f8f438d26b3c03872a6a86d04a64784a6e658d5219c3bf2ab4ce4c93e927a96  Longhouse-macos-arm64.dmg
 997d0cd4287b3532cca37ebbe0445eb1aa7c4e615b7140dfbc64d850a8510d01  Longhouse-macos-arm64.zip
 2d47dadb12f33544f9f4682cbd6663876e4ff04ae2122d80ab865180cc19cd4a  local-runtime-macos-packaging.json
@@ -2526,7 +2543,7 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
 64b0cf1f0d93a5f8ee328ab9d2dc1df5f9bad98194066fda974cd27307df199f  longhouse-engine-linux-arm64
 6e1558a28deefdbf989ab702f31fa4cbd03fe232d4904a9a3672e72426e51c34  longhouse-sqlite3-linux-arm64
 ";
-    const SIGNED_V0_1_95_SIGNATURE_HEX: &str = "3045022100ea266ac488f8698ce2e3819e14ccd68d901818f5dc3c8b91499a18fcc2b0852a022004c15df3b8081a28a4c159333b0f0a049e52a4ee5c5d4c8f724ad1c07869bb78";
+    const SIGNED_V0_1_95_SIGNATURE_HEX: &str = "3045022100cb144c364635f7b091596318278666f69893a971399a56856567a7fcee09a50b02202fc0e51eebd0896d039bd45f292e69f8dd3ac5dd0d9cc9366f99c7ea9f260b74";
 
     fn hex_bytes(hex: &str) -> Vec<u8> {
         (0..hex.len())
@@ -2555,11 +2572,27 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
     fn the_pinned_release_key_verifies_a_real_openssl_signature() {
         let signature = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
         verify_checksums_signature(
+            "v0.1.95",
             SIGNED_V0_1_95_CHECKSUMS.as_bytes(),
             &signature,
             RELEASE_SIGNING_PUBLIC_KEY_PEM,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn another_releases_manifest_and_signature_are_refused_under_a_new_tag() {
+        // v0.1.95's real manifest and signature, attached to a release tagged v9.9.9: a downgrade served as an
+        // upgrade. The signature names v0.1.95, so it does not verify for v9.9.9.
+        let signature = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
+        let error = verify_checksums_signature(
+            "v9.9.9",
+            SIGNED_V0_1_95_CHECKSUMS.as_bytes(),
+            &signature,
+            RELEASE_SIGNING_PUBLIC_KEY_PEM,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("for v9.9.9"));
     }
 
     #[test]
@@ -2572,6 +2605,7 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
         );
         assert_ne!(tampered, SIGNED_V0_1_95_CHECKSUMS);
         let error = verify_checksums_signature(
+            "v0.1.95",
             tampered.as_bytes(),
             &signature,
             RELEASE_SIGNING_PUBLIC_KEY_PEM,
@@ -2587,11 +2621,14 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
         let (pair, other_pem) = test_signing_key();
         let rng = ring::rand::SystemRandom::new();
         let checksums = SIGNED_V0_1_95_CHECKSUMS.as_bytes();
-        let own = pair.sign(&rng, checksums).unwrap();
+        let own = pair
+            .sign(&rng, &signed_release_message("v0.1.95", checksums))
+            .unwrap();
         // The test key's own signature verifies with the test key ...
-        verify_checksums_signature(checksums, own.as_ref(), &other_pem).unwrap();
+        verify_checksums_signature("v0.1.95", checksums, own.as_ref(), &other_pem).unwrap();
         // ... and never with the pinned release key.
         assert!(verify_checksums_signature(
+            "v0.1.95",
             checksums,
             own.as_ref(),
             RELEASE_SIGNING_PUBLIC_KEY_PEM
@@ -2600,13 +2637,20 @@ c96f89698d4c6a86d7c9055dfcaaf595801259c6f710125313576b6d794797cf  longhouse-linu
         let mut mangled = hex_bytes(SIGNED_V0_1_95_SIGNATURE_HEX);
         let last = mangled.len() - 1;
         mangled[last] ^= 0x01;
-        assert!(
-            verify_checksums_signature(checksums, &mangled, RELEASE_SIGNING_PUBLIC_KEY_PEM)
-                .is_err()
-        );
-        assert!(
-            verify_checksums_signature(checksums, b"", RELEASE_SIGNING_PUBLIC_KEY_PEM).is_err()
-        );
+        assert!(verify_checksums_signature(
+            "v0.1.95",
+            checksums,
+            &mangled,
+            RELEASE_SIGNING_PUBLIC_KEY_PEM
+        )
+        .is_err());
+        assert!(verify_checksums_signature(
+            "v0.1.95",
+            checksums,
+            b"",
+            RELEASE_SIGNING_PUBLIC_KEY_PEM
+        )
+        .is_err());
     }
 
     #[test]

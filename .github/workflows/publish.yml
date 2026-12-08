@@ -10,16 +10,20 @@ on:
         required: true
         type: string
 
+# Two jobs so the pypi environment (and the id-token that PyPI trusted publishing accepts) never runs repository
+# code: build checks out the tag, builds and checks the wheel and attaches it to the draft release, with neither;
+# publish has both and only downloads that wheel, checks it is the one build made, and uploads it to PyPI.
 jobs:
-  publish:
+  build:
     timeout-minutes: 30
     runs-on: ci-fast
-    environment: pypi
     env:
       RELEASE_TAG: ${{ inputs.tag_name }}
     permissions:
-      contents: write
-      id-token: write  # Required for trusted publishing
+      contents: write  # attach the wheel to the draft release
+    outputs:
+      wheel: ${{ steps.wheel.outputs.name }}
+      sha256: ${{ steps.wheel.outputs.sha256 }}
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -55,14 +59,43 @@ jobs:
       - name: Verify wheel archive
         run: python3 scripts/qa/check-wheel.py server/dist/longhouse-*.whl
 
-      - name: Upload release wheel assets
+      - name: Attach the wheel to the draft release
+        id: wheel
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           WHEEL=$(find server/dist -maxdepth 1 -name 'longhouse-*.whl' | head -1)
           gh release upload "$RELEASE_TAG" "$WHEEL" --clobber
+          echo "name=$(basename "$WHEEL")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$WHEEL" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: build
+    timeout-minutes: 15
+    runs-on: ci-fast
+    environment: pypi
+    env:
+      RELEASE_TAG: ${{ inputs.tag_name }}
+      WHEEL: ${{ needs.build.outputs.wheel }}
+      WHEEL_SHA256: ${{ needs.build.outputs.sha256 }}
+    permissions:
+      contents: write  # read the draft release (drafts are visible only with push access)
+      id-token: write  # PyPI trusted publishing
+
+    steps:
+      # No checkout: this job runs no repository code.
+      - name: Download the wheel the build job made
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$WHEEL" --dir dist
+          echo "$WHEEL_SHA256  dist/$WHEEL" | sha256sum --strict --check
+          [ "$(find dist -type f | wc -l)" = 1 ]
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
         with:
-          packages-dir: server/dist/
+          packages-dir: dist/

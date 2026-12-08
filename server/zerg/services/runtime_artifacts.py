@@ -264,8 +264,16 @@ def _release_download_info(url: str) -> tuple[str, str] | None:
     return tag, asset_name
 
 
-def _verify_release_checksums_signature(checksums: bytes, signature: bytes, public_key_pem: bytes = RELEASE_SIGNING_PUBLIC_KEY_PEM) -> None:
-    """Refuse a checksums file that the release key did not sign."""
+def _signed_release_message(tag: str, checksums: bytes) -> bytes:
+    """What the release key signs: the release's tag, then the checksums file. Binding the tag means one release's
+    manifest and signature copied onto another tag do not verify there (no downgrade served as an upgrade)."""
+    return f"longhouse release {tag}\n".encode() + checksums
+
+
+def _verify_release_checksums_signature(
+    tag: str, checksums: bytes, signature: bytes, public_key_pem: bytes = RELEASE_SIGNING_PUBLIC_KEY_PEM
+) -> None:
+    """Refuse a checksums file that the release key did not sign for this tag."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -275,9 +283,9 @@ def _verify_release_checksums_signature(checksums: bytes, signature: bytes, publ
     if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
         raise RuntimeError("The release signing key is not a P-256 public key")
     try:
-        key.verify(signature, checksums, ec.ECDSA(hashes.SHA256()))
+        key.verify(signature, _signed_release_message(tag, checksums), ec.ECDSA(hashes.SHA256()))
     except InvalidSignature:
-        raise RuntimeError("Release checksums are not signed by the Longhouse release key") from None
+        raise RuntimeError(f"Release checksums are not signed by the Longhouse release key for {tag}") from None
 
 
 @lru_cache(maxsize=8)
@@ -290,7 +298,7 @@ def _load_release_checksums(tag: str) -> dict[str, str]:
         files[name] = response.content
     # The checksums vouch for the artifacts only once the release key vouches for the checksums.
     try:
-        _verify_release_checksums_signature(files[RELEASE_CHECKSUMS_FILENAME], files[RELEASE_CHECKSUMS_SIGNATURE_FILENAME])
+        _verify_release_checksums_signature(tag, files[RELEASE_CHECKSUMS_FILENAME], files[RELEASE_CHECKSUMS_SIGNATURE_FILENAME])
     except RuntimeError as exc:
         raise RuntimeError(f"Refusing runtime artifacts from release {tag}: {exc}") from None
 

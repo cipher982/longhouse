@@ -72,7 +72,11 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
 **Release signature.** The installer, the engine's self-update and the wheel's
 runtime-artifact fetcher trust a release's checksums only with a valid ECDSA
 P-256 signature from the release key, whose public half each of them pins
-(canonical copy `config/release-signing-public-key.pem`). The private key is
+(canonical copy `config/release-signing-public-key.pem`). The key signs the
+line `longhouse release vX.Y.Z` and then the checksums, so a signature is valid
+for its own tag only: one release's manifest and signature attached to another
+tag are refused. `sign-checksums` signs only after every binary in the manifest
+carries that tag's build-provenance attestation from `local-runtime-release.yml`. The private key is
 the `RELEASE_SIGNING_KEY` secret of the `release-signing` environment (`v*` tags
 only), read only by `sign-checksums` on a GitHub-hosted runner; its backup is
 Infisical `ops-infra/prod` `LONGHOUSE_RELEASE_SIGNING_KEY`. To rotate it, change
