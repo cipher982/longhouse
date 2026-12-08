@@ -319,3 +319,76 @@ async def test_a_helm_provider_that_crashes_before_its_first_reply_is_one_sessio
         aliases = db.query(LiveSessionThreadAlias).filter_by(provider="omp", alias_value=crashed_native).all()
         assert len(aliases) == 1
     engine.dispose()
+
+
+async def _console_session(client: CatalogClient, session_id: str, *, send_first_message: bool) -> None:
+    """What the web New session flow sends catalogd: the shell, then the first message."""
+
+    now = datetime.now(UTC)
+    await client.call(
+        "session.console.create.v2",
+        {
+            "session": {
+                "session_id": session_id,
+                "thread_id": str(uuid4()),
+                "owner_id": OWNER_ID,
+                "provider": "omp",
+                "device_id": "cinder",
+                "cwd": "/workspace/zeta",
+                "project": "zeta",
+                "started_at": now.isoformat(),
+            }
+        },
+    )
+    if send_first_message:
+        await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": OWNER_ID,
+                    "message": "Help me pick this task back up",
+                    "client_request_id": f"web-{session_id}",
+                    "report_id": None,
+                    "attachments": [],
+                    "attachments_digest": None,
+                    "created_at": now.isoformat(),
+                }
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_console_session_is_listed_from_its_first_message(daemon_paths):
+    """Longhouse creates a Console session and holds its first message, so the
+    rail shows it at once. On 2026-12-08 an OMP Console turn wrote no transcript
+    for its whole first turn (minutes of tool calls), and the session was off the
+    rail until the turn ended, because admission waited for transcript counts.
+    A shell nobody has sent anything to is still not a session."""
+
+    database_path, socket_path = daemon_paths
+    sent_id, unsent_id = str(uuid4()), str(uuid4())
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    with Session(engine) as db:
+        db.add(LiveUser(id=OWNER_ID, email="owner@example.com", is_active=True))
+        db.commit()
+    engine.dispose()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path, default_timeout_seconds=MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS)
+    try:
+        await _console_session(client, sent_id, send_first_message=True)
+        await _console_session(client, unsent_id, send_first_message=False)
+
+        listed = project_catalog_timeline_snapshot(await client.call("session.timeline.list.v2", _timeline_params()))
+        assert [card.head.id for card in listed.sessions] == [sent_id]
+        assert listed.sessions[0].head.session_state.working_set == "open"
+
+        woken = project_catalog_timeline_snapshot(
+            await client.call("session.timeline.list.v2", {**_timeline_params(), "session_ids": [sent_id]})
+        )
+        assert [card.head.id for card in woken.sessions] == [sent_id]
+    finally:
+        await client.close()
+        await daemon.close()

@@ -412,6 +412,22 @@ def _empty_human_helm_is_shown(
     )
 
 
+def _sent_console_session_is_shown(*, session_id, prefix: str) -> Any:
+    """Admit a Console session from its first message until Done.
+
+    Longhouse created the session and holds the message, so the session exists
+    before the provider writes a transcript. OMP writes nothing until its first
+    turn ends, which can take minutes. A shell nobody has sent anything to is
+    not shown.
+    """
+
+    turn = LiveConsoleTurn.__table__.alias(f"{prefix}_sent_console_turn")
+    return and_(
+        _console_session_is_desk_open(session_id=session_id, prefix=f"{prefix}_sent"),
+        select(turn.c.id).where(turn.c.session_id == session_id).exists(),
+    )
+
+
 def _console_session_is_desk_open(*, session_id, prefix: str) -> Any:
     """Console sessions (born or continued via Console) stay in Open until Done covers the latest result."""
 

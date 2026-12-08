@@ -69,6 +69,7 @@ from zerg.catalogd.store import _parse_iso_utc
 from zerg.catalogd.store import _provider_fact_rows
 from zerg.catalogd.store import _read_snapshot
 from zerg.catalogd.store import _reconcile_delegation_from_task_notifications
+from zerg.catalogd.store import _sent_console_session_is_shown
 from zerg.catalogd.store import _StageTimer
 from zerg.catalogd.store import _subagent_native_variants
 from zerg.catalogd.store import _summarize_machine_activity_rows
@@ -309,9 +310,23 @@ def _timeline_statements(shape: _TimelineShape, v: _TimelineValues) -> _Timeline
     # Policy visibility is independent from shell readiness. Content
     # may enter history; a zero-content human Helm is admitted only
     # while the canonical heads would place it in Open, or once its
-    # provider failed before writing anything.
-    legacy_where.append(or_(_has_durable_timeline_content(card), legacy_empty_shown))
-    storage_where.append(or_(_has_durable_timeline_content(storage), storage_empty_shown))
+    # provider failed before writing anything. A Console session is
+    # admitted from its first message: Longhouse holds that message
+    # before the provider writes any transcript.
+    legacy_where.append(
+        or_(
+            _has_durable_timeline_content(card),
+            legacy_empty_shown,
+            _sent_console_session_is_shown(session_id=card.c.session_id, prefix="legacy_empty"),
+        )
+    )
+    storage_where.append(
+        or_(
+            _has_durable_timeline_content(storage),
+            storage_empty_shown,
+            _sent_console_session_is_shown(session_id=storage.c.session_id, prefix="storage_empty"),
+        )
+    )
     if shape.project:
         legacy_where.append(card.c.project == v.project)
         storage_where.append(storage_project == v.project)
