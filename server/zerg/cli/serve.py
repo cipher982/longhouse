@@ -318,14 +318,10 @@ def _port_is_free(host: str, port: int) -> bool:
 
 
 def _print_public_auth_setup() -> None:
-    """The three exports that let a public bind start, and the proxy escape hatch."""
-    typer.echo("  Enable password auth (simplest):")
-    typer.secho(
-        '    export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"',
-        fg=typer.colors.BRIGHT_BLACK,
-    )
-    typer.secho("    export JWT_SECRET=$(openssl rand -hex 32)", fg=typer.colors.BRIGHT_BLACK)
-    typer.secho("    export INTERNAL_API_SECRET=$(openssl rand -hex 32)", fg=typer.colors.BRIGHT_BLACK)
+    """How to give a public bind its password and secrets, and the proxy escape hatch."""
+    typer.echo("  Set a password and save the secrets (once; they survive restarts and reboots):")
+    typer.secho("    longhouse-server init --host 0.0.0.0", fg=typer.colors.BRIGHT_BLACK)
+    typer.echo("  It also starts Longhouse at boot. Without a service: longhouse-server init --no-service")
     typer.echo("")
     typer.echo("  Or, if a trusted reverse proxy already authenticates requests,")
     typer.echo("  re-run with --allow-public-no-auth to accept the risk.")
@@ -650,6 +646,11 @@ def serve(
     # Load the repo .env first so the gate evaluates the SAME auth inputs the
     # runtime will (file-based AUTH_DISABLED/DEMO_MODE must not slip past).
     _load_repo_env_for_gate()
+    # The secrets `longhouse-server init` saved, so a restart or a reboot needs no shell exports.
+    if os.getenv("TESTING", "").strip().lower() not in {"1", "true", "yes", "on"}:
+        from zerg.cli.server_service import load_server_env_into_process
+
+        load_server_env_into_process()
 
     # Determine public intent before applying defaults: any non-loopback host or
     # a configured public domain means the server is reachable beyond this machine.
@@ -1032,19 +1033,108 @@ def hash_password(
         typer.secho("ERROR: password must not be empty", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    import hashlib
+    from zerg.cli.server_service import hash_password as _hash
 
-    iterations = 600_000
-    salt = secrets.token_bytes(16)
-    derived = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
-    encoded = "pbkdf2_sha256${}${}${}".format(
-        iterations,
-        base64.b64encode(salt).decode("ascii"),
-        base64.b64encode(derived).decode("ascii"),
-    )
     # Print only the hash on stdout so it can be captured by $(...).
-    typer.echo(encoded)
+    typer.echo(_hash(password))
+
+
+def _wait_for_health(port: int, timeout: float = 60.0) -> bool:
+    import httpx
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            if httpx.get(f"http://127.0.0.1:{port}/api/health", timeout=2, trust_env=False).status_code == 200:
+                return True
+        except Exception:
+            pass
+        time.sleep(1)
+    return False
+
+
+def init(
+    host: str = typer.Option("0.0.0.0", "--host", help="Address to serve on (0.0.0.0: every interface)"),
+    port: int = typer.Option(8080, "--port", "-p", help="Port to serve on"),
+    domain: Optional[str] = typer.Option(None, "--domain", help="Public hostname behind your https proxy, if any"),
+    service: bool = typer.Option(True, "--service/--no-service", help="Start Longhouse now and at every boot"),
+    reset_password: bool = typer.Option(False, "--reset-password", help="Choose a new password"),
+) -> None:
+    """Set up a self-hosted Runtime Host that survives restarts and reboots.
+
+    Saves the password hash and two generated secrets to ~/.longhouse/server.env
+    (readable only by you), which `longhouse-server serve` reads on every start,
+    then installs a service that runs `serve` at boot (systemd, or launchd on
+    macOS). Run it again any time; it keeps what it saved. Non-interactive:
+    set LONGHOUSE_PASSWORD.
+    """
+    from zerg.cli import server_service
+
+    existing = server_service.read_server_env()
+    password = os.environ.get("LONGHOUSE_PASSWORD") or None
+    needs_password = reset_password or not (existing.get("LONGHOUSE_PASSWORD_HASH") or os.environ.get("LONGHOUSE_PASSWORD_HASH"))
+    if needs_password and not password:
+        if not sys.stdin.isatty():
+            typer.secho("ERROR: no terminal to ask for a password. Set LONGHOUSE_PASSWORD and run again.", fg=typer.colors.RED)
+            raise typer.Exit(code=1)
+        password = typer.prompt("Choose a password for the web UI", hide_input=True, confirmation_prompt=True)
+    if needs_password and not password:
+        typer.secho("ERROR: password must not be empty", fg=typer.colors.RED)
+        raise typer.Exit(code=1)
+    _, changed = server_service.ensure_secrets(password if needs_password else None, reset_password=reset_password)
+    path = server_service.server_env_path()
+    if changed:
+        typer.secho(f"[OK] Saved {', '.join(changed)} to {path} (readable only by you)", fg=typer.colors.GREEN)
+    else:
+        typer.secho(f"[OK] Keeping the password and secrets in {path}", fg=typer.colors.GREEN)
+
+    local_url = f"http://127.0.0.1:{port}"
+    if not service:
+        typer.echo("")
+        typer.echo("Start it (it reads the saved secrets; nothing to export):")
+        typer.secho(
+            f"  longhouse-server serve --host {host} --port {port}{f' --domain {domain}' if domain else ''}", fg=typer.colors.BRIGHT_BLACK
+        )
+        return
+
+    plan = server_service.plan_service(host, port, domain)
+    if plan.kind == "none":
+        typer.secho(f"[--] {plan.note}", fg=typer.colors.YELLOW)
+        return
+    failures = server_service.install_service(plan)
+    if failures:
+        typer.secho(f"[WARN] Wrote {plan.path}, but starting it failed:", fg=typer.colors.YELLOW)
+        for failure in failures:
+            typer.echo(f"  {failure}")
+        if plan.kind == "systemd-user":
+            typer.echo("  A user service needs a login session (SSH or desktop, not su). Or run init as root for a system service.")
+        raise typer.Exit(code=1)
+    typer.secho(f"[OK] Installed {plan.path} ({plan.kind}); Longhouse starts at boot", fg=typer.colors.GREEN)
+    if plan.note:
+        typer.secho(f"[--] {plan.note}", fg=typer.colors.YELLOW)
+    if _wait_for_health(port):
+        typer.secho(f"[OK] Longhouse is up at {local_url}", fg=typer.colors.GREEN)
+    else:
+        typer.secho(f"[WARN] Longhouse did not answer at {local_url} within a minute", fg=typer.colors.YELLOW)
+        typer.echo(
+            f"  Logs: {'journalctl --user' if plan.kind == 'systemd-user' else 'journalctl'} -u longhouse-server"
+            if plan.kind != "launchd"
+            else f"  Logs: {_get_log_file()}"
+        )
+        raise typer.Exit(code=1)
+    tailscale_ip = _get_tailscale_ip()
+    lan_ip = _get_lan_ip()
+    typer.echo("")
+    typer.echo("Connect a machine (run on it):")
+    if domain:
+        typer.secho(f"  longhouse auth --url https://{domain}", fg=typer.colors.BRIGHT_BLACK)
+    if tailscale_ip:
+        typer.secho(f"  longhouse auth --url http://{tailscale_ip}:{port}", fg=typer.colors.BRIGHT_BLACK)
+    if lan_ip and not domain:
+        typer.secho(
+            f"  longhouse auth --url http://{lan_ip}:{port} --allow-insecure-http   (plain http on your LAN)", fg=typer.colors.BRIGHT_BLACK
+        )
 
 
 # Export for main.py
-__all__ = ["app", "serve", "status", "hash_password"]
+__all__ = ["app", "serve", "status", "hash_password", "init"]

@@ -29,6 +29,7 @@ from zerg.cli.render_shadow import semantic_backfill
 from zerg.cli.runtime_artifact_smoke import runtime_artifact_install_command
 from zerg.cli.runtime_artifact_smoke import runtime_artifact_smoke_command
 from zerg.cli.serve import hash_password
+from zerg.cli.serve import init as init_command
 from zerg.cli.serve import serve
 from zerg.cli.serve import status
 from zerg.cli.sessions import app as sessions_app
@@ -763,6 +764,7 @@ for command in (serve, status, peers, tail, send, inbox, reply, ship, recall, re
     app.command()(command)
 
 app.command(name="hash-password")(hash_password)
+app.command(name="init")(init_command)
 
 app.command(name="continue")(continue_session)
 app.command(name="version")(version_command)

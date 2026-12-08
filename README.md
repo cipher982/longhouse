@@ -104,13 +104,10 @@ On the always-on box:
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you already have uv
 uv tool install --python 3.12 longhouse
-
-export LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"   # prompts for a password
-export JWT_SECRET=$(openssl rand -hex 32)
-export INTERNAL_API_SECRET=$(openssl rand -hex 32)
-
-longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com
+longhouse-server init --host 0.0.0.0 --domain longhouse.example.com   # asks for a password once
 ```
+
+`init` saves the password hash and two generated secrets to `~/.longhouse/server.env` (readable only by you), which `longhouse-server serve` reads on every start, and installs a service that starts Longhouse at boot: a systemd system service when run as root, a systemd user service otherwise, launchd on macOS. A user service starts at boot only with lingering on (`sudo loginctl enable-linger $USER`; `init` says so). Run `init` again any time: it keeps what it saved (`--reset-password` picks a new password). Without a service: `longhouse-server init --no-service`, then `longhouse-server serve --host 0.0.0.0` whenever you start it. Non-interactive: set `LONGHOUSE_PASSWORD`.
 
 On each dev machine:
 
@@ -132,24 +129,27 @@ longhouse machine repair --repair-service
 
 The Machine Agent service needs a systemd user session on Linux (log in over SSH, not `su`; `sudo loginctl enable-linger $USER` keeps it running after you log out). Where there is no systemd, such as a container, run `longhouse-engine connect` yourself.
 
-Binding beyond localhost without auth is refused: `longhouse-server serve` exits and says what to set. The three exports above are the whole requirement. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
+Binding beyond localhost without auth is refused: `longhouse-server serve` exits and points at `longhouse-server init`. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
 
 ### Over Tailscale (no https)
 
 If the box and your machines share a tailnet, skip the domain and proxy. Native clients, the macOS app, and the iPhone app accept plain `http://` to a Tailscale address (`100.x.y.z`, an `fd7a:115c:a1e0::` address, or a `*.ts.net` name).
 
 ```bash
-longhouse-server serve --host 0.0.0.0                  # on the box; it prints its Tailscale address
+longhouse-server init --host 0.0.0.0                   # on the box (once); it prints its Tailscale address
 longhouse auth --url http://100.x.y.z:8080             # on each dev machine (or http://my-box.your-tailnet.ts.net:8080)
 longhouse machine repair --repair-service
 ```
 
 Other plain `http://` is refused. A LAN address (`192.168.x`, `10.x`, `172.16-31.x`, `*.local`) works only after you opt in with `longhouse auth --url http://192.168.1.20:8080 --allow-insecure-http` or `LONGHOUSE_ALLOW_INSECURE_HTTP=1`; the opt-in is stored with the address and warns on every use. When you open the Runtime Host itself over plain http on a LAN address, the connect commands on its Machines and Devices pages already include `LONGHOUSE_ALLOW_INSECURE_HTTP=1` and say so. A public address needs `https://`.
 
-## Repair
+## Upgrade and repair
+
+Upgrade both halves; they are installed separately and should stay on the same release.
 
 ```bash
-curl -fsSL https://get.longhouse.ai/install.sh | bash   # install or upgrade the native pair
+curl -fsSL https://get.longhouse.ai/install.sh | bash   # each machine: install or upgrade the native pair
+longhouse-server upgrade                                # the Runtime Host: uv tool upgrade longhouse, then restarts its service
 longhouse local-health --json                           # diagnose
 longhouse machine repair                                # restart a configured machine
 longhouse machine repair --repair-service               # install or repair its native service

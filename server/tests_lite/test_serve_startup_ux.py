@@ -201,4 +201,4 @@ def test_public_bind_with_nothing_configured_explains_instead_of_crashing(monkey
     assert not uvicorn_run.called
     assert "Traceback" not in result.output
     assert "JWT_SECRET" in result.output
-    assert 'LONGHOUSE_PASSWORD_HASH="$(longhouse-server hash-password)"' in result.output
+    assert "longhouse-server init --host 0.0.0.0" in result.output

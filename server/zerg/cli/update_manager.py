@@ -574,7 +574,23 @@ def upgrade_command(
     )
     typer.secho(f"Longhouse {updated_metadata.installed_version} is installed.", fg=typer.colors.GREEN)
 
+    _restart_server_service()
     _reconcile_runtime_after_upgrade()
+
+
+def _restart_server_service() -> None:
+    """A Runtime Host that `longhouse-server init` runs as a service keeps the old code until restarted."""
+    from zerg.cli.server_service import installed_service
+
+    plan = installed_service()
+    if plan is None:
+        return
+    command = list(plan.start_commands[0])
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        typer.secho(f"Restarted the Runtime Host service ({plan.kind}).", fg=typer.colors.GREEN)
+    else:
+        typer.secho(f"Could not restart the Runtime Host service: run {' '.join(command)}", fg=typer.colors.YELLOW)
 
 
 def _reconcile_runtime_after_upgrade() -> None:
