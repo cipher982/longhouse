@@ -14,14 +14,10 @@ from uuid import UUID
 from uuid import uuid4
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.client import CatalogUnavailable
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
 from zerg.provider_contract.internal_sessions import SYNTHETIC_BENCH_PROJECTS
 from zerg.runtime_boot import RUNTIME_BOOT_ID
-from zerg.schemas.history_import import history_import_is_drained
-from zerg.services.agent_heartbeat_health import DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
-from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
+from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.local_embedder import LocalEmbedderUnavailable
 from zerg.services.local_embedder import RemoteEmbedder
 from zerg.services.local_embedder import get_local_embedder
@@ -50,13 +46,7 @@ PROJECTOR_LEASE_SECONDS = max(300, int(os.getenv("LONGHOUSE_EMBEDDING_PROJECTOR_
 # Embeddings derive from transcripts and can be rebuilt at any time; the
 # transcripts are the only copy. One document pass holds four threads for about
 # 1.4 s, which on a 6-CPU tenant is most of the box, so while a machine is
-# actively moving its history in, the projector waits rather than compete with
-# the import. A paused, blocked or offline import is not moving data and does
-# not hold semantic search back.
-IMPORT_YIELD_STATES = frozenset({"importing", "backpressured"})
-IMPORT_YIELD_RECHECK_SECONDS = 15.0
-IMPORT_YIELD_MIN_OUTBOX_BYTES = 1_048_576
-IMPORT_YIELD_WARN_AFTER_SECONDS = 900.0
+# actively moving its history in, the projector waits (history_import_gate).
 STORE_BINDING_RECHECK_SECONDS = 60.0
 # Projects whose sessions are machine-generated load-test fixtures rather than
 # work anyone will ever recall. Matching on project name is weaker than a flag on
@@ -67,30 +57,6 @@ STORE_BINDING_RECHECK_SECONDS = 60.0
 
 class EmbeddingPublicationPending(RuntimeError):
     """The catalog snapshot is newer than the generation published by searchd."""
-
-
-def _machine_has_active_import_work(summary: object) -> bool:
-    """Return True only while a machine's history import still has data to move.
-
-    A machine whose progress counters show zero remaining bytes, records, and
-    provider units (with no large bulk outbox queued) is not moving history
-    even if an older engine left `state == "importing"` due to an unknown
-    provider unit. Yielding to a zero-work state stalls semantic search
-    indefinitely.
-    """
-    history = getattr(summary, "history_import", None)
-    if history is None or history.state not in IMPORT_YIELD_STATES or history_import_is_drained(history):
-        return False
-    progress = history.progress
-    if progress is None:
-        return True
-    if (
-        progress.remaining_source_bytes > 0
-        or progress.remaining_records > 0
-        or progress.pending_outbox_bytes >= IMPORT_YIELD_MIN_OUTBOX_BYTES
-    ):
-        return True
-    return any(provider.remaining_units > 0 for provider in progress.providers)
 
 
 class EmbeddingsV2Projector:
@@ -106,10 +72,7 @@ class EmbeddingsV2Projector:
         self.worker_id = worker_id or f"embeddings-v2:{RUNTIME_BOOT_ID}"
         self._bound_store_id: str | None = None
         self._bound_checked_at: datetime | None = None
-        self._import_checked_at: datetime | None = None
-        self._import_active = False
-        self._import_yield_started_at: datetime | None = None
-        self._import_yield_warned = False
+        self._import_gate = HistoryImportGate(catalog, label="Embedding projection")
 
     async def run_once(self, *, limit: int = 4, now: datetime | None = None) -> int:
         observed_at = now or datetime.now(UTC)
@@ -135,55 +98,7 @@ class EmbeddingsV2Projector:
         return len(states)
 
     async def _history_import_active(self, observed_at: datetime) -> bool:
-        checked_at = self._import_checked_at
-        if checked_at is not None and (observed_at - checked_at).total_seconds() < IMPORT_YIELD_RECHECK_SECONDS:
-            return self._import_active
-        importing: list[str] = []
-        payload: dict = {}
-        try:
-            owner = await self.catalog.call("auth.owner.get.v2", {})
-            if owner.get("found") is True and owner.get("owner_id") is not None:
-                payload = await self.catalog.call(
-                    "machine.health.list.v2",
-                    {"owner_id": int(owner["owner_id"]), "device_id": None, "recent_after": None, "limit": 100, "include_tokenless": False},
-                )
-        except (CatalogUnavailable, CatalogRemoteError) as exc:
-            # Fail open: an unreadable import state must not stall rebuildable work.
-            logger.warning("Embedding projection could not read history import state: %s", exc)
-        if payload:
-            summaries, _total = machine_transport_health_from_catalog_rows(payload.get("heartbeats", []), limit=100)
-            importing = [
-                summary.device_id
-                for summary in summaries
-                if _machine_has_active_import_work(summary)
-                and not summary.is_offline
-                and (observed_at - summary.last_heartbeat_at).total_seconds() <= DEFAULT_MACHINE_HEARTBEAT_STALE_AFTER_SECONDS
-            ]
-        active = bool(importing)
-        if active != self._import_active:
-            if active:
-                self._import_yield_started_at = observed_at
-                self._import_yield_warned = False
-                logger.info("Embedding projection waiting for history import on %s", ", ".join(sorted(importing)))
-            else:
-                self._import_yield_started_at = None
-                self._import_yield_warned = False
-                logger.info("Embedding projection resuming: no history import in progress")
-        elif (
-            active
-            and not self._import_yield_warned
-            and self._import_yield_started_at is not None
-            and (observed_at - self._import_yield_started_at).total_seconds() >= IMPORT_YIELD_WARN_AFTER_SECONDS
-        ):
-            self._import_yield_warned = True
-            logger.warning(
-                "Embedding projection has been waiting for history import on %s for %.0fs",
-                ", ".join(sorted(importing)),
-                (observed_at - self._import_yield_started_at).total_seconds(),
-            )
-        self._import_checked_at = observed_at
-        self._import_active = active
-        return active
+        return await self._import_gate.active(observed_at)
 
     async def _ensure_store_binding(self, observed_at: datetime) -> None:
         if (

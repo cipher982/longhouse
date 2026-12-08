@@ -19,6 +19,7 @@ from zerg.provider_contract.session_visibility_policy import visible_in_test_sco
 from zerg.runtime_boot import RUNTIME_BOOT_ID
 from zerg.searchd.hydration import format_tool_input_text
 from zerg.searchd.store import object_set_hash
+from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.render_object_workers import RenderObjectWorkerPool
 from zerg.services.render_object_workers import get_render_object_worker_pool
 from zerg.services.searchd_supervisor import get_searchd_projector_client
@@ -67,16 +68,23 @@ class SearchV2Projector:
         search: CatalogClient,
         render_workers: RenderObjectWorkerPool,
         worker_id: str | None = None,
+        import_gate: HistoryImportGate | None = None,
     ) -> None:
         self.catalog = catalog
         self.search = search
         self.render_workers = render_workers
         self.worker_id = worker_id or f"search-v2:{RUNTIME_BOOT_ID}"
+        self.import_gate = import_gate
         self._bound_store_id: str | None = None
         self._bound_checked_at: datetime | None = None
 
     async def run_once(self, *, limit: int = 4, now: datetime | None = None) -> int:
         observed_at = now or datetime.now(UTC)
+        # Search is derived and rebuilt at will; its render reads share the
+        # import's repair workers and its claims the catalog writer, so a
+        # first import goes first (history_import_gate).
+        if self.import_gate is not None and await self.import_gate.active(observed_at):
+            return 0
         await self._ensure_store_binding(observed_at=observed_at)
         claim_token = str(uuid4())
         claim = await self.catalog.call(
@@ -495,6 +503,7 @@ def start_search_v2_projector() -> bool:
         catalog=catalog,
         search=search,
         render_workers=get_render_object_worker_pool(),
+        import_gate=HistoryImportGate(catalog, label="Search projection"),
     )
     _task = asyncio.create_task(_run_forever(projector), name="search-v2-projector")
     return True

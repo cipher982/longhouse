@@ -21,6 +21,7 @@ import time
 from collections import Counter
 from collections import defaultdict
 from dataclasses import asdict
+from datetime import UTC
 from datetime import datetime
 from typing import Any
 from uuid import uuid4
@@ -28,6 +29,8 @@ from uuid import uuid4
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
+from zerg.services.history_import_gate import IMPORT_YIELD_RECHECK_SECONDS
+from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.raw_object_workers import RawObjectWorkerPool
 from zerg.services.render_object_workers import RenderObjectWorkerPool
 
@@ -688,11 +691,21 @@ def render_shadow_enabled() -> bool:
 
 
 async def _sweep(
-    catalog: CatalogClient, raw_workers: RawObjectWorkerPool, render_workers: RenderObjectWorkerPool, worker: NormalizerWorker
+    catalog: CatalogClient,
+    raw_workers: RawObjectWorkerPool,
+    render_workers: RenderObjectWorkerPool,
+    worker: NormalizerWorker,
+    import_gate: HistoryImportGate | None = None,
 ) -> None:
     backoff: dict[str, float] = {}
     while True:
         try:
+            # The shadow re-reads every new session's raw objects through the
+            # import's own repair workers; during a first import that is every
+            # session, and the import comes first.
+            if import_gate is not None and await import_gate.active(datetime.now(UTC)):
+                await asyncio.sleep(IMPORT_YIELD_RECHECK_SECONDS)
+                continue
             if worker.revision is None:
                 try:
                     await worker.probe()
@@ -851,7 +864,14 @@ def start_render_shadow() -> bool:
         "render_workers": get_render_object_worker_pool(),
     }
     _task = asyncio.create_task(
-        _sweep(_context["catalog"], _context["raw_workers"], _context["render_workers"], _worker), name="render-shadow"
+        _sweep(
+            _context["catalog"],
+            _context["raw_workers"],
+            _context["render_workers"],
+            _worker,
+            HistoryImportGate(catalog, label="Render shadow"),
+        ),
+        name="render-shadow",
     )
     return True
 

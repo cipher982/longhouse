@@ -10,13 +10,12 @@ from concurrent.futures.process import BrokenProcessPool
 from uuid import uuid4
 
 import pytest
-
 import zerg.services.raw_object_workers as worker_module
-from tests_lite._process_helpers import child_is_gone
-from tests_lite._process_helpers import ignore_sigterm_and_park
 from zerg.services.raw_object_workers import RawObjectWorkerBusy
 from zerg.services.raw_object_workers import RawObjectWorkerError
 from zerg.services.raw_object_workers import RawObjectWorkerPool
+from zerg.services.render_object_workers import LIVE_SEAL_DEADLINE_SECONDS
+from zerg.services.render_object_workers import REPAIR_SEAL_DEADLINE_SECONDS
 from zerg.services.render_object_workers import RenderObjectWorkerBusy
 from zerg.services.render_object_workers import RenderObjectWorkerError
 from zerg.services.render_object_workers import RenderObjectWorkerPool
@@ -24,6 +23,9 @@ from zerg.storage_v2.raw_objects import RawObjectSpec
 from zerg.storage_v2.raw_objects import RawRecord
 from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import RenderRecord
+
+from tests_lite._process_helpers import child_is_gone
+from tests_lite._process_helpers import ignore_sigterm_and_park
 
 
 def _spec() -> RawObjectSpec:
@@ -648,3 +650,25 @@ async def test_a_live_write_waits_out_its_worker_warming_up_and_fails_fast_once_
         assert owner.warming()
     finally:
         await pool.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lane", "deadline"), [("live", LIVE_SEAL_DEADLINE_SECONDS), ("repair", REPAIR_SEAL_DEADLINE_SECONDS)])
+async def test_render_seal_deadline_follows_its_lane(tmp_path, monkeypatch, lane, deadline):
+    """A repair seal waits in the process queue behind other import work, and a
+    missed deadline retires the worker, so it gets the raw seal's 10 s, not 3 s."""
+    pool = RenderObjectWorkerPool(tmp_path, lazy_start=True)
+    seen = {}
+
+    async def seal_with_recovery(spec, *, lane, queue_timeout_seconds, timeout_seconds, slots):
+        seen["timeout"] = timeout_seconds
+        slots.release()
+        return "sealed"
+
+    monkeypatch.setattr(pool, "_seal_with_recovery", seal_with_recovery)
+    try:
+        assert await pool.seal(_render_spec(), lane=lane) == "sealed"
+    finally:
+        await pool.close()
+    assert seen["timeout"] == deadline
+    assert REPAIR_SEAL_DEADLINE_SECONDS > LIVE_SEAL_DEADLINE_SECONDS

@@ -10,15 +10,14 @@ from uuid import uuid4
 
 import numpy as np
 import pytest
-
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.services.embeddings_v2_projector import IMPORT_YIELD_RECHECK_SECONDS
 from zerg.services.embeddings_v2_projector import PROJECTOR_CLAIM_BATCH
 from zerg.services.embeddings_v2_projector import PROJECTOR_IDLE_POLL_SECONDS
 from zerg.services.embeddings_v2_projector import PROJECTOR_LEASE_SECONDS
 from zerg.services.embeddings_v2_projector import EmbeddingsV2Projector
 from zerg.services.embeddings_v2_projector import _run_forever
 from zerg.services.embeddings_v2_projector import _run_worker
+from zerg.services.history_import_gate import IMPORT_YIELD_RECHECK_SECONDS
 from zerg.services.local_embedder import LocalEmbedderUnavailable
 from zerg.services.local_embedder import RemoteEmbedder
 from zerg.services.session_processing.embeddings import content_hash

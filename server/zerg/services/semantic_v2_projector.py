@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from zerg.catalogd.client import CatalogClient
 from zerg.runtime_boot import RUNTIME_BOOT_ID
+from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.raw_object_workers import RawObjectWorkerPool
 from zerg.services.raw_object_workers import get_raw_object_worker_pool
 from zerg.services.render_object_workers import RenderObjectWorkerPool
@@ -33,14 +34,20 @@ class SemanticV2Projector:
         render_workers: RenderObjectWorkerPool,
         raw_workers: RawObjectWorkerPool,
         worker_id: str | None = None,
+        import_gate: HistoryImportGate | None = None,
     ) -> None:
         self.catalog = catalog
         self.render_workers = render_workers
         self.raw_workers = raw_workers
         self.worker_id = worker_id or f"semantic-v2:{RUNTIME_BOOT_ID}"
+        self.import_gate = import_gate
 
     async def run_once(self, *, limit: int = 4, now: datetime | None = None) -> int:
         observed_at = now or datetime.now(UTC)
+        # Replays read and reseal renders on the import's repair workers; a
+        # first import goes first (history_import_gate).
+        if self.import_gate is not None and await self.import_gate.active(observed_at):
+            return 0
         claim_token = str(uuid4())
         result = await self.catalog.call(
             "projector.state.claim.v2",
@@ -163,6 +170,7 @@ def start_semantic_v2_projector() -> bool:
         catalog=catalog,
         render_workers=get_render_object_worker_pool(),
         raw_workers=get_raw_object_worker_pool(),
+        import_gate=HistoryImportGate(catalog, label="Semantic projection"),
     )
     _task = asyncio.create_task(_run_worker(projector), name="semantic-v2-projector")
     return True

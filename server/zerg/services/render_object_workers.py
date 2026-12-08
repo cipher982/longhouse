@@ -27,6 +27,17 @@ from zerg.storage_v2.render_objects import SealedRenderObject
 from zerg.storage_v2.render_objects import read_render_object
 from zerg.storage_v2.render_objects import seal_render_object
 
+# A seal's deadline runs from submit, so it includes the time the job waits in
+# the lane's process queue behind the jobs already there (up to queue_multiplier
+# per worker, plus background reads on the repair lane), and a miss retires the
+# worker, failing every job queued in it. Live keeps 3 s so a stalled live tip
+# shows quickly. At 3 s on the repair lane, a history import on a busy disk
+# missed it 52 times in one 2.15 GB run (2026-12-08, import bench, two repair
+# workers): each miss answered 503 and paused all of the Machine Agent's
+# archive work for 5 s. The raw seal of the same envelope already has 10 s.
+LIVE_SEAL_DEADLINE_SECONDS = 3.0
+REPAIR_SEAL_DEADLINE_SECONDS = 10.0
+
 
 class DecodedRenderObjectCache:
     """Verified render objects a session read already decoded, by content hash.
@@ -249,12 +260,14 @@ class RenderObjectWorkerPool:
         *,
         lane: str,
         queue_timeout_seconds: float | None = None,
-        operation_timeout_seconds: float = 3.0,
+        operation_timeout_seconds: float | None = None,
     ) -> SealedRenderObject:
         if self._closed:
             raise RenderObjectWorkerError("render worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("render worker lane must be live or repair")
+        if operation_timeout_seconds is None:
+            operation_timeout_seconds = REPAIR_SEAL_DEADLINE_SECONDS if lane == "repair" else LIVE_SEAL_DEADLINE_SECONDS
         owner = self._pool_for_lane(lane)
         queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if not await owner.recover():
