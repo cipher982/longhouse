@@ -496,6 +496,23 @@ def check_universal_invariants(
                     detail=f"Child {child.get('session_id')} has description={desc!r} but empty title",
                 )
             )
+
+    # 6. Claude Console delegation items must never fall through to untyped "other".
+    provider = str(session.get("provider") or "").strip().lower()
+    if (
+        provider == "claude"
+        and delegation.get("source") == "claude_console"
+        and delegation.get("state") == "pending"
+        and any(isinstance(it, Mapping) and not it.get("internal") and it.get("kind") == "other" for it in active_items)
+    ):
+        failures.append(
+            WitnessCheckFailure(
+                layer="state_projector",
+                checkpoint=checkpoint,
+                invariant="no_untyped_claude_console_delegation",
+                detail=f"claude_console delegation downgraded items to kind='other': {delegation.get('kinds')}",
+            )
+        )
     return failures
 
 
