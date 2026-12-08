@@ -120,6 +120,18 @@ longhouse auth --url https://longhouse.example.com
 longhouse machine repair --repair-service
 ```
 
+`longhouse auth` opens a browser on that machine to approve it. A machine with no browser (a server you reach over SSH) prints the approval link and an `ssh -L` line to open it from your laptop, or skips the browser with a device token:
+
+1. On the Runtime Host's web UI, open Settings, Devices and choose **Create server command** with the machine's name.
+2. Run the one-line server command it shows on that machine. It installs Longhouse, stores the token and starts the Machine Agent. By hand it is:
+
+```bash
+LONGHOUSE_DEVICE_TOKEN=zdt_... longhouse auth --url https://longhouse.example.com
+longhouse machine repair --repair-service
+```
+
+The Machine Agent service needs a systemd user session on Linux (log in over SSH, not `su`; `sudo loginctl enable-linger $USER` keeps it running after you log out). Where there is no systemd, such as a container, run `longhouse-engine connect` yourself.
+
 Binding beyond localhost without auth is refused: `longhouse-server serve` exits and says what to set. The three exports above are the whole requirement. If a trusted reverse proxy already authenticates requests, pass `--allow-public-no-auth`. For TLS, put Caddy in front (`reverse_proxy 127.0.0.1:8080` is the whole config).
 
 ### Over Tailscale (no https)
