@@ -357,8 +357,38 @@ pub async fn steer_pi_print_turn(
         return Err(not_steerable());
     }
     let stdout_path = PathBuf::from(claim.stdout_path.clone().ok_or_else(not_steerable)?);
+    // A Pi Console process serves one turn: once Pi reports the run settled,
+    // the monitor stops it, so a steer written then is never read. A message
+    // sent as the turn ends is refused here instead, and the host starts the
+    // next turn with it.
+    if pi_run_settled(&stdout_path) {
+        return Err(not_steerable());
+    }
     let fifo = stdout_path.with_file_name(crate::console_rpc::RPC_STDIN);
-    crate::console_rpc::steer(&fifo, &stdout_path, text, image_paths).await
+    match crate::console_rpc::steer(&fifo, &stdout_path, text, image_paths).await {
+        // No answer, and the process is gone: Pi settled and was stopped
+        // before it took the steer, so it was not delivered.
+        Err(reason)
+            if reason == "steer_outcome_unknown"
+                && registry
+                    .read(run_id)
+                    .is_ok_and(|claim| claim_process_liveness(&claim) == ClaimLiveness::Gone) =>
+        {
+            Err(not_steerable())
+        }
+        outcome => outcome,
+    }
+}
+
+/// Whether this Pi run's stream already reports `agent_settled`.
+fn pi_run_settled(stdout_path: &Path) -> bool {
+    std::fs::read_to_string(stdout_path).is_ok_and(|stream| {
+        stream
+            .lines()
+            .filter(|line| line.contains("agent_settled"))
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|event| event.get("type").and_then(Value::as_str) == Some("agent_settled"))
+    })
 }
 
 pub async fn recover_pi_print_turns(
@@ -2577,6 +2607,22 @@ if args[:2] == ["--mode", "rpc"]:
         }
     }
 
+    #[test]
+    fn a_run_is_settled_only_once_pi_reports_agent_settled() {
+        let temp = tempfile::tempdir().unwrap();
+        let stdout = temp.path().join("stdout.log");
+        assert!(!pi_run_settled(&stdout));
+        std::fs::write(
+            &stdout,
+            "{\"type\":\"agent_start\"}\n{\"type\":\"message_update\",\"text\":\"agent_settled\"}\n",
+        )
+        .unwrap();
+        assert!(!pi_run_settled(&stdout));
+        let mut stream = std::fs::read_to_string(&stdout).unwrap();
+        stream.push_str("{\"type\":\"agent_settled\"}\n");
+        std::fs::write(&stdout, stream).unwrap();
+        assert!(pi_run_settled(&stdout));
+    }
     #[tokio::test]
     async fn fake_pi_takes_a_steer_mid_run_and_still_completes() {
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
