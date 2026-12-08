@@ -153,7 +153,10 @@ fn track_permission_holds(
     if is_permission_prompt(event, input) {
         return release_held_permissions(home, session_id, publish);
     }
-    if matches!(event, "SessionStart" | "Stop" | "SessionEnd") {
+    if matches!(
+        event,
+        "SessionStart" | "Stop" | "StopFailure" | "SessionEnd"
+    ) {
         // No permission dialog of this session can be open once its turn
         // has ended, so a request still held here was answered by another
         // hook or denied, and must never be published later.
@@ -490,6 +493,9 @@ fn evaluate_input_outcome(
     if let Some(branch) = git_branch {
         payload["git_branch"] = json!(branch);
     }
+    if event == "StopFailure" && !child_origin {
+        payload["provider_failure"] = stop_failure(input, &occurred_at);
+    }
     attach_provider_session_id(
         &mut payload,
         managed_session_id.is_some(),
@@ -626,6 +632,27 @@ fn evaluate_input_outcome(
         );
     }
     (non_empty_output(hook_output), observe_result)
+}
+
+/// What a `StopFailure` hook says went wrong, as the provider failure Longhouse
+/// serves for the session.
+///
+/// Claude fires `StopFailure` instead of `Stop` when a turn ends on an API
+/// error, and for some of them (a rejected key or sign-in) it writes nothing
+/// to the transcript, so this hook is the only record of the failure. `error`
+/// is Claude's own failure type (`authentication_failed`, `billing_error`,
+/// `rate_limit`, ...); `last_assistant_message` is the error text Claude showed.
+fn stop_failure(input: &Value, observed_at: &str) -> Value {
+    const WORDS_MAX_CHARS: usize = 2_000;
+    let words = bounded_task_text(input.get("last_assistant_message"), WORDS_MAX_CHARS);
+    let details = bounded_task_text(input.get("error_details"), WORDS_MAX_CHARS);
+    let error_type = bounded_task_text(input.get("error"), 64);
+    json!({
+        "error": words.clone().or_else(|| details.clone()).unwrap_or_else(|| "Claude stopped on an API error".to_string()),
+        "details": details.filter(|details| Some(details) != words.as_ref()),
+        "error_type": error_type,
+        "observed_at": observed_at,
+    })
 }
 
 /// Managed sessions report under the Longhouse id, so without this the
@@ -1005,7 +1032,8 @@ fn warp_marker_for_event_at(
         "PermissionRequest" => None,
         "PostToolUse" | "PostToolUseFailure" => Some("tool_complete"),
         "Notification" if notification_type == Some("idle_prompt") => Some("idle_prompt"),
-        "SessionEnd" => {
+        // A turn that ended on an API error is over, subagents or not.
+        "SessionEnd" | "StopFailure" => {
             clear_deferred();
             Some("stop")
         }
@@ -1850,7 +1878,9 @@ fn observation_for_event(event: &str, input: &Value) -> HookObservation {
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
     let is_pause_tool = tool_name.as_deref() == Some(PAUSE_TOOL_NAME);
     match event {
-        "SessionStart" | "Stop" => HookObservation {
+        // `StopFailure` replaces `Stop` when the turn ended on an API error:
+        // Claude is back at its prompt either way.
+        "SessionStart" | "Stop" | "StopFailure" => HookObservation {
             status: Some("idle"),
             edge: None,
         },
@@ -3371,6 +3401,43 @@ mod tests {
             "carrier and snapshot must share the hook observation clock"
         );
         assert_eq!(payload["delegation"]["items"][0]["status"], "mystery");
+    }
+
+    #[test]
+    fn a_turn_claude_failed_reports_the_failure_and_goes_idle() {
+        // Claude fires StopFailure instead of Stop when a turn ends on an API
+        // error, and writes nothing to the transcript for a rejected key.
+        let home = tempfile::tempdir().unwrap();
+        let payload = with_home(home.path(), || {
+            handle_input(&json!({
+                "hook_event_name": "StopFailure",
+                "session_id": "sess-failed",
+                "error": "authentication_failed",
+                "error_details": "401 {\"type\":\"authentication_error\"}",
+                "last_assistant_message": "API Error: 401 Invalid bearer token",
+            }))
+            .unwrap();
+            let file = home
+                .path()
+                .join("agent/outbox")
+                .read_dir()
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            serde_json::from_slice::<Value>(&std::fs::read(file).unwrap()).unwrap()
+        });
+
+        assert_eq!(payload["state"], "idle");
+        let failure = &payload["provider_failure"];
+        assert_eq!(failure["error"], "API Error: 401 Invalid bearer token");
+        assert_eq!(
+            failure["details"],
+            "401 {\"type\":\"authentication_error\"}"
+        );
+        assert_eq!(failure["error_type"], "authentication_failed");
+        assert_eq!(failure["observed_at"], payload["occurred_at"]);
     }
 
     #[test]

@@ -107,6 +107,8 @@ def provider_facts_from_rows(facts: object) -> list[dict[str, Any]]:
                 "kind": str(fact.get("kind") or ""),
                 "at": at,
                 "source_position": fact.get("source_position"),
+                # "hook" marks a failure the provider reported outside its transcript.
+                "source_epoch": fact.get("source_epoch"),
                 "payload": payload,
             }
         )

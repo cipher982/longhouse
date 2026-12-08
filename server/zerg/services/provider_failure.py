@@ -52,7 +52,9 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"usage[_ ]limit|quota[_ ]exceeded|resource[_ ]exhausted.*quota|payment required|\b402\b|"
             # A subscription (ChatGPT for Codex, Claude Pro or Max) out of its window: "You've hit your usage
             # limit. Upgrade to Pro ... or try again in 3 days", "5-hour limit reached · resets 3pm".
-            r"hit your (usage )?limit|(session|weekly|daily|monthly|\d+-hour) limit|upgrade to (plus|pro|max|team)",
+            r"hit your (usage )?limit|(session|weekly|daily|monthly|\d+-hour) limit|upgrade to (plus|pro|max|team)|"
+            # Claude's StopFailure error types for a paused or unpaid account.
+            r"billing_error|account_on_hold|account is on hold",
             re.IGNORECASE,
         ),
     ),
@@ -63,7 +65,9 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"not logged in|please run /login|log ?in again|permission[_ ]denied|\b401\b|\b403\b|"
             # A subscription sign-in that lapsed: the stored token expired or was revoked.
             r"token (has )?expired|refresh[_ ]token|invalid[_ ]grant|sign(ed)? ?in again|signed out|logged out|"
-            r"re-?authenticate|session expired",
+            r"re-?authenticate|session expired|"
+            # Claude's StopFailure error types for a rejected sign-in.
+            r"authentication_failed|oauth_org_not_allowed|cloud_credential_error",
             re.IGNORECASE,
         ),
     ),

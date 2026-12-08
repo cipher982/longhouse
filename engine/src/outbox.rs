@@ -152,6 +152,11 @@ struct PresenceOutboxPayload {
     permission_mode: Option<String>,
     #[serde(default)]
     git_branch: Option<String>,
+    /// A turn the provider failed (Claude's `StopFailure`): its error type
+    /// and words. It is the only record of failures the provider does not
+    /// write to its transcript, so it never coalesces away behind a phase.
+    #[serde(default)]
+    provider_failure: Option<Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -2069,7 +2074,13 @@ fn has_delegation_snapshot(payload: &PresenceOutboxPayload) -> bool {
 }
 
 fn session_metadata_kind(payload: &PresenceOutboxPayload) -> Option<&'static str> {
-    if payload.hook_event_name.as_deref() == Some("CwdChanged") {
+    if payload
+        .provider_failure
+        .as_ref()
+        .is_some_and(Value::is_object)
+    {
+        Some("provider_failure")
+    } else if payload.hook_event_name.as_deref() == Some("CwdChanged") {
         Some("cwd_changed")
     } else if payload
         .permission_mode
@@ -2559,6 +2570,47 @@ mod tests {
         );
         assert!(snapshot_path.exists());
         assert!(activity_path.exists());
+    }
+
+    #[test]
+    fn a_provider_failure_survives_a_newer_phase() {
+        let dir = make_outbox();
+        write_presence_payload(
+            dir.path(),
+            "prs.failure.json",
+            json!({
+                "session_id": "sess-failed",
+                "state": "idle",
+                "provider": "claude",
+                "occurred_at": "2026-12-08T10:00:00Z",
+                "provider_failure": {
+                    "error": "API Error: 401 Invalid bearer token",
+                    "error_type": "authentication_failed",
+                    "observed_at": "2026-12-08T10:00:00Z",
+                },
+            }),
+        );
+        write_presence_payload(
+            dir.path(),
+            "prs.next.json",
+            json!({
+                "session_id": "sess-failed",
+                "state": "thinking",
+                "provider": "claude",
+                "occurred_at": "2026-12-08T10:00:05Z",
+            }),
+        );
+
+        let payloads = posted_payloads(&collect_outbox_impl(dir.path(), None, false));
+        assert_eq!(payloads.len(), 2, "{payloads:?}");
+        let failure = payloads
+            .iter()
+            .find(|payload| payload.get("provider_failure").is_some())
+            .expect("the failure is posted, not coalesced behind the newer phase");
+        assert_eq!(
+            failure["provider_failure"]["error_type"],
+            "authentication_failed"
+        );
     }
 
     #[test]

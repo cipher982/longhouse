@@ -309,6 +309,8 @@ def install_hooks(
     for event in (
         "SessionStart",
         "SessionEnd",
+        # Fires instead of Stop when a turn ends on an API error.
+        "StopFailure",
         "SubagentStart",
         "SubagentStop",
         "TaskCreated",
@@ -349,7 +351,7 @@ def install_hooks(
     # ------------------------------------------------------------------
     _write_settings(settings_path, settings)
     actions.append(
-        f"Updated {settings_path} with SessionStart, SessionEnd, Stop, SubagentStart, "
+        f"Updated {settings_path} with SessionStart, SessionEnd, Stop, StopFailure, SubagentStart, "
         "SubagentStop, TaskCreated, TaskCompleted, UserPromptSubmit, PreToolUse, "
         "PostToolUse, PostToolUseFailure, PermissionRequest, Notification, and CwdChanged hooks"
     )

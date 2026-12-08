@@ -179,6 +179,14 @@ class DelegationUpdateIn(UTCBaseModel):
         return self
 
 
+class ProviderFailureIn(UTCBaseModel):
+    """What the provider said when it failed a turn."""
+
+    error: str = Field(min_length=1, max_length=2000)
+    details: Optional[str] = Field(default=None, max_length=2000)
+    error_type: Optional[str] = Field(default=None, max_length=64)
+
+
 class PresenceIn(UTCBaseModel):
     """Payload from a Claude Code hook."""
 
@@ -203,6 +211,9 @@ class PresenceIn(UTCBaseModel):
     session_crons: Optional[list[dict[str, Any]]] = None
     permission_mode: Optional[str] = Field(default=None, max_length=64)
     git_branch: Optional[str] = Field(default=None, max_length=256)
+    # A turn the provider failed (Claude's StopFailure hook): its words and
+    # error type. Some failures (a rejected key) reach Longhouse no other way.
+    provider_failure: Optional[ProviderFailureIn] = None
 
 
 @router.post("/presence", status_code=status.HTTP_204_NO_CONTENT, response_class=Response)
@@ -224,6 +235,7 @@ async def upsert_presence(
         (
             payload.session_usage is not None,
             payload.session_crons is not None,
+            payload.provider_failure is not None,
             bool(permission_mode_clean),
             bool(git_branch_clean),
             hook_event_clean == "CwdChanged" and bool(cwd_clean),
@@ -273,6 +285,8 @@ async def upsert_presence(
         delegation_payload["session_usage"] = payload.session_usage
     if payload.session_crons is not None:
         delegation_payload["session_crons"] = payload.session_crons
+    if payload.provider_failure is not None:
+        delegation_payload["provider_failure"] = payload.provider_failure.model_dump(mode="json", exclude_none=True)
     runtime_event = RuntimeEventIngest(
         runtime_key=runtime_key,
         session_id=coerce_session_uuid(payload.session_id),

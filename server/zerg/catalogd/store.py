@@ -2138,7 +2138,16 @@ def _session_read_provider_facts(connection: Connection, *, session_id: str, pag
         .mappings()
         .all()
     )
-    return [_provider_fact_dto(row) for row in rows]
+    runtime_meta = connection.execute(
+        select(FactHead.__table__.c.value_json)
+        .where(
+            FactHead.__table__.c.family == "runtime_meta",
+            FactHead.__table__.c.session_id == session_id,
+            FactHead.__table__.c.source == "runtime_meta",
+        )
+        .limit(1)
+    ).scalar()
+    return [*(_provider_fact_dto(row) for row in rows), *runtime_failure_facts(runtime_meta)]
 
 
 _LATEST_PROVIDER_FACTS_SEEK = text(
@@ -3778,10 +3787,22 @@ def _assemble_session_facts(
                             fields=_LIVE_PREVIEW_FIELDS,
                             text_limits=_LIVE_PREVIEW_TEXT_LIMITS,
                         ),
-                        "provider_facts": provider_facts_by_session.get(session_id, []),
+                        "provider_facts": [
+                            *provider_facts_by_session.get(session_id, []),
+                            *runtime_failure_facts(runtime_meta_by_session.get(session_id)),
+                        ],
                     }
                     if not compact
-                    else ({"provider_facts": provider_facts_by_session[session_id]} if session_id in provider_facts_by_session else {})
+                    else (
+                        {"provider_facts": facts}
+                        if (
+                            facts := [
+                                *provider_facts_by_session.get(session_id, []),
+                                *runtime_failure_facts(runtime_meta_by_session.get(session_id)),
+                            ]
+                        )
+                        else {}
+                    )
                 ),
                 "provider_alias": (
                     _truncate_utf8(str(provider_alias_by_thread[thread_id]["alias_value"]), 512)
@@ -7437,6 +7458,58 @@ def _sanitize_runtime_crons(raw_crons: list[Any]) -> list[dict[str, Any]]:
     return bounded
 
 
+# A session's newest turn failures its provider reported outside its transcript.
+_RUNTIME_FAILURES_KEPT = 8
+
+
+def _sanitize_runtime_failure(raw: Mapping[str, Any], *, occurred_at: datetime) -> dict[str, Any] | None:
+    error = str(raw.get("error") or "").strip()[:2000]
+    if not error:
+        return None
+    failure: dict[str, Any] = {"at": occurred_at.isoformat(), "error": error}
+    for key, limit in (("details", 2000), ("error_type", 64)):
+        value = str(raw.get(key) or "").strip()[:limit]
+        if value:
+            failure[key] = value
+    return failure
+
+
+def runtime_failure_facts(runtime_meta: object) -> list[dict[str, Any]]:
+    """The turn failures a provider reported by hook, served as ``step.api_error`` facts.
+
+    Claude reports some failed turns (a rejected key or sign-in) only through
+    its StopFailure hook, never in its transcript. Served beside the transcript's
+    facts, with no source position, they reach the session headline and the
+    timeline through the same path as a transcript's own API error.
+    """
+
+    if isinstance(runtime_meta, str):
+        try:
+            runtime_meta = json.loads(runtime_meta)
+        except ValueError:
+            return []
+    if not isinstance(runtime_meta, Mapping):
+        return []
+    facts: list[dict[str, Any]] = []
+    for failure in runtime_meta.get("provider_failures") or []:
+        if not isinstance(failure, Mapping) or not failure.get("at") or not failure.get("error"):
+            continue
+        payload = {key: failure[key] for key in ("error", "details", "error_type") if failure.get(key)}
+        payload["terminal"] = True
+        payload["source"] = "hook"
+        facts.append(
+            {
+                "kind": "step.api_error",
+                "at": str(failure["at"]),
+                "source_epoch": "hook",
+                "source_position": None,
+                "payload": payload,
+                "commit_seq": "0",
+            }
+        )
+    return facts
+
+
 def _runtime_meta_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
     """Store live session usage, crons, and permission mode without mutating branch readiness."""
     head_table = FactHead.__table__
@@ -7451,7 +7524,8 @@ def _runtime_meta_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
         has_usage = isinstance(payload.get("session_usage"), Mapping)
         has_crons = isinstance(payload.get("session_crons"), list)
         has_mode = isinstance(payload.get("permission_mode"), str) and bool(payload["permission_mode"].strip())
-        if has_usage or has_crons or has_mode:
+        has_failure = isinstance(payload.get("provider_failure"), Mapping)
+        if has_usage or has_crons or has_mode or has_failure:
             candidate_events.append(event)
             session_ids.add(str(event.session_id))
     if not candidate_events:
@@ -7508,6 +7582,16 @@ def _runtime_meta_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
             if existing_mode_at is None or occurred_at >= existing_mode_at:
                 state["permission_mode"] = clean_mode
                 state["permission_mode_at"] = occurred_at.isoformat()
+                changed = True
+
+        raw_failure = payload.get("provider_failure")
+        if isinstance(raw_failure, Mapping):
+            failure = _sanitize_runtime_failure(raw_failure, occurred_at=occurred_at)
+            known = [dict(item) for item in state.get("provider_failures") or [] if isinstance(item, Mapping)]
+            if failure is not None and all(item.get("at") != failure["at"] for item in known):
+                known.append(failure)
+                known.sort(key=lambda item: str(item.get("at")))
+                state["provider_failures"] = known[-_RUNTIME_FAILURES_KEPT:]
                 changed = True
 
         if not changed:

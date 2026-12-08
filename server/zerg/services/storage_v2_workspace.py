@@ -764,6 +764,11 @@ def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime,
     return sent_at, failed_at, payload, f"{failure_headline(cls)}: {words}"
 
 
+# How far apart a hook's failure report and the transcript's record of the
+# same failure can be stamped.
+_HOOK_FAILURE_MATCH = timedelta(seconds=30)
+
+
 def _page_items(
     *,
     owner_id: int,
@@ -862,15 +867,28 @@ def _page_items(
     if event_timestamps:
         min_ts = min(event_timestamps)
         max_ts = max(event_timestamps)
+        transcript_error_times = [
+            at
+            for fact in facts
+            if fact.get("kind") == "step.api_error" and fact.get("source_epoch") != "hook" and (at := _parse_ts(fact.get("at"))) is not None
+        ]
         for fact_index, fact in enumerate(facts):
             if fact.get("kind") != "step.api_error":
                 continue
             pos = fact.get("source_position")
-            if type(pos) is not int or pos in attached_api_error_positions:
-                continue
             fact_at = _parse_ts(fact.get("at"))
             if fact_at is None:
                 continue
+            if fact.get("source_epoch") == "hook":
+                # A failure the provider reported by hook (Claude's StopFailure)
+                # that its transcript also holds is shown once, from the transcript.
+                if any(abs(at - fact_at) <= _HOOK_FAILURE_MATCH for at in transcript_error_times):
+                    continue
+                event_id = f"{api_error_id_prefix}:hook:{fact_at.isoformat()}"
+            elif type(pos) is not int or pos in attached_api_error_positions:
+                continue
+            else:
+                event_id = f"{api_error_id_prefix}:{pos}"
             if page_is_tail:
                 if fact_at < min_ts:
                     continue
@@ -885,7 +903,7 @@ def _page_items(
                     len(events) + fact_index,
                     _notice_item(
                         session_id=session_id,
-                        event_id=f"{api_error_id_prefix}:{pos}",
+                        event_id=event_id,
                         at=fact_at,
                         content_text=_format_api_error_text(_served_api_error(payload)),
                         api_error=_served_api_error(payload),

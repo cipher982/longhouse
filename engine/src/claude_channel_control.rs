@@ -1018,7 +1018,9 @@ fn turn_control_at(
         {
             None
         }
-        "SessionStart" | "UserPromptSubmit" | "Stop" => {
+        // `StopFailure` ends the turn instead of `Stop` when the provider
+        // failed it; Claude ignores its output, so a pending steer cannot ride it.
+        "SessionStart" | "UserPromptSubmit" | "Stop" | "StopFailure" => {
             let _ = std::fs::remove_file(&request);
             let _ = std::fs::remove_file(&tool);
             let _ = std::fs::remove_file(&steer);
