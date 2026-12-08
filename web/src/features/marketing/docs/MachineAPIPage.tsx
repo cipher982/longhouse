@@ -88,7 +88,7 @@ curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
 #   branch_mode    - head|all (include abandoned branches)`}
       </CodeBlock>
       <p>
-        Returns the raw event stream — messages, tool calls, tool outputs, and
+        Returns the raw event stream: messages, tool calls, tool outputs, and
         system events in chronological order.
       </p>
 

@@ -486,7 +486,7 @@ final class TimelineViewModel: ObservableObject {
             streamAuthRefreshAttempted = false
             if hasReceivedFirstConnect {
                 applyConnectivity(.streamSignal(.reconnected), generation: generation)
-                logger.info("timeline stream reconnected — bootstrapping snapshot")
+                logger.info("timeline stream reconnected; bootstrapping snapshot")
                 await refresh(using: appState, reloadWidget: true)
             } else {
                 hasReceivedFirstConnect = true

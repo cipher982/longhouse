@@ -22,7 +22,7 @@ import { MACHINE_RECONCILIATION_MS, useMachineDirectory, useMachineDirectoryStre
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import "./styles/layout.css";
 import { XIcon } from "@/shared/ui/icons";
-import { getNavItems } from "./navigation/navItems";
+import { getNavItems, isNavItemActive } from "./navigation/navItems";
 import { HeaderSlotContext, MobileNavSlotContext, isSessionRoute } from "./headerSlot";
 import { preloadMachinesPage } from "./routeChunks";
 
@@ -219,10 +219,9 @@ function WelcomeHeader({
       </div>
 
       <nav className="header-nav" aria-label="Main navigation">
-        {navItems.map(({ label, href, testId }) => {
-          const isActive =
-            location.pathname === href ||
-            (href !== '/' && location.pathname.startsWith(href))
+        {navItems.map((item) => {
+          const { label, href, testId } = item;
+          const isActive = isNavItemActive(item, location.pathname);
 
           const routePreload = href === "/machines" ? preloadMachinesPage : undefined;
           return (
@@ -314,10 +313,9 @@ function WelcomeHeader({
         </button>
       </div>
       <div className="mobile-nav-links">
-        {navItems.map(({ label, href }) => {
-          const isActive =
-            location.pathname === href ||
-            (href !== '/' && location.pathname.startsWith(href));
+        {navItems.map((item) => {
+          const { label, href } = item;
+          const isActive = isNavItemActive(item, location.pathname);
 
           return (
             <button
@@ -334,19 +332,6 @@ function WelcomeHeader({
             </button>
           );
         })}
-        {user && (
-          <button
-            type="button"
-            className={clsx("mobile-nav-link", { "mobile-nav-link--active": location.pathname.startsWith("/settings") })}
-            aria-current={location.pathname.startsWith("/settings") ? "page" : undefined}
-            onClick={() => {
-              navigate("/settings");
-              closeMobileNav();
-            }}
-          >
-            Settings
-          </button>
-        )}
       </div>
       {compact ? (
         <div

@@ -10,10 +10,6 @@
   border-color: var(--color-error, #c0392b);
 }
 
-.data-settings-nav {
-  margin: 0 0 1rem;
-}
-
 .data-settings-exports {
   list-style: none;
   padding: 0;

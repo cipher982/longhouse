@@ -402,12 +402,12 @@ extension SessionChecklistDockView {
     }
 }
 
-#Preview("Plan Dock — Dark") {
+#Preview("Plan Dock (Dark)") {
     SessionPlanPreviewShell()
         .preferredColorScheme(.dark)
 }
 
-#Preview("Plan Dock — Light") {
+#Preview("Plan Dock (Light)") {
     SessionPlanPreviewShell()
         .preferredColorScheme(.light)
 }

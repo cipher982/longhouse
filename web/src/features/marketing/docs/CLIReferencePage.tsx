@@ -74,7 +74,7 @@ longhouse antigravity`}
                 {provider.nativeLaunchCommand ? (
                   <code>{provider.nativeLaunchCommand}</code>
                 ) : (
-                  "—"
+                  "none"
                 )}
               </td>
               <td>{yesNo(provider.launchAndSend)}</td>
@@ -238,7 +238,7 @@ longhouse-server serve --stop               # stop the background server`}
       </CodeBlock>
       <p>
         On a loopback bind auth is off for frictionless local use. On a public
-        bind it is required — see{" "}
+        bind it is required; see{" "}
         <Link to="/docs/configuration">Configuration</Link>.
       </p>
 
@@ -301,7 +301,7 @@ longhouse-server tail SESSION_ID --roles user,assistant -n 50`}
       <CodeBlock title="terminal">
         {`longhouse-server send SESSION_ID "Check the failing test in auth.py"
 longhouse-server inbox
-longhouse-server reply INPUT_ID "Fixed — it was the token clock skew"`}
+longhouse-server reply INPUT_ID "Fixed: it was the token clock skew"`}
       </CodeBlock>
 
       <h3>longhouse-server continue</h3>
@@ -342,7 +342,7 @@ longhouse-server upgrade`}
       <h2>Listing what is running</h2>
       <p>
         There is no <code>wall</code> subcommand on either binary. The wall is a
-        query on the Machine API and the browser view over it — see{" "}
+        query on the Machine API and the browser view over it; see{" "}
         <Link to="/docs/api">Machine API</Link>.
       </p>
       <CodeBlock title="terminal">

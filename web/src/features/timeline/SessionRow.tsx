@@ -85,11 +85,14 @@ export const SessionRow = memo(function SessionRow({
   const provider = session.provider;
   const machine = getMachineLabel(session.device_id);
   const control = getRowControlPresentation(session.session_state);
-  // Product noun for the mode hairline chip — Helm / Shadow / Console, the
-  // canonical three modes (see Longhouse ARCHITECTURE.md). Distinct from
-  // `control`, which is the finer-grained access capability (live control /
-  // reattach / observe only / search only) used for the chip's a11y title.
-  const modeChipLabel = getModeChipLabel(session.session_state.mode);
+  // Mode chip (Helm / Console / Shadow, labelled by what you can do here).
+  // Distinct from `control`, the finer-grained access capability.
+  const modeChip = getModeChip(session.session_state.mode);
+  // The chip says what you can do here; the hover sentence says why, plus the
+  // one access state that changes that answer (the machine is offline).
+  const modeChipTitle = modeChip
+    ? control.tone === "degraded" ? `${modeChip.title} ${control.title}.` : modeChip.title
+    : null;
   const startedAtIso = session.started_at;
   // Unread rows label by result completion while resting in Open.
   const unreadOutcome = session.session_state.last_result_outcome;
@@ -303,14 +306,15 @@ export const SessionRow = memo(function SessionRow({
       </span>
 
       <span className="inbox-row-mode">
-        {modeChipLabel ? (
+        {modeChip ? (
           <span
             className="inbox-row-mode-chip"
             data-testid="session-row-control"
-            title={control.title}
-            aria-label={control.title}
+            data-mode={modeChip.mode}
+            title={modeChipTitle ?? undefined}
+            aria-label={`${modeChip.label}. ${modeChipTitle}`}
           >
-            {modeChipLabel}
+            {modeChip.label}
           </span>
         ) : null}
       </span>
@@ -434,17 +438,32 @@ export function getRowLampState({
   }
 }
 
-/** Helm / Shadow / Console — the product's canonical mode nouns, straight off
- * the server's `session_state.mode`. Drives the timeline row's hairline chip.
- * An unrecognized/unknown mode omits the chip entirely rather than guessing. */
-function getModeChipLabel(mode: SessionStateFacts["mode"]): string | null {
+type ModeChip = { mode: "helm" | "console" | "shadow"; label: string; title: string };
+
+/** The row's mode chip, from the server's `session_state.mode`. The three modes
+ * (Helm, Console, Shadow; Longhouse ARCHITECTURE.md) are named by what a
+ * person can do from this page, since the mode nouns mean nothing to someone
+ * new. An unknown mode omits the chip rather than guessing. */
+export function getModeChip(mode: SessionStateFacts["mode"]): ModeChip | null {
   switch (mode) {
     case "helm":
-      return "Helm";
+      return {
+        mode,
+        label: "Steer here",
+        title: "Started in a terminal with Longhouse. Messages you send here go to that session.",
+      };
     case "console":
-      return "Console";
+      return {
+        mode,
+        label: "Run here",
+        title: "Runs in the background on your machine. Send a message here to start its next turn.",
+      };
     case "shadow":
-      return "Shadow";
+      return {
+        mode,
+        label: "View only",
+        title: "Started outside Longhouse. You can read and search it here, but not send to it.",
+      };
     default:
       return null;
   }

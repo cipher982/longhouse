@@ -72,7 +72,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version", value: appVersion)
                 } footer: {
-                    Text("Longhouse — native iOS pager")
+                    Text("Longhouse native iOS pager")
                         .font(.caption2)
                 }
                 .listRowBackground(Ember.card)

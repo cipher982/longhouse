@@ -46,7 +46,7 @@ longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com`}
           <code>--domain</code> with no password configured,{" "}
           <code>longhouse-server serve</code> prints what to set and exits
           non-zero. Pass <code>--allow-public-no-auth</code> only when something
-          in front of it — a reverse proxy that authenticates — already does the
+          in front of it (a reverse proxy that authenticates) already does the
           job.
         </p>
       </div>
@@ -65,7 +65,7 @@ longhouse-server serve --host 0.0.0.0 --port 80`}
           <strong>The environment does not move the bind.</strong>{" "}
           <code>LONGHOUSE_HOST</code> and <code>LONGHOUSE_PORT</code> feed the
           resolved configuration that <code>longhouse-server config show</code>{" "}
-          and local-health report — they do not change where{" "}
+          and local-health report. They do not change where{" "}
           <code>serve</code> listens. Exporting{" "}
           <code>LONGHOUSE_HOST=0.0.0.0</code> and starting the server leaves it
           on loopback. Use <code>--host</code>.
@@ -124,7 +124,7 @@ longhouse-server serve --db sqlite:///path/to/your.db`}
             <td><code>127.0.0.1</code> / <code>8080</code></td>
             <td>
               Resolved config reported by diagnostics. Does not change the{" "}
-              <code>serve</code> bind — use <code>--host</code> / <code>--port</code>.
+              <code>serve</code> bind; use <code>--host</code> / <code>--port</code>.
             </td>
           </tr>
           <tr>
@@ -207,7 +207,7 @@ export INTERNAL_API_SECRET=$(openssl rand -hex 32)
 longhouse-server serve --host 0.0.0.0 --domain longhouse.example.com`}
       </CodeBlock>
       <p>
-        Put a reverse proxy (nginx, Caddy) in front for TLS —{" "}
+        Put a reverse proxy (nginx, Caddy) in front for TLS:{" "}
         <code>reverse_proxy 127.0.0.1:8080</code> is the whole Caddy config. The
         hosted plan handles all of this if you prefer not to run
         infrastructure.

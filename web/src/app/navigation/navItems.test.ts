@@ -21,7 +21,7 @@ describe("getNavItems", () => {
     expect(getNavItems()).toEqual([
       { label: "Timeline", href: "/timeline", testId: "global-timeline-tab" },
       { label: "Machines", href: "/machines", testId: "global-machines-tab" },
-      { label: "Speed", href: "/speed", testId: "global-speed-tab" },
+      { label: "Settings", href: "/settings", testId: "global-settings-tab", alsoActiveOn: ["/speed"] },
     ]);
   });
 
@@ -31,7 +31,7 @@ describe("getNavItems", () => {
     expect(getNavItems().map((item) => item.href)).toEqual([
       "/timeline",
       "/machines",
-      "/speed",
+      "/settings",
     ]);
   });
 
@@ -60,6 +60,16 @@ describe("getNavItems", () => {
     },
     15_000,
   );
+
+  it("keeps the operator Speed page out of the main navigation", async () => {
+    const { getNavItems, isNavItemActive } = await import("./navItems");
+    const items = getNavItems();
+    expect(items.map((item) => item.href)).not.toContain("/speed");
+    const settings = items.find((item) => item.href === "/settings")!;
+    expect(isNavItemActive(settings, "/speed")).toBe(true);
+    expect(isNavItemActive(settings, "/settings/devices")).toBe(true);
+    expect(isNavItemActive(settings, "/settingsx")).toBe(false);
+  });
 
   it("keeps demo navigation minimal", async () => {
     configState.demoMode = true;

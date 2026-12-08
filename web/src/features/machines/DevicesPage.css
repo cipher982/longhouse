@@ -62,9 +62,29 @@
 }
 
 .device-actions {
-  display: flex;
-  gap: 0.5rem;
-  justify-content: flex-end;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* A phone fits four columns: the creation date is the one that goes. */
+@media (max-width: 720px) {
+  .devices-section {
+    overflow-x: auto;
+  }
+
+  .devices-table th,
+  .devices-table td {
+    padding: 0.625rem 0.625rem;
+  }
+
+  .devices-table .device-created {
+    display: none;
+  }
+
+  .devices-table .device-actions,
+  .devices-table .device-actions button {
+    white-space: normal;
+  }
 }
 
 /* Token reveal banner */

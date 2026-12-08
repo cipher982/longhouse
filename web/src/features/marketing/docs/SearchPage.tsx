@@ -22,15 +22,15 @@ export default function SearchPage() {
       </p>
       <ul>
         <li>
-          <strong>Conversation messages</strong> — both user prompts and
+          <strong>Conversation messages:</strong> both user prompts and
           assistant responses
         </li>
         <li>
-          <strong>Tool calls and outputs</strong> — file edits, bash commands,
+          <strong>Tool calls and outputs:</strong> file edits, bash commands,
           search results, and every other tool the model used
         </li>
         <li>
-          <strong>Session metadata</strong> — project name, git branch,
+          <strong>Session metadata:</strong> project name, git branch,
           working directory, timestamps
         </li>
       </ul>
@@ -56,7 +56,7 @@ export default function SearchPage() {
 
       <h2>Recall</h2>
       <p>
-        Recall is semantic search — it finds sessions by meaning, not just
+        Recall is semantic search: it finds sessions by meaning, not just
         keywords. When you search for "how did I handle rate limiting," recall
         finds sessions where you solved rate limiting even if those exact words
         were never used.
@@ -74,7 +74,7 @@ longhouse-server recall "the session where I fixed the CI pipeline"`}
         <p>
           <strong>See also:</strong> the wall query,{" "}
           <code>GET /api/agents/sessions/wall</code>, returns active and
-          recently active sessions across projects — a quick way to find what
+          recently active sessions across projects, a quick way to find what
           you or others are working on right now.
         </p>
       </div>

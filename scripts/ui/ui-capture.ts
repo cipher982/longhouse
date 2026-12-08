@@ -1784,7 +1784,12 @@ async function captureBundle(
   sweep = false,
 ): Promise<CaptureResult> {
   const query = scene === "landing-search" ? `?query=${encodeURIComponent(LANDING_SEARCH_QUERY)}` : "";
-  const url = `${baseUrl}${PAGE_DEFINITIONS[pageName].path}${query}`;
+  // The first-run fixture's only machine is alex-macbook, not cinder.
+  const pagePath =
+    pageName === "machine-detail" && scene === FIRST_RUN_MACHINE_SCENE
+      ? "/machines/alex-macbook"
+      : PAGE_DEFINITIONS[pageName].path;
+  const url = `${baseUrl}${pagePath}${query}`;
   console.log(`  Navigating to ${url}...`);
 
   await installScenePageOverrides(page, scene, pageName);

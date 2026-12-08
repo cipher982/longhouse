@@ -527,7 +527,7 @@ export function SessionLedger({
                             latest {observedAgeLabel(task.latestActivityAt, inspectorNowMs)}
                           </span>
                           <span title={task.toolCalls == null ? "No exact child archive join" : undefined}>
-                            archive tools {task.toolCalls == null ? "—" : task.toolCalls}
+                            archive tools {task.toolCalls == null ? "none" : task.toolCalls}
                           </span>
                         </div>
                         {task.registeredAt || task.endedAt ? (

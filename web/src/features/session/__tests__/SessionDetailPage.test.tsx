@@ -929,7 +929,7 @@ describe("SessionDetailPage", () => {
       expect(row).not.toHaveTextContent("Result not recorded yet.");
       expect(row).toHaveTextContent(/Waiting for return|Unconfirmed|No output recorded/);
       expect(row).not.toHaveTextContent(
-        "Tool call dropped \u2014 no result was ever recorded.",
+        "Tool call dropped. No result was ever recorded.",
       );
     } finally {
       vi.useRealTimers();
@@ -1108,7 +1108,7 @@ describe("SessionDetailPage", () => {
     const row = screen.getByText("Shell").closest('[data-row-kind="tool"]');
     expect(row).not.toBeNull();
     expect(row).toHaveTextContent(
-      "Tool call dropped \u2014 no result was ever recorded.",
+      "Tool call dropped. No result was ever recorded.",
     );
     expect(row).not.toHaveTextContent("Result not recorded yet.");
   });

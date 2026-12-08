@@ -33,7 +33,7 @@ enum TranscriptPalette {
               /* Ember by day: vellum ground, ink text. Color is signal, not
                  decoration: flame is the live node, ember is attention, gold is
                  the link and the brand, brass is the tool trace.
-                 Emitted from TranscriptPalette (Swift) — do not hand-edit here. */
+                 Emitted from TranscriptPalette (Swift). Do not hand-edit here. */
               --page: #f3ebdc;
               --text: #2a1f15;
               --primary: #2a1f15;

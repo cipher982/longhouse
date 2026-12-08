@@ -28,7 +28,7 @@ export default function RemoteControlPage() {
       <div className="docs-callout">
         <p>
           <strong>Managed vs unmanaged.</strong> Sessions started with bare
-          provider CLIs are imported as unmanaged history—they land in the
+          provider CLIs are imported as unmanaged history. They land in the
           timeline but Longhouse does not own their live control channel. Use{" "}
           <code>longhouse claude</code> or <code>longhouse codex</code> as the
           normal launch path when you want a session to stay steerable long
@@ -60,7 +60,7 @@ longhouse codex     # starts Codex CLI with control channel`}
       </CodeBlock>
       <p>
         The session still runs in your terminal. The difference is that
-        Longhouse can reach it later — from another terminal, the browser, or
+        Longhouse can reach it later from another terminal, the browser, or
         the API. One session, one execution owner, but multiple surfaces to
         observe and interact with it.
       </p>
@@ -70,7 +70,7 @@ longhouse codex     # starts Codex CLI with control channel`}
       <h3>See what is running</h3>
       <p>
         The timeline is the primary view. The same data is one query on the
-        Machine API, which is what scripts should use — there is no{" "}
+        Machine API, which is what scripts should use. There is no{" "}
         <code>wall</code> subcommand on either binary.
       </p>
       <CodeBlock title="terminal">
@@ -101,7 +101,7 @@ longhouse codex     # starts Codex CLI with control channel`}
         {`longhouse-server continue SESSION_ID "Now run the integration tests"`}
       </CodeBlock>
       <p>
-        This works from the browser too — open the session detail page and use
+        This works from the browser too: open the session detail page and use
         the continue action.
       </p>
 
@@ -110,7 +110,7 @@ longhouse codex     # starts Codex CLI with control channel`}
         The timeline, session detail, wall query, tail, and send all point at
         the same session surface. Actions you take in the browser are visible
         from the CLI and vice versa. There is no separate &quot;browser
-        session&quot; or &quot;CLI session&quot; — there is one session with
+        session&quot; or &quot;CLI session&quot;. There is one session with
         multiple ways to reach it.
       </p>
 

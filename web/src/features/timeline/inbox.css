@@ -717,6 +717,18 @@
       display: none;
     }
 
+    /* A phone line fits the title or the summary, not both: the title gets
+     * it. A search snippet still shows, since it is why the row matched. */
+    .inbox-row-title {
+      flex-shrink: 1;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .inbox-row-summary:not(.inbox-row-summary--snippet) {
+      display: none;
+    }
+
     .inbox-row-activity {
       min-width: 0;
     }

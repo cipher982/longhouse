@@ -41,7 +41,7 @@ export default function TermsPage() {
         <div className="legal-content">
           <h2>What This Covers</h2>
           <p>
-            These terms cover the hosted service at longhouse.ai — the account, the instance we run
+            These terms cover the hosted service at longhouse.ai: the account, the instance we run
             for you, and the apps that talk to it. Using it means you accept them.
           </p>
           <p>
@@ -63,7 +63,7 @@ export default function TermsPage() {
           <h2>Your Content</h2>
           <p>
             Your sessions and transcripts are yours. You give us permission to store, transmit, and
-            process them for the sole purpose of running the service for you — including sending
+            process them for the sole purpose of running the service for you, including sending
             excerpts to a model provider to generate titles and summaries, which our{" "}
             <Link to="/privacy">Privacy Policy</Link> describes in detail.
           </p>
@@ -82,7 +82,7 @@ export default function TermsPage() {
             <li>resell the hosted service as your own</li>
           </ul>
           <p>
-            Testing your own instance for vulnerabilities is fine and welcome — tell us what you
+            Testing your own instance for vulnerabilities is fine and welcome. Tell us what you
             find, per the disclosure process on our <Link to="/security">Security</Link> page.
           </p>
 
@@ -91,7 +91,7 @@ export default function TermsPage() {
             Self-hosting is free. The hosted plan is $20 a month, billed through Stripe until you
             cancel. Cancel anytime from the billing portal; you keep access through the period you
             already paid for, and we don't prorate a partial month. If something goes wrong on our
-            end, email us — we would rather refund you than argue.
+            end, email us. We would rather refund you than argue.
           </p>
 
           <h2>Data Retention and Deletion</h2>
@@ -108,7 +108,7 @@ export default function TermsPage() {
             Off-site backups are the exception: a snapshot taken before you deleted still holds
             the data until that snapshot rotates out, and we don't restore deleted data. Because
             transcripts routinely capture live credentials, rotate any secret that appeared in one
-            instead of relying on deletion — the detail is on our{" "}
+            instead of relying on deletion. The detail is on our{" "}
             <Link to="/security">Security</Link> page and in the{" "}
             <Link to="/privacy">Privacy Policy</Link>.
           </p>

@@ -41,7 +41,7 @@ export default function PrivacyPage() {
         <div className="legal-content">
           <p>
             This covers the hosted service at longhouse.ai. If you self-host, none of your
-            sessions reach us — you are the operator, and the only third parties involved are
+            sessions reach us. You are the operator, and the only third parties involved are
             the ones you configure yourself.
           </p>
 
@@ -112,35 +112,35 @@ export default function PrivacyPage() {
           </p>
           <ul>
             <li>
-              <strong>OpenRouter</strong>, routing to <strong>DeepSeek</strong> — excerpts of your
+              <strong>OpenRouter</strong>, routing to <strong>DeepSeek</strong>: excerpts of your
               session transcripts, for generating titles and summaries, and only if you turn that
               on. It is off by default, and while it is off we send them nothing. There is no
               self-serve switch yet: email us to turn it on, and email us to turn it back off.
             </li>
             <li>
-              <strong>Google</strong> — your email address and profile name, if you sign in with
+              <strong>Google</strong>: your email address and profile name, if you sign in with
               Google.
             </li>
             <li>
-              <strong>Stripe</strong> — your email address and your payment details, for paid plans.
+              <strong>Stripe</strong>: your email address and your payment details, for paid plans.
               Card numbers go to Stripe, not to us.
             </li>
             <li>
-              <strong>Amazon SES</strong> — your email address and the contents of mail we send you,
+              <strong>Amazon SES</strong>: your email address and the contents of mail we send you,
               such as email verification and alerts.
             </li>
             <li>
-              <strong>Apple (APNs)</strong> — if you use the iOS app with notifications enabled, the
+              <strong>Apple (APNs)</strong>: if you use the iOS app with notifications enabled, the
               session title and summary travel in the push payload.
             </li>
             <li>
-              <strong>Backblaze B2</strong> — off-site backups of the hosted database.
+              <strong>Backblaze B2</strong>: off-site backups of the hosted database.
             </li>
             <li>
-              <strong>Cloudflare</strong> — DNS and inbound mail routing for longhouse.ai.
+              <strong>Cloudflare</strong>: DNS and inbound mail routing for longhouse.ai.
             </li>
             <li>
-              <strong>Umami analytics</strong>, which we run ourselves — page views on our marketing,
+              <strong>Umami analytics</strong>, which we run ourselves: page views on our marketing,
               signup, and billing pages, plus a session recorder that replays interactions on those
               pages. It is not loaded on the hosted instances that hold your sessions.
             </li>

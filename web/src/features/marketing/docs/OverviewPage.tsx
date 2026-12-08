@@ -4,7 +4,7 @@ import { usePageMeta } from "@/shared/hooks/usePageMeta";
 export default function OverviewPage() {
   usePageMeta({
     title: "Documentation - Longhouse",
-    description: "Learn how to use Longhouse — mission control for your CLI agent sessions.",
+    description: "Learn how to use Longhouse, mission control for your CLI agent sessions.",
   });
 
   return (
@@ -19,7 +19,7 @@ export default function OverviewPage() {
       <div className="docs-callout">
         <p>
           <strong>New here?</strong> Start with the{" "}
-          <Link to="/docs/quickstart">Quick Start</Link> — you will have
+          <Link to="/docs/quickstart">Quick Start</Link>. You will have
           Longhouse running, your first session in the timeline, and the normal
           launch path in under two minutes.
         </p>
@@ -44,21 +44,21 @@ export default function OverviewPage() {
       <h3>The core loop</h3>
       <ol>
         <li>
-          <strong>Import</strong> — Longhouse reads the session files your CLI
+          <strong>Import:</strong> Longhouse reads the session files your CLI
           tools already produce: new sessions by default, older history when
           you choose it. No workflow changes required.
         </li>
         <li>
-          <strong>Find</strong> — Full-text search across every conversation,
+          <strong>Find:</strong> Full-text search across every conversation,
           tool call, and file edit. Find the session where you already solved
           the problem.
         </li>
         <li>
-          <strong>Inspect</strong> — Open the raw transcript and event history.
+          <strong>Inspect:</strong> Open the raw transcript and event history.
           The model already did the work; Longhouse makes it reusable.
         </li>
         <li>
-          <strong>Control</strong> — When you launch through Longhouse, the
+          <strong>Control:</strong> When you launch through Longhouse, the
           session becomes managed and stays reachable. Send it a message, tail
           its events, or continue where it left off.
         </li>
@@ -73,7 +73,7 @@ export default function OverviewPage() {
       </p>
       <p>
         It works on your laptop for quick lookups. It shines on a machine that
-        stays on — a VPS, Mac mini, or homelab box — where sessions keep running
+        stays on (a VPS, Mac mini, or homelab box) where sessions keep running
         after you close the lid.
       </p>
 

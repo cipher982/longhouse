@@ -345,7 +345,7 @@ export default function SessionsPage() {
     <div className="sessions-header-actions">
       {threadCards.length > 0 && (
         <span className="sessions-header-count">
-          {plural(threadCards.length, groupedQueryMode ? "result" : "task")}
+          {plural(threadCards.length, groupedQueryMode ? "result" : "session")}
         </span>
       )}
       <Button
@@ -467,7 +467,7 @@ export default function SessionsPage() {
         <div className="sessions-hero-empty">
           <EmptyState
             title="Connect your first machine"
-            description="Your sessions appear here once a machine is connected. To change how much old history is imported, use longhouse machine scope on the machine."
+            description="Longhouse gathers the coding agent sessions from your machines in one place. Connect one to start."
           />
           <div className="sessions-guided-steps">
             <ConnectMachine />
@@ -501,7 +501,7 @@ export default function SessionsPage() {
 
         {error && !catchingUp && sessions.length > 0 && (
           <div className="sessions-stale-banner" role="status">
-            <span>Unable to refresh — showing cached data.</span>
+            <span>Couldn't refresh. Showing the last list that loaded.</span>
             <button type="button" className="sessions-stale-retry" onClick={() => refetch()}>
               Retry
             </button>
@@ -518,7 +518,7 @@ export default function SessionsPage() {
           <div className="sessions-demo-banner">
             <span>These are demo sessions.</span>{" "}
             <span>
-              Link this machine with native auth and start its Machine Agent, then launch managed sessions with Longhouse when you want control after launch.
+              Connect a machine on the Machines page to see your own sessions here.
             </span>
           </div>
         )}
@@ -531,7 +531,7 @@ export default function SessionsPage() {
 
         {searchIndexRebuilding && (
           <div className="sessions-llm-hint" role="status">
-            Search index rebuilding — {searchCoverage.indexed_sessions} of {plural(searchCoverage.expected_sessions, "session")} indexed
+            Search index rebuilding: {searchCoverage.indexed_sessions} of {plural(searchCoverage.expected_sessions, "session")} indexed
           </div>
         )}
 
@@ -555,9 +555,9 @@ export default function SessionsPage() {
               title={
                 aiSearch
                   ? denseLaneDegraded
-                    ? "AI search unavailable — these are keyword matches"
-                    : "AI search on — finds by meaning (slower)"
-                  : "AI search — finds sessions by meaning"
+                    ? "AI search is unavailable, so these are keyword matches"
+                    : "AI search is on: finds sessions by meaning (slower)"
+                  : "AI search: find sessions by meaning instead of exact words"
               }
             >
               {aiSearch && (isLoading || aiSearchPending) ? (
@@ -660,9 +660,11 @@ export default function SessionsPage() {
 
           <div className="sessions-toolbar-actions">
             {headerActions}
-            <Button variant="ghost" size="sm" onClick={handleClearFilters} disabled={!hasFilters}>
-              Clear
-            </Button>
+            {hasFilters ? (
+              <Button variant="ghost" size="sm" onClick={handleClearFilters}>
+                Clear
+              </Button>
+            ) : null}
             {hasActivitySparkline ? (
               <span className="instrument-sparkline-label">
                 <Sparkline
@@ -680,7 +682,7 @@ export default function SessionsPage() {
               onClick={() => setRecallOpen((v) => !v)}
               aria-expanded={recallOpen}
               aria-controls="recall-panel"
-              aria-label="Recall — search conversation turns by meaning"
+              aria-label="Recall: search inside conversations by meaning"
               data-testid="recall-toggle"
               title="Search inside conversations by meaning"
             >
@@ -736,11 +738,11 @@ export default function SessionsPage() {
         {/* Timeline Inbox */}
         {threadCards.length === 0 ? (
           <EmptyState
-            title={searchIndexRebuilding ? `No matches yet — search index is rebuilding (${searchCoverage.indexed_sessions} of ${plural(searchCoverage.expected_sessions, "session")})` : "No timeline sessions found"}
+            title={searchIndexRebuilding ? `No matches yet. The search index is rebuilding (${searchCoverage.indexed_sessions} of ${plural(searchCoverage.expected_sessions, "session")}).` : "No sessions found"}
             description={
               hasFilters
                 ? "Try adjusting your filters or search query."
-                : "Timeline entries appear once your shipper starts syncing."
+                : "Sessions appear here as your machines upload them."
             }
             action={
               hasFilters ? (
@@ -767,8 +769,8 @@ export default function SessionsPage() {
           <div className="sessions-footer">
             <span className="sessions-count">
               {groupedQueryMode
-                ? `Showing ${plural(threadCards.length, "grouped result")} from ${plural(total, "matching session")}`
-                : `Showing ${threadCards.length} of ${plural(total, "task thread")}`}
+                ? `Showing ${plural(threadCards.length, "result")} from ${plural(total, "matching session")}`
+                : `Showing ${threadCards.length} of ${plural(total, "session")}`}
             </span>
             {hasMore && (
               <Button

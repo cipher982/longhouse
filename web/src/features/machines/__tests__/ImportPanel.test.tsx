@@ -93,7 +93,7 @@ describe("ImportPanel", () => {
     renderPanel();
     expect(
       await screen.findByText(
-        "The server is older than the engine on cinder and rejected uploads; waiting for the server to update.",
+        "This Longhouse server is older than the Longhouse on cinder, so it refused the uploads. The import resumes once the server is updated.",
       ),
     ).toBeInTheDocument();
   });

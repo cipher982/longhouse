@@ -955,7 +955,7 @@ function ToolDetailView({
           ) : (
             <div className="tl-detail__empty">
               {dropped
-                ? "Tool call dropped — no result was ever recorded."
+                ? "Tool call dropped. No result was ever recorded."
                 : interaction.callEvent?.tool_call_state === "failed"
                   ? "The tool failed without recording any output."
                   : awaitingResult
@@ -1372,7 +1372,7 @@ function ActivityChip({
                   <span className="tl-noise__item-label" style={{ color: info.color }}>
                     {info.displayName}
                   </span>
-                  <span className="tl-noise__item-summary">{intent || editLabel || sum || "—"}</span>
+                  <span className="tl-noise__item-summary">{intent || editLabel || sum || "-"}</span>
                 </button>
                 {isOpen ? (
                   <div id={childDetailId}>

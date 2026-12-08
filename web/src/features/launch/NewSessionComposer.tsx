@@ -374,7 +374,7 @@ export default function NewSessionComposer({
                       type="text"
                       value={form.displayName}
                       onChange={(event) => form.setDisplayName(event.target.value)}
-                      placeholder="e.g. zerg — refactor launch"
+                      placeholder="e.g. zerg: refactor launch"
                       data-testid="launch-display-name"
                     />
                   </label>
@@ -437,7 +437,7 @@ function LaunchEmptyState({ machines }: { machines: MachineDirectoryEntry[] }) {
   if (machines.length === 0) {
     return (
       <div className="new-session__empty" data-testid="launch-no-machines">
-        <p>No enrolled machines yet.</p>
+        <p>No machines connected yet. Connect one to start a session on it.</p>
         <ConnectMachine />
       </div>
     );

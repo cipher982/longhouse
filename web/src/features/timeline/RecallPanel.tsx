@@ -137,16 +137,16 @@ export function RecallPanel({ project, provider }: RecallPanelProps) {
       ? `${indexedSessions} of ${plural(expectedSessions, "session")}`
       : null;
   const coverageSummary = isRebuilding
-    ? `Search index rebuilding${rebuildProgress ? ` — ${rebuildProgress} indexed` : ""}`
+    ? `Search index rebuilding${rebuildProgress ? `: ${rebuildProgress} indexed` : ""}`
     : coverage?.complete
-      ? "Corpus current"
+      ? "Index up to date"
       : null;
 
   return (
     <div className="recall-panel" data-testid="recall-panel">
       <div className="recall-panel-header">
         <h3 className="recall-panel-title">Recall</h3>
-        <p className="recall-panel-description">Search compact conversation snippets, then open only the useful results.</p>
+        <p className="recall-panel-description">Search what was said inside your sessions, then open the ones you need.</p>
       </div>
 
       <div className="recall-panel-search">
@@ -168,7 +168,7 @@ export function RecallPanel({ project, provider }: RecallPanelProps) {
               aria-pressed={mode === option}
               onClick={() => setMode(option)}
             >
-              {option === "auto" ? "Hybrid" : option === "semantic" ? "Semantic" : "Lexical"}
+              {option === "auto" ? "Best match" : option === "semantic" ? "By meaning" : "Exact words"}
             </button>
           ))}
         </div>
@@ -186,7 +186,7 @@ export function RecallPanel({ project, provider }: RecallPanelProps) {
           <EmptyState
             variant="error"
             title="Recall unavailable"
-            description="The recall index is not ready. Try again after indexing finishes."
+            description="The search index is not ready yet. Try again in a few minutes."
           />
         )}
 
@@ -195,8 +195,8 @@ export function RecallPanel({ project, provider }: RecallPanelProps) {
             title={
               isRebuilding
                 ? rebuildProgress
-                  ? `No matches yet — search index is rebuilding (${rebuildProgress})`
-                  : "No matches yet — search index is rebuilding"
+                  ? `No matches yet. The search index is rebuilding (${rebuildProgress}).`
+                  : "No matches yet. The search index is rebuilding."
                 : "No matches found"
             }
             description={isRebuilding ? undefined : `No conversation turns matched "${debouncedQuery}".`}

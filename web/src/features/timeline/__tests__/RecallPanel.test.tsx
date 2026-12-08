@@ -76,7 +76,7 @@ describe("RecallPanel", () => {
     expect(screen.getByText("Lexical + Semantic")).toBeInTheDocument();
     expect(screen.getByText("longhouse · codex")).toBeInTheDocument();
     expect(screen.getByText("The migration completed successfully.")).toBeInTheDocument();
-    expect(screen.getByText(/Corpus current/)).toBeInTheDocument();
+    expect(screen.getByText(/Index up to date/)).toBeInTheDocument();
     expect(hookMocks.useRecallContext).toHaveBeenCalledWith(null);
     expect(screen.queryByText("The full migration context.")).not.toBeInTheDocument();
   });
@@ -104,8 +104,8 @@ describe("RecallPanel", () => {
       </MemoryRouter>,
     );
 
-    expect(screen.getByRole("status")).toHaveTextContent("Search index rebuilding — 8 of 9 sessions indexed");
-    expect(screen.queryByText(/Corpus current/)).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Search index rebuilding: 8 of 9 sessions indexed");
+    expect(screen.queryByText(/Index up to date/)).not.toBeInTheDocument();
   });
 
   it("shows lexical rebuild coverage for recall misses and hides it when complete", () => {
@@ -132,7 +132,7 @@ describe("RecallPanel", () => {
         <RecallPanel />
       </MemoryRouter>,
     );
-    expect(screen.getByText("No matches yet — search index is rebuilding (8 of 10 sessions)")).toBeInTheDocument();
+    expect(screen.getByText("No matches yet. The search index is rebuilding (8 of 10 sessions).")).toBeInTheDocument();
     unmount();
 
     hookMocks.useRecall.mockReturnValue({
@@ -154,7 +154,7 @@ describe("RecallPanel", () => {
         <RecallPanel />
       </MemoryRouter>,
     );
-    expect(screen.queryByText(/Search index rebuilding —/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Search index rebuilding:/)).not.toBeInTheDocument();
   });
 
   it.each([
@@ -193,7 +193,7 @@ describe("RecallPanel", () => {
         <RecallPanel />
       </MemoryRouter>,
     );
-    expect(screen.getByText("No matches yet — search index is rebuilding")).toBeInTheDocument();
+    expect(screen.getByText("No matches yet. The search index is rebuilding.")).toBeInTheDocument();
     expect(screen.queryByText("No matches found")).not.toBeInTheDocument();
     expect(screen.getByTestId("recall-panel")).not.toHaveTextContent(/null| of \d+ sessions?/);
   });
@@ -221,7 +221,7 @@ describe("RecallPanel", () => {
     );
 
     expect(hookMocks.useRecall).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "auto" }));
-    await user.click(screen.getByRole("button", { name: "Lexical" }));
+    await user.click(screen.getByRole("button", { name: "Exact words" }));
 
     expect(hookMocks.useRecall).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "lexical" }));
   });

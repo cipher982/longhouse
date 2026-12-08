@@ -23,6 +23,7 @@ import {
   type WaterfallBar,
 } from "./speedModel";
 import "./SpeedPage.css";
+import { SettingsTabs } from "@/app/navigation/SettingsTabs";
 
 // The report is per-minute rollups from speed.db, so nothing on it changes
 // faster than once a minute; a 30 s refetch while the tab is visible keeps it
@@ -346,11 +347,12 @@ export default function SpeedPage() {
 
   return (
     <PageShell size="wide" className="speed-page">
+      <SettingsTabs />
       <header className="speed-header">
         <div>
           <h1 className="speed-title">Speed</h1>
           <p className="speed-summary">
-            Latency measured on this runtime, kept in minute rollups.
+            How fast this Longhouse responds, measured on this server in one-minute rollups.
             {data?.ledger.available && ` ${data.window} window, ${formatSpan(data.ledger.window_minutes ?? 0)} of it measured; rates are per measured minute.`}
             {data && ` Updated ${new Date(dataUpdatedAt).toLocaleTimeString()}.`}
           </p>

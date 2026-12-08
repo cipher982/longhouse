@@ -57,7 +57,7 @@ export default function IntegrationsPage() {
       <p>
         All seven launch through the native <code>longhouse</code> CLI and land in
         the same timeline. What they can do after launch differs, and the
-        difference is not cosmetic — it is what each provider&apos;s own CLI
+        difference is not cosmetic: it is what each provider&apos;s own CLI
         exposes. The table is generated from{" "}
         <code>schemas/managed_providers.yml</code>, the same contract the
         runtime reads, so it cannot drift from what the product will let you do.
@@ -81,7 +81,7 @@ export default function IntegrationsPage() {
                 {provider.nativeLaunchCommand ? (
                   <code>{provider.nativeLaunchCommand}</code>
                 ) : (
-                  "—"
+                  "none"
                 )}
               </td>
               <td>{yesNo(provider.launchAndSend)}</td>
@@ -120,7 +120,7 @@ export default function IntegrationsPage() {
                 <td><code>{source.binary}</code></td>
                 <td>
                   {source.paths.length === 0 ? (
-                    "Managed launches only — no stock history directory"
+                    "Managed launches only (no stock history directory)"
                   ) : (
                     source.paths.map((path, index) => (
                       <span key={path}>

@@ -12,7 +12,7 @@ export default function SecurityPage() {
   usePageMeta({
     title: "Security - Longhouse",
     description:
-      "How Longhouse protects your data: TLS on the hosted service, secure authentication, hashed and revocable device tokens, how long we keep transcripts, and responsible disclosure.",
+      "How Longhouse protects your data: HTTPS on the hosted service and what that depends on when you self-host, sign-in, hashed and revocable device tokens, how long transcripts are kept, and responsible disclosure.",
   });
 
   return (
@@ -43,8 +43,8 @@ export default function SecurityPage() {
             <div className="security-highlight-icon">
               <ShieldIcon width={24} height={24} />
             </div>
-            <h3>TLS on Hosted</h3>
-            <p>longhouse.ai is served over HTTPS</p>
+            <h3>Encrypted Transport</h3>
+            <p>HTTPS on hosted; your setup when self-hosted</p>
           </div>
           <div className="security-highlight">
             <div className="security-highlight-icon">
@@ -72,12 +72,16 @@ export default function SecurityPage() {
         <div className="legal-content">
           <h2>Transport</h2>
           <p>
-            The hosted service is served over HTTPS. Everything your machines send it — device
-            tokens, transcripts, control commands — travels over that TLS connection.
+            The hosted service is served only over HTTPS. Everything your browser and your machines
+            send it (sign-in, device tokens, transcripts, control commands) travels encrypted.
           </p>
           <p>
-            Self-hosting is your call, and Longhouse will not add TLS for you. Native clients
-            (the CLI, the Machine Agent, the macOS and iPhone apps) accept a plain http:// address
+            On your own server, encryption depends on how you expose it, and Longhouse does not add
+            TLS for you. The browser uses whatever address you open: over a plain http:// address on
+            your network, your password and sessions cross that network unencrypted.
+          </p>
+          <p>
+            Native clients (the CLI, the Machine Agent, the macOS and iPhone apps) accept a plain http:// address
             only for loopback and for Tailscale addresses, because WireGuard already encrypts that
             link. A plain http:// address on your local network is refused unless you opt in
             explicitly, and then its device token and transcripts cross your network in the clear.
@@ -100,11 +104,15 @@ export default function SecurityPage() {
           <h2>What Sessions Contain</h2>
           <p>
             Longhouse stores agent transcripts as they were produced. It does not scrub secrets out
-            of them, so anything your agent printed — keys, tokens, passwords — is in the archive.
+            of them, so anything your agent printed (keys, tokens, passwords) is in the archive.
             Anyone who can read your Longhouse account can read those values.
           </p>
 
           <h2>Retention and Deletion</h2>
+          <p>
+            On your own server, everything (transcripts, search index, backups) lives where you put
+            it, and none of it reaches us. The rest of this section is about the hosted service.
+          </p>
           <p>
             We keep your transcripts until you delete them. Nothing expires on a timer, and we
             don't thin old history to save space.
@@ -120,7 +128,7 @@ export default function SecurityPage() {
           <p>
             Backups are the honest exception. We back the hosted database up off-site, encrypted,
             and a snapshot taken before you deleted something still holds it until that snapshot
-            ages out — recent copies for two days, daily copies for two weeks, eight weekly copies,
+            ages out: recent copies for two days, daily copies for two weeks, eight weekly copies,
             twelve monthly copies, and two annual copies. Deleted data can remain in those
             encrypted backups for up to two years. We never restore deleted data back into the service.
           </p>

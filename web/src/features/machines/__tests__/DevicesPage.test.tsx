@@ -10,6 +10,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/shared/ui/confirm";
 import { ApiError } from "@/shared/api/base";
@@ -43,9 +44,11 @@ function renderDevicesPage(search: string) {
   });
   return render(
     <QueryClientProvider client={client}>
-      <ConfirmProvider>
-        <DevicesPage />
-      </ConfirmProvider>
+      <MemoryRouter initialEntries={[`/settings/devices${search}`]}>
+        <ConfirmProvider>
+          <DevicesPage />
+        </ConfirmProvider>
+      </MemoryRouter>
     </QueryClientProvider>
   );
 }
@@ -202,7 +205,7 @@ describe("DevicesPage device-auth callback", () => {
     });
     renderDevicesPage(`?${params.toString()}`);
 
-    await screen.findByRole("button", { name: /create token/i });
+    await screen.findByRole("button", { name: /create server command/i });
     expect(screen.queryByRole("button", { name: /connect this device/i })).toBeNull();
   });
 

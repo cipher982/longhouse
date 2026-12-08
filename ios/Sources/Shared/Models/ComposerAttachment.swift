@@ -30,7 +30,7 @@ final class ComposerAttachmentStore: ObservableObject {
     /// we re-encode through ImageCompression for size + dimension control.
     func ingest(rawImages: [(filename: String, data: Data)]) async {
         guard !isProcessing else {
-            errorMessage = "Still processing previous selection — try again in a moment."
+            errorMessage = "Still processing the previous selection. Try again in a moment."
             return
         }
         guard slotsLeft > 0 else {

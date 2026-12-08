@@ -406,7 +406,7 @@ describe("SessionsPage", () => {
       refetch: vi.fn(),
     });
     const { unmount } = renderSessionsPage("/timeline?query=needle");
-    expect(screen.getByText("Search index rebuilding — 8 of 10 sessions indexed")).toBeInTheDocument();
+    expect(screen.getByText("Search index rebuilding: 8 of 10 sessions indexed")).toBeInTheDocument();
     unmount();
 
     mockUseAgentSessions.mockReturnValue({
@@ -421,9 +421,9 @@ describe("SessionsPage", () => {
       refetch: vi.fn(),
     });
     renderSessionsPage("/timeline?query=needle");
-    expect(screen.getByText("No matches yet — search index is rebuilding (8 of 10 sessions)")).toBeInTheDocument();
+    expect(screen.getByText("No matches yet. The search index is rebuilding (8 of 10 sessions).")).toBeInTheDocument();
 
-    expect(screen.queryByText(/Search index rebuilding —/)).toBeInTheDocument();
+    expect(screen.queryByText(/Search index rebuilding:/)).toBeInTheDocument();
   });
 
   it("hides lexical rebuild coverage when the search index is complete", () => {
@@ -438,7 +438,7 @@ describe("SessionsPage", () => {
     });
 
     renderSessionsPage("/timeline?query=needle");
-    expect(screen.queryByText(/Search index rebuilding —/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Search index rebuilding:/)).not.toBeInTheDocument();
   });
 
   it("passes active provider filters into recall search", async () => {
@@ -543,19 +543,20 @@ describe("SessionsPage", () => {
 
     renderSessionsPage("/timeline");
 
-    // The visible chip reads the canonical product mode noun (Helm / Shadow),
-    // not the finer-grained access bucket (Live control / Reattach / Observe
-    // only / Search only) — that richer label now lives on the chip's title
-    // / aria-label only. live_control and reattach both resolve to a Helm
+    // The visible chip says what you can do from here, by mode, not the
+    // finer-grained access bucket (Live control / Reattach / Observe only /
+    // Search only). live_control and reattach both resolve to a Helm
     // (managed) session; observe_only and search_only both resolve to Shadow
-    // (unmanaged).
+    // (unmanaged). The hover sentence explains the chip.
     const controlLabels = await screen.findAllByTestId("session-row-control");
     expect(controlLabels.map((node) => node.textContent)).toEqual([
-      "Helm",
-      "Helm",
-      "Shadow",
-      "Shadow",
+      "Steer here",
+      "Steer here",
+      "View only",
+      "View only",
     ]);
+    expect(controlLabels.map((node) => node.dataset.mode)).toEqual(["helm", "helm", "shadow", "shadow"]);
+    expect(controlLabels[2].getAttribute("title")).toMatch(/^Started outside Longhouse\./);
   });
 
   it("shows the Console mode chip and omits the chip entirely for an unknown mode", async () => {
@@ -588,7 +589,7 @@ describe("SessionsPage", () => {
     renderSessionsPage("/timeline");
 
     const rows = await screen.findAllByTestId("session-row");
-    expect(within(rows[0]).getByTestId("session-row-control").textContent).toBe("Console");
+    expect(within(rows[0]).getByTestId("session-row-control").textContent).toBe("Run here");
     expect(within(rows[1]).queryByTestId("session-row-control")).not.toBeInTheDocument();
   });
 
@@ -668,8 +669,8 @@ describe("SessionsPage", () => {
     renderSessionsPage("/timeline?query=needle");
 
     expect(await screen.findByText("2 results")).toBeInTheDocument();
-    expect(screen.getByText("Showing 2 grouped results from 3 matching sessions")).toBeInTheDocument();
-    expect(screen.queryByText("Showing 2 of 3 task threads")).not.toBeInTheDocument();
+    expect(screen.getByText("Showing 2 results from 3 matching sessions")).toBeInTheDocument();
+    expect(screen.queryByText("Showing 2 of 3 sessions")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Load More" })).not.toBeInTheDocument();
   });
 
@@ -704,14 +705,14 @@ describe("SessionsPage", () => {
     const { unmount } = renderSessionsPage("/timeline?query=needle");
 
     expect(await screen.findByText("1 result")).toBeInTheDocument();
-    expect(screen.getByText("Showing 1 grouped result from 1 matching session")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1 result from 1 matching session")).toBeInTheDocument();
     unmount();
 
     mockUseAgentSessions.mockReturnValue(single);
     renderSessionsPage("/timeline");
 
-    expect(await screen.findByText("1 task")).toBeInTheDocument();
-    expect(screen.getByText("Showing 1 of 1 task thread")).toBeInTheDocument();
+    expect(await screen.findByText("1 session")).toBeInTheDocument();
+    expect(screen.getByText("Showing 1 of 1 session")).toBeInTheDocument();
   });
 
   it("keeps grouped query load-more tied to raw matching-session exhaustion", async () => {
@@ -817,8 +818,7 @@ describe("SessionsPage", () => {
     renderSessionsPage("/timeline");
 
     expect(await screen.findByText("These are demo sessions.")).toBeInTheDocument();
-    expect(screen.getByText(/Link this machine with native auth/i)).toBeInTheDocument();
-    expect(screen.getByText(/launch managed sessions with Longhouse when you want control after launch/i)).toBeInTheDocument();
+    expect(screen.getByText(/Connect a machine on the Machines page/i)).toBeInTheDocument();
   });
 
 
@@ -979,7 +979,7 @@ describe("SessionsPage", () => {
     expect(
       await screen.findByText("Meaning search is unavailable, so these results are keyword matches."),
     ).toBeInTheDocument();
-    expect(screen.getByTitle("AI search unavailable — these are keyword matches")).toBeInTheDocument();
+    expect(screen.getByTitle("AI search is unavailable, so these are keyword matches")).toBeInTheDocument();
   });
 
   it("does not report a degraded lane the request never asked for", async () => {

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Link } from "react-router";
+import { SettingsTabs } from "@/app/navigation/SettingsTabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Badge, Button, Input, PageShell, SectionHeader } from "@/shared/ui";
 import { buildUrl } from "@/shared/api/base";
@@ -125,10 +125,8 @@ export default function DataSettingsPage() {
 
   return (
     <PageShell size="narrow" className="data-settings">
+      <SettingsTabs />
       <SectionHeader title="Your data" description="Download everything Longhouse holds for you, or delete it." />
-      <p className="data-settings-nav">
-        <Link to="/settings/devices">Device tokens</Link>
-      </p>
 
       <section className="data-settings-section" aria-labelledby="export-title">
         <h3 id="export-title">Export my data</h3>

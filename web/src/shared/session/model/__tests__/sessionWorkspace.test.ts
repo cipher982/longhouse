@@ -826,7 +826,7 @@ describe("getSessionInteractionCapabilities", () => {
 
     expect(capabilities.mode).toBe("unsupported");
     expect(capabilities.capabilityLabel).toBe("Search only");
-    expect(capabilities.notice?.title).toBe("Claude session — unmanaged");
+    expect(capabilities.notice?.title).toBe("Claude session, unmanaged");
     expect(capabilities.composerDisabledReason).toBe(
       "This imported session is searchable, but Longhouse cannot steer it.",
     );

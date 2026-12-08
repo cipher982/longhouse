@@ -152,8 +152,8 @@ export function getSessionInteractionCapabilities({
       : mode === "unsupported"
         ? {
             title: isManagedLocalSession
-              ? `${providerLabel} session — managed`
-              : `${providerLabel} session — unmanaged`,
+              ? `${providerLabel} session, managed`
+              : `${providerLabel} session, unmanaged`,
             body: unsupportedCapabilityDescription,
           }
         : null;

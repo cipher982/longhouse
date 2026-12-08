@@ -24,6 +24,7 @@ import { useAuth } from "@/features/auth/auth";
 import { connectMachineCommand, connectServerCommand } from "./connectCommands";
 import { isReauthRequired, reauthReturnTo } from "./reauth";
 import "./DevicesPage.css";
+import { SettingsTabs } from "@/app/navigation/SettingsTabs";
 import { errorDetails } from "@/shared/ui/errorDetails";
 
 function formatDate(iso: string | null): string {
@@ -195,13 +196,11 @@ export default function DevicesPage() {
 
   return (
     <PageShell size="narrow" className="devices-page-container">
+      <SettingsTabs />
       <SectionHeader
-        title="Device Tokens"
-        description="Manage tokens that authenticate CLI tools with this Longhouse instance."
+        title="Devices"
+        description="Each machine or script that talks to this Longhouse signs in with its own token. Revoke a device to cut it off."
       />
-      <p>
-        <a href="/settings/data">Export or delete your data</a>
-      </p>
 
       {connectOutcome && (
         <div className="token-reveal" role="status">
@@ -274,7 +273,7 @@ export default function DevicesPage() {
             </Button>
           </div>
           <p className="token-reveal-hint">
-            Copy this token now — it won't be shown again.
+            Copy this token now. It won't be shown again.
           </p>
           {/* A server has no browser for `longhouse auth` approval, so hand it
               one line that installs, connects, and starts the Machine Agent. */}
@@ -296,32 +295,34 @@ export default function DevicesPage() {
             data-testid="devices-create-token"
             onClick={() => setShowCreateModal(true)}
           >
-            + Create Token
+            + Create server command
           </Button>
         </div>
 
         {isLoading ? (
           <EmptyState
             icon={<Spinner size="lg" />}
-            title="Loading tokens..."
-            description="Fetching your device tokens."
+            title="Loading devices..."
+            description="Fetching the devices signed in to this Longhouse."
           />
         ) : tokens.length > 0 ? (
           <table className="devices-table">
             <thead>
               <tr>
                 <th>Device</th>
-                <th>Created</th>
-                <th>Last Used</th>
+                <th className="device-created">Created</th>
+                <th>Last used</th>
                 <th>Status</th>
-                <th>Actions</th>
+                <th className="device-actions">
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
               {tokens.map((token) => (
                 <tr key={token.id}>
                   <td className="device-name">{token.device_id}</td>
-                  <td className="device-date">{formatDate(token.created_at)}</td>
+                  <td className="device-date device-created">{formatDate(token.created_at)}</td>
                   <td className="device-date">{formatDate(token.last_used_at)}</td>
                   <td>
                     {token.is_valid ? (
@@ -347,8 +348,8 @@ export default function DevicesPage() {
           </table>
         ) : (
           <EmptyState
-            title="No device tokens"
-            description="Create a token to authenticate a native Longhouse device to this instance."
+            title="No devices yet"
+            description="Machines you connect show up here. For a server with no browser, create a server command."
           />
         )}
       </div>
@@ -367,19 +368,19 @@ export default function DevicesPage() {
               className="devices-modal-content"
               role="dialog"
               aria-modal="true"
-              aria-label="Create Device Token"
+              aria-label="Create a server command"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="devices-modal-header">
-                <h3>Create Device Token</h3>
-                <button className="devices-modal-close" onClick={() => setShowCreateModal(false)}>
+                <h3>Create a server command</h3>
+                <button type="button" className="devices-modal-close" aria-label="Close" onClick={() => setShowCreateModal(false)}>
                   &times;
                 </button>
               </div>
               <form onSubmit={handleCreate}>
                 <div className="devices-modal-body">
                   <div className="devices-form-group">
-                    <label htmlFor="device-name">Device Name</label>
+                    <label htmlFor="device-name">Device name</label>
                     <input
                       id="device-name"
                       type="text"
@@ -404,7 +405,7 @@ export default function DevicesPage() {
                     variant="primary"
                     disabled={createToken.isPending}
                   >
-                    {createToken.isPending ? "Creating..." : "Create Token"}
+                    {createToken.isPending ? "Creating..." : "Create command"}
                   </Button>
                 </div>
               </form>

@@ -9,7 +9,7 @@ import "./ConnectMachine.css";
  * The one way to connect a machine's Machine Agent to this Runtime Host: a
  * command carrying this host's address that installs Longhouse and opens this
  * site to approve the machine. A machine with no browser takes the token line
- * from Settings → Devices instead.
+ * from Settings, Devices instead.
  */
 export default function ConnectMachine() {
   const command = connectMachineCommand();
@@ -37,12 +37,12 @@ export default function ConnectMachine() {
         they import.
       </p>
       <p className="connect-machine-hint">
-        The installer imports the history already on the machine, newest first, up to this workspace&apos;s import limit if it has one; the
-        rest stays on the machine. It asks first, and you can pick "from now on" or a date, or change it later with{" "}
-        <code>longhouse machine scope</code>.
+        It asks how much of the history already on the machine to import: all of it, everything since a date, or
+        only new sessions. Imports run newest first and stop at this workspace&apos;s import limit if it has one.
+        Change it later with <code>longhouse machine scope</code>.
       </p>
       <p className="connect-machine-hint">
-        No browser on that machine? <Link to="/settings/devices">Create a server command</Link> in Settings →
+        No browser on that machine? <Link to="/settings/devices">Create a server command</Link> under Settings,
         Devices.
       </p>
     </div>
