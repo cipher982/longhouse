@@ -438,10 +438,43 @@ def test_the_run_reads_whether_the_model_loaded_from_the_host_log_of_the_shard(t
     assert parallel._host_log_has(tmp_path, parallel.EMBEDDING_LOADED)
 
 
-def test_the_log_line_the_run_looks_for_is_the_one_the_embedder_writes() -> None:
-    source = (parallel.SERVER_ROOT / "zerg" / "services" / "local_embedder.py").read_text()
-    # The call may wrap its arguments onto the next line; the message is what matters.
-    assert re.search(r'logger\.info\(\s*"' + re.escape(parallel.EMBEDDING_LOADED) + " ", source)
+def test_the_log_line_the_run_looks_for_is_the_one_the_embedder_writes(tmp_path, monkeypatch, caplog) -> None:
+    """Load the embedder (its model and tokenizer faked) and read what it logs, rather than grepping its source:
+    a reworded or rewrapped call failed this on main while the run's check still matched."""
+    import logging
+    import sys
+
+    from zerg.services import local_embedder
+
+    class FakeSession:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def get_outputs(self):
+            return [SimpleNamespace(name=local_embedder.EMBEDDING_OUTPUT_NAME)]
+
+    class FakeTokenizer:
+        @classmethod
+        def from_file(cls, _path):
+            return cls()
+
+        def enable_padding(self):
+            pass
+
+        def enable_truncation(self, **_kwargs):
+            pass
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=SimpleNamespace, InferenceSession=FakeSession))
+    monkeypatch.setitem(sys.modules, "tokenizers", SimpleNamespace(Tokenizer=FakeTokenizer))
+    (tmp_path / "model_fp16.onnx").write_bytes(b"x")
+    (tmp_path / "tokenizer.json").write_text("{}")
+
+    with caplog.at_level(logging.INFO):
+        local_embedder.LocalEmbedder(tmp_path, dims=8).load()
+
+    assert any(record.getMessage().startswith(parallel.EMBEDDING_LOADED + " ") for record in caplog.records), [
+        record.getMessage() for record in caplog.records
+    ]
 
 
 GIB = 2**30
