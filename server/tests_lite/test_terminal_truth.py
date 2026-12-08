@@ -308,7 +308,7 @@ def test_expectations_come_from_the_ledger() -> None:
     expectations = tt.load_expectations()
     assert expectations[("claude", "helm")].live_reply_text == "expected"
     assert expectations[("antigravity", "helm")].live_reply_text == "expected"
-    assert expectations[("cursor", "console")].live_reply_text == "not_measurable"
+    assert expectations[("cursor", "console")].live_reply_text == "known_bad"
     assert expectations[("codex", "helm")].live_reply_text == "expected"
     cells = {s.key for s in tt.declared_cells(expectations)}
     assert {"codex/console", "pi/helm", "omp/helm", "opencode/console", "cursor/helm"} <= cells

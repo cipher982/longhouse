@@ -2750,15 +2750,17 @@ providers:
   - cursor.turn_interrupt
   # Unsurveyed provider: every signal starts as work, and the census lane is
   # the canary that characterises which lines this provider writes at all.
+  # Measured against the fake cursor-agent (server/zerg/qa/fake_cursor), which reproduces Cursor's print stream and
+  # TUI on the scripted model.
   live_stream_signals:
     console:
-      live_reply_text: not_measurable
-      source: cursor_print runtime events
-      reason: "not measurable with the scripted fake model: Cursor needs real turns"
+      live_reply_text: known_bad
+      source: cursor_print runtime events (stream-json assistant events)
+      reason: "Longhouse runs cursor-agent --print without --stream-partial-output, so each assistant event is a whole message: the reply reaches the client only once the model has finished it"
     helm:
-      live_reply_text: not_measurable
+      live_reply_text: known_bad
       source: none
-      reason: "not measurable with the scripted fake model: Cursor needs real turns"
+      reason: "Cursor Helm has no live text source: the hooks report a reply only once it is committed (afterAgentResponse)"
   transcript_signals:
     message.phase:
       disposition: implemented
