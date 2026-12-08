@@ -42,25 +42,6 @@ on:
       - "scripts/qa/qa-oss.sh"
       - "scripts/qa/test-local-runtime-packaging.sh"
       - "scripts/build/resolve-swift-product-path.sh"
-  pull_request:
-    paths:
-      - ".github/workflows/launch-gate.yml"
-      - ".github/workflows/local-runtime-release.yml"
-      - "server/pyproject.toml"
-      - "server/zerg/cli/connect.py"
-      - "server/zerg/cli/onboard.py"
-      - "server/zerg/cli/serve.py"
-      - "server/zerg/services/local_runtime_installer.py"
-      - "server/zerg/services/runtime_artifacts.py"
-      - "web/src/features/machines/MachinesPage.tsx"
-      - "desktop/LonghouseMenuBarHarness/**"
-      - "scripts/install.sh"
-      - "scripts/ci/native-installer-smoke.sh"
-      - "scripts/ci/runtime-artifact-smoke.py"
-      - "scripts/ops/run-onboarding-funnel.sh"
-      - "scripts/qa/qa-oss.sh"
-      - "scripts/qa/test-local-runtime-packaging.sh"
-      - "scripts/build/resolve-swift-product-path.sh"
   # No `release` trigger: that run started with the release, waited 15 min for artifacts that notarization can
   # hold back for hours, and failed v0.1.87's verification while everything published fine. Cut Release
   # dispatches the release check (release_tag) after local-runtime-release.yml and publish.yml have succeeded.
@@ -102,10 +83,8 @@ env:
   PIP_EXTRA_INDEX_URL: ""
 
 jobs:
-  # Every job here runs on a self-hosted runner. A job a pull request can reach starts its `if:` with the
-  # same-repo guard, so a pull request from a fork runs nothing; the rest are manual-only. Push, schedule, manual
-  # and same-repo pull request runs are unaffected.
-  # scripts/tests/workflow-fork-guard.test.py enforces it.
+  # Every job here runs on a self-hosted runner, so this workflow has no pull_request trigger
+  # (scripts/tests/workflow-fork-guard.test.py enforces it).
   installer-smoke:
     # Scheduled runs get the public canary below instead: building the pair
     # locally proves nothing new once a release is out.
@@ -349,7 +328,6 @@ jobs:
         run: python3 scripts/qa/native-test-bootstrap.py --target test-runtime-packaging-macos
 
   onboarding-browsers:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     strategy:
       fail-fast: false
       matrix:
@@ -416,7 +394,6 @@ jobs:
         run: python3 scripts/qa/native-test-bootstrap.py --target test-e2e-onboarding
 
   onboarding-funnel:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     # `make onboarding-funnel` always git-clones the repo into the README
     # contract's workdir, so this is the fresh-clone first-user path. Launch
     # Gate and the onboarding ring each used to run it; once is enough.

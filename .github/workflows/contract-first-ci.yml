@@ -4,17 +4,14 @@ on:
   push:
     # Only main runs push-triggered CI. Topic branches pushed for native-test-isolation
     # (wisp) and version tags on already-green main commits should not fire duplicate
-    # 17-job runs; use pull_request or workflow_dispatch for branch CI.
+    # 17-job runs; use workflow_dispatch for branch CI.
     branches: [main]
     paths-ignore:
       - "blog/**"
       - "scripts/ci/check-static-blog.py"
       - ".github/workflows/blog-publish.yml"
-  pull_request:
-    paths-ignore:
-      - "blog/**"
-      - "scripts/ci/check-static-blog.py"
-      - ".github/workflows/blog-publish.yml"
+  # No pull_request trigger: every job here runs on a self-hosted runner. Pull requests run
+  # pull-request.yml on GitHub-hosted runners instead (scripts/tests/workflow-fork-guard.test.py).
   workflow_dispatch: {}
 
 permissions:
@@ -41,9 +38,8 @@ env:
   # so setup-python's pip step doesn't fail.
   PIP_INDEX_URL: https://pypi.org/simple
   PIP_EXTRA_INDEX_URL: ""
-  # Test jobs run on the `ci` VM's ARC lanes (runs-on: ci-*). The
-  # repository is private, where GitHub-hosted runners are 2-CPU and metered, and no
-  # job here uploads an Actions artifact: receipts go to the object store
+  # Test jobs run on the `ci` VM's ARC lanes (runs-on: ci-*), which are larger than
+  # GitHub-hosted runners and keep warm caches, and no job here uploads an Actions artifact: receipts go to the object store
   # (scripts/ops/ci_receipts.py) and evidence stays on the runner. Each isolated
   # guest gets 4 CPUs / 8 GiB.
   LONGHOUSE_TEST_CPUS: "4"
@@ -61,16 +57,12 @@ env:
   CARGO_PROFILE: ci-test
 
 jobs:
-  # Every job here runs on a self-hosted runner, so each `if:` starts with the same-repo guard: a pull request
-  # from a fork runs nothing. Push, manual and same-repo pull request runs are unaffected.
-  # scripts/tests/workflow-fork-guard.test.py enforces it.
   # -----------------------------------------------------------------------
   # Path detection — skip jobs whose code hasn't changed
   # Skipped jobs don't block workflow success.
   # -----------------------------------------------------------------------
   changes:
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    # The image build after a dependency change takes most of this.
+        # The image build after a dependency change takes most of this.
     timeout-minutes: 45
     runs-on: ci-fast
     name: "Changed paths"
@@ -155,7 +147,7 @@ jobs:
     # lifecycle proof has a real dependency boundary, so it is gated and runs as
     # its own job ("Managed launch lifecycle") in parallel with this one.
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ci-fast
     name: "Validation"
     # Must exceed the sum of the step budgets below, or the job kills a healthy
@@ -279,7 +271,7 @@ jobs:
     # binaries, so only a change to those surfaces can fail it; a docs,
     # iOS-only or web-only push cannot, and paid ~6 minutes for the privilege
     # until 2026-09-24.
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.schemas == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (github.event_name == 'workflow_dispatch' || needs.changes.outputs.backend == 'true' || needs.changes.outputs.engine == 'true' || needs.changes.outputs.schemas == 'true' || needs.changes.outputs.scripts == 'true' || needs.changes.outputs.ci_plumbing == 'true') }}
     runs-on: ci-fast
     name: "Managed launch lifecycle"
     timeout-minutes: 20
@@ -321,7 +313,7 @@ jobs:
   backend-shards:
     timeout-minutes: 30
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.backend == 'true' || needs.changes.outputs.scripts == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     name: "Backend tests shard ${{ matrix.shard }}/3"
     # A hosted runner's four vCPUs take ~5 min for the whole suite even under
@@ -362,7 +354,7 @@ jobs:
     name: "Backend tests"
     needs: backend-shards
     # Skipped shards (backend unchanged) leave this skipped too, as before.
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.backend-shards.result != 'skipped' }}
+    if: ${{ !cancelled() && needs.backend-shards.result != 'skipped' }}
     runs-on: ci-gate
     timeout-minutes: 5
     steps:
@@ -376,7 +368,7 @@ jobs:
   engine-tests:
     timeout-minutes: 45
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || needs.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.engine == 'true' || needs.changes.outputs.backend == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     name: "Engine tests"
 
@@ -433,7 +425,7 @@ jobs:
   frontend-tests:
     timeout-minutes: 20
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     name: "Frontend tests"
 
@@ -455,7 +447,7 @@ jobs:
   ui-sweep:
     timeout-minutes: 15
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.ui_sweep == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.ui_sweep == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     # Opens every menu on every fixture scene at three sizes and fails when one
     # lands off-screen, covered or clipped (scripts/ui/popover-sweep.ts). A
@@ -500,7 +492,7 @@ jobs:
 
   ios-tests:
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
     # The wisp bench Mac: hosted macOS is metered 10x for a private repository. The runner takes
     # one job at a time. native-test-bootstrap.py keeps Xcode's derived data between its jobs, and
     # ios/ios.mk says which schemes run and on how many simulators (one: two clones were slower on
@@ -557,7 +549,7 @@ jobs:
   e2e-core:
     timeout-minutes: 30
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.e2e == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.e2e == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     name: "Core E2E tests"
     env:
@@ -597,7 +589,7 @@ jobs:
   web-quality:
     name: "Web size checks"
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && (needs.changes.outputs.frontend == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     timeout-minutes: 15
     steps:
@@ -636,7 +628,7 @@ jobs:
   model-smoke:
     timeout-minutes: 20
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (needs.changes.outputs.models == 'true' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (needs.changes.outputs.models == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: ci-fast
     name: "Model smoke tests"
     env:
@@ -672,7 +664,7 @@ jobs:
     # paid a checkout and a guest start apiece. Every step runs whatever the earlier ones did, so one failure
     # does not hide another; the job is red if any step is.
     needs: changes
-    if: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && !cancelled() && needs.changes.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
     runs-on: ci-fast
     name: "Small checks"
     timeout-minutes: 45

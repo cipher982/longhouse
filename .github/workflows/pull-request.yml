@@ -1,0 +1,41 @@
+name: Pull request checks
+
+# Pull requests run here and nowhere else: GitHub-hosted runners, a read-only token, no secrets. The
+# self-hosted lanes (CI, Launch Gate) run only on push to main, a schedule or a dispatch, and
+# scripts/tests/workflow-fork-guard.test.py keeps every workflow a pull request can start off self-hosted
+# runners. A fork can still add a workflow file of its own, so the self-hosted runners also refuse any
+# job a fork's pull request starts (a job-started hook in the runner configuration, outside this repository).
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  precheck:
+    name: Ship precheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+
+      # The same checks `make ship` runs before a push to main (ruff, rustfmt, the public-surface scan,
+      # actionlint when installed, the changed script tests), over the paths the pull request changes.
+      - name: Ship precheck
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          git fetch --quiet --no-tags origin "$BASE_REF"
+          python3 scripts/ci/ship_precheck.py --sha "$HEAD_SHA" --base "origin/$BASE_REF" --no-tests
