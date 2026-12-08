@@ -506,6 +506,35 @@ def test_finalize_publishes_the_draft_and_keeps_it_a_prerelease() -> None:
     assert ["release", "edit", "v0.1.2", "-R", cr.REPO, "--draft=false", "--prerelease"] in calls
 
 
+
+def test_the_candidate_gets_a_ci_run_no_main_push_can_cancel() -> None:
+    """A queued main CI run is replaced by the next push; one dispatched on the candidate branch has its own group."""
+    original = cr.gh_retry
+
+    def scenario(existing: list[dict[str, str]]) -> list[list[str]]:
+        calls: list[list[str]] = []
+
+        def fake(*args: str, **_: object) -> str:
+            calls.append(list(args))
+            return json.dumps(existing) if args[:2] == ("run", "list") else ""
+
+        cr.gh_retry = fake
+        try:
+            cr.candidate_ci("a" * 40, "release-candidate/v0.1.2")
+        finally:
+            cr.gh_retry = original
+        return [call for call in calls if call[:2] == ["workflow", "run"]]
+
+    dispatch = [["workflow", "run", "contract-first-ci.yml", "-R", cr.REPO, "--ref", "release-candidate/v0.1.2"]]
+    assert scenario([]) == dispatch
+    assert scenario([{"databaseId": "1", "status": "completed", "conclusion": "cancelled"},
+                     {"databaseId": "2", "status": "queued", "conclusion": ""}]) == dispatch
+    assert scenario([{"databaseId": "3", "status": "completed", "conclusion": "success"}]) == []
+    assert scenario([{"databaseId": "4", "status": "in_progress", "conclusion": ""}]) == []
+    # The workflow asks for it right after pinning the candidate branch.
+    workflow = (ROOT / ".github" / "workflows" / "cut-release.yml").read_text(encoding="utf-8")
+    assert workflow.index('cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"') < workflow.index("launch-readiness.py")
+
 if __name__ == "__main__":
     tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
     for test in tests:

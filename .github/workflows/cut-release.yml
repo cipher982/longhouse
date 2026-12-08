@@ -160,6 +160,11 @@ jobs:
       - name: Dispatch Launch Gate when the candidate has none
         run: python3 scripts/ops/cut_release.py launch-gate --sha "$SHA" --ref "$CANDIDATE_REF"
 
+      # Main's CI runs share one concurrency group and a newer push replaces a queued one, so on a busy main the
+      # candidate rarely keeps a CI run; one dispatched on the candidate branch is in its own group and finishes.
+      - name: Dispatch CI on the candidate when it has no green or running run
+        run: python3 scripts/ops/cut_release.py ci --sha "$SHA" --ref "$CANDIDATE_REF"
+
       # On a busy main a newer push cancels the candidate's queued runs; --accept-covering takes coverage by a
       # descendant main run, and an uncovered cancelled run is rerun for the exact commit, at most twice.
       - name: Wait for CI, Release, Launch Gate and the canary

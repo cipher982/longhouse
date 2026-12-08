@@ -41,7 +41,9 @@ What the run does (steps and reasons in `scripts/ops/cut_release.py`):
    which have no CI). It refuses a commit that is not on main, adds nothing to
    the last release, or predates build-time version stamping.
 2. **Gates.** Pins the commit as branch `cut-release/vX.Y.Z`, dispatches Launch
-   Gate on it when the commit has no run of its own, then waits for `CI`,
+   Gate on it when the commit has no run of its own, and CI on it when the
+   commit has no green or running CI (a run on that branch is in its own
+   concurrency group, so no main push can cancel it), then waits for `CI`,
    `Release`, `Launch Gate` and the canary for that exact commit
    (`scripts/ops/launch-readiness.py --accept-covering`: on a busy main a
    cancelled run counts when a descendant's run covers it, an uncovered one is

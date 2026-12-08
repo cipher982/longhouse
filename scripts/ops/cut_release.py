@@ -6,6 +6,7 @@ GitHub Actions from start to finish; nobody keeps a laptop open for it. RELEASE.
 
   cut_release.py plan [--version vX.Y.Z] [--sha SHA] [--nightly]
   cut_release.py launch-gate --sha SHA --ref BRANCH
+  cut_release.py ci --sha SHA --ref BRANCH
   cut_release.py publish --version vX.Y.Z --sha SHA [--prev-tag vA.B.C] [--rerun-failed]
   cut_release.py verify --version vX.Y.Z
   cut_release.py finalize --version vX.Y.Z
@@ -271,6 +272,25 @@ def launch_gate(sha: str, ref: str) -> None:
         return
     gh_retry("workflow", "run", "launch-gate.yml", "-R", REPO, "--ref", ref)
     print(f"Dispatched Launch Gate on {ref} ({sha[:12]})")
+
+
+def candidate_ci(sha: str, ref: str) -> None:
+    """Give the candidate a CI run no main push can cancel.
+
+    Main's CI runs share one concurrency group, so with several agents pushing, a newer push replaces nearly every
+    queued run and almost no commit gets a green CI of its own; v0.1.96 waited about two hours for one
+    (2026-12-08). A run dispatched on `ref` (a branch at exactly `sha`) gets a per-SHA group instead, and
+    launch-readiness reads the newest exact-SHA run. A finished green run, or one already running (a running main
+    CI always finishes), is enough; anything else gets a dispatched run.
+    """
+    runs = json.loads(gh_retry("run", "list", "-R", REPO, "--workflow", "contract-first-ci.yml", "--commit", sha,
+                               "--limit", "10", "--json", "databaseId,status,conclusion"))
+    for item in runs:
+        if item.get("conclusion") == "success" or item.get("status") == "in_progress":
+            print(f"CI already covers {sha[:12]} on its own: run {item['databaseId']} {item['status']}/{item.get('conclusion') or '-'}")
+            return
+    gh_retry("workflow", "run", "contract-first-ci.yml", "-R", REPO, "--ref", ref)
+    print(f"Dispatched CI on {ref} ({sha[:12]}); a newer main push cannot cancel it")
 
 
 # --- publish -------------------------------------------------------------------------------------------------------
@@ -555,6 +575,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("launch-gate")
     p.add_argument("--sha", required=True)
     p.add_argument("--ref", required=True)
+    p = sub.add_parser("ci")
+    p.add_argument("--sha", required=True)
+    p.add_argument("--ref", required=True)
     p = sub.add_parser("publish")
     p.add_argument("--version", required=True)
     p.add_argument("--sha", required=True)
@@ -587,6 +610,8 @@ def main(argv: list[str] | None = None) -> int:
                                nightly=args.nightly))
         elif args.command == "launch-gate":
             launch_gate(args.sha, args.ref)
+        elif args.command == "ci":
+            candidate_ci(args.sha, args.ref)
         elif args.command == "publish":
             publish(args.version, args.sha, args.prev_tag, rerun_failed=args.rerun_failed)
         elif args.command == "release-check":
