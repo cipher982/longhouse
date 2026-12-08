@@ -869,8 +869,17 @@ summary::-webkit-details-marker {
 /* `pointer`, not `zoom-in`: iOS WebKit sends a tap on a plain element to a
    document click listener only when the element shows a pointer cursor. */
 .attached-thumb,
-.media-item {
+.media-item,
+.md-image {
   cursor: pointer;
+}
+.md-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 4px 0;
+  border-radius: 8px;
+  object-fit: contain;
 }
 .attached-thumb img {
   display: block;

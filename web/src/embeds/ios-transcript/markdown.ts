@@ -42,6 +42,12 @@ function linkHtml(label: string, target: string, image = false): string {
   let resolved = classifyLinkTarget(target, label.replace(/[`*]|~~/g, ""));
   // An image the viewer cannot load is named by its file, not its caption.
   if (image && resolved.kind === "file") resolved = classifyLinkTarget(target, "");
+  // An image the page can load is drawn, and a tap opens it full screen
+  // (delegates.ts), as on the web.
+  if (image && resolved.kind === "web" && /^https?:/i.test(resolved.href)) {
+    const alt = escapeHtml(label === "image" ? "" : label);
+    return `<a class="md-image" href="${escapeHtml(resolved.href)}" rel="noreferrer noopener"><img src="${escapeHtml(resolved.href)}" alt="${alt}" loading="lazy"></a>`;
+  }
   if (resolved.kind === "web") {
     return `<a href="${escapeHtml(resolved.href)}" rel="noreferrer noopener">${renderInline(label, false)}</a>`;
   }

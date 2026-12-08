@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-iqnOZdiUmMTSdWjLES+GagVAaDOMqfC5+5ShqxxECno='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5oU5I8IkmodJnrhJ8VkGDvaODgZJdYqeaCDDSatIuBw='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -876,8 +876,17 @@ summary::-webkit-details-marker {
 /* `pointer`, not `zoom-in`: iOS WebKit sends a tap on a plain element to a
    document click listener only when the element shows a pointer cursor. */
 .attached-thumb,
-.media-item {
+.media-item,
+.md-image {
   cursor: pointer;
+}
+.md-image img {
+  display: block;
+  max-width: 100%;
+  max-height: 320px;
+  margin: 4px 0;
+  border-radius: 8px;
+  object-fit: contain;
 }
 .attached-thumb img {
   display: block;
@@ -1439,7 +1448,7 @@ summary:has(> .run-dot) {
 			closeImage();
 			return;
 		}
-		const thumb = target.closest(".attached-thumb, .media-item");
+		const thumb = target.closest(".attached-thumb, .media-item, .md-image");
 		if (thumb && openImage(thumb)) {
 			event.preventDefault();
 			return;
@@ -1601,6 +1610,10 @@ summary:has(> .run-dot) {
 	function linkHtml(label, target, image = false) {
 		let resolved = classifyLinkTarget(target, label.replace(/[`*]|~~/g, ""));
 		if (image && resolved.kind === "file") resolved = classifyLinkTarget(target, "");
+		if (image && resolved.kind === "web" && /^https?:/i.test(resolved.href)) {
+			const alt = escapeHtml(label === "image" ? "" : label);
+			return `<a class="md-image" href="${escapeHtml(resolved.href)}" rel="noreferrer noopener"><img src="${escapeHtml(resolved.href)}" alt="${alt}" loading="lazy"></a>`;
+		}
 		if (resolved.kind === "web") return `<a href="${escapeHtml(resolved.href)}" rel="noreferrer noopener">${renderInline(label, false)}</a>`;
 		if (resolved.kind === "file") return `<span class="file-ref" title="${escapeHtml(resolved.title)}">${escapeHtml(resolved.display)}</span>`;
 		return renderInline(label, false);

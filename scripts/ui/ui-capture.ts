@@ -722,6 +722,13 @@ export async function installSceneMocks(
               : buildSessionDetailStressFixture();
     const sessionBasePath = `/api/timeline/sessions/${fixture.session.id}`;
 
+    // The scene's last reply embeds a web image in its markdown.
+    if (scene === "session-agy-image-result") {
+      await context.route("https://media.example.com/**", (route) =>
+        route.fulfill({ status: 200, contentType: "image/svg+xml", body: AGY_STATUS_SCREENSHOT_SVG }),
+      );
+    }
+
     await context.route(`${appOrigin}/api/**`, async (route) => {
       const pathname = new URL(route.request().url()).pathname;
 

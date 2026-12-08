@@ -2876,7 +2876,7 @@ export function buildSessionAgyImageResultFixture(): SessionDetailFixture {
     tool_call_id: "antigravity-139-0",
   }));
   events.push(makeEvent(9005, "assistant", at("18:08:40"), {
-    content_text: "Two tiles are red: the queue worker has no heartbeat for 14 minutes and the sync job is crash-looping. The second screenshot was no longer on disk when Longhouse shipped it, so I only read the first.",
+    content_text: "Two tiles are red: the queue worker has no heartbeat for 14 minutes and the sync job is crash-looping. The second screenshot was no longer on disk when Longhouse shipped it, so I only read the first.\n\n![Status board](https://media.example.com/status-board.png)",
   }));
 
   const items = events.map((event) => projectionEvent(event, sessionId));

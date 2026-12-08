@@ -8,6 +8,7 @@ import {
   shortenHomeCodePath,
 } from "../../shared/session/model/linkTargets";
 import { CodeFence, detectLanguage } from "./CodeFence";
+import { useImageLightbox } from "@/shared/ui/ImageLightbox";
 
 function extractNodeText(node: ReactNode): string {
   if (typeof node === "string") return node;
@@ -168,6 +169,40 @@ export const MARKDOWN_PLUGINS = [remarkGfm, remarkCodeSpanLinks];
 export const markdownUrlTransform: UrlTransform = (url, key) =>
   key === "href" || key === "src" ? url : defaultUrlTransform(url);
 
+/**
+ * An image in an agent's reply. A plain click (or Enter) opens it full screen,
+ * even when the image sits inside a link; a modified click keeps the browser's
+ * own behaviour. No wrapping element, so it stays valid inside a link.
+ */
+function MarkdownImage({ src, alt }: { src: string; alt: string }) {
+  const { open, lightbox } = useImageLightbox();
+  return (
+    <>
+      <img
+        className="tl-md-image"
+        src={src}
+        alt={alt}
+        loading="lazy"
+        role="button"
+        tabIndex={0}
+        aria-label={alt ? `View ${alt}` : "View image"}
+        onClick={(event) => {
+          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          open(src, alt || "Image");
+        }}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          open(src, alt || "Image");
+        }}
+      />
+      {lightbox}
+    </>
+  );
+}
+
 function FileRef({ display, title }: { display: string; title: string }) {
   return (
     <span className="tl-file-ref" title={title}>
@@ -196,7 +231,7 @@ export const MARKDOWN_INLINE_COMPONENTS: Components = {
     // An image the viewer cannot load is named by its file, not its caption.
     const target = classifyLinkTarget(source, "");
     if (target.kind === "web" && /^https?:/i.test(target.href)) {
-      return <img src={target.href} alt={alt ?? ""} loading="lazy" />;
+      return <MarkdownImage src={target.href} alt={alt ?? ""} />;
     }
     if (target.kind === "file") return <FileRef display={target.display} title={target.title} />;
     return <>{alt}</>;

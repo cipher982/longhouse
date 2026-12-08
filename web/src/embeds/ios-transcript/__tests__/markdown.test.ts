@@ -14,6 +14,14 @@ describe("inlineMarkdown", () => {
     );
   });
 
+  it("draws a web image in a reply as a tappable picture, and nothing else as one", () => {
+    expect(inlineMarkdown('![a "b"](https://x.io/c.png)')).toBe(
+      '<a class="md-image" href="https://x.io/c.png" rel="noreferrer noopener"><img src="https://x.io/c.png" alt="a &quot;b&quot;" loading="lazy"></a>',
+    );
+    expect(inlineMarkdown("![x](javascript:alert(1))")).not.toContain("<img");
+    expect(inlineMarkdown("![shot](/Users/alice/shot.png)")).not.toContain("<img");
+  });
+
   it("links only web and mail targets; other schemes keep their label as text", () => {
     expect(inlineMarkdown("[x](javascript:alert(1))")).toBe("x");
     expect(inlineMarkdown("[mail](mailto:a@example.com)")).toBe('<a href="mailto:a@example.com" rel="noreferrer noopener">mail</a>');

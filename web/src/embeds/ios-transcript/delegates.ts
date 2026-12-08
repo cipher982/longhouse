@@ -73,7 +73,7 @@ function clicked(event: Event): void {
     closeImage();
     return;
   }
-  const thumb = target.closest(".attached-thumb, .media-item");
+  const thumb = target.closest(".attached-thumb, .media-item, .md-image");
   if (thumb && openImage(thumb)) {
     event.preventDefault();
     return;

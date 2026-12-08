@@ -193,6 +193,16 @@ describe("images open full screen", () => {
     expect(lightbox()).toBeNull();
   });
 
+  it("opens an image in an agent's reply", () => {
+    render({ items: [{ id: "a", kind: "message", role: "assistant", body: "chart: ![c](https://x.io/c.png)" }] });
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+    root().querySelector(".md-image img")!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(lightbox()?.querySelector("img")?.getAttribute("src")).toBe("https://x.io/c.png");
+    lightbox()!.click();
+    expect(lightbox()).toBeNull();
+  });
+
   it("opens an image that is still sending", () => {
     const dataUrl = "data:image/png;base64,iVBORw0KGgo=";
     render({

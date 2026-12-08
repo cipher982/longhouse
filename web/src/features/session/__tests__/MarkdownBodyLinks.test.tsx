@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { MarkdownBody } from "../MarkdownBody";
 
@@ -85,5 +85,31 @@ describe("MarkdownBody images", () => {
     );
     expect([...container.querySelectorAll(".tl-file-ref")].map((el) => el.textContent)).toEqual(["shot.png", "b.png"]);
     expect([...container.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual(["https://x.io/r.png"]);
+  });
+
+  it("opens an image in a reply full screen, even inside a link, and Escape closes it", () => {
+    const { container } = render(
+      <MarkdownBody content={"Here: [![chart](https://x.io/c.png)](https://x.io/page)"} />,
+    );
+    const image = container.querySelector<HTMLImageElement>("img.tl-md-image")!;
+    expect(container.querySelectorAll("a a")).toHaveLength(0);
+    // fireEvent returns false when the handler prevented the default (the link).
+    expect(fireEvent.click(image, { button: 0 })).toBe(false);
+    const viewer = screen.getByTestId("image-lightbox");
+    expect(viewer.querySelector("img")?.getAttribute("src")).toBe("https://x.io/c.png");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("image-lightbox")).toBeNull();
+  });
+
+  it("leaves a modified click to the browser", () => {
+    const { container } = render(<MarkdownBody content={"![c](https://x.io/c.png)"} />);
+    fireEvent.click(container.querySelector("img.tl-md-image")!, { metaKey: true });
+    expect(screen.queryByTestId("image-lightbox")).toBeNull();
+  });
+
+  it("opens from the keyboard", () => {
+    const { container } = render(<MarkdownBody content={"![c](https://x.io/c.png)"} />);
+    fireEvent.keyDown(container.querySelector("img.tl-md-image")!, { key: "Enter" });
+    expect(screen.getByTestId("image-lightbox")).toBeTruthy();
   });
 });
