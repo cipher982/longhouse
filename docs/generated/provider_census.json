@@ -2489,6 +2489,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_terminal_truth_steer.py",
+      "providers": [
+        "cursor",
+        "pi"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_timeline_api_auth_boundary.py",
       "providers": [
         "claude",

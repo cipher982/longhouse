@@ -101,3 +101,27 @@ def test_cursor_helm_steer_runs_on_the_fake_and_console_says_why_not() -> None:
     console = plan_steer_cell(CellSpec("cursor", "console", "steer"))
     assert console.not_measured and "--print" in console.not_measured and not console.turns
     assert Path(FAKE_PROVIDERS["cursor"].binary).name == "cursor-agent"
+
+
+def test_a_steer_is_joined_only_when_the_earliest_request_with_the_first_message_carries_it(tmp_path, monkeypatch) -> None:
+    from zerg.qa.terminal_truth_steer import plan_steer_cell
+    from zerg.qa.terminal_truth_steer import steer_joined_first
+    from zerg.qa.terminal_truth_verdicts import CellSpec
+
+    plan = plan_steer_cell(CellSpec("pi", "console", "steer_early"))
+    monkeypatch.setenv("TT_DUMP_REQUESTS_DIR", str(tmp_path))
+
+    def request(name: str, *texts: str) -> None:
+        (tmp_path / f"{name}.json").write_text(json.dumps({"payload": {"messages": [{"content": t} for t in texts]}}))
+
+    request("1-title", "name this session")
+    assert not steer_joined_first(plan)
+    # Delivered after the tool: the first request has only the first message, later ones repeat it with the steer.
+    request("2-first", plan.first)
+    request("3-steered", plan.first, "tool output", plan.steer)
+    assert not steer_joined_first(plan)
+    for path in tmp_path.glob("[23]-*.json"):
+        path.unlink()
+    # Joined: the provider took the steer before its first model call.
+    request("2-joined", plan.first, plan.steer)
+    assert steer_joined_first(plan)

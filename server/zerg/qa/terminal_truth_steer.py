@@ -29,7 +29,9 @@ Two Console scenarios aim at the edges of a turn, where a person on a phone land
 
 - ``steer_early``: the steer is sent the moment the host serves the first turn as running, while the scripted model is
   still holding its first answer (a gate), so it reaches the Machine Agent before the provider has produced anything and
-  possibly before the adapter has the turn's control channel. It must enter that turn exactly as ``steer`` does.
+  possibly before the adapter has the turn's control channel. It must enter that turn exactly as ``steer`` does, or,
+  when the provider has not called the model yet, ride that first call with the first message (Pi drains its steering
+  queue before its first model call): either way the model sees both before it answers, and answers once.
 - ``follow_up``: the first turn is a plain reply; the next message is sent (``intent: "auto"``, as the composer sends)
   the moment the model has answered, so it lands as the turn ends. It must reach the provider as the next turn of the
   same live session, be answered once, and leave the session free for one more message.
@@ -290,11 +292,28 @@ def open_gate(pas: Any, name: str) -> bool:
     return False
 
 
+def _request_bodies() -> list[str]:
+    """Every model request of the cell so far, oldest first (the dump files are named by arrival time)."""
+
+    dump = os.environ.get("TT_DUMP_REQUESTS_DIR")
+    return [path.read_text() for path in sorted(Path(dump).glob("*.json"))] if dump else []
+
+
+def steer_joined_first(plan: SteerPlan) -> bool:
+    """The first model request that carries the first message carries the steer too: the provider took the steer
+    before it called the model, and sent both in one request. Every later request repeats the history, so only the
+    earliest one tells a joined steer from one delivered after the tool."""
+
+    first = json.dumps(plan.first)[1:-1]
+    steer = json.dumps(plan.steer)[1:-1]
+    earliest = next((body for body in _request_bodies() if first in body), None)
+    return earliest is not None and steer in earliest
+
+
 def notice_kept_from_model(plan: SteerPlan, notice: str) -> tuple[bool, str]:
     """No model request carries the terminal notice, judged over requests that prove the steer itself got through."""
 
-    dump = os.environ.get("TT_DUMP_REQUESTS_DIR")
-    bodies = [path.read_text() for path in sorted(Path(dump).glob("*.json"))] if dump else []
+    bodies = _request_bodies()
     marker = json.dumps(plan.steer)[1:-1]
     carried = sum(1 for body in bodies if marker in body)
     leaked = sum(1 for body in bodies if notice in body)
@@ -441,6 +460,7 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
         if spec.scenario == "steer_early":
             # The model holds its first answer: the steer goes out the moment the host serves the turn as running.
             steer = send_steer(api, sid, plan.steer)
+            sends.append(steer)
             answered_before = served([plan.turn_id("first")])
             received_before = pas.model.received_requests([plan.turn_id("first")])
             out["gate_opened"] = open_gate(pas, plan.gate)
@@ -452,16 +472,31 @@ def run_steer_cell_in(pas: Any, plan: SteerPlan, *, ready_timeout: float, driver
                     f"first answers served before the steer settled={answered_before}, first requests held={received_before}",
                 )
             )
-        tool_called = _wait(lambda: served([plan.turn_id("first")]) >= 1, REPLY_WAIT_S)
+        joined = False
+
+        def first_answered() -> bool:
+            nonlocal joined
+            if served([plan.turn_id("first")]) >= 1:
+                return True
+            joined = spec.scenario == "steer_early" and served([plan.turn_id("steered")]) >= 1 and steer_joined_first(plan)
+            return joined
+
+        tool_called = _wait(first_answered, REPLY_WAIT_S)
         checks.append(
-            ("first_turn", "the first message reaches the model, which starts the sleeping tool", tool_called, first.get("status", ""))
+            (
+                "first_turn",
+                "the first message reaches the model, which starts the sleeping tool"
+                + (" (or answers it with the steer that rode its first request)" if spec.scenario == "steer_early" else ""),
+                tool_called,
+                f"{first.get('status', '')}{': the steer rode the first model request' if joined else ''}",
+            )
         )
         if not tool_called:
             raise RuntimeError("the model never received the first message")
 
         if spec.scenario != "steer_early":
             steer = send_steer(api, sid, plan.steer)
-        sends.append(steer)
+            sends.append(steer)
         detail = f"status={steer.get('status')} http={steer['http_status']} tries={steer['tries']}"
         if steer.get("status") != "delivered":
             detail += f" error={(steer.get('last_error') or steer['response'] or '')[:240]}"
