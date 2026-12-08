@@ -45,7 +45,7 @@
 # cleanup: ~/git/me/domains/mytech/infrastructure/kube/agent-builds/provision.sh.
 #
 # Environment:
-#   REMOTE_HOST      ssh host name of the build machine (default: ci.coin-castor.ts.net)
+#   REMOTE_HOST      ssh host name of the build machine (default: ci, its MagicDNS name on the tailnet)
 #   REMOTE_KEY       private key the build host's `builds` user trusts (default: ~/.ssh/remote_builds_ed25519)
 #   REMOTE_SLOTS     concurrent runs (default: 3)
 #   REMOTE_TIMEOUT   per-run limit in seconds (default: 3600)
@@ -53,7 +53,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 NAME="$(basename "$ROOT_DIR" | tr -c 'A-Za-z0-9._\n-' '_')"
-HOST="${REMOTE_HOST:-ci.coin-castor.ts.net}"
+HOST="${REMOTE_HOST:-ci}"
 KEY="${REMOTE_KEY:-$HOME/.ssh/remote_builds_ed25519}"
 SLOTS="${REMOTE_SLOTS:-3}"
 TIMEOUT="${REMOTE_TIMEOUT:-3600}"
