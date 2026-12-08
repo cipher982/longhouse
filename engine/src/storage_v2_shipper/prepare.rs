@@ -644,33 +644,6 @@ fn prepare_file_envelope(
     let source_stamp_before = source_stamp(path)?;
     let maximum_record_bytes = usize::try_from(capabilities.max_raw_record_bytes)
         .context("storage-v2 raw record limit exceeds usize")?;
-    // A whole document is one record and has no stand-in that fits the
-    // host's limit, so it cannot ship at all. Record it once for local health
-    // and report the source current, instead of failing the same read on
-    // every pass; a change opens a new epoch and is looked at again.
-    if framing == RawSourceFraming::WholeDocument && source_len > maximum_record_bytes as u64 {
-        let skipped = crate::raw_records::SkippedRecord {
-            start: 0,
-            end: source_len,
-        };
-        if skipped_source_record::record(
-            conn,
-            resolution.source_epoch,
-            provider,
-            &path_text,
-            skipped,
-        )? {
-            tracing::warn!(
-                path = %path.display(),
-                provider,
-                source_epoch = %resolution.source_epoch,
-                document_bytes = source_len,
-                maximum_record_bytes,
-                "Whole-document source exceeds the host's record limit; not shipping this version"
-            );
-        }
-        return Ok(None);
-    }
     // A record over the host's limit ships as a same-length stand-in rather
     // than holding every later turn behind it (raw_records::SkippedRecord).
     let Some(mut raw_batch) = read_next_raw_batch_handling_oversized(
@@ -729,7 +702,7 @@ fn prepare_file_envelope(
     let skipped_records = if framing == RawSourceFraming::LfDelimited {
         skipped_source_record::for_epoch(conn, resolution.source_epoch, raw_batch.range_end)?
     } else {
-        Vec::new()
+        raw_batch.skipped.into_iter().collect()
     };
     let skipped_view;
     let parse_view: &dyn crate::pipeline::source::SourceBytes = if skipped_records.is_empty() {

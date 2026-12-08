@@ -1796,6 +1796,24 @@ fn empty_gemini_result(session_id: &str, file_size: u64) -> ParseResult {
 
 fn parse_gemini_json(source: &dyn SourceBytes, session_id: &str) -> Result<ParseResult> {
     let label = source.identity().label.as_str();
+    // A document too large to ship arrives as its stand-in: a skipped-record
+    // notice, then whitespace. Read only the notice, never the whole stand-in.
+    let notice_prefix = format!("{{\"type\":\"{}\"", crate::raw_records::SKIPPED_RECORD_TYPE);
+    let head = source.read_range(0, notice_prefix.len() as u64)?;
+    if head == notice_prefix.as_bytes() {
+        let first_line = source.read_range(0, crate::raw_records::SKIPPED_FILL_LINE_BYTES)?;
+        let notice_end = first_line
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(first_line.len());
+        let notice = String::from_utf8_lossy(&first_line[..notice_end]);
+        let mut result = empty_gemini_result(session_id, source.len()?);
+        result.candidate_records = 1;
+        result
+            .events
+            .push(skipped_record_event(session_id, 0, notice.trim_end()));
+        return Ok(result);
+    }
     let content = source
         .read_to_string()
         .with_context(|| format!("Failed to read {label}"))?;

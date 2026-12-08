@@ -301,9 +301,14 @@ pub(crate) fn read_next_raw_batch_handling_oversized(
             maximum_record_bytes,
             oversized,
         ),
-        RawSourceFraming::WholeDocument => {
-            read_whole_document(path, file, start_offset, length, maximum_record_bytes)
-        }
+        RawSourceFraming::WholeDocument => read_whole_document(
+            path,
+            file,
+            start_offset,
+            length,
+            maximum_record_bytes,
+            oversized,
+        ),
     }
 }
 
@@ -483,7 +488,21 @@ fn read_whole_document(
     start_offset: u64,
     length: u64,
     maximum_record_bytes: usize,
+    oversized: OversizedRecords,
 ) -> Result<Option<RawRecordBatch>, RawRecordError> {
+    // A document over the limit is one record too large to ship. Its stand-in
+    // (a notice value, then whitespace) is itself a valid JSON document, so it
+    // ships across as many envelopes as the limit needs, resuming at a
+    // stand-in line boundary like an LF-delimited record does.
+    if oversized == OversizedRecords::Substitute && length > maximum_record_bytes as u64 {
+        let skipped = SkippedRecord {
+            start: 0,
+            end: length,
+        };
+        if skipped.is_line_start(start_offset) {
+            return Ok(Some(skipped.batch_from(start_offset, maximum_record_bytes)));
+        }
+    }
     if start_offset != 0 {
         return Err(RawRecordError::WholeDocumentNonZeroStart);
     }

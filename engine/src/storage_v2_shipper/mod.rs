@@ -11759,21 +11759,23 @@ mod review_oversized_record_tests {
     }
 
     #[test]
-    fn an_oversized_whole_document_is_recorded_once_instead_of_failing_every_pass() {
+    fn an_oversized_whole_document_ships_a_notice_the_host_parses_the_same_way() {
         let _guard = crate::console_adapter::longhouse_home_test_guard();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("brain/snapshot.json");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let doc = format!(
             r#"{{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-09-07T02:15:54Z","content":"{}"}}"#,
-            "z".repeat(5 * 1024 * 1024)
+            "z".repeat(9 * 1024 * 1024)
         );
         fs::write(&path, &doc).unwrap();
         let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
-        let caps = super::tests::capabilities();
+        let caps = super::tests::capabilities(); // 4 MiB records
         let session_id = "c75c18e2-2726-4ad6-94a4-0756fdb340c6";
-        for _ in 0..3 {
-            let prepared = prepare_next_envelope_with_limit(
+
+        let mut prepared = Vec::new();
+        for _ in 0..8 {
+            let Some(next) = prepare_next_envelope_with_limit(
                 &mut conn,
                 &caps,
                 &path,
@@ -11781,9 +11783,73 @@ mod review_oversized_record_tests {
                 Some(session_id),
                 64 * 1024,
             )
+            .unwrap() else {
+                break;
+            };
+            pending_source_envelope::acknowledge_and_delete(
+                &mut conn,
+                next.source_epoch,
+                &next.envelope.expected_envelope_id,
+                next.range_start,
+                next.range_end,
+            )
             .unwrap();
-            assert!(prepared.is_none());
+            prepared.push(next);
         }
+
+        // Contiguous, within the limit, one epoch, none of the document's bytes.
+        let mut position = 0;
+        for envelope in &prepared {
+            assert_eq!(envelope.range_start, position);
+            assert_eq!(envelope.source_epoch, prepared[0].source_epoch);
+            let bytes: Vec<u8> = envelope
+                .envelope
+                .records
+                .iter()
+                .flat_map(|record| record.bytes().unwrap())
+                .collect();
+            assert_eq!(
+                bytes.len() as u64,
+                envelope.range_end - envelope.range_start
+            );
+            assert!(bytes.len() as u64 <= caps.max_raw_record_bytes);
+            assert!(!bytes.contains(&b'z'));
+            position = envelope.range_end;
+        }
+        assert_eq!(position, doc.len() as u64);
+        assert!(prepared.len() >= 3);
+
+        let notices: Vec<_> = prepared
+            .iter()
+            .flat_map(|p| p.envelope.render.iter().flat_map(|r| r.records.iter()))
+            .filter_map(|r| r.content_text.clone())
+            .collect();
+        assert_eq!(
+            notices,
+            vec!["A transcript record too large to sync (9.0 MiB) was skipped. The rest of this session synced normally.".to_string()]
+        );
+        assert!(prepared.iter().all(|p| p.envelope.session_id == session_id));
+
+        let envelopes: Vec<_> = prepared.iter().map(|p| p.envelope.clone()).collect();
+        let stored = crate::normalize::rebuild::StoredSource::from_envelopes(&envelopes).unwrap();
+        for envelope in &envelopes {
+            let witness = crate::normalize::rebuild::envelope_witness(envelope, |_| None).unwrap();
+            let rebuilt =
+                crate::normalize::rebuild::rebuild_envelope(&stored, envelope, &witness).unwrap();
+            let shipped = envelope
+                .render
+                .as_ref()
+                .map(|r| r.records.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                serde_json::to_value(&rebuilt.records).unwrap(),
+                serde_json::to_value(&shipped).unwrap(),
+                "host render differs for {}..{}",
+                envelope.range_start,
+                envelope.range_end
+            );
+        }
+
         let snapshot = pending_source_envelope::snapshot(&conn).unwrap();
         assert_eq!(snapshot.skipped_record_count, 1);
         assert_eq!(snapshot.skipped_record_bytes, doc.len() as u64);
