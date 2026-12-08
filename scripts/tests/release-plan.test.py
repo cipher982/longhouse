@@ -367,5 +367,31 @@ class TerminalTruthTests(unittest.TestCase):
             self.assertEqual(rp.wait_terminal_truth("a" * 40, 0), rp.WAITING)
 
 
+
+class GhRetryTests(unittest.TestCase):
+    def test_a_dropped_connection_is_retried_and_a_real_error_is_not(self):
+        def proc(code, out="", err=""):
+            return subprocess.CompletedProcess([], code, out, err)
+
+        answers = iter([proc(1, err="error connecting to api.github.com"), proc(1, err="HTTP 502: Bad Gateway"), proc(0, out='{"ok": 1}')])
+        slept = []
+        with mock.patch.object(rp.subprocess, "run", lambda *a, **k: next(answers)), \
+             mock.patch.object(rp.time, "sleep", slept.append), mock.patch.object(rp, "log", lambda _m: None):
+            self.assertEqual(rp.gh_json("api", "x"), {"ok": 1})
+        self.assertEqual(slept, list(rp.GH_RETRY_DELAYS[:2]))
+
+        slept.clear()
+        with mock.patch.object(rp.subprocess, "run", lambda *a, **k: proc(1, err="HTTP 404: Not Found")), \
+             mock.patch.object(rp.time, "sleep", slept.append):
+            with self.assertRaises(RuntimeError):
+                rp.gh_json("api", "x")
+        self.assertEqual(slept, [])
+
+        with mock.patch.object(rp.subprocess, "run", lambda *a, **k: proc(1, err="error connecting to api.github.com")), \
+             mock.patch.object(rp.time, "sleep", slept.append), mock.patch.object(rp, "log", lambda _m: None):
+            with self.assertRaises(RuntimeError):
+                rp.gh_json("api", "x")
+        self.assertEqual(slept, list(rp.GH_RETRY_DELAYS))
+
 if __name__ == "__main__":
     unittest.main()

@@ -130,11 +130,21 @@ def log(message: str) -> None:
     print(f"release-plan: {message}", file=sys.stderr, flush=True)
 
 
+# Every gh_json call is a read. A dropped connection or a GitHub 5xx is retried; Release 47988024270 failed Plan on
+# one "error connecting to api.github.com" while a schema range waited for CI.
+_GH_TRANSIENT = re.compile(r"error connecting|connection (reset|refused)|timed? ?out|timeout|EOF|HTTP 5\d\d|TLS handshake", re.I)
+GH_RETRY_DELAYS = (5, 15, 30, 60)
+
+
 def gh_json(*args: str):
-    proc = subprocess.run(["gh", *args], capture_output=True, text=True)
-    if proc.returncode != 0:
-        raise RuntimeError(f"gh {' '.join(args[:2])}: {proc.stderr.strip()[:300]}")
-    return json.loads(proc.stdout or "null")
+    for delay in (*GH_RETRY_DELAYS, None):
+        proc = subprocess.run(["gh", *args], capture_output=True, text=True)
+        if proc.returncode == 0:
+            return json.loads(proc.stdout or "null")
+        if delay is None or not _GH_TRANSIENT.search(proc.stderr or ""):
+            raise RuntimeError(f"gh {' '.join(args[:2])}: {proc.stderr.strip()[:300]}")
+        log(f"gh {' '.join(args[:2])}: transient failure ({proc.stderr.strip()[:120]}); retrying in {delay}s")
+        time.sleep(delay)
 
 
 def is_ancestor(older: str, newer: str) -> bool:
