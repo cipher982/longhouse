@@ -54,7 +54,11 @@ SCRATCH_PARENT = Path(os.environ.get("LONGHOUSE_BENCH_SCRATCH", "/tmp/agents/w1-
 RESULTS_PARENT = Path("/tmp/agents/w1-bench-results")
 TOXIPROXY_IMAGE = "ghcr.io/shopify/toxiproxy:2.12.0"
 DEVICE_ID = "8e447278-31b2-42e2-9518-3713dc9ef6cc"
+# The bench's own reads (manifest, readability, live probe) stand in for a person
+# reading in a browser, so they use their own token and rate bucket.
+READER_DEVICE_ID = "5f0c7c1e-3b9a-4d0e-9c1a-6a2f1d8b7e40"
 LIVE_PROBE_INTERVAL_SECONDS = 5.0
+MANIFEST_PAGES_PER_SECOND = 3.0
 LIVE_PROBE_TIMEOUT_SECONDS = 60.0
 # How long after the full import drains to keep waiting for the recent
 # sessions to read as open-able before recording recent-readable as missing.
@@ -279,44 +283,63 @@ def engine_backlog(db_path: Path) -> dict[str, int] | None:
         return None
 
 
-def readable(base_url: str, token: str, session_id: str) -> bool:
-    """A user can open a session only when its workspace has transcript events."""
-    status, _session, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}", token=token)
-    if status != 200:
-        return False
-    status, workspace, _headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}/workspace", token=token)
+def readable(base_url: str, token: str, session_id: str) -> tuple[bool, int, float]:
+    """(open-able, HTTP status, Retry-After seconds). A user can open a session
+    only when its workspace has transcript events; an unknown session is 404."""
+    status, workspace, headers = http("GET", f"{base_url}/api/agents/sessions/{session_id}/workspace", token=token)
     items = workspace.get("projection", {}).get("items", []) if status == 200 else []
-    return isinstance(items, list) and any(
+    ok = isinstance(items, list) and any(
         isinstance(item, dict) and item.get("kind") == "event" and isinstance(item.get("event"), dict) for item in items
     )
+    try:
+        retry_after = float(headers.get("Retry-After") or headers.get("retry-after") or 0)
+    except ValueError:
+        retry_after = 0.0
+    return ok, status, retry_after
 
 
 class RecentReadability:
     """Asks for each recent session by id, off the main poll, until all are open-able.
 
-    One sequential pass over 288 not-yet-shipped sessions through Cloudflare took
-    76 s on 2026-12-08 and held the main poll, so the first timeline read 77 s
-    when it was there within seconds. Probes now run on their own thread, a pool
-    at a time, and each session is stamped with the time the request that
-    confirmed it returned. A session stays readable once it is, so each pass asks
-    only about the ones not yet confirmed.
+    Probes run on their own thread so a slow pass never holds the poll that
+    times the first timeline (one sequential pass of 288 sessions held it for
+    76 s on 2026-12-08), and each session is stamped with the time its
+    confirming request returned. Sessions the manifest lists are asked about
+    first; a few others every OTHERS_EVERY_SECONDS, since offset paging over a
+    growing manifest can miss a row. The host allows each device token 600
+    reads a minute, and 16 unpaced workers on one token spent that for 50 s on
+    the canary, hiding the sessions they were timing: each token here is held
+    to RATE_PER_TOKEN, a 429 pauses it for its Retry-After, and several
+    tokens spread the reads, the way a person's browser reads outside that
+    machine limit.
     """
 
-    WORKERS = 16
+    WORKERS_PER_TOKEN = 3
+    RATE_PER_TOKEN = 8.0
+    OTHERS_EVERY_SECONDS = 15.0
+    OTHERS_PER_PASS = 20
 
-    def __init__(self, base_url: str, token: str) -> None:
+    def __init__(self, base_url: str, tokens: list[str], *, rate_per_token: float | None = None) -> None:
         self._base_url = base_url
-        self._token = token
+        self._rate = rate_per_token or self.RATE_PER_TOKEN
+        self._tokens = list(tokens)
         self._lock = threading.Lock()
         self._session_ids: set[str] = set()
+        self._listed: set[str] = set()
         self._confirmed: dict[str, float] = {}
+        self._next_request = [0.0] * len(self._tokens)
+        self._paused_until = [0.0] * len(self._tokens)
+        self._turn = 0
+        self.throttled = 0
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._run, name="recent-readability", daemon=True)
         self._thread.start()
 
-    def track(self, session_ids: set[str]) -> None:
+    def track(self, session_ids: set[str], listed: set[str]) -> None:
+        """The recent sessions to confirm, and which of them the manifest lists."""
         with self._lock:
             self._session_ids = set(session_ids)
+            self._listed = set(listed)
 
     def confirmed(self) -> set[str]:
         with self._lock:
@@ -333,21 +356,43 @@ class RecentReadability:
         self._stop.set()
         self._thread.join(timeout=30)
 
+    def _take_turn(self) -> int:
+        """Pick the token free soonest and wait for its turn."""
+        with self._lock:
+            now = time.monotonic()
+            index = min(range(len(self._tokens)), key=lambda i: max(self._next_request[i], self._paused_until[i]))
+            start = max(now, self._next_request[index], self._paused_until[index])
+            self._next_request[index] = start + 1.0 / self._rate
+        if start > now:
+            time.sleep(start - now)
+        return index
+
     def _probe(self, session_id: str) -> tuple[str, float | None]:
-        return session_id, time.monotonic() if readable(self._base_url, self._token, session_id) else None
+        index = self._take_turn()
+        ok, status, retry_after = readable(self._base_url, self._tokens[index], session_id)
+        if status == 429:
+            with self._lock:
+                self.throttled += 1
+                self._paused_until[index] = max(self._paused_until[index], time.monotonic() + max(1.0, retry_after))
+        return session_id, time.monotonic() if ok else None
 
     def _run(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
 
-        with ThreadPoolExecutor(max_workers=self.WORKERS) as pool:
+        last_others = 0.0
+        with ThreadPoolExecutor(max_workers=self.WORKERS_PER_TOKEN * len(self._tokens)) as pool:
             while not self._stop.is_set():
                 with self._lock:
-                    pending = sorted(self._session_ids - self._confirmed.keys())
-                for session_id, confirmed_at in pool.map(self._probe, pending):
+                    pending = self._session_ids - self._confirmed.keys()
+                    batch = pending & self._listed
+                if time.monotonic() - last_others >= self.OTHERS_EVERY_SECONDS:
+                    last_others = time.monotonic()
+                    batch |= set(sorted(pending - batch)[: self.OTHERS_PER_PASS])
+                for session_id, confirmed_at in pool.map(self._probe, sorted(batch)):
                     if confirmed_at is not None:
                         with self._lock:
                             self._confirmed[session_id] = confirmed_at
-                self._stop.wait(1.0)
+                self._stop.wait(0.5)
 
 
 def container_anon_bytes(container: str) -> int | None:
@@ -610,6 +655,9 @@ def main() -> int:
     parser.add_argument("--image-commit", default=None, help="recorded Runtime Host source commit")
     parser.add_argument("--remote-url", help="existing disposable Runtime Host URL; skips local Docker and Toxiproxy")
     parser.add_argument("--token-file", type=Path, help="device token for --remote-url")
+    parser.add_argument("--read-token-file", type=Path, action="append", default=[],
+                        help="device token(s) of other devices for the bench's own reads, so they do not spend the Machine Agent's"
+                             " read limit (600 a minute per token); repeat to spread readability probes; default: --token-file")
     parser.add_argument("--shaped", action="store_true", help="apply 25ms each-way latency and 2500 KB/s upload")
     parser.add_argument("--corpus-root", type=Path, default=Path.home() / ".claude" / "projects")
     parser.add_argument("--corpus-bytes", type=int, default=1_500_000_000)
@@ -674,6 +722,9 @@ def main() -> int:
             token = args.token_file.read_text(encoding="utf-8").strip()
             if not token.startswith("zdt_"):
                 raise RuntimeError("token file does not contain a device token")
+            read_tokens = [path.read_text(encoding="utf-8").strip() for path in args.read_token_file] or [token]
+            if not all(value.startswith("zdt_") for value in read_tokens):
+                raise RuntimeError("a read token file does not contain a device token")
         else:
             host_port, proxy_port, admin_port = port(), port(), port()
             password = secrets.token_urlsafe(24)
@@ -704,6 +755,11 @@ def main() -> int:
             token = minted.get("token")
             if status != 201 or not isinstance(token, str) or not token.startswith("zdt_"):
                 raise RuntimeError(f"device-token mint failed: HTTP {status} {minted}")
+            status, minted, _headers = http("POST", f"{base_url}/api/devices/tokens", {"device_id": READER_DEVICE_ID, "name": f"{stamp}-reader"},
+                                            bearer=login["access_token"])
+            read_tokens = [minted.get("token")]
+            if status != 201 or not isinstance(read_tokens[0], str) or not read_tokens[0].startswith("zdt_"):
+                raise RuntimeError(f"reader device-token mint failed: HTTP {status} {minted}")
         status, capabilities, _headers = http("GET", f"{base_url}/api/agents/storage/v2/capabilities", token=token)
         if status != 200:
             raise RuntimeError(f"storage-v2 capability negotiation failed: HTTP {status} {capabilities}")
@@ -762,7 +818,10 @@ def main() -> int:
         # probe measures the live path, so it starts once the watcher is up;
         # the deferral shows separately as time to first timeline.
         result["engine_watching_s"] = wait_for_engine_watching(log_dir, engine)
-        probe = LiveProbe(home, base_url, token)
+        # The first read token also pages the manifest and runs the live probe;
+        # readability probes take the others when there are any.
+        read_token = read_tokens[0]
+        probe = LiveProbe(home, base_url, read_token)
         probe.start()
         first, recent, complete = None, None, None
         counts = {429: 0, 503: 0}
@@ -774,7 +833,14 @@ def main() -> int:
         status_path = home / ".longhouse" / "agent" / "engine-status.json"
         ack_samples: list[tuple[float, int]] = []
         scheduler_samples: list[dict[str, int]] = []
-        recent_probe = RecentReadability(base_url, token) if recent_ids and not args.seed_data else None
+        recent_probe = (
+            # A lone read token also pages the manifest and runs the live probe.
+            RecentReadability(base_url, read_tokens[1:] or read_tokens, rate_per_token=None if read_tokens[1:] else 5.0)
+            if recent_ids and not args.seed_data
+            else None
+        )
+        visible: dict[str, str] = {}
+        next_manifest_sweep = 0.0
         recent_readable: set[str] = set()
         recent_session_ids: set[str] = set()
         recent_progress: list[list[float]] = []
@@ -804,7 +870,12 @@ def main() -> int:
                     break
                 time.sleep(1)
                 continue
-            visible = visible_sessions(base_url, token, counts)
+            if time.monotonic() >= next_manifest_sweep:
+                visible = visible_sessions(base_url, read_token, counts)
+                # Paging the whole manifest every second is 29 reads a second at
+                # 5,800 sessions, past the host's 600-a-minute read limit, and a
+                # refused page hides everything. Sweep about 3 pages a second.
+                next_manifest_sweep = time.monotonic() + max(1.0, (len(visible) // 200 + 1) / MANIFEST_PAGES_PER_SECOND)
             elapsed = round(time.monotonic() - import_started, 3)
             if first is None and any(provider_id in visible for provider_id in all_ids):
                 first = elapsed
@@ -815,7 +886,7 @@ def main() -> int:
             recent_session_ids = {visible.get(provider_id, provider_id) for provider_id in recent_ids}
             all_session_ids = {visible[provider_id] for provider_id in all_ids if provider_id in visible}
             if recent_probe is not None:
-                recent_probe.track(recent_session_ids)
+                recent_probe.track(recent_session_ids, set(visible.values()))
                 recent_readable = recent_probe.confirmed() & recent_session_ids
                 confirmed_at = recent_probe.all_confirmed_at(recent_session_ids)
                 if recent is None and confirmed_at is not None and len(recent_session_ids) == len(recent_ids):
@@ -835,6 +906,7 @@ def main() -> int:
             time.sleep(1)
         if recent_probe is not None:
             recent_probe.stop()
+            result["readability_probe"] = {"tokens": len(read_tokens[1:] or read_tokens), "throttled": recent_probe.throttled}
         if recent_progress:
             step = max(1, len(recent_progress) // 30)
             result["recent_progress"] = recent_progress[::step] + recent_progress[-1:]

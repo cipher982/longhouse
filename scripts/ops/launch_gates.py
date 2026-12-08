@@ -550,8 +550,9 @@ def gate_import_speed(ctx: Context) -> Result:
         ctx,
         "import-speed",
         "Import speed on a Starter tenant meets W1",
-        "scripts/ops/launch-readiness.py run import-speed -- --name launch --remote-url URL --token-file F --engine-bin BIN"
-        f" --corpus-root DIR (control-plane stranger_corpus.py --bench-bytes; token for device {IMPORT_BENCH_MACHINE_ID})",
+        "scripts/ops/launch-readiness.py run import-speed -- --name launch --remote-url URL --token-file F --read-token-file R"
+        f" --engine-bin BIN --corpus-root DIR (control-plane stranger_corpus.py --bench-bytes; F is a token for device"
+        f" {IMPORT_BENCH_MACHINE_ID}, R one for any other device, so the bench's reads keep their own rate limit)",
         max_age_days=30,
     )
 
