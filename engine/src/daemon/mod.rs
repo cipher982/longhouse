@@ -4465,7 +4465,6 @@ mod tests {
             identities: Vec::new(),
             candidate_identities: std::sync::Arc::<[heartbeat::EvidenceIdentity]>::from(Vec::new()),
             run: Vec::new(),
-            process: Vec::new(),
             activity: vec![heartbeat::ActivityEvidence {
                 authority_class: "provider_runtime".to_string(),
                 provider: "claude".to_string(),
@@ -4482,9 +4481,7 @@ mod tests {
                 reason_codes: Vec::new(),
             }],
             control: Vec::new(),
-            transcript: Vec::new(),
             process_snapshot_scopes: Vec::new(),
-            readiness: Vec::new(),
             continuation: Vec::new(),
         });
         let mut second = first.clone();
@@ -4593,12 +4590,9 @@ mod tests {
             identities: Vec::new(),
             candidate_identities: std::sync::Arc::<[heartbeat::EvidenceIdentity]>::from(Vec::new()),
             run: Vec::new(),
-            process: Vec::new(),
             activity: Vec::new(),
             control: Vec::new(),
-            transcript: Vec::new(),
             process_snapshot_scopes: Vec::new(),
-            readiness: Vec::new(),
             continuation: vec![heartbeat::ContinuationEvidence {
                 authority_class: "managed".to_string(),
                 provider: "opencode".to_string(),

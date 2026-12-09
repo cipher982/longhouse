@@ -357,7 +357,6 @@ pub(super) fn build_local_status_projection_with_omp(
         &cursor_observations,
         &pi_observations,
         &omp_observations,
-        &unmanaged_session_bindings,
         &continuation,
         &managed_snapshot_complete,
         &unmanaged_snapshot_complete,

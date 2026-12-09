@@ -590,17 +590,11 @@ pub struct MachineEvidence {
     pub(crate) candidate_identities: Arc<[EvidenceIdentity]>,
     pub run: Vec<RunEvidence>,
     #[serde(default)]
-    pub process: Vec<ProcessEvidence>,
-    #[serde(default)]
     pub activity: Vec<ActivityEvidence>,
     #[serde(default)]
     pub control: Vec<ControlEvidence>,
     #[serde(default)]
-    pub transcript: Vec<TranscriptEvidence>,
-    #[serde(default)]
     pub process_snapshot_scopes: Vec<ProcessSnapshotScope>,
-    #[serde(default)]
-    pub readiness: Vec<ReadinessEvidence>,
     #[serde(default)]
     pub continuation: Vec<ContinuationEvidence>,
 }
@@ -800,40 +794,6 @@ pub struct ProcessSnapshotScope {
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct ReadinessEvidence {
-    pub authority_class: String,
-    pub provider: String,
-    pub session_id: String,
-    pub operation: String,
-    pub hook_installed: bool,
-    pub recent_hook_observed: bool,
-    pub claim_observed: bool,
-    pub response_observed: bool,
-    pub continuation_observed: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook_event: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hook_observed_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_message_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claimed_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_event: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub response_status: Option<String>,
-    pub observed_at: String,
-    pub valid_until: String,
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_locator: Option<String>,
-    #[serde(default)]
-    pub reason_codes: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct ContinuationEvidence {
     pub authority_class: String,
     pub provider: String,
@@ -849,28 +809,6 @@ pub struct ContinuationEvidence {
     pub valid_until: String,
     pub source: String,
     pub raw_locator: String,
-}
-
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct ProcessEvidence {
-    pub authority_class: String,
-    pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_session_id: Option<String>,
-    pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub process_start_time: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub boot_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    pub alive: bool,
-    pub source: String,
-    pub observed_at: String,
 }
 
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
@@ -930,27 +868,6 @@ pub struct ControlEvidence {
     pub lease_ttl_ms: u64,
     #[serde(default)]
     pub granted_operations: Vec<String>,
-    pub source: String,
-    pub observed_at: String,
-}
-
-#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
-pub struct TranscriptEvidence {
-    pub authority_class: String,
-    pub provider: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    pub provider_session_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_inode: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_device: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_offset: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub source_mtime: Option<String>,
     pub source: String,
     pub observed_at: String,
 }
@@ -1987,9 +1904,7 @@ pub(crate) fn machine_evidence_reusing_observations(
     sort_activity_evidence(&mut activity);
     activity.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
     families[ACTIVITY_FAMILY] =
-        reducer_evidence_identity_families(machine_id, &[], &[], &activity, &[], &[], &[], &[])
-            [ACTIVITY_FAMILY]
-            .clone();
+        reducer_evidence_identity_families(&[], &activity, &[], &[])[ACTIVITY_FAMILY].clone();
     evidence.activity = activity;
     evidence.identities =
         select_rotating_identity_window(&families, evidence_rotation, MAX_REDUCER_EVIDENCE_FACTS);
@@ -2008,23 +1923,15 @@ pub(crate) fn machine_evidence_reusing_observations(
 const MACHINE_EVIDENCE_REUSE_MAX_AGE: Duration = Duration::from_secs(5);
 
 /// Index of the activity family in `reducer_evidence_identity_families`.
-const ACTIVITY_FAMILY: usize = 1;
+const ACTIVITY_FAMILY: usize = 0;
 
-const IDENTITY_FAMILY_NAMES: [&str; 7] = [
-    "process",
-    "activity",
-    "control",
-    "transcript",
-    "readiness",
-    "run",
-    "continuation",
-];
+const IDENTITY_FAMILY_NAMES: [&str; 4] = ["activity", "control", "run", "continuation"];
 
 struct ReusableMachineEvidence {
     key: u64,
     at: Instant,
     evidence: MachineEvidence,
-    families: [Vec<EvidenceIdentity>; 7],
+    families: [Vec<EvidenceIdentity>; 4],
 }
 
 static REUSABLE_MACHINE_EVIDENCE: LazyLock<std::sync::Mutex<Option<ReusableMachineEvidence>>> =
@@ -2189,8 +2096,8 @@ fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
 }
 
 /// Regroup the flattened candidate identities into their reducer families.
-fn family_identities(candidates: &[EvidenceIdentity]) -> [Vec<EvidenceIdentity>; 7] {
-    let mut families: [Vec<EvidenceIdentity>; 7] = Default::default();
+fn family_identities(candidates: &[EvidenceIdentity]) -> [Vec<EvidenceIdentity>; 4] {
+    let mut families: [Vec<EvidenceIdentity>; 4] = Default::default();
     for identity in candidates {
         if let Some(index) = IDENTITY_FAMILY_NAMES
             .iter()
@@ -2292,7 +2199,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
     cursor_observations: &[CursorHelmObservation],
     pi_observations: &[PiHelmObservation],
     omp_observations: &[OmpHelmObservation],
-    unmanaged_bindings: &[UnmanagedSessionBinding],
+    _unmanaged_bindings: &[UnmanagedSessionBinding],
     phase_rows: &[PhaseLedgerRow],
     managed_snapshot_complete: bool,
     unmanaged_snapshot_complete: bool,
@@ -2303,13 +2210,7 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
     let envelope_observed_at = now.to_rfc3339();
     let boot_id = machine_boot_id();
     let mut run = Vec::new();
-    let mut process = Vec::new();
     let mut control = Vec::new();
-    let mut transcript = Vec::new();
-    let mut readiness = antigravity_observations
-        .iter()
-        .map(|observation| antigravity_readiness_evidence(observation, now))
-        .collect::<Vec<_>>();
     // Control facts only for sessions Longhouse launched. The identity is
     // seeded by the Helm launcher, so its presence *is* the ownership claim; a
     // Shadow `agy` the user started has none and stays observe-only.
@@ -2404,36 +2305,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
         ) {
             run.push(terminal);
         }
-        process.push(ProcessEvidence {
-            authority_class: "exact_process_identity".to_string(),
-            provider: "codex".to_string(),
-            session_id: Some(obs.session_id.clone()),
-            provider_session_id: obs.thread_id.clone(),
-            role: "bridge".to_string(),
-            pid: Some(obs.bridge_pid),
-            process_start_time: obs.bridge_process_start_time.clone(),
-            boot_id: boot_id.clone(),
-            cwd: obs.cwd.clone(),
-            alive: obs.bridge_alive,
-            source: "codex_bridge_scan".to_string(),
-            observed_at: at.clone(),
-        });
-        if let Some(pid) = obs.app_server_pid {
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "codex".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: obs.thread_id.clone(),
-                role: "app_server".to_string(),
-                pid: Some(pid),
-                process_start_time: obs.app_server_process_start_time.clone(),
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: obs.app_server_alive,
-                source: "codex_bridge_scan".to_string(),
-                observed_at: at.clone(),
-            });
-        }
         if !codex_bridge_observation_is_stopped(obs) && obs.run_id.is_some() {
             let thread_failed = matches!(
                 obs.thread_subscription_status.as_deref(),
@@ -2490,26 +2361,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 ),
             });
         }
-        if let Some(provider_session_id) = obs
-            .thread_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transcript.push(TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "codex".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: provider_session_id.to_string(),
-                source_path: obs.thread_path.clone(),
-                source_inode: None,
-                source_device: None,
-                source_offset: None,
-                source_mtime: None,
-                source: "codex_bridge_scan".to_string(),
-                observed_at: at,
-            });
-        }
     }
 
     for obs in claude_observations {
@@ -2535,40 +2386,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             &at,
         ) {
             run.push(terminal);
-        }
-        if let Some(pid) = obs.claude_pid {
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "claude".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: obs.provider_session_id.clone(),
-                role: "provider".to_string(),
-                pid: Some(pid),
-                process_start_time: Some(obs.started_at.clone())
-                    .filter(|value| !value.trim().is_empty()),
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: obs.claude_alive,
-                source: "claude_channel_scan".to_string(),
-                observed_at: at.clone(),
-            });
-        }
-        if let Some(pid) = obs.bridge_pid {
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "claude".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: obs.provider_session_id.clone(),
-                role: "bridge".to_string(),
-                pid: Some(pid),
-                process_start_time: Some(obs.started_at.clone())
-                    .filter(|value| !value.trim().is_empty()),
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: obs.bridge_alive,
-                source: "claude_channel_scan".to_string(),
-                observed_at: at.clone(),
-            });
         }
         if let Some(run_id) = &obs.run_id {
             let state = if !obs.claude_alive {
@@ -2615,26 +2432,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 ),
             });
         }
-        if let Some(provider_session_id) = obs
-            .provider_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transcript.push(TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "claude".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: provider_session_id.to_string(),
-                source_path: None,
-                source_inode: None,
-                source_device: None,
-                source_offset: None,
-                source_mtime: None,
-                source: "claude_channel_scan".to_string(),
-                observed_at: at,
-            });
-        }
     }
 
     for obs in opencode_observations {
@@ -2651,23 +2448,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             &at,
         ) {
             run.push(terminal);
-        }
-        if let Some(pid) = obs.pid {
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "opencode".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: Some(obs.provider_session_id.clone()),
-                role: "provider".to_string(),
-                pid: Some(pid),
-                process_start_time: Some(obs.process_start_time.clone())
-                    .filter(|value| !value.trim().is_empty()),
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: obs.server_alive,
-                source: "opencode_server_scan".to_string(),
-                observed_at: at.clone(),
-            });
         }
         if let Some(run_id) = &obs.run_id {
             let state = if !obs.server_alive {
@@ -2712,19 +2492,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 ),
             });
         }
-        transcript.push(TranscriptEvidence {
-            authority_class: "source_cursor".to_string(),
-            provider: "opencode".to_string(),
-            session_id: Some(obs.session_id.clone()),
-            provider_session_id: obs.provider_session_id.clone(),
-            source_path: None,
-            source_inode: None,
-            source_device: None,
-            source_offset: None,
-            source_mtime: None,
-            source: "opencode_server_scan".to_string(),
-            observed_at: at,
-        });
     }
 
     for obs in cursor_observations {
@@ -2741,37 +2508,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             &at,
         ) {
             run.push(terminal);
-        }
-        for (role, pid, start_time, alive) in [
-            (
-                "launcher",
-                obs.launcher_pid,
-                obs.launcher_process_start_time.clone(),
-                obs.launcher_alive,
-            ),
-            (
-                "provider",
-                obs.cursor_pid,
-                obs.cursor_process_start_time.clone(),
-                obs.cursor_pid.is_some(),
-            ),
-        ] {
-            if let Some(pid) = pid {
-                process.push(ProcessEvidence {
-                    authority_class: "exact_process_identity".to_string(),
-                    provider: "cursor".to_string(),
-                    session_id: Some(obs.session_id.clone()),
-                    provider_session_id: None,
-                    role: role.to_string(),
-                    pid: Some(pid),
-                    process_start_time: start_time.filter(|value| !value.trim().is_empty()),
-                    boot_id: boot_id.clone(),
-                    cwd: obs.cwd.clone(),
-                    alive,
-                    source: "cursor_helm_scan".to_string(),
-                    observed_at: at.clone(),
-                });
-            }
         }
         if let Some(run_id) = &obs.run_id {
             let state = if obs.live { "attached" } else { "detached" };
@@ -2825,37 +2561,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
         ) {
             run.push(terminal);
         }
-        for (role, pid, start_time, alive) in [
-            (
-                "launcher",
-                obs.launcher_pid,
-                obs.launcher_process_start_time.clone(),
-                obs.launcher_alive,
-            ),
-            (
-                "provider",
-                obs.provider_pid,
-                obs.provider_process_start_time.clone(),
-                obs.provider_alive,
-            ),
-        ] {
-            if let Some(pid) = pid {
-                process.push(ProcessEvidence {
-                    authority_class: "exact_process_identity".to_string(),
-                    provider: "pi".to_string(),
-                    session_id: Some(obs.session_id.clone()),
-                    provider_session_id: obs.provider_session_id.clone(),
-                    role: role.to_string(),
-                    pid: Some(pid),
-                    process_start_time: start_time,
-                    boot_id: boot_id.clone(),
-                    cwd: obs.cwd.clone(),
-                    alive,
-                    source: "pi_helm_scan".to_string(),
-                    observed_at: at.clone(),
-                });
-            }
-        }
         let state = if obs.live { "attached" } else { "detached" };
         if obs.run_id.is_some() {
             control.push(ControlEvidence {
@@ -2886,28 +2591,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 ),
             });
         }
-        if let Some(provider_session_id) = obs
-            .provider_session_id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            transcript.push(TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "pi".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: provider_session_id.to_string(),
-                source_path: obs
-                    .session_file
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned()),
-                source_inode: None,
-                source_device: None,
-                source_offset: None,
-                source_mtime: None,
-                source: "pi_helm_scan".to_string(),
-                observed_at: at,
-            });
-        }
     }
     for obs in omp_observations {
         let at = observed_at(&obs.updated_at);
@@ -2923,37 +2606,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             &at,
         ) {
             run.push(terminal);
-        }
-        for (role, pid, start_time, alive) in [
-            (
-                "launcher",
-                obs.launcher_pid,
-                obs.launcher_process_start_time.clone(),
-                obs.launcher_alive,
-            ),
-            (
-                "provider",
-                obs.provider_pid,
-                obs.provider_process_start_time.clone(),
-                obs.provider_alive,
-            ),
-        ] {
-            if let Some(pid) = pid {
-                process.push(ProcessEvidence {
-                    authority_class: "exact_process_identity".to_string(),
-                    provider: "omp".to_string(),
-                    session_id: Some(obs.session_id.clone()),
-                    provider_session_id: obs.native_session_id.clone(),
-                    role: role.to_string(),
-                    pid: Some(pid),
-                    process_start_time: start_time,
-                    boot_id: boot_id.clone(),
-                    cwd: obs.cwd.clone(),
-                    alive,
-                    source: "omp_helm_scan".to_string(),
-                    observed_at: at.clone(),
-                });
-            }
         }
         let control_ready = obs.live && obs.control_ready;
         if obs.run_id.is_some() {
@@ -3001,69 +2653,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                 ),
             });
         }
-        if let Some(provider_session_id) = obs
-            .native_session_id
-            .as_deref()
-            .filter(|value| !value.trim().is_empty())
-        {
-            transcript.push(TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "omp".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: provider_session_id.to_string(),
-                source_path: obs
-                    .session_file
-                    .as_ref()
-                    .map(|path| path.to_string_lossy().into_owned()),
-                source_inode: None,
-                source_device: None,
-                source_offset: None,
-                source_mtime: None,
-                source: "omp_helm_scan".to_string(),
-                observed_at: at,
-            });
-        }
-    }
-
-    for binding in unmanaged_bindings {
-        if binding.pid.is_some() {
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: binding.provider.clone(),
-                session_id: None,
-                provider_session_id: Some(binding.provider_session_id.clone()),
-                role: "provider".to_string(),
-                pid: binding.pid,
-                process_start_time: binding.process_start_time.clone(),
-                boot_id: boot_id.clone(),
-                cwd: binding.cwd.clone(),
-                // A cached binding preserves identity evidence, not current
-                // process liveness. Only a complete process scope authorizes
-                // the positive alive claim.
-                alive: unmanaged_snapshot_complete,
-                source: "unmanaged_process_scan".to_string(),
-                observed_at: observed_at(&binding.observed_at),
-            });
-        }
-        let source_mtime = nonempty(binding.source_mtime.as_deref());
-        if binding.source_offset.is_some() && source_mtime.is_none() {
-            continue;
-        }
-        transcript.push(TranscriptEvidence {
-            authority_class: "source_cursor".to_string(),
-            provider: binding.provider.clone(),
-            session_id: None,
-            provider_session_id: binding.provider_session_id.clone(),
-            source_path: binding.source_path.clone(),
-            source_inode: binding.source_inode,
-            source_device: binding.source_device,
-            source_offset: binding.source_offset,
-            source_mtime: source_mtime.map(str::to_string),
-            source: "unmanaged_transcript_scan".to_string(),
-            observed_at: source_mtime
-                .map(&observed_at)
-                .unwrap_or_else(|| observed_at(&binding.observed_at)),
-        });
     }
 
     for obs in antigravity_observations {
@@ -3082,61 +2671,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             ) {
                 run.push(terminal);
             }
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "antigravity".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: obs.provider_session_id.clone(),
-                role: "provider".to_string(),
-                pid: obs.provider_pid,
-                process_start_time: obs.provider_process_start_time.clone(),
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: obs.provider_alive,
-                source: "antigravity_hook_state".to_string(),
-                observed_at: if obs.provider_alive {
-                    envelope_observed_at.clone()
-                } else {
-                    at.clone()
-                },
-            });
-        } else {
-            // Legacy/Shadow hook state without a recorded PTY child pid does not
-            // own a provider process.
-            process.push(ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "antigravity".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: obs.provider_session_id.clone(),
-                role: "provider".to_string(),
-                pid: None,
-                process_start_time: None,
-                boot_id: boot_id.clone(),
-                cwd: obs.cwd.clone(),
-                alive: false,
-                source: "antigravity_hook_state".to_string(),
-                observed_at: at.clone(),
-            });
-        }
-        if let Some(provider_session_id) = obs
-            .provider_session_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            transcript.push(TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "antigravity".to_string(),
-                session_id: Some(obs.session_id.clone()),
-                provider_session_id: provider_session_id.to_string(),
-                source_path: obs.transcript_path.clone(),
-                source_inode: None,
-                source_device: None,
-                source_offset: None,
-                source_mtime: None,
-                source: "antigravity_hook_state".to_string(),
-                observed_at: at,
-            });
         }
     }
 
@@ -3154,14 +2688,6 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
     run.sort_by(|a, b| {
         (&a.provider, &a.session_id, &a.run_id).cmp(&(&b.provider, &b.session_id, &b.run_id))
     });
-    process.sort_by(|a, b| {
-        (&a.provider, &a.session_id, &a.role, a.pid).cmp(&(
-            &b.provider,
-            &b.session_id,
-            &b.role,
-            b.pid,
-        ))
-    });
     sort_activity_evidence(&mut activity);
     control.sort_by(|a, b| {
         (a.state == "detached", &a.provider, &a.session_id).cmp(&(
@@ -3170,29 +2696,14 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
             &b.session_id,
         ))
     });
-    transcript.sort_by(|a, b| {
-        (&a.provider, &a.provider_session_id).cmp(&(&b.provider, &b.provider_session_id))
-    });
-    readiness.sort_by(|a, b| a.session_id.cmp(&b.session_id));
     continuation.sort_by(|a, b| (&a.provider, &a.session_id).cmp(&(&b.provider, &b.session_id)));
     run.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    process.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
     activity.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
     control.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    transcript.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
-    readiness.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
     continuation.truncate(MAX_MACHINE_EVIDENCE_FACTS_PER_FAMILY);
 
-    let identity_families = reducer_evidence_identity_families(
-        machine_id,
-        &run,
-        &process,
-        &activity,
-        &control,
-        &transcript,
-        &readiness,
-        &continuation,
-    );
+    let identity_families =
+        reducer_evidence_identity_families(&run, &activity, &control, &continuation);
     let identities = select_rotating_identity_window(
         &identity_families,
         evidence_rotation,
@@ -3207,10 +2718,8 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
         identities,
         candidate_identities,
         run,
-        process,
         activity,
         control,
-        transcript,
         process_snapshot_scopes: vec![
             ProcessSnapshotScope {
                 scope: "managed_state_files".to_string(),
@@ -3231,33 +2740,20 @@ pub(crate) fn machine_evidence_from_observations_with_omp(
                     .then(|| "incremental_or_partial_scan".to_string()),
             },
         ],
-        readiness,
         continuation,
     }
 }
 
 fn reducer_evidence_identity_families(
-    machine_id: &str,
     run: &[RunEvidence],
-    process: &[ProcessEvidence],
     activity: &[ActivityEvidence],
     control: &[ControlEvidence],
-    transcript: &[TranscriptEvidence],
-    readiness: &[ReadinessEvidence],
     continuation: &[ContinuationEvidence],
-) -> [Vec<EvidenceIdentity>; 7] {
-    let mut families = [
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-        Vec::new(),
-    ];
+) -> [Vec<EvidenceIdentity>; 4] {
+    let mut families = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
 
     for (fact_index, fact) in run.iter().enumerate() {
-        families[5].push(evidence_identity(
+        families[2].push(evidence_identity(
             "run",
             fact_index,
             format!("run:{}", fact.run_id),
@@ -3268,78 +2764,8 @@ fn reducer_evidence_identity_families(
         ));
     }
 
-    for (fact_index, fact) in process.iter().enumerate() {
-        let (Some(pid), Some(start), Some(boot)) = (
-            fact.pid,
-            nonempty(fact.process_start_time.as_deref()),
-            nonempty(fact.boot_id.as_deref()),
-        ) else {
-            continue;
-        };
-        let generation = stable_component(&format!("{}:{pid}:{start}", fact.provider));
-        families[0].push(evidence_identity(
-            "process",
-            fact_index,
-            format!(
-                "process:{}:{}:{}:{pid}:{generation}",
-                stable_component(machine_id),
-                fact.provider,
-                stable_component(boot),
-            ),
-            &fact.source,
-            Some(generation),
-            None,
-            fact,
-        ));
-    }
-
-    for (fact_index, fact) in transcript.iter().enumerate() {
-        let epoch_material = format!(
-            "transcript-evidence-v2:{}:{}:{}",
-            fact.source_path.as_deref().unwrap_or(""),
-            fact.source_device
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-            fact.source_inode
-                .map(|value| value.to_string())
-                .unwrap_or_default(),
-        );
-        let source_epoch =
-            (!epoch_material.starts_with("::")).then(|| stable_component(&epoch_material));
-        families[3].push(evidence_identity(
-            "transcript",
-            fact_index,
-            format!(
-                "thread:{}:{}",
-                fact.provider,
-                stable_component(&fact.provider_session_id)
-            ),
-            &fact.source,
-            source_epoch,
-            fact.source_offset,
-            fact,
-        ));
-    }
-
-    for (fact_index, fact) in readiness.iter().enumerate() {
-        let claim = nonempty(fact.claim_message_id.as_deref()).map(stable_component);
-        let source_epoch = stable_component(&format!(
-            "readiness-evidence-v2:{}",
-            claim.as_deref().unwrap_or("")
-        ));
-        families[4].push(evidence_identity(
-            "readiness",
-            fact_index,
-            format!("readiness:{}:{}", fact.session_id, fact.operation),
-            &fact.source,
-            Some(source_epoch),
-            None,
-            fact,
-        ));
-    }
-
     for (fact_index, fact) in continuation.iter().enumerate() {
-        families[6].push(evidence_identity(
+        families[3].push(evidence_identity(
             "continuation",
             fact_index,
             format!("resume:{}", fact.session_id),
@@ -3354,7 +2780,7 @@ fn reducer_evidence_identity_families(
         let Some(run_id) = nonempty(fact.run_id.as_deref()) else {
             continue;
         };
-        families[1].push(evidence_identity(
+        families[0].push(evidence_identity(
             "activity",
             fact_index,
             format!("run:{run_id}"),
@@ -3372,7 +2798,7 @@ fn reducer_evidence_identity_families(
         ) else {
             continue;
         };
-        families[2].push(evidence_identity(
+        families[1].push(evidence_identity(
             "control",
             fact_index,
             format!("connection:{connection_id}:{lease_generation}"),
@@ -3388,26 +2814,13 @@ fn reducer_evidence_identity_families(
 
 #[cfg(test)]
 fn reducer_evidence_identities(
-    machine_id: &str,
     run: &[RunEvidence],
-    process: &[ProcessEvidence],
     activity: &[ActivityEvidence],
     control: &[ControlEvidence],
-    transcript: &[TranscriptEvidence],
-    readiness: &[ReadinessEvidence],
     continuation: &[ContinuationEvidence],
     rotation: usize,
 ) -> Vec<EvidenceIdentity> {
-    let families = reducer_evidence_identity_families(
-        machine_id,
-        run,
-        process,
-        activity,
-        control,
-        transcript,
-        readiness,
-        continuation,
-    );
+    let families = reducer_evidence_identity_families(run, activity, control, continuation);
     select_rotating_identity_window(&families, rotation, MAX_REDUCER_EVIDENCE_FACTS)
 }
 
@@ -3475,13 +2888,10 @@ fn select_rotating_identity_window<T: Clone>(
 
 fn evidence_family_index(family: &str) -> Option<usize> {
     match family {
-        "process" => Some(0),
-        "activity" => Some(1),
-        "control" => Some(2),
-        "transcript" => Some(3),
-        "readiness" => Some(4),
-        "run" => Some(5),
-        "continuation" => Some(6),
+        "activity" => Some(0),
+        "control" => Some(1),
+        "run" => Some(2),
+        "continuation" => Some(3),
         _ => None,
     }
 }
@@ -3520,8 +2930,8 @@ fn changed_first_evidence_identities(
     acknowledged: &HashMap<u64, Vec<(EvidenceIdentityKey, String)>>,
     rotation: usize,
 ) -> Vec<EvidenceIdentity> {
-    let mut changed_families: [Vec<&EvidenceIdentity>; 7] = std::array::from_fn(|_| Vec::new());
-    let mut unchanged_families: [Vec<&EvidenceIdentity>; 7] = std::array::from_fn(|_| Vec::new());
+    let mut changed_families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
+    let mut unchanged_families: [Vec<&EvidenceIdentity>; 4] = std::array::from_fn(|_| Vec::new());
     for identity in candidates {
         let Some(family_index) = evidence_family_index(&identity.fact_family) else {
             continue;
@@ -3564,7 +2974,7 @@ fn changed_first_evidence_identities(
             .iter()
             .map(|identity| evidence_identity_key_ref(identity))
             .collect::<HashSet<_>>();
-        let mut remaining_changed_families: [Vec<&EvidenceIdentity>; 7] =
+        let mut remaining_changed_families: [Vec<&EvidenceIdentity>; 4] =
             std::array::from_fn(|_| Vec::new());
         for (family_index, family) in changed_families.iter().enumerate() {
             remaining_changed_families[family_index].extend(
@@ -3611,19 +3021,8 @@ fn compact_machine_evidence_for_send(evidence: &mut MachineEvidence) -> Result<(
         }
     }
     compact_evidence_family("run", &mut evidence.run, &mut evidence.identities)?;
-    compact_evidence_family("process", &mut evidence.process, &mut evidence.identities)?;
     compact_evidence_family("activity", &mut evidence.activity, &mut evidence.identities)?;
     compact_evidence_family("control", &mut evidence.control, &mut evidence.identities)?;
-    compact_evidence_family(
-        "transcript",
-        &mut evidence.transcript,
-        &mut evidence.identities,
-    )?;
-    compact_evidence_family(
-        "readiness",
-        &mut evidence.readiness,
-        &mut evidence.identities,
-    )?;
     compact_evidence_family(
         "continuation",
         &mut evidence.continuation,
@@ -3920,82 +3319,6 @@ pub(crate) fn antigravity_control_is_live(
         observation.provider_alive
     } else {
         antigravity_hook_is_live(observation, now)
-    }
-}
-
-fn antigravity_readiness_evidence(
-    observation: &AntigravityHookObservation,
-    now: DateTime<Utc>,
-) -> ReadinessEvidence {
-    let evidence_observed_at = parse_utc(Some(&observation.updated_at)).unwrap_or(now);
-    let hook_time = parse_utc(observation.last_hook_observed_at.as_deref());
-    let claim_time = parse_utc(observation.last_claimed_at.as_deref());
-    let response_time = parse_utc(observation.last_response_at.as_deref());
-    let is_fresh = |value: Option<DateTime<Utc>>| {
-        value.is_some_and(|at| {
-            now >= at && now - at <= chrono::Duration::seconds(ANTIGRAVITY_READINESS_TTL_SECS)
-        })
-    };
-    let recent_hook_observed = antigravity_hook_is_live(observation, now);
-    let claim_observed = is_fresh(claim_time);
-    let response_matches_claim =
-        observation
-            .last_claimed_message_id
-            .as_ref()
-            .is_some_and(|message_id| {
-                observation
-                    .last_response_claimed_message_ids
-                    .iter()
-                    .any(|candidate| candidate == message_id)
-            });
-    let response_observed = is_fresh(response_time)
-        && observation.last_response_status.as_deref() == Some("ok")
-        && response_matches_claim;
-    let continuation_observed = response_observed && observation.last_continuation_requested;
-    let hook_installed = observation.schema_version >= 2 && hook_time.is_some();
-    let mut reason_codes = Vec::new();
-    if !hook_installed {
-        reason_codes.push("hook_identity_unproven".to_string());
-    }
-    if !recent_hook_observed {
-        reason_codes.push("hook_observation_missing_or_expired".to_string());
-    }
-    if !claim_observed {
-        reason_codes.push("claim_missing_or_expired".to_string());
-    }
-    if !response_observed {
-        reason_codes.push("matching_response_missing_or_expired".to_string());
-    }
-    let valid_until = [hook_time, claim_time, response_time]
-        .into_iter()
-        .flatten()
-        .map(|at| at + chrono::Duration::seconds(ANTIGRAVITY_READINESS_TTL_SECS))
-        .min()
-        .unwrap_or(evidence_observed_at)
-        .to_rfc3339();
-
-    ReadinessEvidence {
-        authority_class: "operation_proof".to_string(),
-        provider: "antigravity".to_string(),
-        session_id: observation.session_id.clone(),
-        operation: "send_input".to_string(),
-        hook_installed,
-        recent_hook_observed,
-        claim_observed,
-        response_observed,
-        continuation_observed,
-        hook_event: observation.last_hook_event.clone(),
-        hook_observed_at: observation.last_hook_observed_at.clone(),
-        claim_message_id: observation.last_claimed_message_id.clone(),
-        claimed_at: observation.last_claimed_at.clone(),
-        response_event: observation.last_response_event.clone(),
-        response_at: observation.last_response_at.clone(),
-        response_status: observation.last_response_status.clone(),
-        observed_at: observation.updated_at.clone(),
-        valid_until,
-        source: "antigravity_hook_state".to_string(),
-        raw_locator: Some(observation.state_file.display().to_string()),
-        reason_codes,
     }
 }
 
@@ -7510,33 +6833,15 @@ mod tests {
             .control
             .iter()
             .any(|fact| fact.provider == "antigravity"));
-        assert!(evidence
-            .identities
-            .iter()
-            .filter(|identity| identity.fact_family == "process")
-            .all(|identity| {
-                identity.subject_key.starts_with("process:")
-                    && ["codex", "claude", "opencode", "cursor", "antigravity"]
-                        .iter()
-                        .any(|provider| identity.subject_key.contains(&format!(":{provider}:")))
-            }));
-        assert!(evidence.identities.iter().any(|identity| {
-            identity.fact_family == "transcript"
-                && identity.source_seq == Some(99)
-                && identity.sequenced
+        assert!(evidence.identities.iter().all(|identity| {
+            matches!(
+                identity.fact_family.as_str(),
+                "activity" | "control" | "run" | "continuation"
+            )
         }));
         assert!(evidence.identities.iter().all(|identity| {
             identity.dedupe_key.len() == 64 && identity.evidence_hash.len() == 64
         }));
-        let process_providers = evidence
-            .process
-            .iter()
-            .map(|fact| fact.provider.as_str())
-            .collect::<HashSet<_>>();
-        assert_eq!(
-            process_providers,
-            HashSet::from(["codex", "claude", "opencode", "cursor", "antigravity"])
-        );
         assert!(evidence
             .control
             .iter()
@@ -7574,34 +6879,10 @@ mod tests {
             ]
         );
         assert!(control_grants("cursor").is_empty());
-        assert!(evidence.process.iter().any(|fact| {
-            fact.provider == "antigravity"
-                && fact.source == "antigravity_hook_state"
-                && !fact.alive
-                && fact.pid.is_none()
-        }));
-        assert!(evidence.transcript.iter().any(|fact| {
-            fact.provider == "antigravity"
-                && fact.source == "antigravity_hook_state"
-                && fact.source_path.as_deref() == Some("/tmp/antigravity.jsonl")
-        }));
-        assert!(evidence
-            .transcript
-            .iter()
-            .all(|fact| fact.provider != "cursor"));
-        assert!(evidence
-            .process
-            .iter()
-            .any(|fact| { fact.provider == "cursor" && fact.role == "launcher" && fact.alive }));
         assert!(evidence
             .control
             .iter()
             .any(|fact| fact.provider == "cursor" && fact.state == "detached"));
-        assert_eq!(evidence.readiness.len(), 1);
-        assert!(evidence.readiness[0].recent_hook_observed);
-        assert!(evidence.readiness[0].claim_observed);
-        assert!(evidence.readiness[0].response_observed);
-        assert!(!evidence.readiness[0].continuation_observed);
         assert_eq!(
             evidence.activity,
             vec![ActivityEvidence {
@@ -7681,19 +6962,7 @@ mod tests {
             0,
         );
         assert!(without_activity.activity.is_empty());
-        assert!(without_activity
-            .process
-            .iter()
-            .filter(|fact| fact.source == "unmanaged_process_scan")
-            .all(|fact| !fact.alive));
-        assert!(evidence
-            .process
-            .iter()
-            .filter(|fact| fact.source == "unmanaged_process_scan")
-            .all(|fact| fact.alive));
         assert_eq!(without_activity.control, evidence.control);
-        assert_eq!(without_activity.transcript, evidence.transcript);
-        assert_eq!(without_activity.readiness, evidence.readiness);
         assert!(without_activity
             .process_snapshot_scopes
             .iter()
@@ -7711,33 +6980,6 @@ mod tests {
         ] {
             assert!(!serialized.contains(forbidden), "leaked {forbidden}");
         }
-
-        let reevaluated = antigravity_readiness_evidence(
-            &antigravity_observations[0],
-            now + chrono::Duration::minutes(5),
-        );
-        assert!(!reevaluated.recent_hook_observed);
-        assert!(!reevaluated.claim_observed);
-        assert!(!reevaluated.response_observed);
-        assert_eq!(reevaluated.observed_at, evidence.readiness[0].observed_at);
-        assert_eq!(reevaluated.valid_until, evidence.readiness[0].valid_until);
-
-        let mut stale_at_observation = antigravity_observations[0].clone();
-        stale_at_observation.updated_at = "2026-05-08T12:03:00Z".to_string();
-        let stale = antigravity_readiness_evidence(
-            &stale_at_observation,
-            parse_utc(Some("2026-05-08T12:03:00Z")).unwrap(),
-        );
-        assert!(!stale.recent_hook_observed);
-        assert!(!stale.claim_observed);
-        assert!(!stale.response_observed);
-        assert_eq!(
-            stale,
-            antigravity_readiness_evidence(
-                &stale_at_observation,
-                now + chrono::Duration::minutes(5)
-            )
-        );
     }
 
     const EXITED_SESSION_ID: &str = "44444444-4444-4444-8444-444444444444";
@@ -8260,9 +7502,6 @@ mod tests {
         assert!(live_evidence.control[0]
             .granted_operations
             .contains(&"send_input".to_string()));
-        assert_eq!(live_evidence.process.len(), 1);
-        assert_eq!(live_evidence.process[0].pid, Some(80908));
-        assert!(live_evidence.process[0].alive);
         assert!(live_evidence.run.is_empty());
 
         // Once the provider process exits, control detaches immediately and
@@ -8288,7 +7527,6 @@ mod tests {
         assert_eq!(dead_evidence.control[0].state, "detached");
         assert_eq!(dead_evidence.control[0].terminal_attached, Some(false));
         assert!(dead_evidence.control[0].granted_operations.is_empty());
-        assert!(!dead_evidence.process[0].alive);
         assert_eq!(dead_evidence.run.len(), 1);
         assert_eq!(dead_evidence.run[0].state, "ended");
         assert_eq!(dead_evidence.run[0].end_reason, "process_gone");
@@ -8368,73 +7606,55 @@ mod tests {
         // 512 is the adversarial length: it shares a large factor with the
         // 256-row budget, so a budget-sized step would revisit two windows
         // forever.
-        let readiness = (0..512)
-            .map(|index| ReadinessEvidence {
-                authority_class: "operation_proof".to_string(),
+        let controls = (0..512)
+            .map(|index| ControlEvidence {
+                authority_class: "provider_control".to_string(),
                 provider: "antigravity".to_string(),
-                session_id: format!("readiness-{index:04}"),
-                operation: "send".to_string(),
-                claim_message_id: Some(format!("claim-{index:04}")),
-                hook_installed: true,
-                recent_hook_observed: true,
-                claim_observed: true,
-                response_observed: false,
-                continuation_observed: false,
-                hook_event: None,
-                hook_observed_at: None,
-                claimed_at: None,
-                response_event: None,
-                response_at: None,
-                response_status: None,
-                observed_at: "2026-05-08T12:00:00Z".to_string(),
-                valid_until: "2026-05-08T12:20:00Z".to_string(),
+                session_id: format!("control-{index:04}"),
+                run_id: Some(format!("run-{index:04}")),
+                provider_session_id: None,
+                connection_id: Some(format!("conn-{index:04}")),
+                lease_generation: Some(format!("gen-{index:04}")),
+                ownership: "managed".to_string(),
+                state: "attached".to_string(),
+                terminal_attached: Some(true),
+                bridge_status: Some("ready".to_string()),
+                thread_subscription_status: None,
+                lease_ttl_ms: 900_000,
+                granted_operations: vec!["send_input".to_string()],
                 source: "antigravity_hook_scan".to_string(),
-                raw_locator: None,
-                reason_codes: Vec::new(),
+                observed_at: "2026-05-08T12:00:00Z".to_string(),
             })
             .collect::<Vec<_>>();
 
         let mut seen_contracts = std::collections::HashSet::new();
-        let mut seen_readiness = std::collections::HashSet::new();
+        let mut seen_controls = std::collections::HashSet::new();
         let shares = family_shares(&[
             Vec::<u8>::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            readiness.iter().map(|_| 0u8).collect(),
+            controls.iter().map(|_| 0u8).collect(),
             Vec::new(),
             contracts.iter().map(|_| 0u8).collect(),
         ]);
         let heartbeats = contracts
             .len()
-            .div_ceil(shares[6])
-            .max(readiness.len().div_ceil(shares[4]))
+            .div_ceil(shares[3])
+            .max(controls.len().div_ceil(shares[1]))
             + 1;
 
         for rotation in 0..heartbeats {
-            let identities = reducer_evidence_identities(
-                "cinder",
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &readiness,
-                &contracts,
-                rotation,
-            );
+            let identities = reducer_evidence_identities(&[], &[], &controls, &contracts, rotation);
             assert!(identities.len() <= MAX_REDUCER_EVIDENCE_FACTS);
             for identity in identities {
                 if identity.fact_family == "continuation" {
                     seen_contracts.insert(identity.subject_key);
                 } else {
-                    seen_readiness.insert(identity.subject_key);
+                    seen_controls.insert(identity.subject_key);
                 }
             }
         }
 
         assert_eq!(seen_contracts.len(), contracts.len());
-        assert_eq!(seen_readiness.len(), readiness.len());
+        assert_eq!(seen_controls.len(), controls.len());
     }
 
     #[test]
@@ -8465,17 +7685,7 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         let heartbeats = contracts.len().div_ceil(MAX_REDUCER_EVIDENCE_FACTS) + 1;
         for rotation in 0..heartbeats {
-            let identities = reducer_evidence_identities(
-                "cinder",
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &contracts,
-                rotation,
-            );
+            let identities = reducer_evidence_identities(&[], &[], &[], &contracts, rotation);
             assert!(identities.len() <= MAX_REDUCER_EVIDENCE_FACTS);
             for identity in identities {
                 seen.insert(identity.subject_key);
@@ -8499,22 +7709,6 @@ mod tests {
                 process_start_time: format!("start-{index}"),
                 boot_id: "boot".to_string(),
                 source: "run_scan".to_string(),
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-            })
-            .collect::<Vec<_>>();
-        let process = (0..2)
-            .map(|index| ProcessEvidence {
-                authority_class: "exact_process_identity".to_string(),
-                provider: "codex".to_string(),
-                session_id: Some(format!("session-{index}")),
-                provider_session_id: Some(format!("thread-{index}")),
-                role: "provider".to_string(),
-                pid: Some(200 + index),
-                process_start_time: Some(format!("start-{index}")),
-                boot_id: Some("boot".to_string()),
-                cwd: Some("/repo".to_string()),
-                alive: true,
-                source: "process_scan".to_string(),
                 observed_at: format!("2026-05-08T12:00:0{index}Z"),
             })
             .collect::<Vec<_>>();
@@ -8555,46 +7749,6 @@ mod tests {
                 observed_at: format!("2026-05-08T12:00:0{index}Z"),
             })
             .collect::<Vec<_>>();
-        let transcript = (0..2)
-            .map(|index| TranscriptEvidence {
-                authority_class: "source_cursor".to_string(),
-                provider: "codex".to_string(),
-                session_id: Some(format!("session-{index}")),
-                provider_session_id: format!("thread-{index}"),
-                source_path: Some(format!("/tmp/thread-{index}.jsonl")),
-                source_inode: Some(index as u64 + 1),
-                source_device: Some(1),
-                source_offset: Some(index as u64 + 10),
-                source_mtime: Some(format!("2026-05-08T12:00:0{index}Z")),
-                source: "transcript_scan".to_string(),
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-            })
-            .collect::<Vec<_>>();
-        let readiness = (0..2)
-            .map(|index| ReadinessEvidence {
-                authority_class: "operation_proof".to_string(),
-                provider: "antigravity".to_string(),
-                session_id: format!("session-{index}"),
-                operation: "send".to_string(),
-                hook_installed: true,
-                recent_hook_observed: true,
-                claim_observed: true,
-                response_observed: false,
-                continuation_observed: false,
-                hook_event: None,
-                hook_observed_at: None,
-                claim_message_id: Some(format!("claim-{index}")),
-                claimed_at: None,
-                response_event: None,
-                response_at: None,
-                response_status: None,
-                observed_at: format!("2026-05-08T12:00:0{index}Z"),
-                valid_until: format!("2026-05-08T12:01:0{index}Z"),
-                source: "readiness_scan".to_string(),
-                raw_locator: None,
-                reason_codes: Vec::new(),
-            })
-            .collect::<Vec<_>>();
         let continuation = (0..2)
             .map(|index| ContinuationEvidence {
                 authority_class: "retained_launch_contract".to_string(),
@@ -8621,15 +7775,6 @@ mod tests {
                 &run[1],
             ),
             evidence_identity(
-                "process",
-                1,
-                "process:process-1".to_string(),
-                "process_scan",
-                Some("process-1".to_string()),
-                None,
-                &process[1],
-            ),
-            evidence_identity(
                 "activity",
                 1,
                 "run:run-1".to_string(),
@@ -8648,24 +7793,6 @@ mod tests {
                 &control[1],
             ),
             evidence_identity(
-                "transcript",
-                1,
-                "thread:thread-1".to_string(),
-                "transcript_scan",
-                Some("transcript-1".to_string()),
-                None,
-                &transcript[1],
-            ),
-            evidence_identity(
-                "readiness",
-                1,
-                "readiness:session-1:send".to_string(),
-                "readiness_scan",
-                Some("readiness-1".to_string()),
-                None,
-                &readiness[1],
-            ),
-            evidence_identity(
                 "continuation",
                 1,
                 "resume:session-1".to_string(),
@@ -8681,10 +7808,8 @@ mod tests {
             candidate_identities: Arc::from(identities.clone()),
             identities,
             run,
-            process,
             activity,
             control,
-            transcript,
             process_snapshot_scopes: vec![ProcessSnapshotScope {
                 scope: "managed_state_files".to_string(),
                 complete: true,
@@ -8693,7 +7818,6 @@ mod tests {
                 source: "managed_provider_scan".to_string(),
                 failure_reason: None,
             }],
-            readiness,
             continuation,
         }
     }
@@ -8723,11 +7847,8 @@ mod tests {
         );
         assert_eq!(evidence.identities, expected_identities);
         assert_eq!(evidence.run, vec![original.run[1].clone()]);
-        assert_eq!(evidence.process, vec![original.process[1].clone()]);
         assert_eq!(evidence.activity, vec![original.activity[1].clone()]);
         assert_eq!(evidence.control, vec![original.control[1].clone()]);
-        assert_eq!(evidence.transcript, vec![original.transcript[1].clone()]);
-        assert_eq!(evidence.readiness, vec![original.readiness[1].clone()]);
         assert_eq!(
             evidence.continuation,
             vec![original.continuation[1].clone()]
@@ -8735,11 +7856,8 @@ mod tests {
         for identity in &evidence.identities {
             let row_hash = match identity.fact_family.as_str() {
                 "run" => canonical_evidence_hash(&evidence.run[identity.fact_index]),
-                "process" => canonical_evidence_hash(&evidence.process[identity.fact_index]),
                 "activity" => canonical_evidence_hash(&evidence.activity[identity.fact_index]),
                 "control" => canonical_evidence_hash(&evidence.control[identity.fact_index]),
-                "transcript" => canonical_evidence_hash(&evidence.transcript[identity.fact_index]),
-                "readiness" => canonical_evidence_hash(&evidence.readiness[identity.fact_index]),
                 "continuation" => {
                     canonical_evidence_hash(&evidence.continuation[identity.fact_index])
                 }
@@ -8933,149 +8051,6 @@ mod tests {
     }
 
     #[test]
-    fn antigravity_readiness_without_proofs_is_stable_across_heartbeats() {
-        let now = DateTime::parse_from_rfc3339("2026-05-08T12:05:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let observation = AntigravityHookObservation {
-            state_file: PathBuf::from("/tmp/antigravity-stale.json"),
-            schema_version: 1,
-            session_id: "antigravity-stale".to_string(),
-            connection_id: None,
-            lease_generation: None,
-            run_id: None,
-            provider_pid: None,
-            provider_process_group_id: None,
-            provider_process_start_time: None,
-            provider_alive: false,
-            provider_session_id: None,
-            cwd: None,
-            transcript_path: None,
-            state: None,
-            updated_at: "2026-05-08T12:00:00Z".to_string(),
-            last_hook_event: None,
-            last_hook_observed_at: None,
-            last_claimed_message_id: None,
-            last_claimed_at: None,
-            last_claim_event: None,
-            last_response_event: None,
-            last_response_at: None,
-            last_response_status: None,
-            last_response_claimed_message_ids: Vec::new(),
-            last_continuation_requested: false,
-        };
-
-        let first = antigravity_readiness_evidence(&observation, now);
-        let second =
-            antigravity_readiness_evidence(&observation, now + chrono::Duration::minutes(5));
-        assert_eq!(first, second);
-        assert_eq!(
-            parse_utc(Some(&first.valid_until)),
-            parse_utc(Some(&observation.updated_at))
-        );
-
-        let first_identity =
-            reducer_evidence_identities("cinder", &[], &[], &[], &[], &[], &[first], &[], 0);
-        let second_identity =
-            reducer_evidence_identities("cinder", &[], &[], &[], &[], &[], &[second], &[], 0);
-        assert_eq!(first_identity, second_identity);
-        assert_eq!(first_identity.len(), 1);
-        assert!(first_identity[0].source_epoch.is_some());
-    }
-
-    #[test]
-    fn unmanaged_transcript_identity_uses_source_time_not_scan_time() {
-        let first_now = DateTime::parse_from_rfc3339("2026-05-08T12:05:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-        let binding = UnmanagedSessionBinding {
-            machine_id: "cinder".to_string(),
-            provider: "codex".to_string(),
-            provider_session_id: "codex-unmanaged".to_string(),
-            source_path: Some("/tmp/codex-unmanaged.jsonl".to_string()),
-            source_inode: Some(7),
-            source_device: Some(8),
-            pid: Some(123),
-            process_start_time: Some("2026-05-08T11:00:00Z".to_string()),
-            cwd: Some("/tmp".to_string()),
-            source_offset: Some(99),
-            source_mtime: Some("2026-05-08T12:00:00Z".to_string()),
-            observed_at: first_now.to_rfc3339(),
-        };
-        let mut rescanned = binding.clone();
-        rescanned.observed_at = (first_now + chrono::Duration::minutes(5)).to_rfc3339();
-
-        let first = machine_evidence_from_observations(
-            "cinder",
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            std::slice::from_ref(&binding),
-            &[],
-            true,
-            true,
-            first_now,
-            Some(&[]),
-            0,
-        );
-        let second = machine_evidence_from_observations(
-            "cinder",
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[rescanned],
-            &[],
-            true,
-            true,
-            first_now + chrono::Duration::minutes(5),
-            Some(&[]),
-            0,
-        );
-        assert_eq!(first.transcript, second.transcript);
-        let first_identity = first
-            .identities
-            .iter()
-            .find(|identity| identity.fact_family == "transcript")
-            .unwrap();
-        let second_identity = second
-            .identities
-            .iter()
-            .find(|identity| identity.fact_family == "transcript")
-            .unwrap();
-        assert_eq!(first_identity, second_identity);
-        assert_ne!(
-            first_identity.source_epoch.as_deref(),
-            Some(stable_component("/tmp/codex-unmanaged.jsonl:8:7").as_str())
-        );
-
-        let mut missing_mtime = binding;
-        missing_mtime.source_mtime = None;
-        let without_stable_position = machine_evidence_from_observations(
-            "cinder",
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[],
-            &[missing_mtime],
-            &[],
-            true,
-            true,
-            first_now,
-            Some(&[]),
-            0,
-        );
-        assert!(without_stable_position.transcript.is_empty());
-    }
-
-    #[test]
     fn schema_v3_omits_authority_facts_for_pre_v3_managed_state() {
         let now = DateTime::parse_from_rfc3339("2026-05-08T12:00:02Z")
             .unwrap()
@@ -9113,8 +8088,7 @@ mod tests {
         assert_eq!(evidence.schema_version, 3);
         assert!(evidence.control.is_empty());
         assert!(evidence.activity.is_empty());
-        assert!(!evidence.process.is_empty());
-        assert!(!evidence.transcript.is_empty());
+        assert!(evidence.identities.is_empty());
     }
 
     fn dead_claude_channel_observation(
@@ -9835,16 +8809,13 @@ mod tests {
             identities: Vec::new(),
             candidate_identities: Arc::from(Vec::new()),
             run: Vec::new(),
-            process: Vec::new(),
             activity: Vec::new(),
             control: vec![
                 control("managed", "detached"),
                 control("attached-unleased", "attached"),
                 control("history", "detached"),
             ],
-            transcript: Vec::new(),
             process_snapshot_scopes: Vec::new(),
-            readiness: Vec::new(),
             continuation: Vec::new(),
         });
         let dir = tempfile::tempdir().unwrap();
