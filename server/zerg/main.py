@@ -198,6 +198,10 @@ api_app = FastAPI(
     openapi_url="/openapi.json" if _docs_enabled else None,
 )
 
+from zerg.routers.backpressure import install_catalog_error_handlers
+
+install_catalog_error_handlers(api_app)
+
 
 # OpenAPI schema export
 def custom_openapi():

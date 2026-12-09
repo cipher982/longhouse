@@ -149,12 +149,25 @@ def _uses_archive_read_timeout(api_path: str, method: str) -> bool:
     )
 
 
+# A deadline the server hit is a wait, not a fault in the request: typed, with
+# Retry-After, so a client can tell it apart and ask again (runtime-host
+# continuity K1). It used to be a bare {"detail": "Request timed out"} with no
+# Retry-After, which the web app did not retry; after a deploy every session
+# page read that timed out behind a busy catalog surfaced as an error.
+# `detail` stays the plain string older clients read (the engine matches
+# "Request timed out"; the iOS app treats an uncoded 503 as retryable), and
+# `retryable` is what the web app waits on.
+REQUEST_TIMEOUT_RETRY_AFTER_SECONDS = 2
+REQUEST_TIMEOUT_BODY = b'{"detail":"Request timed out","reason":"request_timeout","retryable":true}'
+
+
 class RequestTimeoutMiddleware:
     """ASGI middleware that enforces a max response time on /api/ requests.
 
     Routes that are inherently long-lived (WebSocket upgrades, SSE streams,
     health probes) are excluded.  Everything else under /api/ gets a hard
-    deadline; on expiry the client receives ``503 {"detail": "Request timed out"}``.
+    deadline; on expiry the client receives a typed, retryable 503
+    (``REQUEST_TIMEOUT_BODY``) with ``Retry-After``.
     """
 
     def __init__(self, app: ASGIApp, timeout: float | None = None) -> None:
@@ -267,7 +280,7 @@ class RequestTimeoutMiddleware:
                     _observe_product_read(route_class, 503, elapsed, "timeout")
                 return
 
-            body = b'{"detail":"Request timed out"}'
+            body = REQUEST_TIMEOUT_BODY
             await send(
                 {
                     "type": "http.response.start",
@@ -275,6 +288,7 @@ class RequestTimeoutMiddleware:
                     "headers": [
                         (b"content-type", b"application/json"),
                         (b"content-length", str(len(body)).encode("latin-1")),
+                        (b"retry-after", str(REQUEST_TIMEOUT_RETRY_AFTER_SECONDS).encode("latin-1")),
                     ],
                 }
             )

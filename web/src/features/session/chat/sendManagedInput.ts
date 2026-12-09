@@ -15,7 +15,7 @@ import { rememberSendPreviews } from "./sendPreviews";
 import type { OutboxActionHandlers } from "./buildOutboxEntries";
 import {
   activeConsoleTurnPhase,
-  AUTO_RETRY_DELAYS_MS,
+  autoRetryDelayMs,
   clearInputOutbox,
   dismissInputReceipt,
   hasUnknownDeliveryError,
@@ -672,10 +672,8 @@ export async function sendManagedLocalInput(
       }
     }
     const attempt = options.autoRetryAttempt ?? 0;
-    if (
-      isTransientSendFailure(error, structured) &&
-      attempt < AUTO_RETRY_DELAYS_MS.length
-    ) {
+    const retryDelay = autoRetryDelayMs(attempt);
+    if (isTransientSendFailure(error, structured) && retryDelay !== null) {
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>
           pending.clientRequestId === clientRequestId
@@ -691,7 +689,7 @@ export async function sendManagedLocalInput(
           legacyModelMissing: options.legacyModelMissing,
           autoRetryAttempt: attempt + 1,
         });
-      }, AUTO_RETRY_DELAYS_MS[attempt]);
+      }, retryDelay);
       autoRetryTimersRef.current.set(clientRequestId, timer);
       return { kind: "accepted", clientRequestId };
     }

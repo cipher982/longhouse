@@ -49,4 +49,34 @@ describe("catalog retry", () => {
     expect(shouldRetryAcrossRestart(0, new ApiError({ url: "/x", status: 404, body: {} }))).toBe(false);
     expect(shouldRetryAcrossRestart(3, new ApiError({ url: "/x", status: 500, body: {} }))).toBe(false);
   });
+
+  it("waits on any 503 the server marked retryable, but leaves restart and reachability codes to their own surfaces", () => {
+    // A busy read lane after a deploy (catalog_read_unavailable)...
+    expect(
+      isTransientCatalogError(
+        new ApiError({ url: "/x", status: 503, body: { detail: { code: "resource_exhausted", retryable: true } } }),
+      ),
+    ).toBe(true);
+    // ...a catalog error that escaped a route, and a request the server timed out: uncoded, retryable.
+    expect(
+      isTransientCatalogError(
+        new ApiError({ url: "/x", status: 503, body: { detail: "Longhouse is busy.", retryable: true } }),
+      ),
+    ).toBe(true);
+    expect(
+      isTransientCatalogError(
+        new ApiError({ url: "/x", status: 503, body: { detail: "Request timed out", reason: "request_timeout", retryable: true } }),
+      ),
+    ).toBe(true);
+    expect(shouldRetryAcrossRestart(20, new ApiError({ url: "/x", status: 503, body: { detail: "Request timed out", retryable: true } }))).toBe(true);
+    // Not marked retryable, or a restart/reachability answer: not a catalog wait.
+    expect(isTransientCatalogError(new ApiError({ url: "/x", status: 503, body: { detail: "Request timed out" } }))).toBe(false);
+    expect(
+      isTransientCatalogError(new ApiError({ url: "/x", status: 503, body: { code: "runtime_restarting", retryable: true } })),
+    ).toBe(false);
+    expect(
+      isTransientCatalogError(new ApiError({ url: "/x", status: 503, body: { code: "runtime_unreachable", retryable: true } })),
+    ).toBe(false);
+    expect(isTransientCatalogError(new ApiError({ url: "/x", status: 500, body: { detail: "x", retryable: true } }))).toBe(false);
+  });
 });

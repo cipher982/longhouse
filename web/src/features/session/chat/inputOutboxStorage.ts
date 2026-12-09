@@ -62,7 +62,21 @@ export interface TurnEndedDraft {
 // The row says "Sending…" throughout; when the budget is spent the row waits
 // for the receipt, and a read that finds none makes it "Not sent" with Retry.
 // The iOS app uses the same delays (SessionViewModel.automaticResendDelays).
-export const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
+// Past that ladder (about 30 s) a send the server keeps answering "wait" keeps
+// waiting, every 15 s, for about three minutes in all. A catalog that is busy
+// after a deploy took one to five minutes to catch up (david010, 2026-12-08 and
+// 12-09), and a row that turned into "Not sent" with Retry after 30 s had the
+// user pressing Retry into the same wait. The web app goes further than the
+// iOS ladder here; the request ID keeps every re-send idempotent.
+const AUTO_RETRY_WAIT_DELAY_MS = 15_000;
+const AUTO_RETRY_MAX_ATTEMPTS = AUTO_RETRY_DELAYS_MS.length + 10;
+
+/** Delay before automatic re-send number `attempt` (0 first), or null when the page stops trying. */
+export function autoRetryDelayMs(attempt: number): number | null {
+  if (attempt < AUTO_RETRY_DELAYS_MS.length) return AUTO_RETRY_DELAYS_MS[attempt];
+  return attempt < AUTO_RETRY_MAX_ATTEMPTS ? AUTO_RETRY_WAIT_DELAY_MS : null;
+}
 export const RECONNECTING_DETAIL = "reconnecting to Longhouse";
 // "Sending…" lasts only while a request is out, so a request must end. fetch
 // has no timeout of its own: a stalled upload would hang the row forever.

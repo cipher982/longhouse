@@ -165,6 +165,16 @@ describe("classifyApiHealthError", () => {
     expect(problem).toBeNull();
   });
 
+  it("suppresses the error pill for a busy catalog or a request the server timed out (retryable 503s)", () => {
+    for (const body of [
+      { detail: "Longhouse is busy. Try again in a moment.", retryable: true },
+      { detail: "Request timed out", reason: "request_timeout", retryable: true },
+      { detail: { code: "deadline_exceeded", message: "slow", retryable: true } },
+    ]) {
+      expect(classifyApiHealthError(new ApiError({ url: "/api/timeline/sessions", status: 503, body }))).toBeNull();
+    }
+  });
+
   it("treats a network failure as unreachable", () => {
     const problem = classifyApiHealthError(new TypeError("Failed to fetch"));
     expect(problem?.kind).toBe("unreachable");

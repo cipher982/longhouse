@@ -13,7 +13,7 @@
 import { useSyncExternalStore } from "react";
 import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { ApiError } from "@/shared/api/base";
-import { isTransientCatalogCode } from "@/shared/api/catalogRetry";
+import { isTransientCatalogError } from "@/shared/api/catalogRetry";
 
 export type ApiHealthProblem = {
   kind: "unreachable" | "server_error";
@@ -73,9 +73,9 @@ export function classifyApiHealthError(error: Error): ApiHealthProblem | null {
   if (error.status === 503 && code === "runtime_restarting") {
     return null;
   }
-  // A catalog that is still starting is a wait the page shows itself ("Catching
-  // up"), not a server fault.
-  if (error.status === 503 && isTransientCatalogCode(code)) {
+  // A catalog that is still starting or busy is a wait the page shows itself
+  // ("Catching up"), not a server fault.
+  if (isTransientCatalogError(error)) {
     return null;
   }
   // Edge proxies return typed K1 JSON 503s when the runtime container cannot

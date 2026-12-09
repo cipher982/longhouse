@@ -99,7 +99,8 @@ def test_request_timeout_returns_503_for_normal_api_route():
         response = client.get("/api/slow")
 
     assert response.status_code == 503
-    assert response.json() == {"detail": "Request timed out"}
+    assert response.json() == {"detail": "Request timed out", "reason": "request_timeout", "retryable": True}
+    assert response.headers["retry-after"] == "2"
 
 
 def test_managed_local_launch_route_uses_longer_timeout_budget():

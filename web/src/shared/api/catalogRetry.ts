@@ -34,12 +34,27 @@ export function isTransientCatalogCode(code: string | null | undefined): boolean
   return code != null && TRANSIENT_CATALOG_CODES.has(code);
 }
 
+/** Restart and reachability codes have their own surfaces (the host-link banner, the API pill). */
+const NOT_A_CATALOG_WAIT = new Set(["runtime_restarting", "runtime_unreachable"]);
+
+/** The server marked this answer `retryable`: a busy catalog, a read that ran out its budget, a request it timed out. */
+function saysRetryable(body: unknown): boolean {
+  if (!body || typeof body !== "object") return false;
+  const record = body as { retryable?: unknown; detail?: unknown };
+  if (record.retryable === true) return true;
+  const detail = record.detail;
+  return Boolean(detail && typeof detail === "object" && (detail as { retryable?: unknown }).retryable === true);
+}
+
 export function isTransientCatalogError(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status === 503 &&
-    isTransientCatalogCode(apiErrorCode(error.body))
-  );
+  if (!(error instanceof ApiError) || error.status !== 503) return false;
+  const code = apiErrorCode(error.body);
+  if (isTransientCatalogCode(code)) return true;
+  // After a deploy the catalog can be busy for a minute or two: reads answer
+  // resource_exhausted, deadline_exceeded or a request timeout, all marked
+  // retryable. Treating only catalog_unavailable as a wait showed
+  // "Couldn't refresh" with a Retry button for each of them.
+  return saysRetryable(error.body) && !(code != null && NOT_A_CATALOG_WAIT.has(code));
 }
 
 /**
