@@ -100,7 +100,6 @@ from zerg.catalogd.writer_stats import CATALOG_WRITER_MAX_DEPTH_DEFAULT as CATAL
 from zerg.catalogd.writer_stats import CatalogWriterStats as CatalogWriterStats
 
 logger = logging.getLogger(__name__)
-_DEVICE_TOUCH_WAIT_SECONDS = 0.2
 
 # Reads are cut off once every caller has given up (read_deadline.py), so an
 # abandoned read no longer holds a slot and the lane is sized for throughput.
@@ -116,16 +115,11 @@ CATALOG_CONTROL_READ_MAX_DEPTH = 8
 
 CATALOG_WRITER_SLOW_MS_DEFAULT = 250.0
 CATALOG_WAL_RECLAIM_BUSY_TIMEOUT_MS = 250
-TITLE_HEALTH_CACHE_SECONDS = 120.0
 _HEARTBEAT_PRUNE_MAX_BATCHES = 20
 _PLANNER_STATISTICS_MAX_AGE = timedelta(hours=24)
 _PLANNER_STATISTICS_SLOW_TABLE_MS = 500.0
 
 _REQUEST_DEADLINE_NS: ContextVar[int | None] = ContextVar("catalogd_request_deadline_ns", default=None)
-
-
-RENDER_OBJECT_ID_PAGE_LIMIT = 20_000
-RENDER_OBJECT_READ_LIMIT = 1_000
 
 
 class CatalogDaemon(

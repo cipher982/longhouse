@@ -1382,3 +1382,13 @@ async def test_close_does_not_wait_on_a_client_idle_between_calls(daemon_paths):
     assert sum(len(idle) for idle in client._idle.values()) == 1
     await asyncio.wait_for(daemon.close(), timeout=5.0)
     await client.close()
+
+
+def test_patch_store_global_updates_catalogd_handler_modules(monkeypatch):
+    """patch_store_global must update store constants bound in catalogd handler modules too."""
+    import zerg.catalogd.handlers.storage_projectors as storage_projectors
+    import zerg.catalogd.store as store
+
+    patch_store_global(monkeypatch, "SOURCE_RESUME_MAX_SOURCES", 3)
+    assert store.SOURCE_RESUME_MAX_SOURCES == 3
+    assert storage_projectors.SOURCE_RESUME_MAX_SOURCES == 3
