@@ -9,7 +9,7 @@
 Spec: control-plane/docs/specs/launch-readiness.md. Each gate reuses a check that already exists (the stranger runs,
 launch-readiness's build alignment, the Launch Gate and Verify Machine Upgrade workflows, the provider nightly's
 receipts, `make prove`, the provider parity matrix, import-bench, the recall eval, the cold-open probe, the recovery
-rehearsal, the control plane's ops alerts). This file only reads what they recorded, or runs them and records.
+rehearsal, the control plane's ops alerts, Sauron's deploy-calm measure). This file only reads what they recorded, or runs them and records.
 
 Launch receipts live in the CI receipt store (ci_receipts.py) under `<prefix>/launch/<gate>/<instance>/receipt.json`.
 They are written by operator runs (a stranger run, a drill), not by a GitHub run, so they carry no run stamp and the
@@ -58,6 +58,12 @@ CANARY_CP = os.environ.get("CANARY_CONTROL_PLANE_URL", "https://control-canary.l
 DOGFOOD = os.environ.get("LONGHOUSE_DOGFOOD_SUBDOMAIN", "david010")
 NIGHTS = 3  # consecutive provider nightly runs every provider must pass
 QUIET_DAYS = 7
+# Deploy calm: Sauron's longhouse-deploy-calm records one receipt per UTC day for dogfood (minutes with a 5xx on a
+# user path at Cloudflare's edge, each deploy's closed-writes window and post-reopen writer hold); the receipt passes
+# when the day is under its budget. Launch needs the last CALM_DAYS complete days to pass. The day's receipt is written
+# after 00:30 UTC, so before CALM_GRACE_HOUR the day before yesterday may stand in for yesterday.
+CALM_DAYS = 3
+CALM_GRACE_HOUR = 3
 # README "What it does" and "First session": every provider launches, takes input, is interrupted and is resumed
 # from Longhouse, and its timeline shows where a turn ends, its reasoning and its final answer.
 CLAIMED_CONTROLS = ("launch_local", "send_input", "interrupt", "reattach", "runtime_phase")
@@ -874,6 +880,40 @@ def gate_quiet_dogfood(ctx: Context) -> Result:
     return result
 
 
+def gate_deploy_calm(ctx: Context) -> Result:
+    """Dogfood's last CALM_DAYS complete UTC days each under the user-visible error budget (Sauron's daily receipt)."""
+    gate = "deploy-calm"
+    result = Result(
+        gate,
+        f"Deploy calm: {DOGFOOD} under the user-visible error budget, last {CALM_DAYS} days",
+        NEVER,
+        producer="Sauron job longhouse-deploy-calm (sauron jobs repo, jobs/longhouse_deploy_calm.py), one receipt per UTC day",
+    )
+    receipts = ctx.list(gate)
+    if not receipts:
+        result.why = ["no receipt yet; Sauron's longhouse-deploy-calm records one per UTC day after 00:30 UTC"]
+        return result
+    by_day: dict[str, dict[str, Any]] = {}
+    for receipt in receipts:  # newest first: a re-measured day keeps its newest receipt
+        by_day.setdefault(str(receipt.get("subject") or ""), receipt)
+    yesterday = ctx.now.date() - dt.timedelta(days=1)
+    if yesterday.isoformat() not in by_day and ctx.now.hour < CALM_GRACE_HOUR:
+        yesterday -= dt.timedelta(days=1)
+    days = [(yesterday - dt.timedelta(days=i)).isoformat() for i in range(CALM_DAYS)]
+    newest = receipts[0]
+    result.last_run, result.receipt = short_time(newest), ctx.link(newest)
+    why: list[str] = []
+    for day in days:
+        receipt = by_day.get(day)
+        if receipt is None:
+            why.append(f"{day}: no receipt")
+        else:
+            why.append(f"{day}: {'pass' if receipt.get('passed') else 'OVER BUDGET'}: {receipt.get('summary', '')}")
+    result.status = PASS if all(by_day.get(day, {}).get("passed") for day in days) else FAIL
+    result.why = why
+    return result
+
+
 def admin_get(base: str, path: str, token: str) -> dict[str, Any]:
     request = urllib.request.Request(base + path, headers={"X-Admin-Token": token, "User-Agent": "longhouse-launch-gates/1"})
     with urllib.request.urlopen(request, timeout=30) as response:
@@ -895,6 +935,7 @@ GATES: tuple[tuple[str, Callable[[Context], Result]], ...] = (
     ("leave-cleanly", gate_leaving),
     ("paging", gate_paging),
     ("quiet-dogfood", gate_quiet_dogfood),
+    ("deploy-calm", gate_deploy_calm),
 )
 
 

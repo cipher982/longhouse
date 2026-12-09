@@ -222,3 +222,40 @@ def test_stats_snapshot_is_cheap_enough_to_log_periodically() -> None:
 
     assert len(snapshot["labels"]) == 25
     assert elapsed_ms < 50.0
+
+
+def test_after_open_reports_the_longest_write_in_the_five_minutes_after_admission_opens(monkeypatch) -> None:
+    """A deploy is felt as the writer held right after reopen, so that window is reported per restart."""
+
+    from zerg.catalogd import writer_stats
+
+    clock = {"now": 1_000.0}
+    monkeypatch.setattr(writer_stats.time, "time", lambda: clock["now"])
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
+    stats = CatalogWriterStats()
+    assert stats.snapshot()["after_open"] is None  # a candidate before reopen has no window yet
+
+    stats.record("drain_write", queue_wait_ms=0.0, exec_ms=9_000.0)  # before the open: not counted
+    clock["now"] = 1_010.0
+    stats.open_admission()
+    clock["now"] = 1_020.0
+    stats.record("prune_heartbeat_stamps", queue_wait_ms=0.0, exec_ms=6_500.0)
+    clock["now"] = 1_021.0
+    stats.record("commit_raw_object", queue_wait_ms=0.0, exec_ms=40.0)
+    after = stats.snapshot()["after_open"]
+    assert after["opened_at"] == 1_010.0 and not after["complete"]
+    assert after["max_exec_ms"] == 6_500.0 and after["max_label"] == "prune_heartbeat_stamps"
+    assert after["writes"] == 2 and after["holds_over_5s"] == 1 and after["held_ms"] == 6_540.0
+
+    clock["now"] = 1_400.0
+    stats.record("prune_heartbeat_stamps", queue_wait_ms=0.0, exec_ms=30_000.0)  # started after the window
+    after = stats.snapshot()["after_open"]
+    assert after["complete"] and after["max_exec_ms"] == 6_500.0 and after["writes"] == 2
+
+
+def test_after_open_starts_at_construction_when_admission_starts_open(monkeypatch) -> None:
+    monkeypatch.delenv("LONGHOUSE_DEPLOYMENT_PENDING", raising=False)
+    stats = CatalogWriterStats()
+    opened = stats.snapshot()["after_open"]["opened_at"]
+    stats.open_admission()  # already open: the window does not restart
+    assert stats.snapshot()["after_open"]["opened_at"] == opened

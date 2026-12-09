@@ -426,3 +426,28 @@ def test_a_wake_replayed_from_before_the_subscription_is_not_a_push(monkeypatch)
 
     ledger.observe_push("replay-probe", live, session_id="s-r", subscribed_at=subscribed_at)
     assert REGISTRY.get_sample_value("stream_push_seconds_count", {"stream": "replay-probe"}) == before + 1
+
+
+def test_writer_after_open_is_kept_once_per_restart_after_its_window_and_listed_newest_first(tmp_path, monkeypatch):
+    store = ledger.SpeedStore(tmp_path / "speed.db")
+    monkeypatch.setattr(ledger, "_store", store)
+    monkeypatch.setattr(ledger, "_recorded_after_open", None)
+
+    def snapshot(boot: str, opened_at: float, complete: bool, max_ms: float) -> dict:
+        after = {"opened_at": opened_at, "window_s": 300.0, "complete": complete, "max_exec_ms": max_ms}
+        after |= {"max_label": "prune_heartbeat_stamps", "held_ms": max_ms, "writes": 3, "holds_over_5s": 0}
+        return {"runtime_boot_id": boot, "writer": {"after_open": after}}
+
+    assert not ledger.record_writer_after_open(snapshot("a", MINUTE, False, 100.0), now=MINUTE + 60)
+    assert ledger.record_writer_after_open(snapshot("a", MINUTE, True, 1_900.0), now=MINUTE + 360)
+    assert not ledger.record_writer_after_open(snapshot("a", MINUTE, True, 1_900.0), now=MINUTE + 420)
+    assert ledger.record_writer_after_open(snapshot("b", MINUTE + 900, True, 250.0), now=MINUTE + 1_260)
+
+    recent = store.recent_after_open()
+    assert [row["catalogd_boot_id"] for row in recent] == ["b", "a"]
+    assert recent[1]["max_exec_ms"] == 1_900.0 and recent[1]["max_label"] == "prune_heartbeat_stamps"
+    assert recent[0]["runtime_epoch"]  # the server's epoch, which deploy attempts record
+
+    ledger.record_writer_after_open(snapshot("c", MINUTE + 15 * 86400, True, 5.0), now=MINUTE + 15 * 86400 + 360)
+    assert [row["catalogd_boot_id"] for row in store.recent_after_open()] == ["c"]  # older than 14 days pruned
+    store.close()

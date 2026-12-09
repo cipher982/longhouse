@@ -745,11 +745,15 @@ async def telemetry_selfcheck(window_s: int = 900) -> dict:
     20 samples (zerg/speed/query.py); some page misses its target most hours,
     which says nothing about whether the service works.
     """
+    from zerg.speed.ledger import writer_after_open_selfcheck
     from zerg.speed.report import speed_selfcheck
 
     result = canary_selfcheck(window_s)
     result["speed"] = await asyncio.to_thread(speed_selfcheck)
     result["unserved_rows"] = await asyncio.to_thread(unserved_rows_selfcheck)
+    # Per restart, the longest catalog write in the five minutes after reopen (Sauron's
+    # longhouse-deploy-calm joins these to deploy attempts by runtime_epoch).
+    result["writer_after_open"] = await asyncio.to_thread(writer_after_open_selfcheck)
     return result
 
 

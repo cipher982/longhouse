@@ -213,7 +213,33 @@ CREATE TABLE IF NOT EXISTS speed_exemplar (
     ref_id TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS speed_exemplar_minute ON speed_exemplar (minute);
+CREATE TABLE IF NOT EXISTS writer_after_open (
+    opened_at REAL NOT NULL,
+    catalogd_boot_id TEXT NOT NULL,
+    runtime_epoch TEXT,
+    commit_sha TEXT,
+    window_s REAL NOT NULL,
+    max_exec_ms REAL NOT NULL,
+    max_label TEXT,
+    held_ms REAL NOT NULL,
+    writes INTEGER NOT NULL,
+    holds_over_5s INTEGER NOT NULL,
+    PRIMARY KEY (catalogd_boot_id, opened_at)
+);
 """
+
+AFTER_OPEN_COLUMNS = (
+    "opened_at",
+    "catalogd_boot_id",
+    "runtime_epoch",
+    "commit_sha",
+    "window_s",
+    "max_exec_ms",
+    "max_label",
+    "held_ms",
+    "writes",
+    "holds_over_5s",
+)
 
 
 @dataclass(frozen=True)
@@ -274,6 +300,24 @@ class SpeedStore:
             cutoff = int(now) - RETENTION_SECONDS
             self._conn.execute("DELETE FROM speed_minute WHERE minute < ?", (cutoff,))
             self._conn.execute("DELETE FROM speed_exemplar WHERE minute < ?", (cutoff,))
+
+    def record_after_open(self, row: Mapping[str, Any], *, now: float) -> None:
+        """One restart's writer summary for the window after admission opened; a repeat is ignored."""
+
+        with self._lock, self._conn:
+            self._conn.execute(
+                f"INSERT OR IGNORE INTO writer_after_open ({', '.join(AFTER_OPEN_COLUMNS)}) "
+                f"VALUES ({', '.join('?' for _ in AFTER_OPEN_COLUMNS)})",
+                [row.get(column) for column in AFTER_OPEN_COLUMNS],
+            )
+            self._conn.execute("DELETE FROM writer_after_open WHERE opened_at < ?", (now - RETENTION_SECONDS,))
+
+    def recent_after_open(self, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {', '.join(AFTER_OPEN_COLUMNS)} FROM writer_after_open ORDER BY opened_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [dict(zip(AFTER_OPEN_COLUMNS, row, strict=True)) for row in rows]
 
     def compact(self, *, now: float) -> int:
         """Merge the minute rows of each hour that ended over an hour ago into hour rows. Returns hours compacted."""
@@ -552,6 +596,59 @@ def start_speed_ledger(path: Path | None = None) -> SpeedScraper | None:
     return _scraper
 
 
+_recorded_after_open: tuple[str, float] | None = None
+
+
+def record_writer_after_open(snapshot: Mapping[str, Any] | None, *, now: float | None = None) -> bool:
+    """Persist catalogd's ``after_open`` summary once its window is over. True when a row was written.
+
+    catalogd reports the longest write that started in the five minutes after admission
+    opened (``CatalogWriterStats``). That is per catalogd process, so it is kept here, once per
+    (boot id, opened_at), for a deploy measure that reads it later through the selfcheck.
+    """
+
+    global _recorded_after_open
+    store = _store
+    after = ((snapshot or {}).get("writer") or {}).get("after_open")
+    if store is None or not isinstance(after, dict) or not after.get("complete"):
+        return False
+    boot_id = str((snapshot or {}).get("runtime_boot_id") or (snapshot or {}).get("pid") or "")
+    key = (boot_id, float(after.get("opened_at") or 0.0))
+    if not boot_id or key == _recorded_after_open:
+        return False
+    from zerg.services.runtime_admission import runtime_admission
+
+    try:
+        from zerg.build_info import load
+
+        commit = load().commit
+    except Exception:  # noqa: BLE001 - an image without build identity still records the hold
+        commit = None
+    row = {
+        **{column: after.get(column) for column in AFTER_OPEN_COLUMNS},
+        "opened_at": key[1],
+        "catalogd_boot_id": boot_id,
+        "runtime_epoch": runtime_admission().runtime_epoch,
+        "commit_sha": commit,
+    }
+    store.record_after_open(row, now=time.time() if now is None else now)
+    _recorded_after_open = key
+    return True
+
+
+def writer_after_open_selfcheck(*, limit: int = 100) -> dict[str, Any]:
+    """Recent restarts' post-open writer holds, newest first, plus the running process's window so far."""
+
+    from zerg.speed.catalogd_stats import catalogd_stats
+
+    snapshot, _at = catalogd_stats()
+    current = ((snapshot or {}).get("writer") or {}).get("after_open")
+    store = _store
+    if store is None:
+        return {"available": False, "current": current, "recent": []}
+    return {"available": True, "current": current, "recent": store.recent_after_open(limit=limit)}
+
+
 def stop_speed_ledger() -> None:
     """Final flush, then close. Safe when the ledger never started."""
 
@@ -576,7 +673,8 @@ async def run_speed_ledger_loop(scraper: SpeedScraper, *, interval_seconds: int 
         now = time.time()
         await asyncio.sleep(interval_seconds - (now % interval_seconds) + 0.5)
         try:
-            await refresh_catalogd_stats()
+            stats = await refresh_catalogd_stats()
             await asyncio.to_thread(scraper.flush)
+            await asyncio.to_thread(record_writer_after_open, stats)
         except Exception:
             logger.exception("speed ledger: flush failed")

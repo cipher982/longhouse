@@ -215,6 +215,28 @@ class LaunchGatesTest(unittest.TestCase):
         ctx = gates.Context(tags=TAGS, receipts=self.store, now=NOW, sha_of=SHAS.__getitem__, is_in=is_in, host_file=host_file)
         self.assertEqual(gates.gate_backups(ctx).status, gates.UNREADABLE)
 
+    def test_deploy_calm_needs_the_last_three_complete_days_under_budget(self) -> None:
+        self.assertEqual(gates.gate_deploy_calm(context(self.store)).status, gates.NEVER)
+        for back, passed in ((1, True), (2, True), (3, False)):
+            day = (NOW - dt.timedelta(days=back)).date().isoformat()
+            record(self.store, "deploy-calm", passed=passed, at=NOW - dt.timedelta(days=back - 1, hours=11), subject=day)
+        result = gates.gate_deploy_calm(context(self.store))
+        self.assertEqual(result.status, gates.FAIL)
+        self.assertTrue(any("2026-12-05: OVER BUDGET" in line for line in result.why), result.why)
+        # The day re-measured: its newest receipt decides.
+        record(self.store, "deploy-calm", passed=True, at=NOW - dt.timedelta(hours=1), subject="2026-12-05")
+        self.assertEqual(gates.gate_deploy_calm(context(self.store)).status, gates.PASS)
+
+    def test_deploy_calm_missing_yesterday_fails_after_the_grace_hour(self) -> None:
+        for back in (2, 3, 4):
+            day = (NOW - dt.timedelta(days=back)).date().isoformat()
+            record(self.store, "deploy-calm", passed=True, at=NOW - dt.timedelta(days=back - 1, hours=11), subject=day)
+        result = gates.gate_deploy_calm(context(self.store))
+        self.assertEqual(result.status, gates.FAIL)
+        self.assertIn("2026-12-07: no receipt", result.why)
+        early = gates.Context(tags=TAGS, receipts=self.store, now=NOW.replace(hour=1), sha_of=SHAS.__getitem__, is_in=is_in)
+        self.assertEqual(gates.gate_deploy_calm(early).status, gates.PASS)
+
     def test_quiet_dogfood_reads_naive_control_plane_times_as_utc(self) -> None:
         self.assertAlmostEqual(gates.age_days({"recorded_at": "2026-12-07T12:00:00"}, NOW), 1.0)
 

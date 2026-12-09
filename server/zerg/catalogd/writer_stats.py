@@ -19,6 +19,12 @@ _WRITER_HISTOGRAM_WINDOW = 256
 _WRITER_RECENT_EXEC_WINDOW = 64
 _WRITER_RETRY_AFTER_MIN_MS = 1_000
 _WRITER_RETRY_AFTER_MAX_MS = 15_000
+# The stretch after admission opens (a deploy's reopen, or a plain start) in which a long
+# write is what a user feels as the deploy: in 2026-12 heartbeat-stamp retention held the
+# writer 25-317 s in the five minutes after reopen. `after_open` reports the longest write
+# that started in this window, so a deploy measure can read it per restart.
+AFTER_OPEN_WINDOW_S = 300.0
+LONG_HOLD_MS = 5_000.0
 
 
 class CatalogWriterStats:
@@ -50,6 +56,8 @@ class CatalogWriterStats:
         self._rejected_busy = 0
         self._expired_before_execution = 0
         self._accepting = os.getenv("LONGHOUSE_DEPLOYMENT_PENDING", "").strip() != "1"
+        self._opened_at: float | None = time.time() if self._accepting else None
+        self._after_open = self._empty_after_open()
         # Lifetime histograms across all labels, on the server's log-spaced
         # bounds: the rolling deques above cannot be merged across minutes,
         # these can (writer.stats.v2 -> the server's speed ledger).
@@ -124,8 +132,25 @@ class CatalogWriterStats:
 
     def open_admission(self) -> dict:
         with self._lock:
+            if not self._accepting:
+                self._opened_at = time.time()
+                self._after_open = self._empty_after_open()
             self._accepting = True
             return self._snapshot_unlocked()
+
+    @staticmethod
+    def _empty_after_open() -> dict:
+        return {"max_exec_ms": 0.0, "max_label": None, "held_ms": 0.0, "writes": 0, "holds_over_5s": 0}
+
+    def _after_open_unlocked(self, now: float) -> dict | None:
+        if self._opened_at is None:
+            return None
+        return {
+            "opened_at": round(self._opened_at, 3),
+            "window_s": AFTER_OPEN_WINDOW_S,
+            "complete": now >= self._opened_at + AFTER_OPEN_WINDOW_S,
+            **{key: round(value, 2) if isinstance(value, float) else value for key, value in self._after_open.items()},
+        }
 
     def _snapshot_unlocked(self) -> dict:
         labels = {
@@ -150,6 +175,7 @@ class CatalogWriterStats:
             "rejected_busy": self._rejected_busy,
             "expired_before_execution": self._expired_before_execution,
             "accepting": self._accepting,
+            "after_open": self._after_open_unlocked(time.time()),
             "labels": labels,
         }
 
@@ -208,6 +234,16 @@ class CatalogWriterStats:
                 label_buckets = self._label_exec_buckets[label] = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
             label_buckets[exec_bucket] += 1
             self._label_exec_sum_s[label] = self._label_exec_sum_s.get(label, 0.0) + exec_s
+            started = time.time() - exec_s
+            if self._opened_at is not None and self._opened_at <= started < self._opened_at + AFTER_OPEN_WINDOW_S:
+                after = self._after_open
+                after["writes"] += 1
+                after["held_ms"] += exec_ms
+                if exec_ms >= LONG_HOLD_MS:
+                    after["holds_over_5s"] += 1
+                if exec_ms > after["max_exec_ms"]:
+                    after["max_exec_ms"] = exec_ms
+                    after["max_label"] = label
             self._active_label = None
             self._active_since = None
 
