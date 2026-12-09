@@ -524,6 +524,8 @@ def test_retire_abandoned_console_turns_spares_fresh_live_session_state(tmp_path
 
     engine, _store, session_id, thread_id, now = _seed_console_session(tmp_path, "typed_turn_keepalive.db")
     old = now - CONSOLE_TURN_ABANDONED_AFTER - timedelta(hours=1)
+    active_run_id = str(uuid4())
+    other_run_id = str(uuid4())
     receipt_id = str(uuid4())
     turn_id = str(uuid4())
     with Session(engine) as db:
@@ -547,6 +549,7 @@ def test_retire_abandoned_console_turns_spares_fresh_live_session_state(tmp_path
                 session_id=str(session_id),
                 thread_id=str(thread_id),
                 receipt_id=receipt_id,
+                run_id=active_run_id,
                 state="active",
                 provider="codex",
                 device_id="host-a",
@@ -560,6 +563,7 @@ def test_retire_abandoned_console_turns_spares_fresh_live_session_state(tmp_path
                 session_id=str(session_id),
                 updated_commit_seq=1,
                 updated_at=now.replace(tzinfo=None),
+                activity_run_id=active_run_id,
                 activity_observed_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
                 activity_received_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
                 activity_asserted_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
@@ -567,7 +571,19 @@ def test_retire_abandoned_console_turns_spares_fresh_live_session_state(tmp_path
         )
         db.commit()
 
+    # The turn matching live_session_state.activity_run_id is spared.
     assert retire_abandoned_console_turns(engine, now=now) == 0
+
+    # Once live_session_state moves onto a different run, the wedged turn retires.
+    with Session(engine) as db:
+        state = db.get(LiveSessionState, str(session_id))
+        assert state is not None
+        state.activity_run_id = other_run_id
+        db.commit()
+    assert retire_abandoned_console_turns(engine, now=now) == 1
+    with Session(engine) as db:
+        turn = db.get(LiveConsoleTurn, turn_id)
+        assert turn is not None and turn.state == "failed"
     engine.dispose()
 
 
@@ -576,14 +592,27 @@ def test_runtime_assertion_reads_live_session_state_activity_asserted_at(tmp_pat
     from zerg.models.live_store import LiveSessionState
     from zerg.services.session_state_facts_projector import _runtime_assertion
 
-    engine, _store, session_id, _thread_id, now = _seed_console_session(tmp_path, "typed_assertion.db")
+    engine, _store, session_id, thread_id, now = _seed_console_session(tmp_path, "typed_assertion.db")
     asserted_at = now.replace(microsecond=0)
+    run_id = str(uuid4())
     with Session(engine) as db:
+        db.add(
+            LiveSessionRun(
+                id=run_id,
+                thread_id=str(thread_id),
+                provider="antigravity",
+                host_id="host-a",
+                cwd="/repo",
+                launch_origin="longhouse_spawned",
+                started_at=now - timedelta(minutes=5),
+            )
+        )
         db.add(
             LiveSessionState(
                 session_id=str(session_id),
                 updated_commit_seq=1,
                 updated_at=asserted_at.replace(tzinfo=None),
+                activity_run_id=run_id,
                 activity_asserted_at=asserted_at.replace(tzinfo=None),
             )
         )
@@ -595,4 +624,16 @@ def test_runtime_assertion_reads_live_session_state_activity_asserted_at(tmp_pat
 
     assert len(assembled) == 1
     assert _runtime_assertion(assembled[0]) == asserted_at
+
+    # An assertion from a different run must not extend the current run's lease.
+    with Session(engine) as db:
+        row = db.get(LiveSessionState, str(session_id))
+        assert row is not None
+        row.activity_run_id = str(uuid4())
+        db.commit()
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN")
+        mismatched = _assemble_session_facts(connection, session_ids=[str(session_id)], observed_at=now, compact=False)
+        connection.rollback()
+    assert _runtime_assertion(mismatched[0]) is None
     engine.dispose()

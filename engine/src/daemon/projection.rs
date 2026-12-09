@@ -348,6 +348,9 @@ pub(super) fn build_local_status_projection_with_omp(
                 )
             }
         };
+    // Unmanaged session bindings contribute no `machine_evidence` facts (only
+    // `unmanaged_snapshot_complete` feeds `process_snapshot_scopes`), so they
+    // are intentionally omitted from the cache key.
     let reuse_key = evidence_reuse_key(&[
         &machine_id,
         &observations,

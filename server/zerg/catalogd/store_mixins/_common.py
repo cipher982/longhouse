@@ -26,16 +26,14 @@ from zerg.catalogd.models import StorageSession
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
 from zerg.models.live_store import LiveArchiveOutbox
 from zerg.models.live_store import LiveConsoleTurn
-from zerg.models.live_store import LiveRuntimeState
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionInputReceipt
 from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionRun
-from zerg.models.live_store import LiveSessionState
-from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveUser
+from zerg.services.live_catalog_launch import run_has_fresh_live_signal
 
 # Log a stage breakdown when one write crosses this. Matched to the hosted hot
 # API p95 budget (speed-of-light-database.md) so the log names writes that can
@@ -247,49 +245,7 @@ def _open_run_holds_live_ownership(orm: Session, *, run: LiveSessionRun, observe
     )
     if live_control is not None:
         return True
-    observed_utc = observed_at.astimezone(UTC).replace(tzinfo=None) if observed_at.tzinfo is not None else observed_at
-    lease_floor_utc = lease_floor.astimezone(UTC).replace(tzinfo=None) if lease_floor.tzinfo is not None else lease_floor
-    terminal_runtime = (
-        orm.query(LiveRuntimeState.runtime_key)
-        .filter(
-            LiveRuntimeState.run_id == str(run.id),
-            LiveRuntimeState.terminal_state.is_not(None),
-        )
-        .first()
-    )
-    if terminal_runtime is None:
-        fresh_typed_state = (
-            orm.query(LiveSessionState.session_id)
-            .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionState.session_id)
-            .filter(
-                LiveSessionThread.id == str(run.thread_id),
-                LiveSessionState.activity_run_id == str(run.id),
-                or_(
-                    LiveSessionState.activity_valid_until > observed_utc,
-                    LiveSessionState.activity_observed_at > lease_floor_utc,
-                    LiveSessionState.activity_received_at > lease_floor_utc,
-                    LiveSessionState.activity_asserted_at > lease_floor_utc,
-                ),
-            )
-            .first()
-        )
-        if fresh_typed_state is not None:
-            return True
-    fresh_signal = (
-        orm.query(LiveRuntimeState.runtime_key)
-        .filter(
-            LiveRuntimeState.run_id == str(run.id),
-            LiveRuntimeState.terminal_state.is_(None),
-            or_(
-                LiveRuntimeState.freshness_expires_at > observed_at,
-                LiveRuntimeState.last_runtime_signal_at > lease_floor,
-                LiveRuntimeState.last_asserted_at > lease_floor,
-                LiveRuntimeState.updated_at > lease_floor,
-            ),
-        )
-        .first()
-    )
-    if fresh_signal is not None:
+    if run_has_fresh_live_signal(orm, run=run, observed_at=observed_at, lease_floor=lease_floor):
         return True
     pending_attempt = (
         orm.query(LiveSessionLaunchAttempt.id)

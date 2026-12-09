@@ -11,6 +11,7 @@ from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
+from sqlalchemy import exists
 from sqlalchemy import or_
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -255,6 +256,59 @@ def _upsert_live_thread_alias(
         )
 
 
+def run_has_fresh_live_signal(
+    db: Session,
+    *,
+    run: LiveSessionRun,
+    observed_at: datetime,
+    lease_floor: datetime,
+) -> bool:
+    """Whether an open run has fresh activity/runtime evidence and is not terminal."""
+
+    observed_utc = observed_at.astimezone(timezone.utc).replace(tzinfo=None) if observed_at.tzinfo is not None else observed_at
+    lease_floor_utc = lease_floor.astimezone(timezone.utc).replace(tzinfo=None) if lease_floor.tzinfo is not None else lease_floor
+    not_terminal = ~exists().where(
+        LiveRuntimeState.run_id == str(run.id),
+        LiveRuntimeState.terminal_state.is_not(None),
+    )
+    # Typed activity clocks are live ownership evidence for an open run (even
+    # when activity_kind is idle while the run stays open), unless a terminal
+    # LiveRuntimeState row has already confirmed this run ended.
+    fresh_typed_state = (
+        db.query(LiveSessionState.session_id)
+        .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionState.session_id)
+        .filter(
+            LiveSessionThread.id == str(run.thread_id),
+            LiveSessionState.activity_run_id == str(run.id),
+            not_terminal,
+            or_(
+                LiveSessionState.activity_valid_until > observed_utc,
+                LiveSessionState.activity_observed_at > lease_floor_utc,
+                LiveSessionState.activity_received_at > lease_floor_utc,
+                LiveSessionState.activity_asserted_at > lease_floor_utc,
+            ),
+        )
+        .first()
+    )
+    if fresh_typed_state is not None:
+        return True
+    fresh_state = (
+        db.query(LiveRuntimeState.runtime_key)
+        .filter(
+            LiveRuntimeState.run_id == str(run.id),
+            LiveRuntimeState.terminal_state.is_(None),
+            or_(
+                LiveRuntimeState.freshness_expires_at > observed_at,
+                LiveRuntimeState.last_runtime_signal_at > lease_floor,
+                LiveRuntimeState.last_asserted_at > lease_floor,
+                LiveRuntimeState.updated_at > lease_floor,
+            ),
+        )
+        .first()
+    )
+    return fresh_state is not None
+
+
 def _run_holds_current_claim(db: Session, *, run: LiveSessionRun, observed_at: datetime) -> bool:
     """Whether an unterminated run still holds a current ownership claim.
 
@@ -279,49 +333,7 @@ def _run_holds_current_claim(db: Session, *, run: LiveSessionRun, observed_at: d
     )
     if live_attachment is not None:
         return True
-    observed_utc = observed_at.astimezone(timezone.utc).replace(tzinfo=None) if observed_at.tzinfo is not None else observed_at
-    lease_floor_utc = lease_floor.astimezone(timezone.utc).replace(tzinfo=None) if lease_floor.tzinfo is not None else lease_floor
-    terminal_runtime = (
-        db.query(LiveRuntimeState.runtime_key)
-        .filter(
-            LiveRuntimeState.run_id == str(run.id),
-            LiveRuntimeState.terminal_state.is_not(None),
-        )
-        .first()
-    )
-    if terminal_runtime is None:
-        fresh_typed_state = (
-            db.query(LiveSessionState.session_id)
-            .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionState.session_id)
-            .filter(
-                LiveSessionThread.id == str(run.thread_id),
-                LiveSessionState.activity_run_id == str(run.id),
-                or_(
-                    LiveSessionState.activity_valid_until > observed_utc,
-                    LiveSessionState.activity_observed_at > lease_floor_utc,
-                    LiveSessionState.activity_received_at > lease_floor_utc,
-                    LiveSessionState.activity_asserted_at > lease_floor_utc,
-                ),
-            )
-            .first()
-        )
-        if fresh_typed_state is not None:
-            return True
-    fresh_state = (
-        db.query(LiveRuntimeState.runtime_key)
-        .filter(
-            LiveRuntimeState.run_id == str(run.id),
-            LiveRuntimeState.terminal_state.is_(None),
-            or_(
-                LiveRuntimeState.freshness_expires_at > observed_at,
-                LiveRuntimeState.last_runtime_signal_at > lease_floor,
-                LiveRuntimeState.last_asserted_at > lease_floor,
-                LiveRuntimeState.updated_at > lease_floor,
-            ),
-        )
-        .first()
-    )
-    return fresh_state is not None
+    return run_has_fresh_live_signal(db, run=run, observed_at=observed_at, lease_floor=lease_floor)
 
 
 def attach_live_catalog_control(

@@ -1925,8 +1925,6 @@ const MACHINE_EVIDENCE_REUSE_MAX_AGE: Duration = Duration::from_secs(5);
 /// Index of the activity family in `reducer_evidence_identity_families`.
 const ACTIVITY_FAMILY: usize = 0;
 
-const IDENTITY_FAMILY_NAMES: [&str; 4] = ["activity", "control", "run", "continuation"];
-
 struct ReusableMachineEvidence {
     key: u64,
     at: Instant,
@@ -2099,10 +2097,7 @@ fn renew_continuation_times(machine_id: &str, fact: &mut ContinuationEvidence) {
 fn family_identities(candidates: &[EvidenceIdentity]) -> [Vec<EvidenceIdentity>; 4] {
     let mut families: [Vec<EvidenceIdentity>; 4] = Default::default();
     for identity in candidates {
-        if let Some(index) = IDENTITY_FAMILY_NAMES
-            .iter()
-            .position(|name| *name == identity.fact_family)
-        {
+        if let Some(index) = evidence_family_index(&identity.fact_family) {
             families[index].push(identity.clone());
         }
     }
@@ -8086,9 +8081,12 @@ mod tests {
         );
 
         assert_eq!(evidence.schema_version, 3);
+        assert!(evidence.run.is_empty());
         assert!(evidence.control.is_empty());
         assert!(evidence.activity.is_empty());
+        assert!(evidence.continuation.is_empty());
         assert!(evidence.identities.is_empty());
+        assert_eq!(evidence.process_snapshot_scopes.len(), 2);
     }
 
     fn dead_claude_channel_observation(

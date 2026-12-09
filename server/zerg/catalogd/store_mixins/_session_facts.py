@@ -484,6 +484,7 @@ def _session_fact_statements() -> SimpleNamespace:
         live_state=select(
             LiveSessionState.__table__.c.session_id,
             LiveSessionState.__table__.c.runtime_meta_json.label("value_json"),
+            LiveSessionState.__table__.c.activity_run_id,
             LiveSessionState.__table__.c.activity_asserted_at,
         ).where(
             LiveSessionState.__table__.c.session_id.in_(session_ids),
@@ -926,11 +927,14 @@ def _assemble_session_facts(
             ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
 
     runtime_meta_by_session: dict[str, dict[str, Any]] = {}
-    activity_asserted_by_session: dict[str, Any] = {}
+    activity_asserted_by_session: dict[str, tuple[str | None, Any]] = {}
     for row in connection.execute(statements.live_state, by_session).mappings():
         sid = str(row["session_id"])
         if row["activity_asserted_at"] is not None:
-            activity_asserted_by_session[sid] = row["activity_asserted_at"]
+            activity_asserted_by_session[sid] = (
+                str(row["activity_run_id"]) if row["activity_run_id"] is not None else None,
+                row["activity_asserted_at"],
+            )
         raw_meta = row["value_json"]
         if raw_meta is not None:
             try:
@@ -1032,7 +1036,12 @@ def _assemble_session_facts(
                     fields=frozenset({"id", "session_id", "thread_id", "run_id", "state", "origin", "created_at", "updated_at"}),
                 ),
                 "runtime_meta": runtime_meta_by_session.get(session_id),
-                "activity_asserted_at": _encode_datetime(activity_asserted_by_session.get(session_id)),
+                "activity_asserted_at": (
+                    _encode_datetime(asserted_pair[1])
+                    if (asserted_pair := activity_asserted_by_session.get(session_id)) is not None
+                    and (asserted_pair[0] is None or run_id is None or asserted_pair[0] == run_id)
+                    else None
+                ),
                 **(
                     {
                         "control_leases": [

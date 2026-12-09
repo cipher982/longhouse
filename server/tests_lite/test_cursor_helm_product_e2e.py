@@ -11,8 +11,6 @@ from types import SimpleNamespace
 
 import httpx
 
-from zerg.qa import cursor_helm_product_e2e as e2e
-from zerg.qa.cursor_helm_product_e2e import _PtyProcess
 from zerg.qa.cursor_helm_product_e2e import _accept_workspace_trust_if_prompted
 from zerg.qa.cursor_helm_product_e2e import _answered_in
 from zerg.qa.cursor_helm_product_e2e import _assistant_texts
@@ -22,6 +20,7 @@ from zerg.qa.cursor_helm_product_e2e import _canonical_state_from_diagnostics
 from zerg.qa.cursor_helm_product_e2e import _generation_completed
 from zerg.qa.cursor_helm_product_e2e import _hook_rows
 from zerg.qa.cursor_helm_product_e2e import _pending_pause
+from zerg.qa.cursor_helm_product_e2e import _PtyProcess
 from zerg.qa.cursor_helm_product_e2e import _response_observed_at
 from zerg.qa.cursor_helm_product_e2e import _session_locked
 from zerg.qa.cursor_helm_product_e2e import _state_ids
@@ -73,18 +72,15 @@ def test_turn_boundary_only_is_explicit_and_disabled_for_the_release_canary() ->
     assert parser.parse_args(["--turn-boundary-only"]).turn_boundary_only is True
 
 
-def test_canonical_state_requires_a_matched_diagnostic_snapshot() -> None:
+def test_canonical_state_requires_canonical_served_path() -> None:
     shadow = {"activity": {"state": "quiescent"}, "run": {"lifecycle": "running", "id": "run-1"}}
     payload = {
         "served_path": "canonical_session_detail",
-        "comparison": {"status": "matched"},
         "shadow": shadow,
     }
 
     assert _canonical_state_from_diagnostics(payload) == shadow
-    # The comparison is against the legacy projection. A difference is why
-    # this canary must consume the canonical `shadow` axes, not reject them.
-    assert _canonical_state_from_diagnostics({**payload, "comparison": {"status": "different"}}) == shadow
+    assert _canonical_state_from_diagnostics({**payload, "served_path": "other"}) is None
 
 
 def test_product_e2e_helpers_parse_managed_state_hooks_and_visible_events(tmp_path) -> None:
@@ -232,7 +228,6 @@ def test_close_wakes_reader_select_for_pty_slave_holding_descendant(tmp_path) ->
         assert session.process.wait(timeout=2.0) == 0
         assert session.reader.closed is False
 
-        started = time.monotonic()
         session.close()
 
         assert session.recording_incomplete is True

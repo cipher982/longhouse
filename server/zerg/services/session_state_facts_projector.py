@@ -1923,8 +1923,9 @@ def _head_value(
     family: Literal["activity", "delegation", "delegation_lifecycle", "control", "continuation"],
     session_id: str,
 ) -> dict[str, Any]:
-    if "value" in head:
-        value = head["value"]
+    raw_value = head.get("value")
+    if isinstance(raw_value, Mapping):
+        value: Any = dict(raw_value)
     else:
         raw = head.get("value_json")
         value = json.loads(raw) if isinstance(raw, str) else raw

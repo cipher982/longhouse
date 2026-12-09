@@ -509,6 +509,9 @@ fn activity_state_from_kind(kind: &str) -> &'static str {
 }
 
 fn head_value_obj(head: &Map<String, Value>) -> Option<Value> {
+    if let Some(v @ Value::Object(_)) = head.get("value") {
+        return Some(v.clone());
+    }
     match head.get("value_json") {
         Some(Value::String(s)) => {
             let parsed: Value = serde_json::from_str(s).ok()?;
@@ -1348,7 +1351,14 @@ pub fn project_catalog_session_facts(
         durable_run_id.as_deref()
     };
     let runtime_asserted_at = if durable_run_id.is_some() || mode != "console" {
-        opt_wire_dt(runtime.and_then(|r| r.get("last_asserted_at")))
+        let typed = opt_wire_dt(facts.and_then(|f| f.get("activity_asserted_at")));
+        let legacy = opt_wire_dt(runtime.and_then(|r| r.get("last_asserted_at")));
+        match (typed, legacy) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     } else {
         None
     };
@@ -2730,7 +2740,18 @@ mod tests {
                     "evidence_hash": "abc",
                     "received_at": "2026-12-04T02:02:47Z",
                     "valid_until": "2026-12-04T02:12:47Z",
-                    "value_json": "{\"authority_class\":\"provider_runtime\",\"kind\":\"running\",\"observed_at\":\"2026-12-04T02:02:47Z\",\"provider\":\"claude\",\"raw_kind\":\"running\",\"run_id\":\"run-wake\",\"session_id\":\"s-1\",\"source\":\"claude_print\",\"tool_name\":\"Bash\",\"valid_until\":\"2026-12-04T02:12:47Z\"}"
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "kind": "running",
+                        "observed_at": "2026-12-04T02:02:47Z",
+                        "provider": "claude",
+                        "raw_kind": "running",
+                        "run_id": "run-wake",
+                        "session_id": "s-1",
+                        "source": "claude_print",
+                        "tool_name": "Bash",
+                        "valid_until": "2026-12-04T02:12:47Z"
+                    }
                 }
             ],
             "heads_truncated": false
@@ -2789,5 +2810,53 @@ mod tests {
         let proj = project_catalog_session_facts(&row, 99, "2026-12-04T02:00:05Z");
         assert_eq!(proj.session_state.activity.state, "unknown");
         assert_eq!(proj.session_state.activity.observed_at, None);
+    }
+
+    #[test]
+    fn activity_asserted_at_extends_lease_without_legacy_runtime_assertion() {
+        let row = json!({
+            "facts": {
+                "catalog": {
+                    "session_id": "s-3",
+                    "provider": "claude",
+                    "origin_kind": "console",
+                    "started_at": "2026-12-04T00:00:00Z",
+                    "last_activity_at": "2026-12-04T02:00:00Z"
+                },
+                "latest_run": {
+                    "id": "run-1",
+                    "started_at": "2026-12-04T01:00:00Z",
+                    "ended_at": null
+                },
+                "activity_asserted_at": "2026-12-04T02:14:00Z"
+            },
+            "heads": [
+                {
+                    "family": "activity",
+                    "session_id": "s-3",
+                    "subject_key": "run:run-1",
+                    "source": "claude_print",
+                    "source_epoch": "run-1",
+                    "evidence_hash": "abc",
+                    "received_at": "2026-12-04T02:00:00Z",
+                    "valid_until": "2026-12-04T02:02:00Z",
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "kind": "running",
+                        "observed_at": "2026-12-04T02:00:00Z",
+                        "provider": "claude",
+                        "raw_kind": "running",
+                        "run_id": "run-1",
+                        "session_id": "s-3",
+                        "source": "claude_print",
+                        "tool_name": "Bash",
+                        "valid_until": "2026-12-04T02:02:00Z"
+                    }
+                }
+            ],
+            "heads_truncated": false
+        });
+        let proj = project_catalog_session_facts(&row, 100, "2026-12-04T02:14:10Z");
+        assert_eq!(proj.session_state.activity.state, "executing");
     }
 }

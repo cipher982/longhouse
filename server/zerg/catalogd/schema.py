@@ -910,8 +910,9 @@ def retire_abandoned_console_turns(engine: Engine, *, now: datetime | None = Non
         if "live_session_state" in tables:
             abandoned += (
                 " AND NOT EXISTS (SELECT 1 FROM live_session_state s "
-                "WHERE s.session_id = live_console_turns.session_id AND MAX("
-                "COALESCE(s.activity_observed_at, ''), COALESCE(s.activity_received_at, ''), "
+                "WHERE s.session_id = live_console_turns.session_id "
+                "AND (live_console_turns.run_id IS NULL OR s.activity_run_id = live_console_turns.run_id) "
+                "AND MAX(COALESCE(s.activity_observed_at, ''), COALESCE(s.activity_received_at, ''), "
                 "COALESCE(s.activity_asserted_at, '')) >= :cutoff)"
             )
         found = connection.execute(text(f"SELECT EXISTS ({abandoned})"), {"cutoff": cutoff}).scalar()

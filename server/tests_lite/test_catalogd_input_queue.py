@@ -447,9 +447,16 @@ def test_recent_input_list_keeps_nonterminal_console_receipt_past_delivered_wind
             thread_id = catalog.primary_thread_id
             run = db.query(LiveSessionRun).filter_by(thread_id=thread_id).one()
             if not run_reporting:
-                # The seeded run's only evidence is its control attachment.
+                # The seeded run must have no fresh control attachment or typed activity.
                 connection = db.query(LiveSessionConnection).filter_by(run_id=run.id).one()
                 connection.last_health_at = stale_at
+                state = db.get(LiveSessionState, str(session_id))
+                if state is not None:
+                    stale_naive = stale_at.replace(tzinfo=None)
+                    state.activity_observed_at = stale_naive
+                    state.activity_received_at = stale_naive
+                    state.activity_valid_until = stale_naive
+                    state.activity_asserted_at = stale_naive
             db.add(
                 LiveConsoleTurn(
                     id=str(uuid4()),
@@ -1023,11 +1030,18 @@ def test_queued_console_receipt_stays_fresh_behind_a_reporting_long_turn(tmp_pat
         single = store.read_input_receipt(owner_id=7, session_id=str(session_id), client_request_id="console-queued")
         assert single["receipt"]["turn"]["is_fresh"] is True
 
-        # Once the run's status assertions stop, both read as unknown again.
+        # Once the run's status assertions and typed activity stop, both read as unknown again.
         with Session(engine) as db:
             runtime = db.query(LiveRuntimeState).filter_by(session_id=session_id).one()
             runtime.last_asserted_at = long_ago
             runtime.updated_at = long_ago
+            state = db.get(LiveSessionState, str(session_id))
+            if state is not None:
+                stale_naive = long_ago.replace(tzinfo=None)
+                state.activity_observed_at = stale_naive
+                state.activity_received_at = stale_naive
+                state.activity_valid_until = stale_naive
+                state.activity_asserted_at = stale_naive
             db.commit()
         recent = store.list_recent_input_receipts(session_id=str(session_id))
         assert all(receipt["turn"]["is_fresh"] is False for receipt in recent["receipts"])
