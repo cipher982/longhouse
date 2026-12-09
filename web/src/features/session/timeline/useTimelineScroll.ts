@@ -1,0 +1,460 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { TimelineItem } from "@/shared/session/model";
+import { timelineItemIdentity } from "@/shared/session/model";
+import { useScrollToLoad } from "../useScrollToLoad";
+import type { OutboxEntry } from "../OutboxRow";
+import { type EventFilter, timelineItemRowId, timelineRowTop } from "./timelineHelpers";
+
+interface UseTimelineScrollOptions {
+  items: TimelineItem[];
+  loadedEntries: number;
+  hasPreviousPage: boolean;
+  isFetchingPreviousPage: boolean;
+  onFetchPreviousPage: () => void;
+  hasDock: boolean;
+  listRef?: (node: HTMLDivElement | null) => void;
+  outbox: OutboxEntry[];
+  eventFilter: EventFilter;
+  searchQuery: string;
+  foldsWork: boolean;
+}
+
+const STICK_THRESHOLD = 24;
+
+export function useTimelineScroll({
+  items,
+  loadedEntries,
+  hasPreviousPage,
+  isFetchingPreviousPage,
+  onFetchPreviousPage,
+  hasDock,
+  listRef,
+  outbox,
+  eventFilter,
+  searchQuery,
+  foldsWork,
+}: UseTimelineScrollOptions) {
+  const topSentinelRef = useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const [rowsElement, setRowsElement] = useState<HTMLDivElement | null>(null);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const stripHoldRef = useRef(0);
+
+  const attachScrollContainer = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollContainerRef.current = node;
+      listRef?.(node);
+    },
+    [listRef],
+  );
+
+  useScrollToLoad({
+    sentinelRef: topSentinelRef,
+    rootRef: scrollContainerRef,
+    enabled: hasPreviousPage,
+    loading: isFetchingPreviousPage,
+    onLoad: onFetchPreviousPage,
+  });
+
+  const prevScrollHeightRef = useRef(0);
+  const prevItemCountRef = useRef(0);
+  const prevFirstItemKeyRef = useRef<string | null>(null);
+  const prevLastItemKeyRef = useRef<string | null>(null);
+  const prevFirstRowIdRef = useRef<string | null>(null);
+  const prevFirstRowTopRef = useRef<number | null>(null);
+  // Remember whether the user was "at the bottom" *before* items or layout mutated.
+  // If they were, new entries and dock/content resizes stay glued to the bottom;
+  // if not, viewport stays put so the user doesn't get yanked mid-read.
+  // Threshold is tight (24px) so scrolling up even a couple lines disengages
+  // auto-follow immediately instead of yanking the user back down.
+  const wasAtBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const lastScrollHeightRef = useRef(0);
+  const lastClientHeightRef = useRef(0);
+  const scrollingToBottomRef = useRef(false);
+
+  // Unread counter — increments while user is scrolled up and new items append.
+  // Resets to 0 when the user is back at the bottom.
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [isScrolledAway, setIsScrolledAway] = useState(false);
+
+  const recordScrollGeometry = useCallback((container: HTMLDivElement) => {
+    lastScrollTopRef.current = container.scrollTop;
+    lastScrollHeightRef.current = container.scrollHeight;
+    lastClientHeightRef.current = container.clientHeight;
+  }, []);
+
+  const pinToBottom = useCallback(
+    (container: HTMLDivElement) => {
+      scrollingToBottomRef.current = false;
+      container.scrollTop = container.scrollHeight;
+      wasAtBottomRef.current = true;
+      recordScrollGeometry(container);
+    },
+    [recordScrollGeometry],
+  );
+
+  // The status strip floats above the dock so live lines appearing or clearing
+  // mid-turn never resize the dock or push transcript rows down. Publish its
+  // measured height so the Jump to live pill and readout rail clear it, and
+  // keep a monotonic bottom-padding high-water mark so multi-line states
+  // (goal/plan + now + background) lift pinned rows cleanly above the strip
+  // without shrinking back down when a line clears.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    const dockEl = dockRef.current;
+    if (!pane || !dockEl) return;
+    let stripEl: HTMLElement | null = null;
+    const bindStrip = (observer: ResizeObserver | null) => {
+      const next = dockEl.querySelector<HTMLElement>('[data-testid="session-status-strip"]');
+      if (next === stripEl) return;
+      if (stripEl && observer) observer.unobserve(stripEl);
+      stripEl = next;
+      if (stripEl && observer) observer.observe(stripEl);
+    };
+    const publish = () => {
+      const stripHeight = stripEl ? stripEl.offsetHeight : 0;
+      pane.style.setProperty("--session-status-strip-height", `${stripHeight}px`);
+      pane.style.setProperty("--session-dock-height", `${dockEl.offsetHeight + stripHeight}px`);
+      if (stripHeight > stripHoldRef.current) {
+        const prevHold = stripHoldRef.current;
+        stripHoldRef.current = stripHeight;
+        pane.style.setProperty("--session-status-strip-hold", `${stripHeight}px`);
+        if (stripHeight > 64 && prevHold < stripHeight && wasAtBottomRef.current) {
+          const container = scrollContainerRef.current;
+          if (container) pinToBottom(container);
+        }
+      }
+    };
+    if (typeof ResizeObserver === "undefined") {
+      bindStrip(null);
+      publish();
+      return;
+    }
+    const resizeObserver = new ResizeObserver(publish);
+    resizeObserver.observe(dockEl);
+    bindStrip(resizeObserver);
+    publish();
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            bindStrip(resizeObserver);
+            publish();
+          })
+        : null;
+    mutationObserver?.observe(dockEl, { childList: true, subtree: true });
+    return () => {
+      mutationObserver?.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [hasDock, pinToBottom]);
+
+  const jumpToBottomSmooth = useCallback(
+    (container: HTMLDivElement) => {
+      const reducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+      wasAtBottomRef.current = true;
+      setUnreadCount(0);
+      setIsScrolledAway(false);
+      if (distance <= 0 || reducedMotion || typeof container.scrollTo !== "function") {
+        pinToBottom(container);
+        return;
+      }
+      scrollingToBottomRef.current = true;
+      recordScrollGeometry(container);
+      container.scrollTo({
+        top: container.scrollHeight,
+        behavior: "smooth",
+      });
+    },
+    [pinToBottom, recordScrollGeometry],
+  );
+
+  // The work window leaves when a reply follows its work or a failure takes
+  // its place, and both are usually shorter. A reader pinned to the bottom
+  // would see the scroller clamp to the shorter transcript and every line on
+  // screen drop by the difference, so the space it took stays under the rows
+  // until rows after its work fill it. History loading above never uses it
+  // up. This runs before the prepend compensation below reads any layout, so
+  // that reads the held height and nothing is clamped first.
+  const windowHoldRef = useRef<{ shown: boolean; height: number; space: number; work: HTMLElement | null; pad: number; below: number }>({
+    shown: false,
+    height: 0,
+    space: 0,
+    work: null,
+    pad: 0,
+    below: 0,
+  });
+  const flatRowsRef = useRef(false);
+  flatRowsRef.current = !foldsWork;
+
+  useLayoutEffect(() => {
+    const rows = rowsElement;
+    if (!rows) return;
+    const memo = windowHoldRef.current;
+    const box = rows.querySelector<HTMLElement>('[data-testid="session-work-window"]');
+    // A filter or search reads rows flat: nothing to hold for.
+    const flat = flatRowsRef.current;
+    const contentBottom = () => {
+      const last = rows.lastElementChild as HTMLElement | null;
+      return last ? last.offsetTop + last.offsetHeight : 0;
+    };
+    // The row itself, not its id: the id follows its first item, which
+    // changes when finished calls regroup.
+    const workBottom = () => (memo.work?.isConnected && rows.contains(memo.work) ? memo.work.offsetTop + memo.work.offsetHeight : null);
+    if (memo.shown && !box && !flat && wasAtBottomRef.current && memo.height > 0) {
+      rows.style.paddingBottom = "0px";
+      // Only the box's own space: whatever else shrank in the same commit
+      // (a plan, a live preview) is not the box's to hold.
+      const pad = Math.min(memo.space, memo.height - rows.offsetHeight);
+      const bottom = workBottom();
+      if (pad > 0 && bottom !== null) {
+        rows.style.paddingBottom = `${pad}px`;
+        memo.pad = pad;
+        memo.below = contentBottom() - bottom;
+        // Reading layout above may have clamped the scroller to the shorter
+        // rows; the last recorded position is from before this commit.
+        const scroller = scrollContainerRef.current;
+        if (scroller && scroller.scrollTop < lastScrollTopRef.current) scroller.scrollTop = lastScrollTopRef.current;
+      } else {
+        rows.style.paddingBottom = "";
+        memo.pad = 0;
+      }
+    } else if (memo.pad > 0) {
+      const bottom = workBottom();
+      const pad = flat || bottom === null ? 0 : memo.pad - (contentBottom() - bottom - memo.below);
+      if (pad <= 0) {
+        rows.style.paddingBottom = "";
+        memo.pad = 0;
+      } else {
+        rows.style.paddingBottom = `${pad}px`;
+      }
+    }
+    memo.shown = box !== null;
+    if (box) {
+      // The box grows by a CSS transition: count it at the height it is going to.
+      const style = getComputedStyle(box);
+      const target = parseFloat(box.style.height) || box.offsetHeight;
+      memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+      memo.height = rows.offsetHeight - box.offsetHeight + target;
+      memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
+    }
+  });
+
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const newScrollHeight = container.scrollHeight;
+    const previousCount = prevItemCountRef.current;
+    const previousFirstKey = prevFirstItemKeyRef.current;
+    const previousLastKey = prevLastItemKeyRef.current;
+    const previousFirstTop = prevFirstRowTopRef.current;
+    const currentFirstKey = items.length > 0 ? timelineItemIdentity(items[0]) : null;
+    const currentLastKey = items.length > 0 ? timelineItemIdentity(items[items.length - 1]) : null;
+    const currentAnchorTop = timelineRowTop(prevFirstRowIdRef.current);
+    let prependedCount = 0;
+    let appendedCount = 0;
+    let tailReplaced = false;
+
+    // Identify which end changed from stable item identity and order. The
+    // loaded entry count also rises for live appends, so it cannot identify a
+    // pagination prepend by itself. One scan handles a mixed prepend+append
+    // (or prepend + live-preview promotion) update without copying the list.
+    if (
+      previousCount > 0 &&
+      items.length > previousCount &&
+      previousFirstKey !== null
+    ) {
+      let previousFirstIndex = -1;
+      let previousLastIndex = -1;
+      for (let index = 0; index < items.length; index += 1) {
+        const key = timelineItemIdentity(items[index]);
+        if (key === previousFirstKey && previousFirstIndex < 0) previousFirstIndex = index;
+        if (previousLastKey !== null && key === previousLastKey && previousLastIndex < 0) {
+          previousLastIndex = index;
+        }
+      }
+      if (previousFirstIndex >= 0) {
+        prependedCount = previousFirstIndex;
+        if (previousLastIndex >= previousFirstIndex) {
+          appendedCount = items.length - previousLastIndex - 1;
+        } else if (previousLastKey !== null) {
+          tailReplaced = true;
+        }
+      }
+    }
+
+    if (previousCount === 0 && items.length > 0) {
+      // Initial load — scroll to bottom so the most recent activity is
+      // visible out of the box.
+      pinToBottom(container);
+    } else {
+      if (prependedCount > 0) {
+        const heightDelta = newScrollHeight - prevScrollHeightRef.current;
+        // A mixed update also changes tail height. Anchor the first previously
+        // visible row when its geometry is available so only the prepended
+        // displacement is applied; pagination-only updates retain the
+        // existing scrollHeight delta behavior.
+        const diff =
+          (appendedCount > 0 || tailReplaced) && previousFirstTop !== null && currentAnchorTop !== null
+            ? currentAnchorTop - previousFirstTop
+            : heightDelta;
+        if (diff > 0) container.scrollTop += diff;
+      }
+      if (
+        wasAtBottomRef.current &&
+        (appendedCount > 0 || (prependedCount === 0 && newScrollHeight !== prevScrollHeightRef.current))
+      ) {
+        // A growing reply, tool group, or shrinking preview promotion updates
+        // height at the tail without necessarily adding a row.
+        pinToBottom(container);
+      } else if (appendedCount > 0) {
+        setUnreadCount((prev) => prev + appendedCount);
+      }
+    }
+
+    recordScrollGeometry(container);
+    prevScrollHeightRef.current = newScrollHeight;
+    prevItemCountRef.current = items.length;
+    prevFirstItemKeyRef.current = currentFirstKey;
+    prevLastItemKeyRef.current = currentLastKey;
+    // The first row drawn: the first item may sit inside a closed work row.
+    prevFirstRowIdRef.current =
+      (rowsElement?.firstElementChild as HTMLElement | null)?.id || (items.length > 0 ? timelineItemRowId(items[0]) : null);
+    prevFirstRowTopRef.current = timelineRowTop(prevFirstRowIdRef.current);
+  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement]);
+
+  // Keep the viewport glued to the bottom whenever the scroller shrinks (e.g.
+  // dock grows when Thinking/composer/attachments appear, or window resizes)
+  // or content grows (streaming deltas, image decode, outbox state changes)
+  // while pinned. ResizeObserver runs after layout and before paint, so the
+  // adjustment lands in the same frame with zero clipping or jump.
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container || typeof ResizeObserver === "undefined") return;
+    recordScrollGeometry(container);
+    const onResize = () => {
+      if (!wasAtBottomRef.current) {
+        recordScrollGeometry(container);
+        return;
+      }
+      if (scrollingToBottomRef.current) {
+        // Avoid restarting smooth scroll on every streaming tick; let the
+        // active scroll finish (or scrollend settle) and pin once it lands.
+        recordScrollGeometry(container);
+        return;
+      }
+      const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
+      if (distance > 0) {
+        pinToBottom(container);
+      } else {
+        recordScrollGeometry(container);
+      }
+    };
+    const observer = new ResizeObserver(onResize);
+    observer.observe(container);
+    if (rowsElement) observer.observe(rowsElement);
+    return () => observer.disconnect();
+  }, [rowsElement, pinToBottom, recordScrollGeometry]);
+
+  // Track "at bottom" continuously so the next append or resize knows whether
+  // to stick. Separate user upward scrolling from layout-induced gaps (dock
+  // growth, content growth) so layout shifts never silently unpin the reader.
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    recordScrollGeometry(container);
+    const onScroll = () => {
+      const { scrollTop, scrollHeight, clientHeight } = container;
+      const distance = scrollHeight - scrollTop - clientHeight;
+      const atBottom = distance < STICK_THRESHOLD;
+      const scrolledUp = scrollTop < lastScrollTopRef.current - 1;
+      const layoutExpandedGap =
+        scrollHeight > lastScrollHeightRef.current ||
+        clientHeight < lastClientHeightRef.current;
+
+      if (scrollingToBottomRef.current) {
+        if (scrolledUp) {
+          scrollingToBottomRef.current = false;
+          wasAtBottomRef.current = false;
+        } else if (atBottom) {
+          scrollingToBottomRef.current = false;
+          wasAtBottomRef.current = true;
+        } else {
+          recordScrollGeometry(container);
+          return;
+        }
+      } else if (wasAtBottomRef.current && !atBottom && !scrolledUp && layoutExpandedGap) {
+        pinToBottom(container);
+        return;
+      } else {
+        wasAtBottomRef.current = atBottom;
+      }
+
+      recordScrollGeometry(container);
+      setIsScrolledAway(!wasAtBottomRef.current && distance > 240);
+      const anchorTop = timelineRowTop(prevFirstRowIdRef.current);
+      if (anchorTop !== null) prevFirstRowTopRef.current = anchorTop;
+      if (wasAtBottomRef.current) {
+        setUnreadCount((prev) => (prev === 0 ? prev : 0));
+      }
+    };
+    const onScrollEnd = () => {
+      if (!scrollingToBottomRef.current) return;
+      scrollingToBottomRef.current = false;
+      if (wasAtBottomRef.current) {
+        pinToBottom(container);
+      }
+    };
+    container.addEventListener("scroll", onScroll, { passive: true });
+    container.addEventListener("scrollend", onScrollEnd, { passive: true });
+    return () => {
+      container.removeEventListener("scroll", onScroll);
+      container.removeEventListener("scrollend", onScrollEnd);
+    };
+  }, [pinToBottom, recordScrollGeometry]);
+
+  // A new send always brings the tail into view, wherever the reader was:
+  // the user just acted and expects to see their message land. Filtered or
+  // searched views hide the outbox, so they are left where they are.
+  // Keyed on sends, not visibility: clearing a filter is not a send.
+  // Settled receipts placed among the rows are history, not a send.
+  const tailOutboxCount = outbox.filter((entry) => !entry.at).length;
+  const prevOutboxCountRef = useRef(tailOutboxCount);
+  // The typed query, not the debounced one: a send right after typing a
+  // search is still a send made while reading filtered history.
+  const outboxVisible =
+    eventFilter === "all" && !searchQuery.trim() && tailOutboxCount > 0;
+  useLayoutEffect(() => {
+    const container = scrollContainerRef.current;
+    const prevCount = prevOutboxCountRef.current;
+    prevOutboxCountRef.current = tailOutboxCount;
+    if (!container || !outboxVisible || tailOutboxCount <= prevCount) return;
+    pinToBottom(container);
+    setUnreadCount(0);
+    setIsScrolledAway(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a send, not a visibility change, scrolls
+  }, [tailOutboxCount, pinToBottom]);
+
+  const handleJumpToBottom = useCallback(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    jumpToBottomSmooth(container);
+  }, [jumpToBottomSmooth]);
+
+  return {
+    paneRef,
+    dockRef,
+    topSentinelRef,
+    attachScrollContainer,
+    setRowsElement,
+    unreadCount,
+    isScrolledAway,
+    handleJumpToBottom,
+  };
+}

@@ -1,0 +1,115 @@
+import { memo } from "react";
+import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
+import type { TimelineAction, TimelineSeam } from "@/shared/session/model";
+import {
+  formatContinuationStamp,
+  formatTime,
+  formatTurnEndPresentation,
+  summarizeCompactionNotice,
+} from "@/shared/session/model";
+
+export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
+  return (
+    <div id={`seam-${seam.key}`} className="tl-seam" data-testid="session-timeline-seam">
+      <div className="tl-seam__rule" />
+      <div className="tl-seam__body">
+        <span className="tl-seam__label">{seam.label}</span>
+        <span className="tl-seam__description">{seam.description}</span>
+      </div>
+      <div className="tl-seam__stamp">{formatContinuationStamp(seam.timestamp)}</div>
+    </div>
+  );
+});
+
+export const CompactionRow = memo(function CompactionRow({ event }: { event: AgentEvent }) {
+  const { title, detail } = summarizeCompactionNotice(event.content_text);
+  const isMicro = title === "Context microcompacted";
+  return (
+    <div
+      id={`event-${event.id}`}
+      className={`tl-seam tl-seam--compaction${isMicro ? " tl-compaction" : ""}`}
+      data-testid="session-compaction-boundary"
+    >
+      <div className="tl-seam__rule" />
+      <div className={isMicro ? "tl-compaction__body" : "tl-seam__body"}>
+        <span className={`tl-seam__label${isMicro ? " tl-compaction__label" : ""}`}>{title}</span>
+        {detail ? (
+          <span className={`tl-seam__description${isMicro ? " tl-compaction__detail" : ""}`}>{detail}</span>
+        ) : null}
+      </div>
+      <div className="tl-seam__rule" />
+      <div className={isMicro ? "tl-compaction__stamp" : "tl-seam__stamp"} title={formatTime(event.timestamp)}>
+        {formatContinuationStamp(event.timestamp)}
+      </div>
+    </div>
+  );
+});
+
+export function ActionRow({ action }: { action: TimelineAction }) {
+  const provider = action.action.provider || null;
+  return (
+    <div
+      id={`action-${action.action.event_id ?? action.key}`}
+      className="tl-system-action"
+      data-testid="session-timeline-action"
+      data-row-kind="action"
+      aria-label={action.label}
+    >
+      <span className="tl-system-action__rule" />
+      <span className="tl-system-action__label">{action.label}</span>
+      {provider ? <span className="tl-system-action__provider">{provider}</span> : null}
+      <span className="tl-system-action__time">{formatTime(action.timestamp)}</span>
+    </div>
+  );
+}
+
+export function TurnEndRow({
+  turnEnd,
+  livePendingAgents = 0,
+}: {
+  turnEnd: AgentEventTurnEnd | null | undefined;
+  livePendingAgents?: number;
+}) {
+  if (!turnEnd) return null;
+  const effectiveTurnEnd =
+    livePendingAgents > 0 && !(turnEnd.pending_background_agents && turnEnd.pending_background_agents > 0)
+      ? { ...turnEnd, pending_background_agents: livePendingAgents }
+      : turnEnd;
+  const formatted = formatTurnEndPresentation(effectiveTurnEnd);
+  const text = [formatted.label, formatted.doneAt].filter(Boolean).join(" · ");
+  const modifier =
+    formatted.tone === "error"
+      ? " tl-turn-end--error"
+      : formatted.tone === "stopped"
+        ? " tl-turn-end--stopped"
+        : formatted.tone === "pending"
+          ? " tl-turn-end--pending"
+          : "";
+  return (
+    <div
+      className={`tl-turn-end${modifier}`}
+      data-testid="session-turn-end"
+      data-turn-outcome={effectiveTurnEnd.outcome ?? "completed"}
+      data-turn-tone={formatted.tone}
+    >
+      <span className="tl-turn-end__icon" aria-hidden="true">
+        {formatted.tone === "pending" ? (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5">
+            <circle cx="6" cy="6" r="3" />
+          </svg>
+        ) : (
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+            {formatted.tone === "error" || formatted.tone === "stopped" ? (
+              <path d="M3 3l6 6M9 3l-6 6" />
+            ) : (
+              <path d="M2.5 6.3 5 8.8l4.5-5.6" />
+            )}
+          </svg>
+        )}
+      </span>
+      <span className="tl-turn-end__text">
+        {text}
+      </span>
+    </div>
+  );
+}
