@@ -946,12 +946,6 @@ def _claude_real_print_failure(code: str, message: str, **fields: Any) -> dict[s
     fields.setdefault(
         "operation_evidence",
         {
-            "run_once": {
-                "status": "fail",
-                "level": "none",
-                "canary": "claude_real_print",
-                "failure_code": code,
-            },
             "live_token_behavior": {
                 "status": "fail",
                 "level": "none",
@@ -1104,12 +1098,6 @@ def run_claude_real_print_canary(args: argparse.Namespace, root: Path) -> dict[s
         "pass",
         canary="claude_real_print",
         operation_evidence={
-            "run_once": {
-                "status": "pass",
-                "level": "live_token",
-                "source": "real claude --print stream-json turn returned the exact requested marker",
-                "canary": "claude_real_print",
-            },
             "live_token_behavior": {
                 "status": "pass",
                 "level": "live_token",
@@ -1692,12 +1680,6 @@ def run_opencode_real_print_canary(args: argparse.Namespace, root: Path) -> dict
         "pass",
         canary="opencode_real_print",
         operation_evidence={
-            "run_once": {
-                "status": "pass",
-                "level": "live_token",
-                "source": "real opencode run --format json emitted the exact requested marker text",
-                "canary": "opencode_real_print",
-            },
             "live_token_behavior": {
                 "status": "pass",
                 "level": "live_token",
@@ -2676,12 +2658,6 @@ def run_antigravity_real_run_once_canary(args: argparse.Namespace, root: Path) -
         "pass",
         canary="antigravity_real_run_once",
         operation_evidence={
-            "run_once": {
-                "status": "pass",
-                "level": "live_token",
-                "source": "real agy acp answered one session/prompt with the requested marker",
-                "canary": "antigravity_real_run_once",
-            },
             "turn_start": {
                 "status": "pass",
                 "level": "live_token",

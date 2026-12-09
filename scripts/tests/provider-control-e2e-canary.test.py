@@ -297,7 +297,7 @@ def test_claude_real_print_canary_requires_exact_marker_result() -> None:
         assert claude["result_event"]["model"] == "claude-haiku-fake"
         assert claude["result_event"]["usage"] == {"input_tokens": 3, "output_tokens": 2}
         assert claude["result_event"]["total_cost_usd"] == 0.0001
-        assert claude["operation_evidence"]["run_once"]["level"] == "live_token"
+        assert "run_once" not in claude["operation_evidence"]
         assert claude["operation_evidence"]["live_token_behavior"]["level"] == "live_token"
         assert "stdout_tail" not in claude
         assert "stderr_tail" not in claude

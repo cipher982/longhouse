@@ -25,7 +25,6 @@ COMMAND_SEND_TEXT = "session.send_text"
 COMMAND_STEER_TEXT = "session.steer_text"
 COMMAND_ANSWER_PAUSE = "session.answer_pause"
 COMMAND_TERMINATE = "session.terminate"
-COMMAND_RUN_ONCE = "session.run_once"
 COMMAND_TURN_START = "session.turn.start"
 COMMAND_TURN_INTERRUPT = "session.turn.interrupt"
 COMMAND_TURN_STEER = "session.turn.steer"
@@ -36,7 +35,6 @@ _MACHINE_CONTROL_SUFFIX_BY_COMMAND = {
     COMMAND_STEER_TEXT: "steer",
     COMMAND_ANSWER_PAUSE: "answer_pause",
     COMMAND_TERMINATE: "terminate",
-    COMMAND_RUN_ONCE: "run_once",
     COMMAND_TURN_START: "turn_start",
     COMMAND_TURN_INTERRUPT: "turn_interrupt",
     COMMAND_TURN_STEER: "turn_steer",
@@ -110,7 +108,6 @@ class ManagedProviderContract:
     harness_real_managed_session_e2e: bool = False
     requires_longhouse_cli: bool = True
     launch_local: bool = True
-    run_once: bool = False
     reattach: bool = False
     send_input: bool = False
     interrupt: bool = False
@@ -284,7 +281,6 @@ def managed_provider_contract_from_item(item: dict[str, object]) -> ManagedProvi
         harness_real_managed_session_e2e=bool(item.get("harness_real_managed_session_e2e", False)),
         requires_longhouse_cli=bool(item.get("requires_longhouse_cli", True)),
         launch_local=bool(item.get("launch_local", True)),
-        run_once=bool(item.get("run_once", False)),
         reattach=bool(item.get("reattach", False)),
         send_input=bool(item.get("send_input", False)),
         interrupt=bool(item.get("interrupt", False)),
@@ -478,10 +474,6 @@ def provider_for_control_plane(control_plane: str | None) -> str | None:
         return _LEGACY_CONTROL_PLANE_PROVIDERS[normalized]
     contract = contract_for_control_plane(control_plane)
     return contract.provider if contract is not None else None
-
-
-def run_once_supported_providers() -> frozenset[str]:
-    return frozenset(contract.provider for contract in _CONTRACTS if contract.run_once)
 
 
 def machine_control_operations_by_provider(

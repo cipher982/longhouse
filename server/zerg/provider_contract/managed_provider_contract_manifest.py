@@ -73,7 +73,6 @@ _PLATFORM_ARTIFACT_KEYS = frozenset(
 _HARNESS_SAFE_MANAGED_SESSION_SCENARIOS = frozenset({"launch_managed_session", "send_receive"})
 _OPERATION_EVIDENCE_FIELDS = (
     "launch_local",
-    "run_once",
     "reattach",
     "send_input",
     "interrupt",
@@ -95,8 +94,6 @@ MACHINE_CONTROL_SUPPORT_OPERATION_BY_SUFFIX = {
     "steer": "steer_active_turn",
     "answer_pause": "answer_pause",
     "terminate": "terminate",
-    "run_once": "run_once",
-    "resume_run_once": "run_once",
     "turn_start": "turn_start",
     "turn_interrupt": "interrupt",
     # A Console steer enters a running Console turn, so it rides on Console
@@ -105,9 +102,6 @@ MACHINE_CONTROL_SUPPORT_OPERATION_BY_SUFFIX = {
     # Closing parked work is a Console capability, admitted only where
     # turn_start is supported.
     "invocation_close": "turn_start",
-}
-_MACHINE_CONTROL_SUPPORT_EXTRA_REQUIREMENTS = {
-    "resume_run_once": ("can_resume",),
 }
 _OPERATION_EVIDENCE_LEVELS = frozenset(
     {
@@ -193,7 +187,7 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
     evidence = item.get("operation_evidence")
     if not isinstance(evidence, dict):
         raise ValueError(f"managed provider contract {provider}: operation_evidence must be an object")
-    missing = [field for field in _OPERATION_EVIDENCE_FIELDS if field not in evidence and field != "run_once"]
+    missing = [field for field in _OPERATION_EVIDENCE_FIELDS if field not in evidence]
     if missing:
         joined = ", ".join(missing)
         raise ValueError(f"managed provider contract {provider}: operation_evidence missing {joined}")
@@ -201,8 +195,7 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
     if extra:
         joined = ", ".join(str(field) for field in extra)
         raise ValueError(f"managed provider contract {provider}: operation_evidence has unknown keys {joined}")
-    present_fields = [field for field in _OPERATION_EVIDENCE_FIELDS if field in evidence]
-    for field in present_fields:
+    for field in _OPERATION_EVIDENCE_FIELDS:
         entry = evidence.get(field)
         if not isinstance(entry, dict):
             raise ValueError(f"managed provider contract {provider}: operation_evidence.{field} must be an object")
@@ -240,7 +233,7 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
             raise ValueError(f"managed provider contract {provider}: operation_evidence.{field} has unknown keys {', '.join(unknown_keys)}")
     # Dispositions validate in a second pass so a concrete per-field problem is
     # reported before the blanket classification requirement.
-    for field in present_fields:
+    for field in _OPERATION_EVIDENCE_FIELDS:
         _validate_operation_disposition(
             provider=str(provider),
             operation=field,
@@ -443,11 +436,6 @@ def _validate_machine_control_supports(item: dict[str, Any]) -> None:
             )
         if item.get(operation) is not True:
             raise ValueError(f"managed provider contract {provider}: machine_control_supports entry {support!r} requires {operation}=true")
-        for extra_operation in _MACHINE_CONTROL_SUPPORT_EXTRA_REQUIREMENTS.get(suffix, ()):
-            if item.get(extra_operation) is not True:
-                raise ValueError(
-                    f"managed provider contract {provider}: machine_control_supports entry {support!r} requires {extra_operation}=true"
-                )
 
 
 def _validate_capabilities(item: dict[str, Any]) -> None:
@@ -1115,8 +1103,6 @@ def _validated_contract_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
             _validate_string_field(item, "provider_cli_env")
         for field in _REQUIRED_BOOL_FIELDS:
             _validate_bool_field(item, field)
-        if "run_once" in item:
-            _validate_bool_field(item, "run_once")
         for field in _STRING_LIST_FIELDS:
             _validate_string_list_field(item, field)
         _validate_operation_evidence(item)

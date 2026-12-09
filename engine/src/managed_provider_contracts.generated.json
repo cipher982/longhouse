@@ -6242,7 +6242,6 @@
   ],
   "operations": [
     "launch_local",
-    "run_once",
     "reattach",
     "send_input",
     "interrupt",

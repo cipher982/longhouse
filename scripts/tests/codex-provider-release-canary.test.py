@@ -509,7 +509,6 @@ def test_full_fake_canary_can_go_green() -> None:
             "permission_prompt",
             "reattach",
             "resume",
-            "run_once",
             "send_input",
             "tail_output",
             "transcript_binding",
@@ -535,10 +534,9 @@ def test_full_fake_canary_can_go_green() -> None:
         )
         assert payload["operation_evidence"]["permission_prompt"]["level"] == "hermetic"
         assert (
-            payload["operation_evidence"]["run_once"]["canary"]
+            payload["operation_evidence"]["transcript_binding"]["canary"]
             == "codex_real_tool_result_shape"
         )
-        assert payload["operation_evidence"]["run_once"]["level"] == "live_token"
         assert (
             payload["operation_evidence"]["transcript_binding"]["level"] == "live_token"
         )
@@ -579,7 +577,6 @@ def test_real_tool_exec_canary_proves_command_execution_shape() -> None:
         assert canary["output_exact_match"] is True
         assert canary["matching_command_event"]["type"] == "command_execution"
         assert canary["done_text_event"]["type"] == "agent_message"
-        assert payload["operation_evidence"]["run_once"]["level"] == "live_token"
         assert (
             payload["operation_evidence"]["transcript_binding"]["level"] == "live_token"
         )

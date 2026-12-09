@@ -362,12 +362,6 @@ if run_real_tool:
         "command_exact_match": real_tool_status == "pass",
         "output_exact_match": real_tool_status == "pass",
     }
-    artifact["operation_evidence"]["run_once"] = {
-        "status": real_tool_status,
-        "level": "none" if real_tool_status == "fail" else "live_token",
-        "canary": "codex_real_tool_result_shape",
-        "failure_code": real_tool_failure_code,
-    }
     artifact["operation_evidence"]["transcript_binding"] = {
         "status": real_tool_status,
         "level": "none" if real_tool_status == "fail" else "live_token",
@@ -763,12 +757,11 @@ def test_codex_release_proof_can_attach_real_tool_evidence() -> None:
         source_args = json.loads(args_path.read_text(encoding="utf-8"))
         assert "--run-real-tool" in source_args
         assert source_args[source_args.index("--real-tool-timeout-secs") + 1] == "5"
-        assert payload["operation_evidence"]["run_once"]["level"] == "live_token"
         assert (
             payload["operation_evidence"]["transcript_binding"]["level"] == "live_token"
         )
         assert (
-            payload["normalized"]["operation_evidence"]["run_once"]["level"]
+            payload["normalized"]["operation_evidence"]["transcript_binding"]["level"]
             == "live_token"
         )
         assert (
@@ -803,7 +796,7 @@ def test_codex_release_proof_blocks_failed_real_tool_evidence() -> None:
         assert result.returncode == 1
         assert payload["verdict"] == "red"
         assert payload["failure_code"] == "fake_codex_real_tool_failed"
-        assert payload["operation_evidence"]["run_once"]["status"] == "fail"
+        assert payload["operation_evidence"]["transcript_binding"]["status"] == "fail"
         assert payload["normalized"]["canaries"]["codex_real_tool_result_shape"][
             "failure_code"
         ] == ("fake_codex_real_tool_failed")

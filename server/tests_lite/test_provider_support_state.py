@@ -48,9 +48,7 @@ def _expected_unsupported_operations(contract) -> list[str]:
 
 
 def _expected_live_operations(contract) -> list[str]:
-    return [
-        operation for operation in contract.machine_control_operations if operation not in {"run_once", "resume_run_once", "turn_start"}
-    ]
+    return [operation for operation in contract.machine_control_operations if operation not in {"turn_start"}]
 
 
 def _expected_machine_operations(contract) -> list[str]:
@@ -389,9 +387,10 @@ def test_support_state_keeps_one_shot_support_out_of_live_control_readiness() ->
 
     codex = support["providers"]["codex"]
     assert codex["state"] == "ready"
-    assert "run_once" in codex["capabilities"]["supported_operations"]
-    assert "codex.run_once" in codex["capabilities"]["machine_control_supports"]
-    assert "run_once" not in codex["capabilities"]["live_control_operations"]
+    assert "turn_start" in codex["capabilities"]["supported_operations"]
+    assert "codex.turn_start" in codex["capabilities"]["machine_control_supports"]
+    assert "codex.run_once" not in codex["capabilities"]["machine_control_supports"]
+    assert "turn_start" not in codex["capabilities"]["live_control_operations"]
     assert codex["capabilities"]["missing_live_control_operations"] == []
 
 

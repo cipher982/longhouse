@@ -2821,11 +2821,6 @@ def test_claude_live_token_streaming_uses_real_print_canary(tmp_path: Path, monk
                         "total_cost_usd": 0.001,
                     },
                     "operation_evidence": {
-                        "run_once": {
-                            "status": "pass",
-                            "level": "live_token",
-                            "canary": "claude_real_print",
-                        },
                         "live_token_behavior": {
                             "status": "pass",
                             "level": "live_token",
@@ -2856,7 +2851,7 @@ def test_claude_live_token_streaming_uses_real_print_canary(tmp_path: Path, monk
     assert result["status"] == "pass"
     assert result["data"]["scenario"] == "live_token_streaming"
     assert result["data"]["source_artifact_kind"] == "provider_control_e2e_canary"
-    assert result["data"]["operation_evidence"]["run_once"]["level"] == "live_token"
+    assert result["data"]["operation_evidence"]["live_token_behavior"]["level"] == "live_token"
     assert result["data"]["operation_evidence"]["live_token_behavior"]["status"] == "pass"
     assert result["data"]["live_model_evidence"]["model"] == "claude-haiku-test"
     assert result["data"]["live_model_evidence"]["result_event"]["total_cost_usd"] == 0.001
@@ -2953,11 +2948,6 @@ def test_opencode_live_token_streaming_uses_real_print_canary(tmp_path: Path, mo
                     },
                     "native_secret_scan": {"status": "pass", "files_scanned": 1},
                     "operation_evidence": {
-                        "run_once": {
-                            "status": "pass",
-                            "level": "live_token",
-                            "canary": "opencode_real_print",
-                        },
                         "live_token_behavior": {
                             "status": "pass",
                             "level": "live_token",
@@ -2988,7 +2978,7 @@ def test_opencode_live_token_streaming_uses_real_print_canary(tmp_path: Path, mo
     assert result["status"] == "pass"
     assert result["data"]["scenario"] == "live_token_streaming"
     assert result["data"]["source_artifact_kind"] == "provider_control_e2e_canary"
-    assert result["data"]["operation_evidence"]["run_once"]["level"] == "live_token"
+    assert result["data"]["operation_evidence"]["live_token_behavior"]["level"] == "live_token"
     assert result["data"]["operation_evidence"]["live_token_behavior"]["status"] == "pass"
     assert result["data"]["live_model_evidence"]["model"] == "openrouter/deepseek/deepseek-v4-flash"
     assert result["data"]["live_model_evidence"]["result_event"]["usage"]["output"] == 2
@@ -3120,11 +3110,6 @@ def test_codex_tool_call_result_uses_real_tool_canary(tmp_path: Path, monkeypatc
                 }
             },
             "operation_evidence": {
-                "run_once": {
-                    "status": "pass",
-                    "level": "live_token",
-                    "canary": "codex_real_tool_result_shape",
-                },
                 "transcript_binding": {
                     "status": "pass",
                     "level": "live_token",

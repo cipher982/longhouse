@@ -340,7 +340,7 @@ ACTION_DEFINITIONS: tuple[ActionDefinition, ...] = (
         "run_once",
         "Run Prompt Once",
         "control",
-        "run_once",
+        "turn_start",
         "contract_bool",
         "hermetic",
         "Run a bounded one-shot provider prompt and bind it to Longhouse evidence.",
@@ -3743,7 +3743,7 @@ def _contract_snapshot(provider: str) -> dict[str, Any] | None:
         "machine_control_supports": list(contract.machine_control_supports),
         "operations": {
             "launch_local": contract.launch_local,
-            "run_once": contract.run_once,
+            "turn_start": contract.turn_start,
             "reattach": contract.reattach,
             "send_input": contract.send_input,
             "interrupt": contract.interrupt,

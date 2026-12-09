@@ -2130,12 +2130,6 @@ def run_real_tool_exec(args: argparse.Namespace, evidence_root: Path, codex_bin:
     return _status(
         "pass",
         operation_evidence={
-            "run_once": {
-                "status": "pass",
-                "level": "live_token",
-                "source": "codex exec --json emitted a completed command_execution event with marker output",
-                "canary": "codex_real_tool_result_shape",
-            },
             "transcript_binding": {
                 "status": "pass",
                 "level": "live_token",

@@ -31,7 +31,6 @@ from zerg.provider_contract.managed_provider_contracts import machine_control_op
 from zerg.provider_contract.managed_provider_contracts import managed_provider_names
 from zerg.provider_contract.managed_provider_contracts import managed_transport_for_control_plane
 from zerg.provider_contract.managed_provider_contracts import provider_for_control_plane
-from zerg.provider_contract.managed_provider_contracts import run_once_supported_providers
 from zerg.provider_contract.managed_provider_contracts import steer_control_planes
 from zerg.provider_contract.managed_provider_contracts import managed_launch_control_planes
 from zerg.services.session_kernel_projection import direct_machine_control_planes
@@ -53,7 +52,6 @@ def _manifest_item(provider: str = "test") -> dict:
         "runtime_phase": True,
         "transcript_binding": True,
         "startup_coordination_context": True,
-        "run_once": False,
         "turn_start": True,
         "fork_thread": False,
         "operation_evidence": {
@@ -67,7 +65,6 @@ def _manifest_item(provider: str = "test") -> dict:
             "tail_output": {"level": "hermetic", "source": "test"},
             "runtime_phase": {"level": "hermetic", "source": "test"},
             "transcript_binding": {"level": "hermetic", "source": "test"},
-            "run_once": {"level": "none", "source": "test"},
             "turn_start": {"level": "hermetic", "source": "test"},
             "fork_thread": {"level": "none", "source": "test"},
         },
@@ -394,7 +391,6 @@ def test_codex_contract_keeps_helm_and_console_controls():
 
     assert codex is not None
     assert codex.launch_local is True
-    assert codex.run_once is True
     assert codex.send_input is True
     assert codex.interrupt is True
     assert codex.steer_active_turn is True
@@ -405,8 +401,6 @@ def test_codex_contract_keeps_helm_and_console_controls():
         "codex.interrupt",
         "codex.steer",
         "codex.answer_pause",
-        "codex.run_once",
-        "codex.resume_run_once",
         "codex.turn_start",
         "codex.turn_steer",
         "codex.turn_interrupt",
@@ -417,16 +411,11 @@ def test_codex_contract_keeps_helm_and_console_controls():
         "interrupt",
         "steer",
         "answer_pause",
-        "run_once",
-        "resume_run_once",
         "turn_start",
         "turn_steer",
         "turn_interrupt",
         "invocation_close",
     )
-    # Antigravity joined on 2026-08-20 with a live-token canary that drives the
-    # Console adapter's own argv, so this set is derived, not curated.
-    assert run_once_supported_providers() == frozenset({"codex"})
 
 
 def test_launch_tier_providers_advertise_remote_pause_answering():
@@ -600,7 +589,7 @@ def test_codex_exec_is_direct_one_shot_control_not_a_steer_alias():
         ("codex", "session.steer_text", "codex.steer"),
         ("codex", "session.answer_pause", "codex.answer_pause"),
         ("codex", "session.terminate", None),
-        ("codex", "session.run_once", "codex.run_once"),
+        ("codex", "session.run_once", None),
         ("cursor", "session.turn.start", "cursor.turn_start"),
         ("cursor", "session.turn.interrupt", "cursor.turn_interrupt"),
         ("claude", "session.send_text", "claude.send"),
@@ -646,12 +635,11 @@ def test_machine_control_command_projection_is_manifest_backed_for_every_provide
         "steer": "session.steer_text",
         "answer_pause": "session.answer_pause",
         "terminate": "session.terminate",
-        "run_once": "session.run_once",
         "turn_start": "session.turn.start",
         "turn_interrupt": "session.turn.interrupt",
         "turn_steer": "session.turn.steer",
     }
-    extra_operations = {"resume_run_once", "invocation_close"}
+    extra_operations = {"invocation_close"}
 
     for contract in all_managed_provider_contracts():
         supports = set(contract.machine_control_supports)
@@ -666,17 +654,14 @@ def test_machine_control_command_projection_is_manifest_backed_for_every_provide
             assert provider == contract.provider
             assert operation in command_by_operation or operation in extra_operations
 
-    # can_resume remains a local Helm/reattach fact. Provider-facing
-    # session.launch / *.continue machine supports are intentionally gone;
-    # Console resume still uses *.resume_run_once when run_once is supported.
+    # can_resume remains a local Helm/reattach fact. Retired session.launch,
+    # *.continue, and *.run_once / *.resume_run_once supports are gone;
+    # Console turns route exclusively through *.turn_start.
     for contract in all_managed_provider_contracts():
         assert f"{contract.provider}.launch" not in contract.machine_control_supports
         assert f"{contract.provider}.continue" not in contract.machine_control_supports
-        if contract.can_resume and contract.run_once:
-            assert f"{contract.provider}.resume_run_once" in contract.machine_control_supports
-    assert run_once_supported_providers() == frozenset(
-        contract.provider for contract in all_managed_provider_contracts() if contract.run_once
-    )
+        assert f"{contract.provider}.run_once" not in contract.machine_control_supports
+        assert f"{contract.provider}.resume_run_once" not in contract.machine_control_supports
 
 
 def test_machine_control_operations_by_provider_projects_live_supports():
@@ -688,13 +673,14 @@ def test_machine_control_operations_by_provider_projects_live_supports():
             "codex.answer_pause",
             "codex.launch",
             "codex.run_once",
+            "codex.turn_start",
             "opencode.terminate",
             "claude.answer_pause",
             "unknown.launch",
         ],
         connected=True,
     ) == {
-        "codex": ("send", "answer_pause", "run_once"),
+        "codex": ("send", "answer_pause", "turn_start"),
         "claude": ("steer", "answer_pause"),
         "opencode": ("terminate",),
     }
@@ -718,12 +704,8 @@ def test_machine_control_operations_by_provider_requires_connected_channel():
             "requires answer_pause=true",
         ),
         (
-            lambda item: (
-                item.__setitem__("run_once", True),
-                item.__setitem__("can_resume", False),
-                item["machine_control_supports"].append("test.resume_run_once"),
-            ),
-            "requires can_resume=true",
+            lambda item: item["machine_control_supports"].append("test.run_once"),
+            "unknown operation 'run_once'",
         ),
     ],
 )
@@ -1011,7 +993,6 @@ def test_outstanding_work_excludes_settled_facts_and_names_an_owner_action() -> 
     assert ("cursor", "steer_active_turn") not in operations  # upstream_absent
     assert ("cursor", "answer_pause") not in operations  # policy_disabled
     assert ("opencode", "steer_active_turn") not in operations  # upstream_absent
-    assert ("claude", "run_once") not in operations  # policy_disabled
 
 
 def test_outstanding_factory_work_reads_dispositions_not_reality() -> None:

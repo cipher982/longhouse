@@ -225,7 +225,7 @@ def opencode_real_print_operation_evidence(artifact: Mapping[str, Any]) -> dict[
         level="live_token",
         canary="opencode_real_print",
         default_failure_code="opencode_real_print_failed",
-        operations=("run_once", "live_token_behavior"),
+        operations=("live_token_behavior",),
         raw_failure_code=canary.get("failure_code"),
         seed=canary.get("operation_evidence"),
     )
@@ -636,13 +636,11 @@ class OpenCodeHarnessAdapter(UniversalProviderAdapter):
         opencode = _opencode_control_canary(control_artifact)
         verdict = str(control_artifact.get("verdict") or "red")
         live_status = str((operation_evidence.get("live_token_behavior") or {}).get("status") or STATUS_FAIL)
-        run_once_status = str((operation_evidence.get("run_once") or {}).get("status") or STATUS_FAIL)
         projection_status = str(projection_check.get("status") or STATUS_FAIL)
         passed = all(
             (
                 verdict == "green",
                 live_status == STATUS_PASS,
-                run_once_status == STATUS_PASS,
                 projection_status == STATUS_PASS,
             )
         )
@@ -662,7 +660,7 @@ class OpenCodeHarnessAdapter(UniversalProviderAdapter):
         model_evidence = opencode_real_print_model_evidence(control_artifact)
         if model_evidence is not None:
             payload["live_model_evidence"] = model_evidence
-        if verdict != "green" or live_status != STATUS_PASS or run_once_status != STATUS_PASS:
+        if verdict != "green" or live_status != STATUS_PASS:
             failure_code = control_artifact.get("failure_code") or opencode.get("failure_code")
             payload["failure_code"] = failure_code or "opencode_live_token_streaming_failed"
             payload["message"] = "OpenCode real-print canary did not pass."

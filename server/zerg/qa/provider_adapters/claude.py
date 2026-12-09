@@ -255,7 +255,7 @@ def claude_real_print_operation_evidence(canary: Mapping[str, Any]) -> dict[str,
         level="live_token",
         canary="claude_real_print",
         default_failure_code="claude_real_print_failed",
-        operations=("run_once", "live_token_behavior"),
+        operations=("live_token_behavior",),
         raw_failure_code=canary.get("failure_code"),
         seed=canary.get("operation_evidence"),
     )
