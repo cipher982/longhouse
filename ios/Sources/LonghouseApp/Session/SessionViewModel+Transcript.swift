@@ -1,0 +1,1076 @@
+import Foundation
+import SwiftUI
+
+extension SessionViewModel {
+    /// The server's per-request cap on `/event-bodies` cursors.
+    nonisolated static let liteBodyBatchLimit = 20
+
+    /// An expanded row asked for the full bodies of its cut events. Only
+    /// cursors of events this screen holds and that a lite page actually cut
+    /// are fetched; the rest of the message is ignored.
+    func loadToolBodies(cursors requested: [String], sessionId: String, appState: AppState) async {
+        guard activeSessionId == sessionId, let api = apiFactory(appState.serverURL) else { return }
+        let held = Set(
+            lastWorkspaceEvents.compactMap(\.liteBodyCursor)
+                + lastWorkspaceProjectionItems.compactMap { $0.event?.liteBodyCursor }
+        )
+        let wanted = requested.filter {
+            held.contains($0) && liteBodies.bodies[$0] == nil
+                && !liteBodies.loading.contains($0) && !liteBodies.unavailable.contains($0)
+                && liteBodies.mayRetry($0)
+        }
+        guard !wanted.isEmpty else { return }
+        let generation = liteBodyGeneration
+        liteBodies.failed.subtract(wanted)
+        liteBodies.loading.formUnion(wanted)
+        var start = 0
+        while start < wanted.count {
+            let batch = Array(wanted[start..<min(start + Self.liteBodyBatchLimit, wanted.count)])
+            start += batch.count
+            let response = try? await api.sessionEventBodies(id: sessionId, cursors: batch)
+            guard generation == liteBodyGeneration, activeSessionId == sessionId else { return }
+            var next = liteBodies
+            next.loading.subtract(batch)
+            if let response {
+                for body in response.events { next.bodies[body.cursor] = body }
+                next.unavailable.formUnion(response.missing)
+                // A cursor the server neither answered nor reported missing
+                // must not read as loading forever.
+                let answered = Set(response.events.map(\.cursor)).union(response.missing)
+                let unanswered = batch.filter { !answered.contains($0) }
+                next.failed.formUnion(unanswered)
+                for cursor in unanswered { next.failedAt[cursor] = Date() }
+                openWaterfall?.mark("lite_bodies_loaded", "requested=\(batch.count) missing=\(response.missing.count)")
+            } else {
+                // The row keeps its preview and says the read failed; opening
+                // it again retries.
+                next.failed.formUnion(batch)
+                for cursor in batch { next.failedAt[cursor] = Date() }
+                openWaterfall?.mark("lite_bodies_failed", "requested=\(batch.count)")
+            }
+            liteBodies = next
+        }
+    }
+
+    func loadOlder(sessionId: String, appState: AppState) async {
+        guard let api = apiFactory(appState.serverURL) else { return }
+        await loadOlder(api: api, sessionId: sessionId)
+    }
+
+    /// WebKit measured the rendered transcript with too little scroll range for
+    /// the near-top callback: a 50-event window may group down to a few rows.
+    /// Pull one older page; the next render measures again, so this repeats
+    /// until the gesture can reach near-top, history runs out, or a page adds
+    /// nothing.
+    func fillHistoryForShortViewport(sessionId: String, appState: AppState) async {
+        guard let api = apiFactory(appState.serverURL) else { return }
+        await fillHistoryForShortViewport(api: api, sessionId: sessionId)
+    }
+
+    func fillHistoryForShortViewport(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        allowObsoleteRetry: Bool = true
+    ) async {
+        guard activeSessionId == sessionId else { return }
+        guard isTranscriptFrameReady else {
+            historyFillPendingFirstFrame = true
+            openWaterfall?.mark("history_fill_deferred", "reason=first_frame_pending")
+            return
+        }
+        historyFillPendingFirstFrame = false
+        // WebKit reconciles twice per render; the second ask must not read
+        // the first page's in-flight state as "added nothing" and stall.
+        guard !isLoadingOlder else { return }
+        guard historyFillStalledAtLoadedCount != loadedProjectionItemCount else { return }
+        let before = loadedProjectionItemCount
+        let generation = routeLoadGeneration
+        openWaterfall?.mark("history_fill", "loaded=\(before) total=\(totalProjectionItemCount)")
+        let added = await loadOlder(api: api, sessionId: sessionId)
+        if let added, added == 0, loadedProjectionItemCount == before {
+            historyFillStalledAtLoadedCount = before
+        } else if added == nil, allowObsoleteRetry {
+            // A detached older-page build can become obsolete without
+            // changing the document height, so WebKit may never issue a
+            // second geometry callback. Give the current route one retry
+            // after the invalidating mutation has settled; the retry is
+            // deliberately one-shot so a network failure cannot spin.
+            Task { [weak self] in
+                await Task.yield()
+                guard let self,
+                      self.activeSessionId == sessionId,
+                      self.routeLoadGeneration == generation,
+                      !self.realtimePaused
+                else { return }
+                await self.fillHistoryForShortViewport(
+                    api: api,
+                    sessionId: sessionId,
+                    allowObsoleteRetry: false
+                )
+            }
+        }
+    }
+
+    /// Returns how many projection items the older page added. `nil` means
+    /// the request or detached build became obsolete; only a real zero means
+    /// the server returned no new history and may stall short-viewport fills.
+    @discardableResult
+    private func loadOlder(api: SessionWorkspaceClient, sessionId: String, overlapDepth: Int = 0) async -> Int? {
+        guard activeSessionId == sessionId else { return nil }
+        guard hasOlderHistory else { return 0 }
+        guard !isLoadingOlder else {
+            openWaterfall?.mark("older_skipped", "reason=in_flight loaded=\(loadedProjectionItemCount)")
+            return nil
+        }
+        let generation = routeLoadGeneration
+        let requestOffset = loadedProjectionItemCount
+        let requestCursor = tailNextCursor
+        let requestSnapshotEventId = tailSnapshotEventId
+        // The prefetch join suspends. Claim the lane before awaiting it so two
+        // WebKit geometry callbacks cannot both consume the same prefetched
+        // page and then issue duplicate older requests.
+        isLoadingOlder = true
+        defer { isLoadingOlder = false }
+        if let prefetchTask,
+           prefetchInFlightCursor == requestCursor,
+           prefetchInFlightSnapshotEventId == requestSnapshotEventId {
+            openWaterfall?.mark("older_joined", "loaded=\(loadedProjectionItemCount)")
+            await prefetchTask.value
+            guard isCurrentRoute(sessionId: sessionId, generation: generation),
+                  tailNextCursor == requestCursor,
+                  tailSnapshotEventId == requestSnapshotEventId
+            else { return nil }
+        }
+
+        guard isCurrentRoute(sessionId: sessionId, generation: generation),
+              tailNextCursor == requestCursor,
+              tailSnapshotEventId == requestSnapshotEventId
+        else { return nil }
+        if let prefetchedOlderTail,
+           prefetchedOlderCursor == tailNextCursor,
+           prefetchedOlderSnapshotEventId == tailSnapshotEventId {
+            let before = loadedProjectionItemCount
+            let added = await applyOlderTail(prefetchedOlderTail, sessionId: sessionId)
+            if added != nil {
+                self.prefetchedOlderTail = nil
+                self.prefetchedOlderCursor = nil
+                self.prefetchedOlderSnapshotEventId = nil
+                isLoadingOlder = false
+                scheduleOlderPrefetch(api: api, sessionId: sessionId)
+            }
+            openWaterfall?.mark(
+                "older_applied",
+                "source=prefetch page_items=\(prefetchedOlderTail.projection.items.count) added=\(added.map { String($0) } ?? "discarded") loaded=\(before)->\(loadedProjectionItemCount) total=\(totalProjectionItemCount)"
+            )
+            if added == 0, tailNextCursor != requestCursor, overlapDepth < Self.maxOverlapPages {
+                return await loadOlder(api: api, sessionId: sessionId, overlapDepth: overlapDepth + 1)
+            }
+            return added
+        }
+
+        do {
+            let before = requestOffset
+            let tail = try await fetchOlderTail(
+                api: api,
+                sessionId: sessionId,
+                offset: requestOffset,
+                snapshotEventId: requestSnapshotEventId,
+                cursor: requestCursor
+            )
+            guard isCurrentRoute(sessionId: sessionId, generation: generation),
+                  tailNextCursor == requestCursor,
+                  tailSnapshotEventId == requestSnapshotEventId
+            else { return nil }
+            let added = await applyOlderTail(tail, sessionId: sessionId)
+            openWaterfall?.mark(
+                "older_applied",
+                "page_items=\(tail.projection.items.count) added=\(added.map { String($0) } ?? "discarded") loaded=\(before)->\(loadedProjectionItemCount) total=\(totalProjectionItemCount) cursor=\(tail.projection.nextCursor != nil)"
+            )
+            if added != nil {
+                isLoadingOlder = false
+                scheduleOlderPrefetch(api: api, sessionId: sessionId)
+            }
+            if added == 0, tailNextCursor != requestCursor, overlapDepth < Self.maxOverlapPages {
+                return await loadOlder(api: api, sessionId: sessionId, overlapDepth: overlapDepth + 1)
+            }
+            return added
+        } catch let LonghouseAPIError.structured(_, code, _) where code == "projection_drift" {
+            openWaterfall?.mark("older_drift")
+            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+        } catch {
+            // Older history is opportunistic; keep the visible tail stable.
+            openWaterfall?.mark("older_failed", "error=\(error)")
+        }
+        return nil
+    }
+
+    func refreshTail(api: SessionWorkspaceClient, sessionId: String, allowFailure: Bool = false) async throws {
+        guard activeSessionId == sessionId else { return }
+
+        if let tailRefreshTask {
+            openWaterfall?.mark("request_joined")
+            do {
+                try await tailRefreshTask.value
+            } catch {
+                if !allowFailure { throw error }
+            }
+            return
+        }
+
+        nextTailRefreshToken += 1
+        let token = nextTailRefreshToken
+        let generation = routeLoadGeneration
+        activeTailRefreshToken = token
+        let task = Task { [weak self] in
+            guard let self else { return }
+            // The refresh owns its own handle. Clearing it from this caller's
+            // `defer` instead let a *finished* task stay in `tailRefreshTask`
+            // whenever a joiner resumed from `await value` first — and a
+            // non-nil handle is what tells the realtime wake loop a refresh is
+            // still in flight. It then re-armed on every pass, joining a
+            // completed task without ever suspending, and spun the main actor.
+            defer {
+                if self.activeTailRefreshToken == token {
+                    self.tailRefreshTask = nil
+                    self.activeTailRefreshToken = nil
+                }
+            }
+            try await self.performRefreshTail(
+                api: api,
+                sessionId: sessionId,
+                generation: generation
+            )
+        }
+        tailRefreshTask = task
+
+        do {
+            try await task.value
+        } catch {
+            if !allowFailure { throw error }
+        }
+    }
+    /// The non-destructive form of a blocking load failure. Same cause, and
+    /// the same thing for the user to do, without the instruction to reload a
+    /// screen that is already showing saved content.
+    private static func bannerMessage(for blocking: String) -> String {
+        switch blocking {
+        case "Couldn't load session. Pull to refresh.":
+            return "Live update temporarily unavailable. Showing saved messages."
+        case "Session expired.":
+            return "Session expired. Pull to refresh."
+        default:
+            return blocking
+        }
+    }
+
+    private func shouldAcceptDetail(_ incoming: SessionDetail) -> Bool {
+        guard let incomingCommit = incoming.stateFacts.commitSeq else {
+            return detail?.stateFacts.commitSeq == nil
+        }
+        guard let existingCommit = detail?.stateFacts.commitSeq else {
+            return true
+        }
+        return incomingCommit >= existingCommit
+    }
+    func shouldAcceptPrimaryDetail(_ incoming: SessionDetail) -> Bool {
+        // The tail carries transcript-owned enrichment and wins equal or
+        // unknown freshness. A compact detail may replace it only with a
+        // provably newer catalog commit.
+        guard detailWasLoadedFromTail else {
+            return shouldAcceptDetail(incoming)
+        }
+        guard let incomingCommit = incoming.stateFacts.commitSeq else {
+            return false
+        }
+        guard let existingCommit = detail?.stateFacts.commitSeq else {
+            return true
+        }
+        return incomingCommit > existingCommit
+    }
+
+    private func performRefreshTail(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        generation: Int
+    ) async throws {
+        guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+            throw CancellationError()
+        }
+
+        do {
+            let requestStartedAt = Date()
+            openWaterfall?.mark("request_start", "limit=\(initialTailLimit)")
+            let read = try await readTail(api: api, sessionId: sessionId)
+            let tail = read.tail
+            let requestMs = Int(Date().timeIntervalSince(requestStartedAt) * 1000)
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+                throw CancellationError()
+            }
+            let sameGeneration = heldTailGenerationId == tail.projection.generationId
+            if !read.isDelta {
+                heldTailGenerationId = tail.projection.generationId
+                heldTailHeadSessionId = tail.projection.headSessionId
+                lastFullTailReadAt = Date()
+            }
+            openWaterfall?.mark(
+                "request_finished",
+                "elapsed_ms=\(requestMs) events=\(tail.events.count) total=\(tail.projection.total) delta=\(read.isDelta)"
+            )
+            if let observed = tail.workspaceRevision?.latestEventId.flatMap(Int.init) {
+                tailObservedEventId = max(tailObservedEventId ?? observed, observed)
+            }
+            // Native metadata is the primary lane. Publish it as soon as the
+            // compact tail arrives; assembly must never delay the
+            // title, runtime dock, or composer.
+            if shouldAcceptDetail(tail.session) {
+                detailWasLoadedFromTail = true
+                if let existing = detail {
+                    detail = tail.session.preservingOptionalEnrichment(from: existing)
+                } else {
+                    detail = tail.session
+                }
+                openWaterfall?.mark(
+                    "tail_detail_loaded",
+                    "title_chars=\(tail.session.displayTitle.count)"
+                )
+            } else {
+                openWaterfall?.mark(
+                    "detail_discarded",
+                    "reason=older_commit incoming=\(tail.session.stateFacts.commitSeq ?? -1) existing=\(detail?.stateFacts.commitSeq ?? -1)"
+                )
+            }
+            let buildStartedAt = Date()
+            // Keep the tail result local while its renderable rows are built
+            // off-main. A preview or another timeline mutation may win during
+            // that suspension; the durable response still gets committed once,
+            // and the existing latest-only preview lane repairs native rows.
+            let previousTranscriptReadThrough = transcriptReadThrough
+            let previousWorkspaceRevisionFingerprint = lastWorkspaceRevisionFingerprint
+            let incomingWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint
+            let clearingBlockingLoadError = !hasLoadedTranscript
+            let acceptedTranscriptPreview = detail?.transcriptPreview
+            let acceptedTranscriptReadThrough = self.acceptedTranscriptReadThrough(for: tail.session)
+            let mergedEvents = mergeRefreshedTail(
+                read.freshItems.compactMap(\.event),
+                fullTailRead: !read.isDelta
+            )
+            let mergedProjectionItems = mergeRefreshedProjectionItems(
+                freshTailItems: read.freshItems,
+                mergedEvents: mergedEvents,
+                fullTailRead: !read.isDelta
+            )
+            let refreshedLoadedCount: Int
+            if read.isDelta {
+                // A delta replaces only rows after its anchor; every older
+                // page already loaded stays loaded.
+                refreshedLoadedCount = min(
+                    tail.projection.total,
+                    max(0, loadedProjectionItemCount + mergedProjectionItems.count - lastWorkspaceProjectionItems.count)
+                )
+            } else {
+                refreshedLoadedCount = min(
+                    tail.projection.total,
+                    max(0, max(tail.projection.total - tail.projection.pageOffset, mergedProjectionItems.count))
+                )
+            }
+            // A delta leaves the older window alone: its cursor, snapshot
+            // marker and any prefetched older page all still apply.
+            // So does a full read whose rows join the held history: resetting
+            // the cursor to just before the tail made every later older page
+            // step back over everything already loaded.
+            let keepsHeldHistory = read.isDelta
+                || (sameGeneration
+                    && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
+                    && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
+            let refreshedNextCursor = keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor
+            let refreshedHasMore = keepsHeldHistory ? tailHasMore : tail.projection.hasMore
+            let refreshedSnapshotEventId = keepsHeldHistory ? tailSnapshotEventId : tail.snapshotEventId
+            let keepPrefetchedOlderTail = prefetchedOlderCursor == refreshedNextCursor
+                && prefetchedOlderSnapshotEventId == refreshedSnapshotEventId
+            let shouldPublishTranscript =
+                !transcriptRowsReconciled
+                || incomingWorkspaceRevisionFingerprint == nil
+                || previousWorkspaceRevisionFingerprint != incomingWorkspaceRevisionFingerprint
+                || previousTranscriptReadThrough != acceptedTranscriptReadThrough
+                || transcriptRowsPublishedPreview != acceptedTranscriptPreview
+            let buildInput: [SessionProjectionItem]?
+            if shouldPublishTranscript {
+                buildInput = projectionItemsWithTranscriptPreview(
+                    mergedProjectionItems,
+                    durableEvents: mergedEvents,
+                    preview: acceptedTranscriptPreview
+                )
+            } else {
+                buildInput = nil
+            }
+            let buildRevision = timelineBuildRevision
+            let sourceRevision = transcriptInputRevision
+            let builtItems: [SessionProjectionItem]? = buildInput
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+                throw CancellationError()
+            }
+            let timelineInputsChanged = builtItems != nil && timelineBuildRevision != buildRevision
+            let durableInputsChanged = builtItems != nil && transcriptInputRevision != sourceRevision
+            let previewChanged = detail?.transcriptPreview != acceptedTranscriptPreview
+            let shouldApplyBuiltItems =
+                builtItems != nil
+                && !timelineInputsChanged
+                && !durableInputsChanged
+                && !previewChanged
+
+            // The primary detail request may have published a newer commit
+            // while the detached build was running. Never replace it with this
+            // older tail; repair the native preview through the bounded queue.
+            let buildMs = Int(Date().timeIntervalSince(buildStartedAt) * 1000)
+            let needsPreviewRepair = shouldPublishTranscript && !shouldApplyBuiltItems
+
+            // Batch native/transcript state so SwiftUI sees one settled
+            // snapshot, while metadata already remains useful during the
+            // detached build above.
+            withAnimation(nil) {
+                lastWorkspaceEvents = mergedEvents
+                lastWorkspaceProjectionItems = mergedProjectionItems
+                if shouldPublishTranscript {
+                    transcriptInputRevision &+= 1
+                }
+                loadedProjectionItemCount = refreshedLoadedCount
+                totalProjectionItemCount = tail.projection.total
+                tailSnapshotEventId = refreshedSnapshotEventId
+                tailNextCursor = refreshedNextCursor
+                tailHasMore = refreshedHasMore
+                if let incomingWorkspaceRevisionFingerprint {
+                    lastWorkspaceRevisionFingerprint = incomingWorkspaceRevisionFingerprint
+                }
+                if !keepPrefetchedOlderTail {
+                    prefetchedOlderTail = nil
+                    prefetchedOlderCursor = nil
+                    prefetchedOlderSnapshotEventId = nil
+                }
+                reconcileSubmittedInputs(with: mergedEvents)
+                if shouldApplyBuiltItems, let builtItems {
+                    self.items = builtItems
+                    transcriptRowsPublishedPreview = acceptedTranscriptPreview
+                    // Rows and their unread boundary become visible as one
+                    // publish. A stale detached build must not expose its
+                    // newer watermark against the previous rows.
+                    markTranscriptNeedsReadThrough(acceptedTranscriptReadThrough)
+                } else if !shouldPublishTranscript {
+                    markTranscriptNeedsReadThrough(acceptedTranscriptReadThrough)
+                } else {
+                    pendingTranscriptReadThrough = retainedTranscriptReadThrough(
+                        acceptedTranscriptReadThrough
+                    )
+                }
+                transcriptRowsReconciled = true
+                self.hasLoadedTranscript = true
+                if clearingBlockingLoadError, errorMessage != nil {
+                    // A successful tail replaces a blocking cold-load error.
+                    // Do not clear send errors from populated data.
+                    self.errorMessage = nil
+                }
+            }
+            openWaterfall?.mark(
+                shouldApplyBuiltItems
+                    ? (shouldPublishTranscript ? "timeline_built" : "timeline_unchanged")
+                    : "timeline_waiting_for_preview",
+                "events=\(mergedEvents.count) items=\(items.count) elapsed_ms=\(shouldPublishTranscript ? buildMs : 0)"
+            )
+            // A same-fingerprint wake has no new durable rows to persist.
+            // Avoid re-encoding and rewriting the full snapshot on every
+            // stream/poll heartbeat; watermark changes still publish and
+            // take this path because they make the payload new.
+            if shouldPublishTranscript {
+                saveCurrentCache()
+            }
+            if needsPreviewRepair {
+                queueCurrentPreviewBuild(sessionId: sessionId)
+            }
+            scheduleOlderPrefetch(api: api, sessionId: sessionId)
+        } catch {
+            if isCurrentRoute(sessionId: sessionId, generation: generation) {
+                openWaterfall?.mark("request_failed", "error=\(error)")
+            }
+            throw error
+        }
+    }
+
+    private struct TailRead {
+        let tail: SessionMobileTailResponse
+        /// The latest window, or for a delta the held rows from its anchor on
+        /// with the new rows spliced in, shaped for the tail merge below.
+        let freshItems: [SessionProjectionItem]
+        let isDelta: Bool
+    }
+
+    /// Rows a delta re-reads behind the newest one: tool calls near the tail
+    /// still change state (running -> completed) after newer rows land.
+    nonisolated static let deltaAnchorDepth = 20
+    /// How far back a running call may pull that anchor.
+    nonisolated static let deltaRunningWindow = 50
+    /// A full tail read at least this often, as a correction for anything a
+    /// run of deltas could miss.
+    nonisolated static let fullTailReadInterval: TimeInterval = 60
+
+    private func readTail(api: SessionWorkspaceClient, sessionId: String) async throws -> TailRead {
+        if let delta = await readTailDelta(api: api, sessionId: sessionId) {
+            return delta
+        }
+        let tail = try await api.sessionMobileTail(
+            id: sessionId,
+            limit: initialTailLimit,
+            offset: 0,
+            branchMode: "head",
+            snapshotEventId: nil,
+            cursor: nil
+        )
+        return await bridgeToHeldHistory(api: api, sessionId: sessionId, tail: tail)
+    }
+
+    /// Older pages a full tail read may fetch to reach the rows held on screen.
+    nonisolated static let maxBridgePages = 5
+
+    /// More events than one window can arrive between reads (the phone slept
+    /// while an agent worked). Read back to the rows this screen holds so the
+    /// reader's history stays; without overlap the merge has to drop it.
+    private func bridgeToHeldHistory(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        tail: SessionMobileTailResponse
+    ) async -> TailRead {
+        let unbridged = TailRead(tail: tail, freshItems: tail.projection.items, isDelta: false)
+        let generation = routeLoadGeneration
+        guard hasLoadedTranscript, transcriptRowsReconciled,
+              loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount),
+              !tail.projection.items.isEmpty
+        else { return unbridged }
+        var items = tail.projection.items
+        var cursor = tail.projection.nextCursor
+        for _ in 0..<Self.maxBridgePages {
+            let held = Set(lastWorkspaceProjectionItems.map(\.id))
+            if items.contains(where: { held.contains($0.id) }) {
+                return TailRead(tail: tail, freshItems: items, isDelta: false)
+            }
+            guard let pageCursor = cursor,
+                  let page = try? await fetchOlderTail(
+                      api: api,
+                      sessionId: sessionId,
+                      offset: items.count,
+                      snapshotEventId: tail.snapshotEventId,
+                      cursor: pageCursor
+                  ),
+                  isCurrentRoute(sessionId: sessionId, generation: generation),
+                  !page.projection.items.isEmpty
+            else { return unbridged }
+            items = page.projection.items + items
+            cursor = page.projection.nextCursor
+        }
+        return unbridged
+    }
+
+    /// Events after a settled row this screen holds, with the header, in one
+    /// request. Nil means read the latest window instead: nothing held yet, a
+    /// correction is due, the server answered with something other than a
+    /// delta (an older server, 409 for a re-rendered generation, more than a
+    /// page of new rows), or the held rows moved while the request was out.
+    private func readTailDelta(api: SessionWorkspaceClient, sessionId: String) async -> TailRead? {
+        guard hasLoadedTranscript, transcriptRowsReconciled,
+              let generationId = heldTailGenerationId,
+              let headSessionId = heldTailHeadSessionId,
+              let lastFull = lastFullTailReadAt,
+              Date().timeIntervalSince(lastFull) < Self.fullTailReadInterval,
+              let anchorIndex = Self.deltaAnchorIndex(in: lastWorkspaceProjectionItems),
+              let anchorCursor = lastWorkspaceProjectionItems[anchorIndex].event?.cursor
+        else { return nil }
+        let delta: SessionMobileTailResponse
+        do {
+            guard let response = try await api.sessionMobileTailDelta(
+                id: sessionId,
+                afterCursor: anchorCursor,
+                limit: initialTailLimit
+            ) else { return nil }
+            delta = response
+        } catch {
+            openWaterfall?.mark("delta_fallback", "error=\(error)")
+            return nil
+        }
+        guard delta.projection.generationId == generationId,
+              delta.projection.headSessionId == headSessionId,
+              delta.projection.hasMore != true,
+              // Splice against the rows as they are now; an older page or
+              // another refresh may have landed while this was in flight.
+              let liveAnchor = lastWorkspaceProjectionItems.firstIndex(where: { $0.event?.cursor == anchorCursor })
+        else {
+            openWaterfall?.mark("delta_fallback", "reason=does_not_continue")
+            return nil
+        }
+        let combined = Array(lastWorkspaceProjectionItems[...liveAnchor]) + delta.projection.items
+        let tailWindow = min(initialTailLimit, totalProjectionItemCount)
+        let fresh = loadedProjectionItemCount > tailWindow ? Array(combined[liveAnchor...]) : combined
+        return TailRead(tail: delta, freshItems: fresh, isDelta: true)
+    }
+
+    /// The newest held row a delta can safely read after: `deltaAnchorDepth`
+    /// rows back, or before the oldest tool call still running, and always a
+    /// durable event with a cursor.
+    nonisolated static func deltaAnchorIndex(in items: [SessionProjectionItem]) -> Int? {
+        guard !items.isEmpty else { return nil }
+        var index = max(0, items.count - 1 - deltaAnchorDepth)
+        // Only within the tail window: a full read would not refresh a call
+        // above it either, and a call left running long ago (Antigravity
+        // background tasks) would make every refresh a full read.
+        let windowStart = max(0, items.count - deltaRunningWindow)
+        if let running = items[windowStart...].firstIndex(where: { $0.event?.toolCallState == .running }) {
+            index = min(index, running - 1)
+        }
+        while index >= 0 {
+            if let event = items[index].event,
+               event.eventOrigin != "live_provisional",
+               !event.isSynthetic,
+               event.cursor?.isEmpty == false {
+                return index
+            }
+            index -= 1
+        }
+        return nil
+    }
+
+    private func refreshedTailStartsAfterHeldHistory(
+        oldestFreshEvent: SessionEvent,
+        freshEventIds: Set<String>
+    ) -> Bool {
+        guard let newestHeldEvent = lastWorkspaceEvents.last,
+              !lastWorkspaceEvents.contains(where: { freshEventIds.contains($0.id) })
+        else {
+            return false
+        }
+        return newestHeldEvent.isOrdered(before: oldestFreshEvent) == true
+    }
+
+    private func mergeRefreshedTail(
+        _ freshTailEvents: [SessionEvent],
+        fullTailRead: Bool
+    ) -> [SessionEvent] {
+        let currentTailWindowCount = min(initialTailLimit, totalProjectionItemCount)
+        guard loadedProjectionItemCount > currentTailWindowCount else {
+            return freshTailEvents
+        }
+        guard let firstFreshTailEvent = freshTailEvents.first else {
+            return lastWorkspaceEvents
+        }
+
+        let freshTailEventIds = Set(freshTailEvents.map(\.id))
+        if fullTailRead,
+           refreshedTailStartsAfterHeldHistory(
+               oldestFreshEvent: firstFreshTailEvent,
+               freshEventIds: freshTailEventIds
+           ) {
+            return freshTailEvents
+        }
+
+        let olderEvents: [SessionEvent]
+        if let firstFreshIndex = lastWorkspaceEvents.firstIndex(where: { $0.id == firstFreshTailEvent.id }) {
+            olderEvents = lastWorkspaceEvents[..<firstFreshIndex].filter { !freshTailEventIds.contains($0.id) }
+        } else {
+            olderEvents = lastWorkspaceEvents.filter { event in
+                event.isOrdered(before: firstFreshTailEvent) != false && !freshTailEventIds.contains(event.id)
+            }
+        }
+        return olderEvents + freshTailEvents
+    }
+
+    private func mergeRefreshedProjectionItems(
+        freshTailItems: [SessionProjectionItem],
+        mergedEvents: [SessionEvent],
+        fullTailRead: Bool
+    ) -> [SessionProjectionItem] {
+        let currentTailWindowCount = min(initialTailLimit, totalProjectionItemCount)
+        guard loadedProjectionItemCount > currentTailWindowCount else {
+            return freshTailItems
+        }
+        guard let firstFreshEvent = freshTailItems.compactMap(\.event).first else {
+            return freshTailItems
+        }
+        let freshEventIds = Set(freshTailItems.compactMap(\.event?.id))
+        if fullTailRead,
+           refreshedTailStartsAfterHeldHistory(
+               oldestFreshEvent: firstFreshEvent,
+               freshEventIds: freshEventIds
+           ) {
+            return freshTailItems
+        }
+
+        let freshItemIds = Set(freshTailItems.map(\.id))
+        if let firstFreshItemId = freshTailItems.first?.id,
+           let firstFreshIndex = lastWorkspaceProjectionItems.firstIndex(where: { $0.id == firstFreshItemId }) {
+            let olderItems = lastWorkspaceProjectionItems[..<firstFreshIndex].filter {
+                !freshItemIds.contains($0.id)
+            }
+            return olderItems + freshTailItems
+        }
+
+        let freshActionIds = Set(freshTailItems.compactMap(\.action?.id))
+        let olderMergedEventIds = Set(mergedEvents.filter {
+            $0.isOrdered(before: firstFreshEvent) != false
+        }.map(\.id))
+        let olderItems = lastWorkspaceProjectionItems.filter { item in
+            if let event = item.event {
+                return olderMergedEventIds.contains(event.id) && !freshEventIds.contains(event.id)
+            }
+            if let action = item.action {
+                return item.timestamp < firstFreshEvent.timestamp && !freshActionIds.contains(action.id)
+            }
+            return false
+        }
+        return olderItems + freshTailItems
+    }
+
+    func scheduleOlderPrefetch(api: SessionWorkspaceClient, sessionId: String) {
+        guard enableRealtime else { return }
+        guard activeSessionId == sessionId else { return }
+        guard isTranscriptFrameReady else { return }
+        guard hasOlderHistory else { return }
+        guard !isLoadingOlder else { return }
+        let cursor = tailNextCursor
+        let offset = loadedProjectionItemCount
+        let snapshotEventId = tailSnapshotEventId
+        let generation = routeLoadGeneration
+        let hasStoredPrefetch = prefetchedOlderCursor == cursor
+            && prefetchedOlderSnapshotEventId == snapshotEventId
+        let hasInFlightPrefetch = prefetchInFlightCursor == cursor
+            && prefetchInFlightSnapshotEventId == snapshotEventId
+        guard !hasStoredPrefetch && !hasInFlightPrefetch else { return }
+
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        nextPrefetchToken += 1
+        let prefetchToken = nextPrefetchToken
+        prefetchInFlightCursor = cursor
+        prefetchInFlightSnapshotEventId = snapshotEventId
+        prefetchInFlightToken = prefetchToken
+        prefetchTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.prefetchInFlightToken == prefetchToken {
+                    self.prefetchInFlightCursor = nil
+                    self.prefetchInFlightSnapshotEventId = nil
+                    self.prefetchInFlightToken = nil
+                    self.prefetchTask = nil
+                }
+            }
+            do {
+                let tail = try await self.fetchOlderTail(
+                    api: api,
+                    sessionId: sessionId,
+                    offset: offset,
+                    snapshotEventId: snapshotEventId,
+                    cursor: cursor
+                )
+                guard !Task.isCancelled,
+                      self.activeSessionId == sessionId,
+                      self.routeLoadGeneration == generation,
+                      self.tailNextCursor == cursor,
+                      self.tailSnapshotEventId == snapshotEventId
+                else { return }
+                self.prefetchedOlderTail = tail
+                self.prefetchedOlderCursor = cursor
+                self.prefetchedOlderSnapshotEventId = snapshotEventId
+            } catch {
+                guard !Task.isCancelled,
+                      self.activeSessionId == sessionId,
+                      self.routeLoadGeneration == generation,
+                      self.tailNextCursor == cursor,
+                      self.tailSnapshotEventId == snapshotEventId
+                else { return }
+                self.prefetchedOlderTail = nil
+                self.prefetchedOlderCursor = nil
+                self.prefetchedOlderSnapshotEventId = nil
+            }
+        }
+    }
+
+    private func fetchOlderTail(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        offset: Int,
+        snapshotEventId: String?,
+        cursor: String?
+    ) async throws -> SessionMobileTailResponse {
+        try await api.sessionMobileTail(
+            id: sessionId,
+            limit: olderPageLimit,
+            offset: offset,
+            branchMode: "head",
+            snapshotEventId: snapshotEventId,
+            cursor: cursor
+        )
+    }
+
+    /// Pages of already-loaded rows one older request may step over.
+    private static let maxOverlapPages = 8
+
+    /// Returns how many projection items the page actually added. `nil` means
+    /// that the page became obsolete while its rows were being built.
+    @discardableResult
+    private func applyOlderTail(
+        _ tail: SessionMobileTailResponse,
+        sessionId: String
+    ) async -> Int? {
+        guard activeSessionId == sessionId, !realtimePaused else { return nil }
+        let generation = routeLoadGeneration
+        let expectedCursor = tailNextCursor
+        let expectedSnapshotEventId = tailSnapshotEventId
+        let existingItemIds = Set(lastWorkspaceProjectionItems.map(\.id))
+        let olderProjectionItems = tail.projection.items.filter { !existingItemIds.contains($0.id) }
+        guard !olderProjectionItems.isEmpty else {
+            // An empty page is a stall signal, not permission for an older
+            // response to replace the cursor a newer tail already owns.
+            totalProjectionItemCount = max(totalProjectionItemCount, tail.projection.total)
+            lastWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint ?? lastWorkspaceRevisionFingerprint
+            // A full tail refresh moves the cursor back to just before the
+            // tail while older pages stay merged, so the next page can be
+            // entirely rows we already hold. Step over it (same snapshot, the
+            // cursor is still the one this request used) or paging never
+            // reaches history: the phone sat at 181 of 526 events, re-fetching
+            // the same page every second.
+            if let next = tail.projection.nextCursor,
+               next != expectedCursor,
+               tailNextCursor == expectedCursor,
+               tailSnapshotEventId == expectedSnapshotEventId {
+                tailNextCursor = next
+                tailHasMore = tail.projection.hasMore
+            } else if tail.projection.hasMore == false {
+                tailHasMore = false
+            }
+            return 0
+        }
+
+        let existingEventIds = Set(lastWorkspaceEvents.map(\.id))
+        let olderEvents = olderProjectionItems.compactMap(\.event).filter { !existingEventIds.contains($0.id) }
+        let combinedEvents = olderEvents + lastWorkspaceEvents
+        let combinedProjectionItems = olderProjectionItems + lastWorkspaceProjectionItems
+        let preview = detail?.transcriptPreview
+        let buildInput = projectionItemsWithTranscriptPreview(
+            combinedProjectionItems,
+            durableEvents: combinedEvents,
+            preview: preview
+        )
+        let buildRevision = timelineBuildRevision
+        let sourceRevision = transcriptInputRevision
+        let builtItems = buildInput
+        guard isCurrentRoute(sessionId: sessionId, generation: generation),
+              tailNextCursor == expectedCursor,
+              tailSnapshotEventId == expectedSnapshotEventId,
+              timelineBuildRevision == buildRevision,
+              transcriptInputRevision == sourceRevision,
+              detail?.transcriptPreview == preview
+        else {
+            openWaterfall?.mark("older_build_discarded", "reason=newer_timeline_input")
+            return nil
+        }
+
+        totalProjectionItemCount = tail.projection.total
+        tailNextCursor = tail.projection.nextCursor
+        tailHasMore = tail.projection.hasMore
+        lastWorkspaceRevisionFingerprint = tail.workspaceRevision?.fingerprint ?? lastWorkspaceRevisionFingerprint
+        loadedProjectionItemCount = min(
+            totalProjectionItemCount,
+            loadedProjectionItemCount + olderProjectionItems.count
+        )
+        transcriptInputRevision &+= 1
+        lastWorkspaceEvents = combinedEvents
+        lastWorkspaceProjectionItems = combinedProjectionItems
+        items = builtItems
+        if transcriptRowsReconciled {
+            transcriptRowsPublishedPreview = preview
+        }
+        reconcileSubmittedInputs(with: lastWorkspaceEvents)
+        saveCurrentCache()
+        return olderProjectionItems.count
+    }
+
+    func projectionItemsWithTranscriptPreview(
+        _ projectionItems: [SessionProjectionItem],
+        durableEvents: [SessionEvent],
+        preview: SessionTranscriptPreview?
+    ) -> [SessionProjectionItem] {
+        let baseItems = projectionItems.isEmpty && !durableEvents.isEmpty
+            ? projectionItemsFromEvents(durableEvents)
+            : projectionItems
+        let visibleEvents = TranscriptPreviewProjection.visibleEvents(
+            durableEvents: durableEvents,
+            preview: preview
+        )
+        guard visibleEvents.count != durableEvents.count,
+              let synthetic = visibleEvents.last,
+              synthetic.isSynthetic
+        else {
+            return baseItems
+        }
+        return baseItems + projectionItemsFromEvents([synthetic])
+    }
+
+    private func projectionItemsFromEvents(_ events: [SessionEvent]) -> [SessionProjectionItem] {
+        events.map { event in
+            SessionProjectionItem(
+                kind: "event",
+                sessionId: activeSessionId ?? detail?.id ?? "",
+                timestamp: event.timestamp,
+                event: event,
+                continuedFromSessionId: nil,
+                continuationKind: nil,
+                originLabel: nil,
+                parentOriginLabel: nil,
+                parentContinuationKind: nil,
+                branchedFromEventId: nil
+            )
+        }
+    }
+
+    func adoptResumeMetadata(from snapshot: TranscriptSnapshot) {
+        if lastPubsubSeq == nil {
+            lastPubsubSeq = snapshot.lastPubsubSeq
+        }
+        if streamEpoch == nil {
+            streamEpoch = snapshot.streamEpoch
+        }
+        if lastWorkspaceRevisionFingerprint == nil {
+            lastWorkspaceRevisionFingerprint = snapshot.workspaceRevisionFingerprint
+        }
+    }
+
+    func applySnapshot(
+        _ restored: TranscriptSnapshotStore.Restored,
+        sessionId: String,
+        generation: Int
+    ) async -> Bool {
+        guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+            return false
+        }
+        guard !hasLoadedTranscript else {
+            adoptResumeMetadata(from: restored.snapshot)
+            openWaterfall?.mark("cache_discarded", "reason=tail_won")
+            return false
+        }
+
+        let snapshot = restored.snapshot
+        let projectionItems = snapshot.projectionItems ?? projectionItemsFromEvents(snapshot.events)
+        let buildRevision = timelineBuildRevision
+        let builtItems = projectionItems
+
+        guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+            return false
+        }
+        guard !hasLoadedTranscript else {
+            // The tail can win while the cache rows are being built. Keep its
+            // state and only borrow resume metadata that it did not provide.
+            adoptResumeMetadata(from: snapshot)
+            openWaterfall?.mark("cache_discarded", "reason=tail_won")
+            return false
+        }
+        guard timelineBuildRevision == buildRevision else {
+            openWaterfall?.mark("cache_discarded", "reason=newer_timeline_input")
+            return false
+        }
+
+        // A failure that landed before the cache painted was reported as a
+        // blocking error. Once saved rows are on screen the same failure has
+        // to read as the banner — the blocking copy tells the user to reload a
+        // screen that already has content — and which of the two they saw
+        // otherwise depended on whether the disk read beat the network.
+        let blockingLoadError = errorMessage.map(Self.bannerMessage(for:))
+        let shouldApplySnapshotDetail = !detailWasLoadedFromPrimary
+            && !detailWasLoadedFromTail
+        // The cache becomes visible in one commit. Nothing mutates the
+        // workspace/tail state before the detached build has passed the
+        // route, transcript, and revision fences above.
+        withAnimation(nil) {
+            if shouldApplySnapshotDetail {
+                detail = snapshot.detail
+                // A restored snapshot provides immediate chrome, but it does
+                // not outrank a fresh compact-detail response.
+            }
+            // The watermark is the exact transcript boundary represented by
+            // the cached rows. Older cache files have no safe boundary; keep
+            // that absence instead of deriving acknowledgment from metadata.
+            markTranscriptNeedsReadThrough(snapshot.transcriptReadThrough)
+            lastWorkspaceEvents = snapshot.events
+            lastWorkspaceProjectionItems = projectionItems
+            transcriptInputRevision &+= 1
+            loadedProjectionItemCount = snapshot.loadedProjectionItemCount
+            totalProjectionItemCount = snapshot.totalProjectionItemCount
+            tailSnapshotEventId = snapshot.tailSnapshotEventId
+            tailNextCursor = snapshot.tailNextCursor
+            adoptResumeMetadata(from: snapshot)
+            prefetchedOlderTail = nil
+            prefetchedOlderCursor = nil
+            prefetchedOlderSnapshotEventId = nil
+            prefetchInFlightCursor = nil
+            prefetchInFlightSnapshotEventId = nil
+            prefetchInFlightToken = nil
+            transcriptRowsReconciled = false
+            transcriptRowsPublishedPreview = nil
+            items = builtItems
+            hasLoadedTranscript = true
+            isInitialLoading = false
+            errorMessage = nil
+            if refreshErrorMessage == nil {
+                // The tail can fail before disk hydration finishes. Keep that
+                // failure visible as a non-blocking warning once saved
+                // content is on screen instead of silently presenting stale
+                // data as current.
+                refreshErrorMessage = blockingLoadError
+            }
+        }
+        openWaterfall?.mark(
+            "cache_applied",
+            "tier=\(restored.tier.rawValue) events=\(snapshot.events.count) items=\(items.count)"
+        )
+        return true
+    }
+
+    /// Background reconcile that never erases on-screen content. A failure
+    /// surfaces as a thin banner (`refreshErrorMessage`); success clears it.
+    func refreshInBackground(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        generation: Int
+    ) async {
+        do {
+            try await refreshTail(api: api, sessionId: sessionId)
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else { return }
+            refreshErrorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch LonghouseAPIError.notAuthenticated {
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else { return }
+            refreshErrorMessage = "Session expired. Pull to refresh."
+        } catch {
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else { return }
+            refreshErrorMessage = "Live update temporarily unavailable. Showing saved messages."
+        }
+        guard isCurrentRoute(sessionId: sessionId, generation: generation) else { return }
+        if let api = apiFactory(activeServerURL ?? "") {
+            scheduleOlderPrefetch(api: api, sessionId: sessionId)
+        }
+    }
+    private func saveCurrentCache() {
+        guard let activeServerURL, let activeSessionId, let detail else { return }
+        snapshotStore?.save(
+            serverURL: activeServerURL,
+            sessionId: activeSessionId,
+            snapshot: TranscriptSnapshot(
+                detail: detail.withoutTranscriptPreview,
+                events: lastWorkspaceEvents,
+                projectionItems: lastWorkspaceProjectionItems,
+                loadedProjectionItemCount: loadedProjectionItemCount,
+                totalProjectionItemCount: totalProjectionItemCount,
+                tailSnapshotEventId: tailSnapshotEventId,
+                transcriptReadThrough: transcriptReadThrough,
+                tailNextCursor: tailNextCursor,
+                lastPubsubSeq: lastPubsubSeq,
+                streamEpoch: streamEpoch,
+                workspaceRevisionFingerprint: lastWorkspaceRevisionFingerprint
+            )
+        )
+    }
+}
