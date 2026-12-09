@@ -177,7 +177,7 @@ extension SessionViewModel {
                 ) else {
                     // No record and no POST left to make: it never reached
                     // Longhouse, so Retry with the same id is safe.
-                    if !sendsInFlight.contains(intent.clientRequestId),
+                    if !isSendInFlight(intent.clientRequestId),
                        submittedInputs.first(where: { $0.clientRequestId == intent.clientRequestId })?.phase == .submitting {
                         updateSubmittedInput(intent.clientRequestId, phase: .notSent, serverInputId: nil, lastError: nil)
                     }
@@ -340,7 +340,7 @@ extension SessionViewModel {
         Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard let self else { return }
-            self.sendsInFlight.remove(pending.clientRequestId)
+            self.clearSendInFlight(pending.clientRequestId)
             guard self.submittedInputs.first(where: {
                       $0.clientRequestId == pending.clientRequestId
                   })?.phase == .submitting,
@@ -376,12 +376,12 @@ extension SessionViewModel {
             return .unknown
         }
         isSending = true
-        sendsInFlight.insert(pending.clientRequestId)
+        markSendInFlight(pending.clientRequestId)
         // A scheduled resend keeps the send in flight until it wakes.
         var resendScheduled = false
         defer {
             isSending = false
-            if !resendScheduled { sendsInFlight.remove(pending.clientRequestId) }
+            if !resendScheduled { clearSendInFlight(pending.clientRequestId) }
         }
         do {
             let response: SessionInputResponse
@@ -410,7 +410,7 @@ extension SessionViewModel {
                     "Longhouse returned a different operation identity."
                 )
             }
-            sendCounter &+= 1
+            incrementSendCounter()
             let turnState = response.turn?.state.lowercased()
             lastSendOutcome = {
                 guard response.disposition == .accepted else { return nil }

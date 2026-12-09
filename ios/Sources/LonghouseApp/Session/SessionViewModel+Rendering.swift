@@ -3,8 +3,7 @@ import SwiftUI
 
 extension SessionViewModel {
     func markBenchmarkSource(revision: Int, operation: String) {
-        benchmarkSourceRevision = revision
-        benchmarkSourceOperation = operation
+        setBenchmarkSource(revision: revision, operation: operation)
     }
 
     func makeBugReportContext(sessionId: String, serverURL: String) -> Data {
@@ -102,10 +101,10 @@ extension SessionViewModel {
     }
 
     func markTranscriptNeedsReadThrough(_ readThrough: String?, force: Bool = false) {
-        transcriptReadThrough = readThrough
+        setTranscriptReadThrough(readThrough)
         pendingTranscriptReadThrough = readThrough
         guard force || renderedTranscriptReadThrough != readThrough else { return }
-        renderedTranscriptReadThrough = nil
+        setRenderedTranscriptReadThrough(nil)
     }
 
     func prepareTranscriptRetry() {
@@ -114,9 +113,9 @@ extension SessionViewModel {
             transcriptReadThrough ?? pendingTranscriptReadThrough ?? renderedTranscriptReadThrough,
             force: true
         )
-        isTranscriptFrameReady = false
-        transcriptRendererErrorMessage = nil
-        transcriptRenderRetryRevision &+= 1
+        setTranscriptFrameReady(false)
+        setTranscriptRendererErrorMessage(nil)
+        advanceTranscriptRenderRetryRevision()
     }
 
     /// A frame receipt is scoped to this route/document, but a first valid
@@ -152,7 +151,7 @@ extension SessionViewModel {
                 return
             }
             if !wasReady {
-                isTranscriptFrameReady = true
+                setTranscriptFrameReady(true)
                 finishFirstTranscriptFrame()
             }
             // Do not advance the unread watermark: these pixels may not
@@ -165,10 +164,10 @@ extension SessionViewModel {
         }
 
         if !wasReady {
-            isTranscriptFrameReady = true
-            transcriptRendererErrorMessage = nil
+            setTranscriptFrameReady(true)
+            setTranscriptRendererErrorMessage(nil)
         }
-        renderedTranscriptReadThrough = receipt.transcriptReadThrough
+        setRenderedTranscriptReadThrough(receipt.transcriptReadThrough)
         pendingTranscriptReadThrough = nil
         guard !wasReady else { return }
         finishFirstTranscriptFrame()
@@ -207,9 +206,9 @@ extension SessionViewModel {
             )
             return
         }
-        isTranscriptFrameReady = false
+        setTranscriptFrameReady(false)
         markTranscriptNeedsReadThrough(transcriptReadThrough, force: true)
-        transcriptRendererErrorMessage = "Transcript rendering was interrupted."
+        setTranscriptRendererErrorMessage("Transcript rendering was interrupted.")
     }
 
     func recordTranscriptLifecycle(_ stage: String) {
@@ -224,19 +223,19 @@ extension SessionViewModel {
             // attempts. This lifecycle mark is timing-only.
             break
         case "webview_document_failed":
-            isTranscriptFrameReady = false
+            setTranscriptFrameReady(false)
             markTranscriptNeedsReadThrough(
                 transcriptReadThrough ?? pendingTranscriptReadThrough ?? renderedTranscriptReadThrough,
                 force: true
             )
-            transcriptRendererErrorMessage = "Transcript document could not be loaded."
+            setTranscriptRendererErrorMessage("Transcript document could not be loaded.")
         case "webview_content_process_terminated":
-            isTranscriptFrameReady = false
+            setTranscriptFrameReady(false)
             markTranscriptNeedsReadThrough(
                 transcriptReadThrough ?? pendingTranscriptReadThrough ?? renderedTranscriptReadThrough,
                 force: true
             )
-            transcriptRendererErrorMessage = nil
+            setTranscriptRendererErrorMessage(nil)
         default:
             break
         }

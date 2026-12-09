@@ -21,8 +21,10 @@ extension SessionViewModel {
         }
         guard !wanted.isEmpty else { return }
         let generation = liteBodyGeneration
-        liteBodies.failed.subtract(wanted)
-        liteBodies.loading.formUnion(wanted)
+        mutateLiteBodies { state in
+            state.failed.subtract(wanted)
+            state.loading.formUnion(wanted)
+        }
         var start = 0
         while start < wanted.count {
             let batch = Array(wanted[start..<min(start + Self.liteBodyBatchLimit, wanted.count)])
@@ -48,7 +50,7 @@ extension SessionViewModel {
                 for cursor in batch { next.failedAt[cursor] = Date() }
                 openWaterfall?.mark("lite_bodies_failed", "requested=\(batch.count)")
             }
-            liteBodies = next
+            setLiteBodies(next)
         }
     }
 
@@ -431,7 +433,7 @@ extension SessionViewModel {
                 lastWorkspaceEvents = mergedEvents
                 lastWorkspaceProjectionItems = mergedProjectionItems
                 if shouldPublishTranscript {
-                    transcriptInputRevision &+= 1
+                    advanceTranscriptInputRevision()
                 }
                 loadedProjectionItemCount = refreshedLoadedCount
                 totalProjectionItemCount = tail.projection.total
@@ -462,7 +464,7 @@ extension SessionViewModel {
                     )
                 }
                 transcriptRowsReconciled = true
-                self.hasLoadedTranscript = true
+                self.setHasLoadedTranscript(true)
                 if clearingBlockingLoadError, errorMessage != nil {
                     // A successful tail replaces a blocking cold-load error.
                     // Do not clear send errors from populated data.
@@ -876,7 +878,7 @@ extension SessionViewModel {
             totalProjectionItemCount,
             loadedProjectionItemCount + olderProjectionItems.count
         )
-        transcriptInputRevision &+= 1
+        advanceTranscriptInputRevision()
         lastWorkspaceEvents = combinedEvents
         lastWorkspaceProjectionItems = combinedProjectionItems
         items = builtItems
@@ -995,7 +997,7 @@ extension SessionViewModel {
             markTranscriptNeedsReadThrough(snapshot.transcriptReadThrough)
             lastWorkspaceEvents = snapshot.events
             lastWorkspaceProjectionItems = projectionItems
-            transcriptInputRevision &+= 1
+            advanceTranscriptInputRevision()
             loadedProjectionItemCount = snapshot.loadedProjectionItemCount
             totalProjectionItemCount = snapshot.totalProjectionItemCount
             tailSnapshotEventId = snapshot.tailSnapshotEventId
@@ -1010,7 +1012,7 @@ extension SessionViewModel {
             transcriptRowsReconciled = false
             transcriptRowsPublishedPreview = nil
             items = builtItems
-            hasLoadedTranscript = true
+            setHasLoadedTranscript(true)
             isInitialLoading = false
             errorMessage = nil
             if refreshErrorMessage == nil {

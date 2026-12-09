@@ -150,10 +150,10 @@ extension SessionViewModel {
         let rawBaseURL = appState.serverURL
         #endif
         guard !rawBaseURL.isEmpty, let base = URL(string: rawBaseURL) else {
-            realtimeConnection = .disconnected
+            setRealtimeConnection(.disconnected)
             return
         }
-        realtimeConnection = .connecting
+        setRealtimeConnection(.connecting)
         // A sequence without its runtime epoch is not comparable to the
         // current process. Old snapshots may predate epoch persistence, so
         // deliberately start cold and let the durable tail provide truth.
@@ -187,7 +187,7 @@ extension SessionViewModel {
             if connected.admission == .open {
                 observeHostServingEvidence(sessionId: sessionId)
             }
-            realtimeConnection = .connected
+            setRealtimeConnection(.connected)
             streamAuthRefreshAttempted = false
             openWaterfall?.mark(
                 "stream_connected",
@@ -221,7 +221,7 @@ extension SessionViewModel {
             applyHostLifecycle(lifecycle, sessionId: sessionId)
         case .disconnected(let error):
             streamConnected = false
-            realtimeConnection = .disconnected
+            setRealtimeConnection(.disconnected)
             openWaterfall?.mark("stream_disconnected", "error=\(error?.localizedDescription ?? "none")")
         case .decodeFailed(let detail):
             // The cursor is already past the frame; only durable state can
@@ -233,12 +233,12 @@ extension SessionViewModel {
             openWaterfall?.mark(stage, detail)
         case .unauthorized:
             streamConnected = false
-            realtimeConnection = .disconnected
+            setRealtimeConnection(.disconnected)
             openWaterfall?.mark("stream_unauthorized")
             await handleStreamUnauthorized(sessionId: sessionId, appState: appState)
         case .replayGap(let gap):
             streamConnected = true
-            realtimeConnection = .connected
+            setRealtimeConnection(.connected)
             let epochChanged = gap.stream_epoch != nil
                 && streamEpoch != nil
                 && gap.stream_epoch != streamEpoch

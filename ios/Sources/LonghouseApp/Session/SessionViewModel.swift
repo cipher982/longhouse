@@ -24,14 +24,14 @@ final class SessionViewModel: ObservableObject {
         }
     }
     /// Viewer transport only. A connected stream is not provider liveness.
-    @Published var realtimeConnection: SessionRealtimeConnection = .disconnected
+    @Published private(set) var realtimeConnection: SessionRealtimeConnection = .disconnected
     @Published private(set) var hostUpdateState = HostUpdateState()
     @Published private(set) var hostUpdateNow = Date()
     // Benchmark-only attribution. These deliberately are not @Published: the
     // subsequent transcript mutation owns the SwiftUI invalidation, preventing
     // an extra render of the previous snapshot under the next revision number.
-    var benchmarkSourceRevision: Int?
-    var benchmarkSourceOperation: String?
+    private(set) var benchmarkSourceRevision: Int?
+    private(set) var benchmarkSourceOperation: String?
     /// Bumped by every mutation of a transcript payload input. Handing the
     /// transcript to WebKit means JSON-encoding and base64ing every row, and
     /// SwiftUI re-runs the session screen's body — and so `updateUIView` — on
@@ -42,11 +42,11 @@ final class SessionViewModel: ObservableObject {
     /// Only inputs consumed by the projection invalidate an in-flight tail
     /// build. Worker metadata and renderer errors affect WebKit payloads, but
     /// cannot make a detached timeline build stale.
-    var timelineBuildRevision: UInt64 = 0
+    private(set) var timelineBuildRevision: UInt64 = 0
     /// Version of the durable projection inputs, independent of `items`.
     /// Detached builders must not publish rows from before a tail/history
     /// commit that happened while they were suspended.
-    var transcriptInputRevision: UInt64 = 0
+    private(set) var transcriptInputRevision: UInt64 = 0
 
     /// The served projection (with the live preview folded in) the transcript
     /// document presents. Grouping into rows happens in the document, in the
@@ -68,7 +68,7 @@ final class SessionViewModel: ObservableObject {
         }
     }
     /// Full tool bodies loaded for rows a lite page sent as previews.
-    @Published var liteBodies = LiteBodyState() { didSet { transcriptRevision &+= 1 } }
+    @Published private(set) var liteBodies = LiteBodyState() { didSet { transcriptRevision &+= 1 } }
     /// Blocking load error: only set when there is genuinely nothing to show
     /// (no cache, never loaded). Drives the full-screen error overlay.
     @Published var errorMessage: String? { didSet { transcriptRevision &+= 1 } }
@@ -80,25 +80,25 @@ final class SessionViewModel: ObservableObject {
     /// True after a cached or network transcript snapshot has been accepted.
     /// It stays true for a valid empty session, and gates the composer during
     /// cold-load errors so metadata cannot make sends appear prematurely.
-    @Published var hasLoadedTranscript = false
+    @Published private(set) var hasLoadedTranscript = false
     /// The watermark attached to the payload whose frame WebKit has actually
     /// presented. It is intentionally nil while a newer payload is in flight.
-    @Published var renderedTranscriptReadThrough: String?
+    @Published private(set) var renderedTranscriptReadThrough: String?
     /// Watermark for the accepted transcript payload currently being prepared.
     /// It travels with the render receipt; session metadata alone cannot prove
     /// that these rows have appeared on screen.
-    @Published var transcriptReadThrough: String?
+    @Published private(set) var transcriptReadThrough: String?
     /// True only after the mounted transcript document has presented a frame.
     /// Having cached rows is not the same thing as having pixels on screen.
-    @Published var isTranscriptFrameReady = false
+    @Published private(set) var isTranscriptFrameReady = false
     /// A failed frame acknowledgement must reveal a retryable native error,
     /// not leave the restoring surface spinning forever.
-    @Published var transcriptRendererErrorMessage: String?
+    @Published private(set) var transcriptRendererErrorMessage: String?
     /// Monotonic retry nonce used to force WebKit to render an unchanged
     /// payload again after a frame acknowledgement failure.
-    @Published var transcriptRenderRetryRevision: UInt64 = 0
+    @Published private(set) var transcriptRenderRetryRevision: UInt64 = 0
     @Published var isSending = false
-    @Published var isStoppingConsoleWork = false
+    @Published private(set) var isStoppingConsoleWork = false
     @Published var stopErrorMessage: String?
     @Published var isRespondingToPauseRequest = false
     /// Frames received on the workspace stream, for the dock's activity strip.
@@ -107,7 +107,7 @@ final class SessionViewModel: ObservableObject {
     /// The request `pauseResponseErrorMessage` belongs to. A failed answer to
     /// one question must not show under the next one, as the web panel clears
     /// its error per request.
-    @Published var pauseResponseErrorRequestId: String?
+    @Published private(set) var pauseResponseErrorRequestId: String?
     @Published var resumeIntent: SessionResumeIntent?
     @Published var branchMessage: String = ""
     @Published var isBranching = false
@@ -140,10 +140,10 @@ final class SessionViewModel: ObservableObject {
     @Published var turnEndedDraft: TurnEndedInput?
     /// Monotonic counter; each send increments it. Used so a delayed "Delivered."
     /// auto-dismiss task only clears the label it owns.
-    var sendCounter: UInt64 = 0
+    private(set) var sendCounter: UInt64 = 0
     /// Sends with a POST in flight or an automatic resend scheduled. A receipt
     /// fetch that finds no record of one of these proves nothing yet.
-    var sendsInFlight: Set<String> = []
+    private var sendsInFlight: Set<String> = []
 
     var pollTask: Task<Void, Never>?
     var prefetchTask: Task<Void, Never>?
@@ -1023,5 +1023,78 @@ final class SessionViewModel: ObservableObject {
     var isSessionEnded: Bool {
         guard let detail else { return false }
         return detail.isClosed
+    }
+
+    // MARK: - Encapsulated State Mutators
+
+    func setRealtimeConnection(_ connection: SessionRealtimeConnection) {
+        realtimeConnection = connection
+    }
+
+    func setBenchmarkSource(revision: Int?, operation: String?) {
+        benchmarkSourceRevision = revision
+        benchmarkSourceOperation = operation
+    }
+
+    func advanceTranscriptInputRevision() {
+        transcriptInputRevision &+= 1
+    }
+
+    func setLiteBodies(_ next: LiteBodyState) {
+        liteBodies = next
+    }
+
+    func mutateLiteBodies(_ update: (inout LiteBodyState) -> Void) {
+        var next = liteBodies
+        update(&next)
+        liteBodies = next
+    }
+
+    func setHasLoadedTranscript(_ loaded: Bool) {
+        hasLoadedTranscript = loaded
+    }
+
+    func setRenderedTranscriptReadThrough(_ readThrough: String?) {
+        renderedTranscriptReadThrough = readThrough
+    }
+
+    func setTranscriptReadThrough(_ readThrough: String?) {
+        transcriptReadThrough = readThrough
+    }
+
+    func setTranscriptFrameReady(_ ready: Bool) {
+        isTranscriptFrameReady = ready
+    }
+
+    func setTranscriptRendererErrorMessage(_ message: String?) {
+        transcriptRendererErrorMessage = message
+    }
+
+    func advanceTranscriptRenderRetryRevision() {
+        transcriptRenderRetryRevision &+= 1
+    }
+
+    func setStoppingConsoleWork(_ stopping: Bool) {
+        isStoppingConsoleWork = stopping
+    }
+
+    func setPauseResponseErrorRequestId(_ requestId: String?) {
+        pauseResponseErrorRequestId = requestId
+    }
+
+    func incrementSendCounter() {
+        sendCounter &+= 1
+    }
+
+    func isSendInFlight(_ clientRequestId: String) -> Bool {
+        sendsInFlight.contains(clientRequestId)
+    }
+
+    func markSendInFlight(_ clientRequestId: String) {
+        sendsInFlight.insert(clientRequestId)
+    }
+
+    func clearSendInFlight(_ clientRequestId: String) {
+        sendsInFlight.remove(clientRequestId)
     }
 }

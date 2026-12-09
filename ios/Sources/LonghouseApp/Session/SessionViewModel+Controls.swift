@@ -8,9 +8,9 @@ extension SessionViewModel {
             stopErrorMessage = "The Longhouse server URL is invalid."
             return
         }
-        isStoppingConsoleWork = true
+        setStoppingConsoleWork(true)
         stopErrorMessage = nil
-        defer { isStoppingConsoleWork = false }
+        defer { setStoppingConsoleWork(false) }
         do {
             try await api.interruptConsoleTurn(id: sessionId)
             try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
@@ -257,7 +257,7 @@ extension SessionViewModel {
         content: String?,
         message: String?
     ) async -> Bool {
-        pauseResponseErrorRequestId = pauseRequest.id
+        setPauseResponseErrorRequestId(pauseRequest.id)
         guard let api = apiFactory(appState.serverURL) else {
             pauseResponseErrorMessage = "Invalid server URL"
             return false
