@@ -907,6 +907,13 @@ def retire_abandoned_console_turns(engine: Engine, *, now: datetime | None = Non
                 "COALESCE(r.last_runtime_signal_at, ''), COALESCE(r.last_progress_at, ''), "
                 "COALESCE(r.last_asserted_at, '')) >= :cutoff)"
             )
+        if "live_session_state" in tables:
+            abandoned += (
+                " AND NOT EXISTS (SELECT 1 FROM live_session_state s "
+                "WHERE s.session_id = live_console_turns.session_id AND MAX("
+                "COALESCE(s.activity_observed_at, ''), COALESCE(s.activity_received_at, ''), "
+                "COALESCE(s.activity_asserted_at, '')) >= :cutoff)"
+            )
         found = connection.execute(text(f"SELECT EXISTS ({abandoned})"), {"cutoff": cutoff}).scalar()
         connection.rollback()
         if not found:

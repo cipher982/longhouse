@@ -2168,6 +2168,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_runtime_binding_and_freshness.py",
+      "providers": [
+        "antigravity",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_runtime_route_guardrails.py",
       "providers": [
         "codex",

@@ -21,6 +21,7 @@ from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
@@ -278,6 +279,34 @@ def _run_holds_current_claim(db: Session, *, run: LiveSessionRun, observed_at: d
     )
     if live_attachment is not None:
         return True
+    observed_utc = observed_at.astimezone(timezone.utc).replace(tzinfo=None) if observed_at.tzinfo is not None else observed_at
+    lease_floor_utc = lease_floor.astimezone(timezone.utc).replace(tzinfo=None) if lease_floor.tzinfo is not None else lease_floor
+    terminal_runtime = (
+        db.query(LiveRuntimeState.runtime_key)
+        .filter(
+            LiveRuntimeState.run_id == str(run.id),
+            LiveRuntimeState.terminal_state.is_not(None),
+        )
+        .first()
+    )
+    if terminal_runtime is None:
+        fresh_typed_state = (
+            db.query(LiveSessionState.session_id)
+            .join(LiveSessionThread, LiveSessionThread.session_id == LiveSessionState.session_id)
+            .filter(
+                LiveSessionThread.id == str(run.thread_id),
+                LiveSessionState.activity_run_id == str(run.id),
+                or_(
+                    LiveSessionState.activity_valid_until > observed_utc,
+                    LiveSessionState.activity_observed_at > lease_floor_utc,
+                    LiveSessionState.activity_received_at > lease_floor_utc,
+                    LiveSessionState.activity_asserted_at > lease_floor_utc,
+                ),
+            )
+            .first()
+        )
+        if fresh_typed_state is not None:
+            return True
     fresh_state = (
         db.query(LiveRuntimeState.runtime_key)
         .filter(

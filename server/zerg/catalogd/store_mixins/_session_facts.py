@@ -481,12 +481,12 @@ def _session_fact_statements() -> SimpleNamespace:
         .join(connection_table, connection_table.c.run_id == run_table.c.id)
         .where(run_table.c.thread_id.in_(thread_ids))
         .distinct(),
-        runtime_meta=select(
+        live_state=select(
             LiveSessionState.__table__.c.session_id,
             LiveSessionState.__table__.c.runtime_meta_json.label("value_json"),
+            LiveSessionState.__table__.c.activity_asserted_at,
         ).where(
             LiveSessionState.__table__.c.session_id.in_(session_ids),
-            LiveSessionState.__table__.c.runtime_meta_json.is_not(None),
         ),
     )
     for statement in vars(statements).values():
@@ -926,13 +926,19 @@ def _assemble_session_facts(
             ever_managed_threads = {str(row[0]) for row in connection.execute(statements.ever_managed_threads, {"thread_ids": thread_ids})}
 
     runtime_meta_by_session: dict[str, dict[str, Any]] = {}
-    for row in connection.execute(statements.runtime_meta, by_session).mappings():
-        try:
-            decoded = json.loads(row["value_json"])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
-        if isinstance(decoded, dict):
-            runtime_meta_by_session[str(row["session_id"])] = decoded
+    activity_asserted_by_session: dict[str, Any] = {}
+    for row in connection.execute(statements.live_state, by_session).mappings():
+        sid = str(row["session_id"])
+        if row["activity_asserted_at"] is not None:
+            activity_asserted_by_session[sid] = row["activity_asserted_at"]
+        raw_meta = row["value_json"]
+        if raw_meta is not None:
+            try:
+                decoded = json.loads(raw_meta)
+            except (TypeError, ValueError, json.JSONDecodeError):
+                decoded = None
+            if isinstance(decoded, dict):
+                runtime_meta_by_session[sid] = decoded
 
     if not compact:
         provider_facts_by_session = _latest_provider_facts_by_session(connection, session_ids=session_ids)
@@ -1026,6 +1032,7 @@ def _assemble_session_facts(
                     fields=frozenset({"id", "session_id", "thread_id", "run_id", "state", "origin", "created_at", "updated_at"}),
                 ),
                 "runtime_meta": runtime_meta_by_session.get(session_id),
+                "activity_asserted_at": _encode_datetime(activity_asserted_by_session.get(session_id)),
                 **(
                     {
                         "control_leases": [

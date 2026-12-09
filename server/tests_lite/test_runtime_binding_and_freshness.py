@@ -455,3 +455,144 @@ def test_status_assertion_ignores_terminated_row_and_mismatched_run(tmp_path):
         assert res_terminal.ignored == 1
         assert normalize_utc(db.get(LiveRuntimeState, runtime_key).last_asserted_at) == now - timedelta(seconds=6)
     engine.dispose()
+
+
+def test_open_run_live_ownership_honors_typed_live_session_state_unless_terminal(tmp_path):
+    from zerg.catalogd.store_mixins._common import _open_run_holds_live_ownership
+    from zerg.models.live_store import LiveSessionState
+    from zerg.services.live_catalog_launch import _run_holds_current_claim
+
+    engine, _store, session_id, thread_id, now = _seed_console_session(tmp_path, "typed_ownership.db")
+    run_id = uuid4()
+    with Session(engine) as db:
+        run = LiveSessionRun(
+            id=str(run_id),
+            thread_id=str(thread_id),
+            provider="codex",
+            host_id="host-a",
+            cwd="/repo",
+            launch_origin="longhouse_spawned",
+            started_at=now - timedelta(hours=1),
+        )
+        db.add(run)
+        db.add(
+            LiveSessionState(
+                session_id=str(session_id),
+                updated_commit_seq=1,
+                updated_at=now.replace(tzinfo=None),
+                activity_run_id=str(run_id),
+                activity_kind="running",
+                activity_observed_at=(now - timedelta(seconds=30)).replace(tzinfo=None),
+                activity_received_at=(now - timedelta(seconds=30)).replace(tzinfo=None),
+                activity_valid_until=(now + timedelta(minutes=5)).replace(tzinfo=None),
+            )
+        )
+        db.commit()
+
+        assert _open_run_holds_live_ownership(db, run=run, observed_at=now) is True
+        assert _run_holds_current_claim(db, run=run, observed_at=now) is True
+
+        # A confirmed terminal LiveRuntimeState row for the same run supersedes
+        # stale activity clips in LiveSessionState.
+        db.add(
+            LiveRuntimeState(
+                runtime_key=f"codex:{session_id}",
+                session_id=session_id,
+                thread_id=thread_id,
+                run_id=str(run_id),
+                provider="codex",
+                device_id="host-a",
+                phase="idle",
+                phase_source="codex_bridge",
+                timeline_anchor_at=now,
+                terminal_state="run_completed",
+                terminal_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+        assert _open_run_holds_live_ownership(db, run=run, observed_at=now) is False
+        assert _run_holds_current_claim(db, run=run, observed_at=now) is False
+    engine.dispose()
+
+
+def test_retire_abandoned_console_turns_spares_fresh_live_session_state(tmp_path):
+    from zerg.catalogd.schema import CONSOLE_TURN_ABANDONED_AFTER
+    from zerg.catalogd.schema import retire_abandoned_console_turns
+    from zerg.models.live_store import LiveSessionState
+
+    engine, _store, session_id, thread_id, now = _seed_console_session(tmp_path, "typed_turn_keepalive.db")
+    old = now - CONSOLE_TURN_ABANDONED_AFTER - timedelta(hours=1)
+    receipt_id = str(uuid4())
+    turn_id = str(uuid4())
+    with Session(engine) as db:
+        db.add(
+            LiveSessionInputReceipt(
+                id=receipt_id,
+                owner_id=1,
+                session_id=str(session_id),
+                provider="codex",
+                device_id="host-a",
+                intent="send_input",
+                status="delivered",
+                text="keep going",
+                created_at=old,
+                updated_at=old,
+            )
+        )
+        db.add(
+            LiveConsoleTurn(
+                id=turn_id,
+                session_id=str(session_id),
+                thread_id=str(thread_id),
+                receipt_id=receipt_id,
+                state="active",
+                provider="codex",
+                device_id="host-a",
+                cwd="/repo",
+                created_at=old,
+                updated_at=old,
+            )
+        )
+        db.add(
+            LiveSessionState(
+                session_id=str(session_id),
+                updated_commit_seq=1,
+                updated_at=now.replace(tzinfo=None),
+                activity_observed_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
+                activity_received_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
+                activity_asserted_at=(now - timedelta(minutes=5)).replace(tzinfo=None),
+            )
+        )
+        db.commit()
+
+    assert retire_abandoned_console_turns(engine, now=now) == 0
+    engine.dispose()
+
+
+def test_runtime_assertion_reads_live_session_state_activity_asserted_at(tmp_path):
+    from zerg.catalogd.store_mixins._session_facts import _assemble_session_facts
+    from zerg.models.live_store import LiveSessionState
+    from zerg.services.session_state_facts_projector import _runtime_assertion
+
+    engine, _store, session_id, _thread_id, now = _seed_console_session(tmp_path, "typed_assertion.db")
+    asserted_at = now.replace(microsecond=0)
+    with Session(engine) as db:
+        db.add(
+            LiveSessionState(
+                session_id=str(session_id),
+                updated_commit_seq=1,
+                updated_at=asserted_at.replace(tzinfo=None),
+                activity_asserted_at=asserted_at.replace(tzinfo=None),
+            )
+        )
+        db.commit()
+    with engine.connect() as connection:
+        connection.exec_driver_sql("BEGIN")
+        assembled = _assemble_session_facts(connection, session_ids=[str(session_id)], observed_at=now, compact=False)
+        connection.rollback()
+
+    assert len(assembled) == 1
+    assert _runtime_assertion(assembled[0]) == asserted_at
+    engine.dispose()

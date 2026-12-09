@@ -47,6 +47,7 @@ from zerg.catalogd.store_mixins._session_facts import _machine_health_heartbeat_
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
+from zerg.models.live_store import LiveRuntimeState
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionThread
@@ -511,8 +512,6 @@ class MachinesMixin:
             event_session_ids = sorted({str(event.session_id) for event in events if event.session_id is not None})
             runtime_asserted: dict[str, datetime] = {}
             if event_session_ids:
-                from zerg.models.live_store import LiveRuntimeState
-
                 for row in connection.execute(
                     select(LiveRuntimeState.session_id, LiveRuntimeState.last_asserted_at).where(
                         LiveRuntimeState.session_id.in_(event_session_ids),

@@ -1035,17 +1035,25 @@ def _project_run(
 def _runtime_assertion(catalog_facts: Mapping[str, Any]) -> datetime | None:
     """When the Machine Agent last vouched for this session's state.
 
-    Read from the runtime DTO the catalog already carries, so the lease does not
-    need a second read of a row every projection already has.
+    Prefers the canonical ``activity_asserted_at`` clock from
+    ``live_session_state`` and falls back to ``runtime.last_asserted_at`` when
+    newer or when a synthetic test snapshot only carries the runtime DTO.
     """
 
-    raw = _mapping(catalog_facts.get("runtime")).get("last_asserted_at")
-    if raw is None or raw == "":
-        return None
-    try:
-        return _optional_wire_datetime(raw, "runtime.last_asserted_at")
-    except ValueError:
-        return None
+    candidates: list[datetime] = []
+    for raw, field_name in (
+        (catalog_facts.get("activity_asserted_at"), "activity_asserted_at"),
+        (_mapping(catalog_facts.get("runtime")).get("last_asserted_at"), "runtime.last_asserted_at"),
+    ):
+        if raw is None or raw == "":
+            continue
+        try:
+            parsed = _optional_wire_datetime(raw, field_name)
+        except ValueError:
+            continue
+        if parsed is not None:
+            candidates.append(parsed)
+    return max(candidates) if candidates else None
 
 
 def _effective_head(
