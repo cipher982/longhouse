@@ -1676,11 +1676,12 @@ button.timeline-pane__status-chip:hover {
   font-weight: var(--font-weight-medium);
 }
 
-/* --- Prose messages: no card, no border, just text. ---
-     Assistant turns are the document: full reading width, left edge
-     shared with tool rows. The user's ask shares that same left edge and
-     measure — the "You asked at …" label and a touch more weight mark it
-     as the ask, not a right-aligned bubble. */
+/* --- Prose messages ---
+     Assistant turns are the document: bare prose on the page, full reading
+     width, left edge shared with tool rows. User messages sit in a quiet
+     right-aligned warm capsule (matching the iOS transcript), so your eye
+     spots turn boundaries while scrolling and skips past your own prompts
+     when reading agent replies. */
 .tl-msg {
   display: flex;
   flex-direction: column;
@@ -1695,15 +1696,23 @@ button.timeline-pane__status-chip:hover {
 .tl-msg--assistant {
   align-self: flex-start;
 }
-/* The ask reads as part of the same left-aligned column as assistant prose
-   (same measure, same left edge) — never a shrink-wrapped, right-aligned
-   bubble, which is what pushed its left edge to the middle of the column at
-   wide viewports instead of lining up with the paragraphs around it. */
+/* User messages span the reading column and right-align a compact capsule
+   within it, with extra top breathing room to separate each new turn from
+   the reply above it. */
 .tl-msg--user {
   align-self: flex-start;
+  align-items: flex-end;
   width: 100%;
   max-width: var(--tl-prose-max);
   margin-inline: 0;
+  padding-top: calc(var(--tl-msg-pad, var(--space-3)) + 10px);
+}
+.timeline-pane__rows > .tl-msg--user:first-child {
+  padding-top: var(--tl-msg-pad, var(--space-3));
+}
+.tl-msg--user > .tl-turn-end,
+.tl-msg--user > .tl-api-error {
+  align-self: stretch;
 }
 .tl-msg__head {
   position: relative;
@@ -1763,26 +1772,28 @@ button.timeline-pane__status-chip:hover {
   font-family: var(--font-family-base);
   font-size: 11.5px;
 }
-/* The ask: the prose face at a touch more weight, no bubble — "You asked
-   at …" is the label. The serif stays a heading voice. */
+/* The human message: a quiet warm capsule matching the iOS transcript.
+   Right-alignment + fill is the "this is you" signal, capped at 680px so
+   prompts stay scannable even at full terminal width. */
 .tl-msg--user .tl-msg__body {
-  font-family: var(--font-family-base);
-  font-size: var(--tl-ask-size, 16px);
-  font-weight: var(--font-weight-medium);
-  line-height: 1.5;
+  width: fit-content;
+  max-width: min(76%, 680px);
+  padding: 10px 15px 11px;
+  border-radius: 17px;
+  background: rgba(233, 185, 73, 0.10);
+  border: 1px solid rgba(233, 185, 73, 0.16);
   color: var(--color-text-primary);
+  overflow-wrap: anywhere;
+  transition: opacity 240ms ease, background-color 240ms ease, border-color 240ms ease;
+}
+.tl-msg--user .tl-media:first-child {
+  margin-top: 0;
 }
 
-/* The ask carries no header line: the trace node marks it, the text is the
-   loudest thing in it, and the time, delivery state and origin sit in one
-   small line under it. The head stays (empty, zero height) so the node keeps
-   its place on the trace and the row keeps one shape from send to echo. */
+/* The right-aligned capsule carries the user identity; hide the left-rail
+   ring so it does not float orphaned across the column. */
 .tl-msg__head--ask {
-  height: 0;
-  margin: 0;
-}
-.tl-msg__head--ask .tl-msg__node {
-  top: calc(var(--tl-ask-size, 16px) * 0.75 + 4px);
+  display: none;
 }
 .tl-msg__meta {
   display: flex;
@@ -1793,6 +1804,12 @@ button.timeline-pane__status-chip:hover {
   font-size: 12px;
   line-height: 1.4;
   color: var(--color-text-secondary);
+}
+.tl-msg--user .tl-msg__meta {
+  justify-content: flex-end;
+  text-align: right;
+  padding-right: 4px;
+  max-width: min(76%, 680px);
 }
 .tl-msg__ago {
   font-variant-numeric: tabular-nums;
@@ -1808,11 +1825,9 @@ button.timeline-pane__status-chip:hover {
 }
 
 /* --- Outbox: one visible owner for a managed input operation. ---
-     The same row element as the durable ask it becomes (same component and
-     key); only the delivery state and attachment summary are added. */
-.tl-msg--user .tl-msg__body {
-  transition: opacity 240ms ease;
-}
+     The same row element and capsule geometry as the durable ask it becomes
+     (same component, key, border width and padding); only fill, border style
+     and opacity reflect delivery state so send-to-echo handoff never shifts. */
 .tl-msg__outbox-status {
   font-size: 12px;
   color: var(--color-text-secondary);
@@ -1828,6 +1843,10 @@ button.timeline-pane__status-chip:hover {
 }
 .tl-msg__outbox-warning {
   color: rgba(255, 222, 157, 0.95);
+}
+.tl-msg--user .tl-msg__outbox-warning {
+  text-align: right;
+  max-width: min(76%, 680px);
 }
 .tl-msg__outbox-attachments {
   display: flex;
@@ -1868,49 +1887,44 @@ button.timeline-pane__status-chip:hover {
   }
 }
 
-/* Sending: the text sits dimmed and the node ring blinks on the shared
- * heartbeat (useHeartbeat). Text never blinks. */
+/* Sending: quieter capsule that breathes subtly on the shared heartbeat
+ * (useHeartbeat), matching iOS pending capsules. */
 .tl-msg--outbox-sending .tl-msg__body {
-  opacity: 0.6;
+  background: rgba(233, 185, 73, 0.06);
+  border-color: rgba(233, 185, 73, 0.24);
+  opacity: 0.72;
 }
-.tl-msg--outbox-sending .tl-msg__node-ring {
-  box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
-  opacity: 0.75;
+:root[data-pulse="dim"] .tl-msg--outbox-sending .tl-msg__body {
+  opacity: 0.56;
 }
-:root[data-pulse="dim"] .tl-msg--outbox-sending .tl-msg__node-ring {
-  opacity: 0.45;
+.tl-msg--outbox-steering .tl-msg__body,
+.tl-msg--outbox-delivered .tl-msg__body {
+  border-color: rgba(233, 185, 73, 0.34);
 }
-.tl-msg--outbox-steering .tl-msg__node-ring,
-.tl-msg--outbox-delivered .tl-msg__node-ring {
-  box-shadow: inset 0 0 0 1px rgba(226, 190, 112, 0.9);
-}
+/* Queued follow-up: transparent dashed capsule keeping the exact same box size. */
 .tl-msg--outbox-follow-up .tl-msg__body,
 .tl-msg--outbox-waiting .tl-msg__body {
-  opacity: 0.5;
-}
-.tl-msg--outbox-follow-up .tl-msg__node-ring,
-.tl-msg--outbox-waiting .tl-msg__node-ring {
-  box-shadow: none;
-  box-sizing: border-box;
-  border: 1px dashed var(--color-text-secondary);
+  background: transparent;
+  border-style: dashed;
+  border-color: rgba(196, 176, 150, 0.32);
+  color: var(--color-text-secondary);
+  opacity: 0.85;
 }
 .tl-msg--outbox-unconfirmed .tl-msg__body {
-  opacity: 0.6;
+  background: rgba(233, 185, 73, 0.06);
+  border-color: rgba(212, 168, 67, 0.48);
+  opacity: 0.72;
 }
 .tl-msg--outbox-unconfirmed .tl-msg__outbox-status {
   color: rgba(255, 222, 157, 0.95);
 }
-.tl-msg--outbox-unconfirmed .tl-msg__node-ring {
-  box-shadow: inset 0 0 0 1px rgba(212, 168, 67, 0.9);
-}
 .tl-msg--outbox-failed .tl-msg__body {
-  opacity: 0.6;
+  background: rgba(228, 87, 46, 0.07);
+  border-color: rgba(228, 87, 46, 0.45);
+  opacity: 0.75;
 }
 .tl-msg--outbox-failed .tl-msg__outbox-status {
   color: var(--color-intent-error);
-}
-.tl-msg--outbox-failed .tl-msg__node-ring {
-  box-shadow: inset 0 0 0 1px var(--color-intent-error);
 }
 
 
@@ -5413,8 +5427,20 @@ button.tl-task-stream__line {
 }
 
 /* Phones: the origin is the least useful word on the ask's meta line, and the
-   line must not wrap into a dangling separator. */
+   line must not wrap into a dangling separator. Give the capsule a touch more
+   width on narrow viewports so it mirrors the iOS 48px left clearance. */
 @media (max-width: 640px) {
+  .tl-msg--user {
+    padding-inline: 0;
+  }
+  .tl-msg--user .tl-msg__body {
+    max-width: min(86%, 680px);
+    padding: 9px 14px 10px;
+  }
+  .tl-msg--user .tl-msg__meta,
+  .tl-msg--user .tl-msg__outbox-warning {
+    max-width: min(86%, 680px);
+  }
   .tl-msg__origin {
     display: none;
   }
