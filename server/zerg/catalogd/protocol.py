@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from zerg.request_context import is_valid_request_id
+
 MAGIC = b"LHR2"
 VERSION = 2
 MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
@@ -75,15 +77,21 @@ class CatalogRpcRequest:
     deadline_mono_ns: str
     params: dict[str, Any]
     v: int = VERSION
+    # The caller's X-Longhouse-Request-Id, for log correlation only. Optional:
+    # callers with no request in flight (startup, loops) send none.
+    request_id: str | None = None
 
     def to_wire(self) -> dict[str, Any]:
-        return {
+        wire: dict[str, Any] = {
             "v": self.v,
             "id": self.id,
             "method": self.method,
             "deadline_mono_ns": self.deadline_mono_ns,
             "params": self.params,
         }
+        if self.request_id is not None:
+            wire["request_id"] = self.request_id
+        return wire
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +198,11 @@ def _parse_object(value: Any, *, field: str) -> dict[str, Any]:
 
 
 def _parse_request(wire: dict[str, Any]) -> CatalogRpcRequest:
-    _require_exact_keys(wire, {"v", "id", "method", "deadline_mono_ns", "params"}, subject="request")
+    optional = {"request_id"} & set(wire)
+    _require_exact_keys(wire, {"v", "id", "method", "deadline_mono_ns", "params"} | optional, subject="request")
+    request_id = wire.get("request_id")
+    if "request_id" in wire and not is_valid_request_id(request_id):
+        raise ProtocolError("invalid_request", "request_id must be 8-64 safe characters")
     method = wire["method"]
     if not isinstance(method, str) or len(method) > 128 or _METHOD_RE.fullmatch(method) is None:
         raise ProtocolError("invalid_request", "method must be a versioned lowercase .v2 name")
@@ -205,6 +217,7 @@ def _parse_request(wire: dict[str, Any]) -> CatalogRpcRequest:
         method=method,
         deadline_mono_ns=deadline,
         params=_parse_object(wire["params"], field="params"),
+        request_id=request_id,
     )
 
 

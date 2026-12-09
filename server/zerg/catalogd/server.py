@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import fcntl
 import logging
 import os
@@ -98,6 +99,8 @@ from zerg.catalogd.writer_lanes import WriterLanes
 from zerg.catalogd.writer_stats import CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT as CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT
 from zerg.catalogd.writer_stats import CATALOG_WRITER_MAX_DEPTH_DEFAULT as CATALOG_WRITER_MAX_DEPTH_DEFAULT
 from zerg.catalogd.writer_stats import CatalogWriterStats as CatalogWriterStats
+from zerg.request_context import reset_request_id
+from zerg.request_context import set_request_id
 
 logger = logging.getLogger(__name__)
 
@@ -459,9 +462,11 @@ class CatalogDaemon(
                     raise ProtocolError("invalid_request", "catalogd accepts request frames only")
                 try:
                     deadline_token = _REQUEST_DEADLINE_NS.set(int(message.deadline_mono_ns))
+                    request_id_token = set_request_id(message.request_id)
                     try:
                         response = await self._dispatch(message)
                     finally:
+                        reset_request_id(request_id_token)
                         _REQUEST_DEADLINE_NS.reset(deadline_token)
                 except CatalogReaderBusy:
                     response = self._error(
@@ -736,7 +741,11 @@ class CatalogDaemon(
             result = await asyncio.wrap_future(
                 self._executor.submit(
                     lane,
-                    lambda: self._run_store_timed(label, enqueued_at, deadline_ns, operation, args, kwargs),
+                    # The writer thread logs on behalf of this request, so it
+                    # runs inside a copy of the caller's context (request id).
+                    lambda ctx=contextvars.copy_context(): ctx.run(
+                        self._run_store_timed, label, enqueued_at, deadline_ns, operation, args, kwargs
+                    ),
                 )
             )
         finally:
@@ -762,6 +771,13 @@ class CatalogDaemon(
                     label,
                     queue_wait_ms,
                     self._writer_stats.depth,
+                    extra={
+                        "event": "catalogd_writer_held",
+                        "op": label,
+                        "exec_ms": round(exec_ms),
+                        "queue_wait_ms": round(queue_wait_ms),
+                        "depth": self._writer_stats.depth,
+                    },
                 )
 
     async def _create_backup_snapshot(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
@@ -854,7 +870,7 @@ class CatalogDaemon(
         loop = asyncio.get_running_loop()
         setattr(self, depth_attribute, getattr(self, depth_attribute) + 1)
         try:
-            future = loop.run_in_executor(executor, run)
+            future = loop.run_in_executor(executor, contextvars.copy_context().run, run)
         except BaseException:
             setattr(self, depth_attribute, getattr(self, depth_attribute) - 1)
             raise

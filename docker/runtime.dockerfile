@@ -313,7 +313,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     MODELS_CONFIG_PATH="/config/models.json" \
     LONGHOUSE_EMBED_MODEL_DIR="/opt/longhouse/embedding-model" \
-    LONGHOUSE_RUNTIME_PORT="8000"
+    LONGHOUSE_RUNTIME_PORT="8000" \
+    LONGHOUSE_LOG_FORMAT="json"
 
 # NOTE: this image binds 0.0.0.0, so the public-bind safety gate refuses to
 # start when auth is disabled. A public no-auth deployment (e.g. the maintainer's

@@ -21,6 +21,7 @@ from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
 
+from zerg.middleware.request_metrics import route_template
 from zerg.services.funnel_facts import observe_request as observe_funnel_request
 
 logger = logging.getLogger(__name__)
@@ -101,9 +102,14 @@ class AccessLogMiddleware:
                 path,
                 status_code,
                 extra={
+                    "method": scope.get("method", "-"),
+                    "route": route_template(scope),
+                    "path": path,
+                    "status": status_code,
                     "principal": _principal(scope),
                     "client_ip": _client_ip(scope),
                     "duration_ms": int((time.monotonic() - started) * 1000),
+                    "session_id": (scope.get("path_params") or {}).get("session_id"),
                     "tag": "access",
                 },
             )
@@ -135,6 +141,10 @@ class AccessLogMiddleware:
                 path,
                 outcome,
                 extra={
+                    "method": "WS",
+                    "route": route_template(scope),
+                    "path": path,
+                    "outcome": outcome,
                     "principal": _principal(scope),
                     "client_ip": _client_ip(scope),
                     # Close code for a rejected handshake, HTTP status for a

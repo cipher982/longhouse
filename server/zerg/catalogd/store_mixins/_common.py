@@ -604,6 +604,14 @@ class _StageTimer:
             breakdown,
             max(0.0, total_ms - measured),
             dimensions,
+            extra={
+                "event": "catalogd_stage_timer_slow",
+                "op": self._label,
+                "total_ms": round(total_ms),
+                "stages_ms": {name: round(value) for name, value in self._stages.items()},
+                "unmeasured_ms": round(max(0.0, total_ms - measured)),
+                "dims": dict(self._dimensions),
+            },
         )
 
 

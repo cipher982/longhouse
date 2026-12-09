@@ -25,6 +25,7 @@ from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.protocol import read_frame
 from zerg.catalogd.routing import READER_METHODS
 from zerg.metrics import catalog_rpc_seconds
+from zerg.request_context import current_request_id
 
 _SAFE_RETRY_METHODS = {
     # create is an idempotent mutation keyed by caller-supplied token_id. It is
@@ -490,6 +491,7 @@ class CatalogClient:
             method=method,
             deadline_mono_ns=str(monotonic_deadline),
             params=params,
+            request_id=current_request_id(),
         )
         frame = _encode_request(request)
         socket_path = self.socket_path_for(method)
@@ -614,6 +616,7 @@ def call_catalogd_sync(
         method=method,
         deadline_mono_ns=str(deadline_mono_ns),
         params=params or {},
+        request_id=current_request_id(),
     )
     frame = _encode_request(request)
     started = time.monotonic()

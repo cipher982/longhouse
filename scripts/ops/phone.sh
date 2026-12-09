@@ -305,10 +305,10 @@ cmd_logs() {
       *) die "unknown logs option: $1" ;;
     esac
   done
-  local pattern='CLIENT_DIAG'
+  local pattern='CLIENT_DIAG|client_diag'
   if [[ "$server" == "true" ]]; then
     [[ -n "$session" ]] || die "--server needs --session so the server side can be filtered"
-    pattern="CLIENT_DIAG|$session"
+    pattern="CLIENT_DIAG|client_diag|$session"
   fi
   local follow_flag=""
   [[ "$follow" == "true" ]] && follow_flag="-f"
@@ -316,6 +316,7 @@ cmd_logs() {
   ssh -o BatchMode=yes "$SSH_TARGET" \
     "docker logs $follow_flag --since $since $CONTAINER 2>&1 | grep --line-buffered -E '$pattern'" \
     | { if [[ -n "$session" ]]; then grep --line-buffered -E "$session|session=None"; else cat; fi; } \
+    | jq -R -r '. as $l | (try fromjson catch null) as $j | if $j then "\($j.ts) \(if $j.tag == "access" then "ACCESS" else "PHONE" end) \($j.msg | sub("^client_diag "; "")) \($j.request_id // "")" else $l end' \
     | sed -E 's/ INFO +\[(LONGHOUSE\.CLIENT_DIAG|ACCESS)\]/ \1/; s/LONGHOUSE\.CLIENT_DIAG client_diag/PHONE/' \
     | cut -c1-320
 }

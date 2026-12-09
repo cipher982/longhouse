@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import logging
 import os
 
 from zerg.embedd.server import run_embedd
@@ -30,10 +29,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO").upper(),
-        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
-    )
+    from zerg.logging_config import configure_logging
+
+    configure_logging(os.getenv("LOG_LEVEL", "INFO"))
     run_embedd(
         host=args.host,
         port=args.port,

@@ -4,9 +4,23 @@ Structured formatter, noise suppression, and root logger setup.
 Extracted from main.py to keep the app factory focused.
 """
 
+import json
 import logging
+import os
+import sys
 from datetime import UTC
 from datetime import datetime
+
+from zerg.request_context import ambient_log_fields
+
+# One field never grows past this many characters in a JSON line, so a runaway
+# value cannot make a line unreadable. Ids and paths are far below it; a cut
+# field is named in the line's "truncated" list.
+MAX_FIELD_CHARS = 4096
+
+LOG_FORMAT_ENV = "LONGHOUSE_LOG_FORMAT"
+
+_JSON_RESERVED = ("ts", "level", "logger", "msg", "exc", "truncated")
 
 
 class StructuredFormatter(logging.Formatter):
@@ -40,6 +54,8 @@ class StructuredFormatter(logging.Formatter):
             "exc_text",
             "stack_info",
             "taskName",
+            "asctime",
+            "color_message",
             "event",
             "tag",
         }
@@ -60,11 +76,10 @@ class StructuredFormatter(logging.Formatter):
         if event:
             extra_fields.append(f"event={event}")
         for key, value in record.__dict__.items():
-            if key not in self.BUILTIN_ATTRS and not key.startswith("_"):
-                if isinstance(value, str) and len(value) > 50:
-                    value_str = value[:47] + "..."
-                else:
-                    value_str = str(value)
+            if key not in self.BUILTIN_ATTRS and key not in ("tenant", "build_commit", "runtime_epoch") and not key.startswith("_"):
+                value_str = str(value)
+                if len(value_str) > 240:
+                    value_str = value_str[:237] + "..."
                 extra_fields.append(f"{key}={value_str}")
 
         if extra_fields:
@@ -76,6 +91,78 @@ class StructuredFormatter(logging.Formatter):
             output += "\n" + self.formatException(record.exc_info)
 
         return output
+
+
+class RequestContextFilter(logging.Filter):
+    """Stamp request_id, tenant, build_commit and runtime_epoch on every record.
+
+    A value the caller passed in ``extra`` wins: catalogd's writer thread, for
+    one, logs on behalf of a request that is not its own thread's context.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        for key, value in ambient_log_fields().items():
+            if not hasattr(record, key):
+                setattr(record, key, value)
+        return True
+
+
+def _cap(value: object, truncated: list[str], key: str) -> object:
+    if isinstance(value, str):
+        if len(value) > MAX_FIELD_CHARS:
+            truncated.append(key)
+            return value[:MAX_FIELD_CHARS]
+        return value
+    if value is None or isinstance(value, bool | int | float):
+        return value
+    try:
+        encoded = json.dumps(value, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        encoded = str(value)
+    if len(encoded) > MAX_FIELD_CHARS:
+        truncated.append(key)
+        return encoded[:MAX_FIELD_CHARS]
+    return value
+
+
+class JsonFormatter(logging.Formatter):
+    """One JSON object per line: ts, level, logger, msg, extras as real fields, exc."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        truncated: list[str] = []
+        doc: dict[str, object] = {
+            "ts": datetime.fromtimestamp(record.created, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": _cap(record.getMessage(), truncated, "msg"),
+        }
+        for key, value in record.__dict__.items():
+            if key in StructuredFormatter.BUILTIN_ATTRS and key not in ("event", "tag"):
+                continue
+            if key.startswith("_"):
+                continue
+            doc["x_" + key if key in _JSON_RESERVED else key] = _cap(value, truncated, key)
+        if record.exc_info and record.exc_info[1] is not None:
+            doc["exc"] = _cap(self.formatException(record.exc_info), truncated, "exc")
+        if truncated:
+            doc["truncated"] = truncated
+        try:
+            return json.dumps(doc, default=str, ensure_ascii=False, separators=(",", ":"))
+        except (TypeError, ValueError):
+            return json.dumps({k: str(v) for k, v in doc.items()}, ensure_ascii=False, separators=(",", ":"))
+
+
+def resolve_log_format(stream: object = None) -> str:
+    """``LONGHOUSE_LOG_FORMAT=json|text``; unset means json unless stdout is a TTY."""
+
+    explicit = os.getenv(LOG_FORMAT_ENV, "").strip().lower()
+    if explicit in ("json", "text"):
+        return explicit
+    stream = stream if stream is not None else sys.stdout
+    try:
+        return "text" if stream.isatty() else "json"
+    except (AttributeError, ValueError):
+        return "json"
 
 
 NOISY_MODULES = (
@@ -108,7 +195,8 @@ def configure_logging(log_level_name: str) -> None:
         root_logger.removeHandler(handler)
 
     handler = logging.StreamHandler()
-    handler.setFormatter(StructuredFormatter())
+    handler.setFormatter(JsonFormatter() if resolve_log_format() == "json" else StructuredFormatter())
+    handler.addFilter(RequestContextFilter())
     root_logger.addHandler(handler)
 
     for noisy_mod in NOISY_MODULES:

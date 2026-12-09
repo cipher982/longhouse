@@ -318,6 +318,12 @@ app.add_middleware(ForwardedProtoMiddleware)
 # route template the inner routers stamp on the shared scope.
 app.add_middleware(RequestMetricsMiddleware)
 
+from zerg.middleware.request_id import RequestIdMiddleware
+
+# Truly outermost: mints or accepts X-Longhouse-Request-Id for every request and
+# websocket handshake so each log record and response carries it.
+app.add_middleware(RequestIdMiddleware)
+
 # ---------------------------------------------------------------------------
 # API routers
 # ---------------------------------------------------------------------------
