@@ -296,7 +296,7 @@ def test_all_fidelity_witnesses_pass_universal_and_ledger_invariants(live_catalo
 
 
 def test_mutation_01_disabling_interim_detection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store as store_mod
+    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
 
     monkeypatch.setattr(store_mod, "_is_interim_task_notification", lambda _payload: False)
     witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
@@ -392,7 +392,7 @@ def test_mutation_04_blocking_provider_titles_on_subagents_is_caught(live_catalo
 
 
 def test_mutation_05_stripping_compaction_threshold_in_store_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store as store_mod
+    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
 
     original_sanitize = store_mod._sanitize_runtime_usage
 
@@ -433,7 +433,7 @@ def test_mutation_06_disabling_cross_provider_child_projection_is_caught(live_ca
 
 
 def test_mutation_07_ignoring_activity_head_kind_field_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store as store_mod
+    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
 
     def _pre_fix_extract(value):
         raw_state = str(value.get("state") or "").strip().lower()

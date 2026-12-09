@@ -5670,7 +5670,8 @@ async def test_commit_binds_only_itself_not_every_recent_spawn_child(daemon_path
     out user input receipts queued behind it.
     """
 
-    import zerg.catalogd.store as store_module
+    # Patch where the commit path looks the function up, not the store facade.
+    import zerg.catalogd.store_mixins._provider_facts as store_module
 
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
