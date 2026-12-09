@@ -430,6 +430,12 @@ try:
         "Current process-local historical byte-budget tokens; -1 when disabled",
     )
 
+    shadow_fact_head_limit_exceeded_total = Counter(
+        "longhouse_shadow_fact_head_limit_exceeded_total",
+        "Projections that dropped a session's state evidence because its fact heads overflowed the bounded read",
+        labelnames=("surface",),
+    )
+
     # ------------------------------------------------------------------
     # God-view gauges: current operational state, refreshed at scrape time
     # (see routers/metrics.py::_refresh_dynamic_gauges). The catalogd writer
@@ -549,6 +555,7 @@ except ModuleNotFoundError:  # pragma: no cover – metrics disabled when lib ab
             return self
 
     database_migrations_failed_total = _NoopCounter()  # type: ignore[assignment]
+    shadow_fact_head_limit_exceeded_total = _NoopCounter()  # type: ignore[assignment]
     dashboard_snapshot_requests_total = _NoopCounter()  # type: ignore[assignment]
     managed_turn_requests_total = _NoopCounter()  # type: ignore[assignment]
     managed_turn_wait_total = _NoopCounter()  # type: ignore[assignment]

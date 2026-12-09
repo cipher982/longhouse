@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import datetime
@@ -17,6 +18,7 @@ from time import monotonic
 from typing import Any
 from uuid import UUID
 
+from zerg.metrics import shadow_fact_head_limit_exceeded_total
 from zerg.models.live_store import LiveLaunchReadiness
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
@@ -912,12 +914,35 @@ def _bounded_heads(row: Mapping[str, Any], *, surface: str) -> Any:
         if isinstance(family_facts, Mapping) and family_facts.get("session_id"):
             session_id = family_facts["session_id"]
             break
-    logger.warning(
-        "shadow_fact_head_limit_exceeded: projecting %s session %s without state evidence",
-        surface,
-        session_id or "<unknown>",
-    )
+    shadow_fact_head_limit_exceeded_total.labels(surface=surface).inc()
+    if _head_limit_log_due(str(session_id or "<unknown>")):
+        logger.warning(
+            "shadow_fact_head_limit_exceeded: projecting %s session %s without state evidence",
+            surface,
+            session_id or "<unknown>",
+            extra={"event": "shadow_fact_head_limit_exceeded", "surface": surface, "session_id": session_id},
+        )
     return []
+
+
+_HEAD_LIMIT_LOG_INTERVAL_SECONDS = 300.0
+_HEAD_LIMIT_LOG_MAX_SESSIONS = 1024
+_head_limit_last_logged: dict[str, float] = {}
+_head_limit_lock = threading.Lock()
+
+
+def _head_limit_log_due(session_id: str) -> bool:
+    """At most one warning per session per five minutes; the counter has the rate."""
+
+    now = time.monotonic()
+    with _head_limit_lock:
+        last = _head_limit_last_logged.get(session_id)
+        if last is not None and now - last < _HEAD_LIMIT_LOG_INTERVAL_SECONDS:
+            return False
+        if len(_head_limit_last_logged) >= _HEAD_LIMIT_LOG_MAX_SESSIONS:
+            _head_limit_last_logged.clear()
+        _head_limit_last_logged[session_id] = now
+        return True
 
 
 _TIMELINE_ROW_CACHE_MAX = 4096
