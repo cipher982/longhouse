@@ -53,6 +53,7 @@ import {
   isToolIntentAuthored,
   getToolSummary,
   isToolInteractionRunning,
+  formatTurnDuration,
 } from "@/shared/session/model";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
@@ -75,15 +76,13 @@ import {
 } from "@/shared/instruments/toolActivity";
 import {
   formatClockTime,
-  formatElapsedClock,
   getSessionHeaderState,
 } from "../sessionHeaderState";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
-import { BackgroundTaskRoster } from "../BackgroundTaskRoster";
+import { BackgroundWorkLine } from "../BackgroundTaskRoster";
 import { SessionChecklistStrip } from "../SessionChecklistStrip";
 import { SessionGoalStrip } from "../SessionGoalStrip";
 import { LiveLine, type LiveActivity } from "./LiveLine";
-import { delegatedWorkDetailFromFacts } from "../SessionRuntimeStrip";
 import ModelPicker, { openModelPicker } from "@/features/launch/ModelPicker";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useWallClock } from "@/shared/hooks/useWallClock";
@@ -95,7 +94,7 @@ import {
 } from "@/shared/session/activityEvidence";
 import {
   delegatedWorkLabel,
-  workingStatusLabel,
+  mainLoopStatusLabel,
 } from "@/shared/session/sessionStatus";
 import {
   failedBeforeRecorded,
@@ -276,8 +275,6 @@ interface SessionChatProps {
   onOutboxChange: (entries: OutboxEntry[]) => void;
   /** The session's live workspace stream is connected and fresh. */
   streamConnected?: boolean;
-  editedFilesLabel?: string | null;
-  editedFilesTitle?: string | null;
   onOpenResume?: () => void;
   onOpenBranch?: () => void;
   continuationTargets?: SessionContinuationTarget[];
@@ -798,8 +795,6 @@ export function SessionChat({
   composerHeaderAccessory,
   onOutboxChange,
   streamConnected = false,
-  editedFilesLabel = null,
-  editedFilesTitle = null,
   onOpenResume,
   onOpenBranch,
   continuationTargets = [],
@@ -3284,7 +3279,7 @@ export function SessionChat({
       : null;
   // The server's label, verbatim, exactly as the session header shows it. It
   // only renders while the header's freshness gate calls the session live.
-  const composerWorkingLabel = workingStatusLabel(session.session_state);
+  const composerWorkingLabel = mainLoopStatusLabel(session.session_state);
   // The server counts the turn's running calls and names the lead one, so
   // the line reads the same here as on the phone. They are transcript
   // evidence, so they speak only while the activity axis says a tool runs.
@@ -3295,21 +3290,12 @@ export function SessionChat({
     composerState.tone === "live" && executing && runningCallCount === 1 && runningCall?.hasHeadline
       ? runningCall.label
       : null;
-  const hasBackgroundRoster =
-    (session.session_state?.delegation?.items?.length ?? 0) > 0 ||
-    (session.pending_background_agent_count ?? 0) > 0;
-  const composerDelegatedDetail =
-    composerState.tone === "live" && !hasBackgroundRoster
-      ? delegatedWorkDetailFromFacts(session.session_state, activityNowMs)
-      : null;
   // The line leads with what is happening in the transcript's own words: the
   // running call's headline when one is running ("Run the driving unit
   // tests"), the server's label otherwise, which already reads "3 calls
   // running" when several run at once. The headline is never repeated as a
   // second detail beside it.
   const composerLeadLabel = composerForegroundDetail || composerWorkingLabel;
-  const composerHeadDetail =
-    composerLeadLabel === composerWorkingLabel ? composerDelegatedDetail : null;
   const leafRef = useRef<HTMLSpanElement | null>(null);
   const leafAnimationRef = useRef<Animation | null>(null);
   const leafLive = composerState.tone === "live" && !isDelegatedWork;
@@ -3443,12 +3429,9 @@ export function SessionChat({
   );
   const providerDisplayName =
     session.provider ? session.provider.charAt(0).toUpperCase() + session.provider.slice(1) : "agent";
-  // The dock's status line is always there, so nothing the agent does moves
-  // it. With a toolbar and room beside it, it rides in the toolbar row instead
-  // of a row of its own; at phone width, and when there is no toolbar, it
-  // keeps its own row above the input.
-  const statusInToolbar =
-    hasComposerToolbar && !showComposerUnavailableState && !isMobileComposer;
+  // The runtime evidence icon belongs with the composer's controls when there
+  // is a toolbar; without one it rides at the end of the status strip.
+  const accessoryInToolbar = hasComposerToolbar && !showComposerUnavailableState;
   const composerAttachButton = attachImagesEnabled ? (
     <AttachmentTray
       showThumbs={false}
@@ -3495,7 +3478,7 @@ export function SessionChat({
   ) : null;
   const composerActions = (
     <>
-      {isMobileComposer ? null : stopInterruptButton}
+      {parkedBackgroundWork || isMobileComposer ? null : stopInterruptButton}
       {canSteerNow && canFollowUpNow ? (
         <Button
           type="button"
@@ -3567,130 +3550,108 @@ export function SessionChat({
     </>
   );
 
-  const hasVisibleBackgroundRoster =
-    (session.session_state?.delegation?.items?.filter(
-      (item) => !(item as { internal?: boolean | null }).internal,
-    ).length ?? 0) > 0 ||
-    (session.pending_background_agent_count ?? 0) > 0;
-  // One home per fact: when the session's primary state is delegated_work,
-  // BackgroundTaskRoster owns the single unified count summary on the left
-  // beside the lead step preview, instead of repeating the count twice in two
-  // vocabularies on opposite sides of the same row.
-  const isDelegatedPrimaryLead =
+  // The status strip above the composer: live state only, outside the
+  // composer's border, because nothing in it edits the next message. One line
+  // per source, each only when it has something to say: NEEDS YOU, NOW (the
+  // main agent itself), the goal and plan, then BACKGROUND work.
+  const showNowLine =
     !showComposerUnavailableState &&
-    !streamAhead &&
-    composerState.tone !== "attention" &&
-    composerState.tone !== "unknown" &&
-    hasVisibleBackgroundRoster &&
-    session.session_state?.presentation?.primary?.key === "delegated_work";
-
+    ((composerState.tone === "live" && !isDelegatedWork) || streamAhead || composerState.tone === "unknown");
+  const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
+  // At rest the line names the resting state ("Idle since 9:21", "Run
+  // failed") unless the machine chip already speaks for the session; delegated
+  // work at rest is the BACKGROUND line's to say.
+  const hasDelegatedWork =
+    session.session_state?.delegation?.state === "pending" &&
+    ((session.session_state.delegation.count ?? 0) > 0 || (session.session_state.delegation.items?.length ?? 0) > 0);
+  const showRestLine =
+    !showComposerUnavailableState &&
+    !showNowLine &&
+    composerState.tone === "cool" &&
+    !showMachineChip &&
+    !hasDelegatedWork &&
+    Boolean(composerState.text);
+  const backgroundStopAll =
+    canInterruptTurn && !isStalled && parkedBackgroundWork ? () => void handleInterrupt() : undefined;
   const composerStatusLine = (
-    <div
-      className={`session-chat-composer__head${statusInToolbar ? " session-chat-composer__head--inline" : ""}`}
-      data-testid="session-chat-composer-head"
-    >
-      {/* A status line only while something is happening; idle lives in
-          the input's placeholder. While the composer is unavailable the
-          runtime-evidence strip still needs a home, so it rides here. */}
-      {showComposerUnavailableState ? null : isDelegatedPrimaryLead ? (
-        <>
-          {composerState.tone === "live" ? <StatusBulb state="working" /> : null}
-          <BackgroundTaskRoster
-            sessionId={session.id}
-            delegation={session.session_state?.delegation}
-            pendingBackgroundAgentCount={session.pending_background_agent_count}
-            nowMs={activityNowMs}
-            editedFilesLabel={editedFilesLabel}
-            editedFilesTitle={editedFilesTitle}
-          />
-          {composerHeadDetail ? (
-            <span
-              className="session-chat-composer__head-detail"
-              title={composerHeadDetail}
-              data-testid="session-chat-composer-delegated-detail"
-            >
-              {composerHeadDetail}
-            </span>
-          ) : null}
-        </>
-      ) : composerState.tone === "live" || streamAhead ? (
-        <>
-          <StatusBulb state="working" />
-          <LiveLine
-            label={composerLeadLabel || composerState.text}
-            labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
-            running={runningCallCount > 1 ? null : runningRow}
-            activity={runningCallCount > 1 ? null : liveActivity}
-          />
-          {composerElapsedSeconds != null ? (
-            <span
-              className="session-chat-composer__turn-clock"
-              title="Time since your last message"
-              data-testid="session-chat-composer-turn-clock"
-            >
-              {formatElapsedClock(composerElapsedSeconds)}
-            </span>
-          ) : null}
-          {composerHeadDetail ? (
-            <span
-              className="session-chat-composer__head-detail"
-              title={composerHeadDetail}
-              data-testid="session-chat-composer-delegated-detail"
-            >
-              {composerHeadDetail}
-            </span>
-          ) : null}
-        </>
-      ) : composerState.tone === "attention" ? (
-        <>
+    <div className="session-status-strip" data-testid="session-status-strip">
+      {showAttentionLine ? (
+        <div className="status-strip-line status-strip-line--attention" data-testid="session-status-needs-you">
+          <span className="status-strip-line__label">Needs you</span>
           <StatusBulb state="waiting" />
-          <span className="session-chat-composer__head-label" title={composerState.text}>
+          <span className="status-strip-line__text" title={composerState.text}>
             {composerState.text}
           </span>
-        </>
-      ) : composerState.tone === "unknown" ? (
-        <>
-          <StatusBulb state="unknown" />
-          <span className="session-chat-composer__head-label" title={composerState.text}>
-            {composerState.text}
-          </span>
-          {composerObservedClock ? (
-            <span
-              className="session-chat-composer__head-detail"
-              title={`last observed at ${composerObservedClock}`}
-            >
-              last observed at {composerObservedClock}
-            </span>
-          ) : null}
-        </>
-      ) : showMachineChip ? null : (
-        <span className="session-chat-composer__head-detail" title={composerState.text}>
-          {composerState.text}
-        </span>
-      )}
-      {isDelegatedPrimaryLead ? (
-        <span className="session-chat-composer__chips" />
-      ) : (
-        <span className="session-chat-composer__chips">
-          <BackgroundTaskRoster
-            sessionId={session.id}
-            delegation={session.session_state?.delegation}
-            pendingBackgroundAgentCount={session.pending_background_agent_count}
-            nowMs={activityNowMs}
-            editedFilesLabel={editedFilesLabel}
-            editedFilesTitle={editedFilesTitle}
-          />
-        </span>
-      )}
-      {isMobileComposer && stopInterruptButton ? (
-        <span className="session-chat-composer__head-stop">
-          {stopInterruptButton}
-        </span>
+        </div>
       ) : null}
-      {composerHeaderAccessory && !statusInToolbar ? (
-        <span className="session-chat-composer__head-accessory">
-          {composerHeaderAccessory}
-        </span>
+      {showNowLine ? (
+        <div className="status-strip-line" data-testid="session-status-now">
+          <span className="status-strip-line__label">Now</span>
+          <div className="session-chat-composer__head" data-testid="session-chat-composer-head">
+            {composerState.tone === "unknown" ? (
+              <>
+                <StatusBulb state="unknown" />
+                <span className="session-chat-composer__head-label" title={composerState.text}>
+                  {composerState.text}
+                </span>
+                {composerObservedClock ? (
+                  <span
+                    className="session-chat-composer__head-detail"
+                    title={`last observed at ${composerObservedClock}`}
+                  >
+                    last observed at {composerObservedClock}
+                  </span>
+                ) : null}
+              </>
+            ) : (
+              <>
+                <StatusBulb state="working" />
+                <LiveLine
+                  label={composerLeadLabel || composerState.text}
+                  labelAt={executing ? session.session_state?.turn?.lead_call?.started_at ?? null : null}
+                  running={runningCallCount > 1 ? null : runningRow}
+                  activity={runningCallCount > 1 ? null : liveActivity}
+                />
+                {composerElapsedSeconds != null ? (
+                  <span
+                    className="session-chat-composer__turn-clock"
+                    title="Time in this turn"
+                    data-testid="session-chat-composer-turn-clock"
+                  >
+                    {formatTurnDuration(composerElapsedSeconds * 1_000)}
+                  </span>
+                ) : null}
+              </>
+            )}
+          </div>
+          {/* At phone width the toolbar has no room: Stop rides beside the
+              state it stops. */}
+          {isMobileComposer && !parkedBackgroundWork && stopInterruptButton ? (
+            <span className="status-strip-line__stop">{stopInterruptButton}</span>
+          ) : null}
+        </div>
+      ) : null}
+      {showRestLine ? (
+        <div className="status-strip-line status-strip-line--rest" data-testid="session-status-now">
+          <span className="status-strip-line__label">Now</span>
+          <div className="session-chat-composer__head" data-testid="session-chat-composer-head">
+            <span className="session-chat-composer__head-detail" title={composerState.text}>
+              {composerState.text}
+            </span>
+          </div>
+        </div>
+      ) : null}
+      <SessionGoalStrip goal={session.goal} sessionId={session.id} />
+      <SessionChecklistStrip checklist={session.checklist} sessionId={session.id} />
+      <BackgroundWorkLine
+        delegation={session.session_state?.delegation}
+        pendingBackgroundAgentCount={session.pending_background_agent_count}
+        nowMs={activityNowMs}
+        onStopAll={backgroundStopAll}
+        stopping={isInterrupting}
+      />
+      {composerHeaderAccessory && !accessoryInToolbar ? (
+        <span className="session-chat-composer__head-accessory">{composerHeaderAccessory}</span>
       ) : null}
     </div>
   );
@@ -3751,6 +3712,7 @@ export function SessionChat({
           {HOST_LINK_COPY.sendQueued}
         </div>
       ) : null}
+      {composerStatusLine}
       <form
         className={`session-chat-composer session-chat-composer--dock${composerState.tone === "live" ? " session-chat-composer--running" : ""}`}
         onSubmit={handleSend}
@@ -3760,12 +3722,6 @@ export function SessionChat({
         onDragOver={attachmentInputEnabled ? handleComposerDragOver : undefined}
       >
         <span ref={leafRef} className="session-chat-composer__leaf" aria-hidden="true" />
-        {statusInToolbar ? null : composerStatusLine}
-        <SessionGoalStrip goal={session.goal} sessionId={session.id} />
-        <SessionChecklistStrip
-          checklist={session.checklist}
-          sessionId={session.id}
-        />
         {showComposerUnavailableState ? (
           managedLaunchSuggestion ? (
             <ManagedLaunchHintCard
@@ -4227,7 +4183,6 @@ export function SessionChat({
                         ) : null}
                       </div>
                     ) : null}
-                    {statusInToolbar ? composerStatusLine : null}
                     <ModelPicker
                       pickerRef={modelPickerRef}
                       deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
@@ -4245,10 +4200,8 @@ export function SessionChat({
                         {session.selected_effort} effort
                       </span>
                     ) : null}
-                    {statusInToolbar ? null : (
-                      <span className="session-chat-composer-toolbar__spacer" />
-                    )}
-                    {statusInToolbar && composerHeaderAccessory ? (
+                    <span className="session-chat-composer-toolbar__spacer" />
+                    {accessoryInToolbar && composerHeaderAccessory ? (
                       <span className="session-chat-composer-row__accessory">
                         {composerHeaderAccessory}
                       </span>

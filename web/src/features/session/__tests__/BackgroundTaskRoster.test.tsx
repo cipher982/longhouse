@@ -1,282 +1,181 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { BackgroundTaskRoster, BackgroundTaskRosterList, InlineBackgroundWorkCard, summarizeBackgroundRoster } from "../BackgroundTaskRoster";
+import { BackgroundWorkLine, summarizeRunningWork } from "../BackgroundTaskRoster";
 import type { SessionStateFacts } from "@/shared/api/agents";
 
-describe("BackgroundTaskRoster", () => {
-  it("renders nothing when there are no active delegation items or pending background agents", () => {
-    const { container } = render(
-      <MemoryRouter>
-        <BackgroundTaskRoster delegation={null} pendingBackgroundAgentCount={0} nowMs={Date.now()} />
-      </MemoryRouter>,
+type Delegation = NonNullable<SessionStateFacts["delegation"]>;
+type Task = NonNullable<Delegation["items"]>[number];
+
+const NOW = Date.parse("2026-04-15T16:12:00Z");
+
+function delegation(items: Task[], extra: Partial<Delegation> = {}): Delegation {
+  return { state: "pending", count: items.length, items, ...extra } as Delegation;
+}
+
+const agentRoot: Task = {
+  id: "agent-root",
+  kind: "agent",
+  status: "waiting",
+  agent_type: "general-purpose",
+  description: "Waiting on bench terminal output",
+  started_at: "2026-04-15T16:10:00Z",
+  session_id: "sess-child-1",
+  native_progress: { status: "waiting", step_label: "Waiting for gate result", tokens: 194_200 },
+} as Task;
+
+const agentNested: Task = {
+  id: "agent-nested",
+  kind: "agent",
+  status: "running",
+  agent_type: "Explore",
+  parent_agent_id: "root",
+  spawn_depth: 2,
+  description: "Inspect parser subagents loader",
+  started_at: "2026-04-15T16:11:00Z",
+  session_id: "sess-child-2",
+  native_progress: { status: "running", current_tool: "Grep", step_label: "Searching" },
+} as Task;
+
+const shell: Task = {
+  id: "shell-1",
+  kind: "shell",
+  status: "running",
+  description: "Run cargo test",
+  started_at: "2026-04-15T16:11:30Z",
+} as Task;
+
+const monitor: Task = {
+  id: "mon-1",
+  kind: "monitor",
+  status: "running",
+  description: "Watch canary promotion",
+  started_at: "2026-04-15T16:11:00Z",
+} as Task;
+
+function renderLine(props: Partial<Parameters<typeof BackgroundWorkLine>[0]> & { delegation: Delegation | null }) {
+  return render(
+    <MemoryRouter>
+      <BackgroundWorkLine nowMs={NOW} {...props} />
+    </MemoryRouter>,
+  );
+}
+
+describe("summarizeRunningWork", () => {
+  it("counts agents, commands and monitors, rolling owned commands up under their agent", () => {
+    expect(summarizeRunningWork([agentRoot, agentNested, shell, monitor], 0)).toBe(
+      "2 agents, 1 command, 1 monitor running (1 waiting on its own work)",
     );
+    const owned = { ...shell, id: "cmd-owned", parent_agent_id: "root" } as Task;
+    expect(summarizeRunningWork([agentRoot, owned], 0)).toBe("1 agent running (1 waiting on its own work)");
+  });
+
+  it("hides internal tasks and falls back to the pending agent count", () => {
+    const internal = { ...agentNested, id: "internal", internal: true } as Task;
+    expect(summarizeRunningWork([internal], 2)).toBe("2 agents running");
+    expect(summarizeRunningWork([], 1)).toBe("1 agent running");
+  });
+
+  it("labels untyped items as tasks rather than agents", () => {
+    const other = { id: "x", kind: "other", status: "running", description: "Thing" } as Task;
+    expect(summarizeRunningWork([other], 0)).toBe("1 task running");
+  });
+});
+
+describe("BackgroundWorkLine", () => {
+  it("renders nothing when nothing runs in the background", () => {
+    const { container } = renderLine({ delegation: null, pendingBackgroundAgentCount: 0 });
     expect(container.firstChild).toBeNull();
   });
 
-  it("separates running/waiting agents, shells, and monitors and expands nested subagents with clickable child links", () => {
-    const nowMs = Date.parse("2026-04-15T16:12:00Z");
-    const delegation: SessionStateFacts["delegation"] = {
-      state: "pending",
-      count: 4,
-      items: [
-        {
-          id: "agent-root",
-          kind: "agent",
-          status: "waiting",
-          agent_type: "general-purpose",
-          description: "Waiting on bench terminal output",
-          started_at: "2026-04-15T16:10:00Z",
-          session_id: "sess-child-1",
-          native_progress: {
-            status: "waiting",
-            last_intent: "Waiting for gate result",
-            step_label: "Waiting for gate result",
-            tokens: 194_200,
-          },
-        },
-        {
-          id: "agent-nested",
-          kind: "agent",
-          status: "running",
-          agent_type: "Explore",
-          is_fork: true,
-          parent_agent_id: "root",
-          spawn_depth: 2,
-          description: "Inspect parser subagents loader",
-          started_at: "2026-04-15T16:11:00Z",
-          session_id: "sess-child-2",
-          native_progress: {
-            status: "running",
-            current_tool: "Grep",
-            step_label: "Searching",
-            tokens: 42_500,
-            tool_count: 5,
-          },
-        },
-        {
-          id: "shell-1",
-          kind: "shell",
-          status: "running",
-          description: "Run cargo test",
-          started_at: "2026-04-15T16:11:30Z",
-        },
-        {
-          id: "mon-1",
-          kind: "monitor",
-          status: "running",
-          description: "Watch canary promotion",
-          started_at: "2026-04-15T16:11:00Z",
-        },
-      ],
-    };
-
-    expect(summarizeBackgroundRoster(delegation.items!, 2)).toBe(
-      "2 agents (1 running, 1 waiting) · 1 command · 1 monitor",
-    );
-
-    render(
-      <MemoryRouter>
-        <BackgroundTaskRoster delegation={delegation} pendingBackgroundAgentCount={2} nowMs={nowMs} />
-      </MemoryRouter>,
-    );
-
-    const toggle = screen.getByTestId("session-background-roster-toggle");
-    expect(toggle).toHaveTextContent("2 agents (1 running, 1 waiting) · 1 command · 1 monitor");
-    expect(screen.queryByTestId("session-background-roster-list")).not.toBeInTheDocument();
+  it("is one closed line of counts, and Show opens one row per item with links only where there is a session", () => {
+    renderLine({ delegation: delegation([agentRoot, agentNested, shell, monitor]) });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle).toHaveTextContent("Background");
+    expect(toggle).toHaveTextContent("2 agents, 1 command, 1 monitor running");
+    expect(toggle).toHaveTextContent("Show");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("session-background-work-list")).not.toBeInTheDocument();
 
     fireEvent.click(toggle);
-    const list = screen.getByTestId("session-background-roster-list");
-    const rows = within(list).getAllByTestId("session-background-roster-item");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const rows = within(screen.getByTestId("session-background-work-list")).getAllByTestId("session-background-work-item");
     expect(rows).toHaveLength(4);
     expect(rows[0]).toHaveAttribute("data-task-status", "waiting");
-    expect(rows[0]).toHaveAttribute("data-spawn-depth", "0");
-    expect(rows[0]).toHaveTextContent("general-purpose");
-    expect(rows[0]).toHaveTextContent("2m");
-    expect(rows[0]).toHaveTextContent("194.2k tok");
     expect(rows[1]).toHaveAttribute("data-spawn-depth", "1");
-    expect(rows[1]).toHaveTextContent("fork");
     expect(rows[1]).toHaveTextContent("Searching");
     expect(rows[2]).toHaveAttribute("data-task-kind", "command");
     expect(rows[3]).toHaveAttribute("data-task-kind", "monitor");
+    expect(within(rows[0]).getByRole("link", { name: "Waiting on bench terminal output" })).toHaveAttribute(
+      "href",
+      "/timeline/sess-child-1",
+    );
+    expect(within(rows[2]).queryByRole("link")).toBeNull();
+    // Glance information only: no agent type or token counts in the list.
+    expect(rows[0]).not.toHaveTextContent("general-purpose");
+    expect(rows[0]).not.toHaveTextContent("tok");
 
-    const link = within(rows[0]).getByRole("link", { name: "Waiting on bench terminal output" });
-    expect(link).toHaveAttribute("href", "/timeline/sess-child-1");
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByTestId("session-background-work-list")).not.toBeInTheDocument();
   });
 
-  it("hides internal tasks and nests child commands under their owning agent", () => {
-    const nowMs = Date.parse("2026-04-15T16:12:00Z");
-    const delegation: SessionStateFacts["delegation"] = {
-      state: "pending",
-      count: 1,
-      items: [
-        {
-          id: "agent-w2",
-          kind: "subagent",
-          status: "waiting",
-          agent_type: "general-purpose",
-          description: "W2: normalizer own binary",
-          started_at: "2026-04-15T16:10:00Z",
-          session_id: "sess-w2",
-        },
-        {
-          id: "cmd-nested",
-          kind: "shell",
-          status: "running",
-          parent_agent_id: "w2",
-          description: "gh run view 47703970893",
-          started_at: "2026-04-15T16:11:00Z",
-        },
-        {
-          id: "internal-prompt-suggestion",
-          kind: "subagent",
-          status: "running",
-          description: "prompt_suggestion",
-          internal: true,
-        } as NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>[number],
-      ],
-    };
+  it("shows aggregate-only work as a count it cannot open", () => {
+    renderLine({ delegation: { state: "pending", count: 2, items: null } as Delegation });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle).toHaveTextContent("2 background tasks running");
+    expect(toggle).toBeDisabled();
+    expect(toggle).not.toHaveTextContent("Show");
+  });
 
-    expect(summarizeBackgroundRoster(delegation.items!, 0)).toBe("1 agent (waiting)");
-    render(
+  it("leads with a failure in red words and lists work that finished in this batch", () => {
+    const failed = { ...shell, id: "shell-failed", status: "failed", description: "Smoke test run" } as Task;
+    const finished = {
+      ...agentNested,
+      id: "agent-done",
+      parent_agent_id: null,
+      description: "Update fixture snapshots",
+      status: "completed",
+      ended_at: "2026-04-15T16:11:40Z",
+    } as Task;
+    const older = { ...finished, id: "agent-older", ended_at: "2026-04-15T15:00:00Z" } as Task;
+    renderLine({ delegation: delegation([agentNested, failed], { recent_items: [finished, older] }) });
+    const summary = screen.getByTestId("session-background-work-summary");
+    expect(summary).toHaveTextContent("1 failed: Smoke test run");
+    expect(summary).toHaveTextContent("1 done");
+
+    fireEvent.click(screen.getByTestId("session-background-work-toggle"));
+    const rows = screen.getAllByTestId("session-background-work-item");
+    expect(rows.map((row) => row.getAttribute("data-task-status"))).toEqual(["failed", "running", "done"]);
+    expect(rows[2]).toHaveTextContent("Update fixture snapshots");
+    expect(screen.queryByText("agent-older")).toBeNull();
+  });
+
+  it("says how old the information is once the evidence lapses", () => {
+    renderLine({
+      delegation: delegation([agentNested], {
+        observed_at: "2026-04-15T16:00:00Z",
+        valid_until: "2026-04-15T16:05:00Z",
+      }),
+    });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(toggle.className).toContain("is-stale");
+    expect(toggle).toHaveTextContent("no update since");
+  });
+
+  it("asks once before stopping background work, and offers it only when given a way to stop", () => {
+    const onStopAll = vi.fn();
+    const { rerender } = renderLine({ delegation: delegation([agentNested]), onStopAll });
+    fireEvent.click(screen.getByTestId("session-background-work-toggle"));
+    fireEvent.click(screen.getByTestId("session-background-stop"));
+    expect(onStopAll).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("session-background-stop-confirm"));
+    expect(onStopAll).toHaveBeenCalledTimes(1);
+
+    rerender(
       <MemoryRouter>
-        <BackgroundTaskRoster delegation={delegation} pendingBackgroundAgentCount={0} nowMs={nowMs} />
+        <BackgroundWorkLine nowMs={NOW} delegation={delegation([agentNested])} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByTestId("session-background-roster-toggle"));
-    const rows = within(screen.getByTestId("session-background-roster-list")).getAllByTestId("session-background-roster-item");
-    expect(rows).toHaveLength(2);
-    expect(rows[0]).toHaveTextContent("W2: normalizer own binary");
-    expect(rows[0]).toHaveTextContent("Waiting on 1 command");
-    expect(rows[1]).toHaveAttribute("data-spawn-depth", "1");
-    expect(rows[1]).toHaveAttribute("data-task-kind", "command");
-  });
-
-  it("shows fallback count when only pendingBackgroundAgentCount is present", () => {
-    render(
-      <MemoryRouter>
-        <BackgroundTaskRoster delegation={null} pendingBackgroundAgentCount={3} nowMs={Date.now()} />
-      </MemoryRouter>,
-    );
-    expect(screen.getByTestId("session-background-roster")).toHaveTextContent(
-      "Waiting for 3 background agents",
-    );
-  });
-
-  it("labels untyped 'other' items as tasks rather than miscounting them as agents", () => {
-    const items = [
-      { id: "t1", kind: "other", status: "running", description: "Mystery task" },
-      { id: "a1", kind: "subagent", status: "running", description: "Security review" },
-    ] as NonNullable<NonNullable<SessionStateFacts["delegation"]>["items"]>;
-    expect(summarizeBackgroundRoster(items, 0)).toBe("1 agent · 1 task");
-  });
-
-  it("renders InlineBackgroundWorkCard expanded by default and collapses on toggle", () => {
-    const onUserToggle = vi.fn();
-    const delegation: SessionStateFacts["delegation"] = {
-      state: "pending",
-      count: 2,
-      valid_until: new Date(Date.now() + 60_000).toISOString(),
-      items: [
-        {
-          id: "a1",
-          kind: "subagent",
-          status: "running",
-          agent_type: "general-purpose",
-          description: "Security review of Longhouse",
-          session_id: "sess-sec",
-          native_progress: {
-            status: "thinking",
-            step_label: "Check run_id path joins",
-            tool_count: 64,
-            tokens: 180_000,
-          },
-        },
-        {
-          id: "a2",
-          kind: "subagent",
-          status: "running",
-          parent_agent_id: "a1",
-          spawn_depth: 2,
-          agent_type: "general-purpose",
-          description: "Secrets and supply chain scan",
-          native_progress: {
-            status: "running",
-            step_label: "Scan git history",
-            tool_count: 28,
-          },
-        },
-      ],
-    };
-
-    render(
-      <MemoryRouter>
-        <InlineBackgroundWorkCard delegation={delegation} onUserToggle={onUserToggle} />
-      </MemoryRouter>,
-    );
-
-    const card = screen.getByTestId("session-timeline-background-work");
-    expect(card).toHaveTextContent("2 agents");
-    expect(card).toHaveTextContent("Security review of Longhouse");
-    expect(card).toHaveTextContent("Check run_id path joins");
-    expect(card).toHaveTextContent("64 tools");
-    expect(card).toHaveTextContent("Secrets and supply chain scan");
-    expect(screen.getByTestId("session-background-roster-list")).toBeInTheDocument();
-
-    fireEvent.click(screen.getByTestId("session-timeline-background-work-toggle"));
-    expect(onUserToggle).toHaveBeenCalledTimes(1);
-    expect(screen.queryByTestId("session-background-roster-list")).not.toBeInTheDocument();
-  });
-
-  it("renders aggregate-only pending delegation when count > 0 without itemized tasks", () => {
-    const delegation: SessionStateFacts["delegation"] = {
-      state: "pending",
-      count: 3,
-      kinds: { subagent: 2, shell: 1 },
-      valid_until: new Date(Date.now() + 60_000).toISOString(),
-      items: [],
-    };
-    render(
-      <MemoryRouter>
-        <InlineBackgroundWorkCard delegation={delegation} />
-      </MemoryRouter>,
-    );
-    const card = screen.getByTestId("session-timeline-background-work");
-    expect(card).toHaveTextContent("2 agents · 1 command");
-    expect(card).toHaveTextContent("running in background");
-    expect(screen.queryByTestId("session-timeline-background-work-toggle")).not.toBeInTheDocument();
-  });
-
-  it("surfaces failed task status tone and expands metadata on unlinked rows", () => {
-    const delegation: SessionStateFacts["delegation"] = {
-      state: "pending",
-      count: 1,
-      valid_until: new Date(Date.now() + 60_000).toISOString(),
-      items: [
-        {
-          id: "task-err-1",
-          kind: "subagent",
-          status: "failed",
-          model: "claude-opus-4-6",
-          description: "Run billing audit",
-          native_progress: {
-            status: "failed",
-            current_tool: "Bash",
-            step_label: "Stripe webhook check failed",
-          },
-        },
-      ],
-    };
-    render(
-      <MemoryRouter>
-        <BackgroundTaskRosterList delegation={delegation} nowMs={Date.now()} />
-      </MemoryRouter>,
-    );
-    const row = screen.getByTestId("session-background-roster-item");
-    expect(row).toHaveAttribute("data-task-status", "failed");
-    fireEvent.click(row.querySelector("button")!);
-    expect(row).toHaveTextContent("claude-opus-4-6");
-    expect(row).toHaveTextContent("tool: Bash");
-    expect(row).toHaveTextContent("id: task-err-1");
+    expect(screen.queryByTestId("session-background-stop")).toBeNull();
   });
 });

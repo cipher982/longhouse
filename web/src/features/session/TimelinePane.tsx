@@ -6,7 +6,6 @@ import { FunnelIcon } from "@/shared/ui/icons";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { ProviderNoticeRow } from "./ProviderNoticeRow";
 import { ReasoningRow } from "./ReasoningRow";
-import { InlineBackgroundWorkCard } from "./BackgroundTaskRoster";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import {
@@ -1649,25 +1648,10 @@ export const TimelinePane = memo(function TimelinePane({
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [rowsElement, setRowsElement] = useState<HTMLDivElement | null>(null);
-  const [bgTailElement, setBgTailElement] = useState<HTMLDivElement | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const hasDock = Boolean(dock);
-
-  // The Jump to live pill sits just above the dock, which grows with the
-  // composer's rows (status ledger, notices, outbox). Publish its measured
-  // height so the pill clears it instead of assuming a fixed 132px.
-  useLayoutEffect(() => {
-    const pane = paneRef.current;
-    const dockEl = dockRef.current;
-    if (!pane || !dockEl) return;
-    const publish = () => pane.style.setProperty("--session-dock-height", `${dockEl.offsetHeight}px`);
-    publish();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(publish);
-    observer.observe(dockEl);
-    return () => observer.disconnect();
-  }, [hasDock]);
+  const stripHoldRef = useRef(0);
   const attachScrollContainer = useCallback(
     (node: HTMLDivElement | null) => {
       scrollContainerRef.current = node;
@@ -1721,6 +1705,61 @@ export const TimelinePane = memo(function TimelinePane({
     },
     [recordScrollGeometry],
   );
+
+  // The status strip floats above the dock so live lines appearing or clearing
+  // mid-turn never resize the dock or push transcript rows down. Publish its
+  // measured height so the Jump to live pill and readout rail clear it, and
+  // keep a monotonic bottom-padding high-water mark so multi-line states
+  // (goal/plan + now + background) lift pinned rows cleanly above the strip
+  // without shrinking back down when a line clears.
+  useLayoutEffect(() => {
+    const pane = paneRef.current;
+    const dockEl = dockRef.current;
+    if (!pane || !dockEl) return;
+    let stripEl: HTMLElement | null = null;
+    const bindStrip = (observer: ResizeObserver | null) => {
+      const next = dockEl.querySelector<HTMLElement>('[data-testid="session-status-strip"]');
+      if (next === stripEl) return;
+      if (stripEl && observer) observer.unobserve(stripEl);
+      stripEl = next;
+      if (stripEl && observer) observer.observe(stripEl);
+    };
+    const publish = () => {
+      const stripHeight = stripEl ? stripEl.offsetHeight : 0;
+      pane.style.setProperty("--session-status-strip-height", `${stripHeight}px`);
+      pane.style.setProperty("--session-dock-height", `${dockEl.offsetHeight + stripHeight}px`);
+      if (stripHeight > stripHoldRef.current) {
+        const prevHold = stripHoldRef.current;
+        stripHoldRef.current = stripHeight;
+        pane.style.setProperty("--session-status-strip-hold", `${stripHeight}px`);
+        if (stripHeight > 64 && prevHold < stripHeight && wasAtBottomRef.current) {
+          const container = scrollContainerRef.current;
+          if (container) pinToBottom(container);
+        }
+      }
+    };
+    if (typeof ResizeObserver === "undefined") {
+      bindStrip(null);
+      publish();
+      return;
+    }
+    const resizeObserver = new ResizeObserver(publish);
+    resizeObserver.observe(dockEl);
+    bindStrip(resizeObserver);
+    publish();
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver(() => {
+            bindStrip(resizeObserver);
+            publish();
+          })
+        : null;
+    mutationObserver?.observe(dockEl, { childList: true, subtree: true });
+    return () => {
+      mutationObserver?.disconnect();
+      resizeObserver.disconnect();
+    };
+  }, [hasDock, pinToBottom]);
 
   const jumpToBottomSmooth = useCallback(
     (container: HTMLDivElement) => {
@@ -1812,92 +1851,6 @@ export const TimelinePane = memo(function TimelinePane({
       memo.space = target + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
       memo.height = rows.offsetHeight - box.offsetHeight + target;
       memo.work = box.closest<HTMLElement>('[data-row-kind="work"]');
-    }
-  });
-
-  // Hold the in-flow background-work tail's height when agents shrink or finish
-  // while the reader is pinned to the bottom, draining the held space as later
-  // rows land below the anchor row so nothing on screen drops.
-  const bgTailHoldRef = useRef<{
-    peak: number;
-    pad: number;
-    anchor: HTMLElement | null;
-    below: number;
-    userToggled: boolean;
-  }>({
-    peak: 0,
-    pad: 0,
-    anchor: null,
-    below: 0,
-    userToggled: false,
-  });
-  useLayoutEffect(() => {
-    const tail = bgTailElement;
-    const rows = rowsElement;
-    if (!tail || !rows) return;
-    const hold = bgTailHoldRef.current;
-    const flat = flatRowsRef.current;
-    const card = tail.querySelector<HTMLElement>('[data-testid="session-timeline-background-work"]');
-    const contentBottom = () => {
-      const last = rows.lastElementChild as HTMLElement | null;
-      return last ? last.offsetTop + last.offsetHeight : 0;
-    };
-    const anchorBottom = () =>
-      hold.anchor?.isConnected && rows.contains(hold.anchor)
-        ? hold.anchor.offsetTop + hold.anchor.offsetHeight
-        : null;
-
-    if (flat || hold.userToggled) {
-      tail.style.minHeight = "";
-      hold.pad = 0;
-      hold.peak = card ? tail.offsetHeight : 0;
-      hold.anchor = (rows.lastElementChild as HTMLElement | null) ?? null;
-      hold.below = 0;
-      hold.userToggled = false;
-      return;
-    }
-
-    // Measure the card's natural height (including vertical margins via flow-root)
-    // without our previous min-height hold inflating it.
-    const prevMinHeight = tail.style.minHeight;
-    if (prevMinHeight) tail.style.minHeight = "";
-    const naturalHeight = card ? tail.offsetHeight : 0;
-
-    if (naturalHeight >= hold.peak && naturalHeight > 0) {
-      hold.peak = naturalHeight;
-      hold.pad = 0;
-      hold.anchor = (rows.lastElementChild as HTMLElement | null) ?? null;
-      hold.below = 0;
-      tail.style.minHeight = "";
-    } else if (hold.peak > naturalHeight && wasAtBottomRef.current) {
-      const prevAnchor = anchorBottom();
-      const rowsGrowth =
-        prevAnchor !== null ? Math.max(0, contentBottom() - prevAnchor - hold.below) : 0;
-      const targetHeight = Math.max(naturalHeight, hold.peak - rowsGrowth);
-      if (targetHeight > naturalHeight) {
-        tail.style.minHeight = `${targetHeight}px`;
-        hold.pad = targetHeight - naturalHeight;
-        if (prevAnchor === null) {
-          hold.anchor = (rows.lastElementChild as HTMLElement | null) ?? null;
-          hold.below = 0;
-        }
-        const scroller = scrollContainerRef.current;
-        if (scroller && scroller.scrollTop < lastScrollTopRef.current) {
-          scroller.scrollTop = lastScrollTopRef.current;
-        }
-      } else {
-        tail.style.minHeight = "";
-        hold.pad = 0;
-        hold.peak = naturalHeight;
-        hold.anchor = (rows.lastElementChild as HTMLElement | null) ?? null;
-        hold.below = 0;
-      }
-    } else if (!card) {
-      tail.style.minHeight = "";
-      hold.pad = 0;
-      hold.peak = 0;
-      hold.anchor = null;
-      hold.below = 0;
     }
   });
 
@@ -2015,9 +1968,8 @@ export const TimelinePane = memo(function TimelinePane({
     const observer = new ResizeObserver(onResize);
     observer.observe(container);
     if (rowsElement) observer.observe(rowsElement);
-    if (bgTailElement) observer.observe(bgTailElement);
     return () => observer.disconnect();
-  }, [rowsElement, bgTailElement, pinToBottom, recordScrollGeometry]);
+  }, [rowsElement, pinToBottom, recordScrollGeometry]);
 
   // Track "at bottom" continuously so the next append or resize knows whether
   // to stick. Separate user upward scrolling from layout-induced gaps (dock
@@ -2444,13 +2396,6 @@ export const TimelinePane = memo(function TimelinePane({
       (liveDelegation.kinds?.workflow ?? 0);
     return kindAgentCount;
   }, [liveDelegation, delegationClockMs]);
-
-  const hasInlineBackgroundWork = useMemo(() => {
-    if (!foldsWork || !liveDelegation || liveDelegation.state !== "pending") return false;
-    if (!delegationEvidenceIsLive(liveDelegation, delegationClockMs)) return false;
-    const visibleCount = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal).length;
-    return visibleCount > 0 || (liveDelegation.count ?? 0) > 0;
-  }, [foldsWork, liveDelegation, delegationClockMs]);
 
   function renderWork(stretch: WorkStretch, start: number, tail: boolean): ReactNode {
     const selected = stretch.items.some((item) => timelineItemContainsSelection(item, selectedKey));
@@ -2982,16 +2927,6 @@ export const TimelinePane = memo(function TimelinePane({
           <>
             <div ref={setRowsElement} className="timeline-pane__rows">
             {renderRows()}
-            </div>
-            <div ref={setBgTailElement} className="timeline-pane__bg-work-tail">
-              {hasInlineBackgroundWork ? (
-                <InlineBackgroundWorkCard
-                  delegation={liveDelegation}
-                  onUserToggle={() => {
-                    bgTailHoldRef.current.userToggled = true;
-                  }}
-                />
-              ) : null}
             </div>
           </>
         )}

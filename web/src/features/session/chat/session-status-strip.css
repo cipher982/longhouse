@@ -1,0 +1,456 @@
+/*
+ * The status strip above the composer: live state only (what needs you, what
+ * the main agent is doing, the plan, background work). It reads as text on the
+ * transcript background, outside the composer's border, because nothing in it
+ * edits the next message. Each line that opens something is one plain button.
+ */
+.session-status-strip {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: var(--space-1, 4px);
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-page, transparent);
+}
+
+/* When docked under the scrolling transcript, float the strip directly above
+   the dock's top border so live status lines appearing or clearing mid-turn
+   never change the dock's height or push transcript text down. Keep z-index
+   unset so the strip stays in the dock's stacking context (z-index: 5, above
+   the transcript) without eclipsing popovers opened from the composer below. */
+.timeline-pane__dock .session-status-strip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + var(--dock-pad-top, var(--space-3)) + 1px);
+  padding: 4px 0 6px;
+  border-top: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-page);
+  box-shadow: 0 -10px 18px -6px var(--color-surface-page);
+}
+
+.status-strip-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: nowrap;
+}
+
+button.status-strip-line {
+  cursor: pointer;
+}
+
+button.status-strip-line:hover:not(:disabled),
+button.status-strip-line:focus-visible {
+  background: var(--color-surface-elevated);
+}
+
+button.status-strip-line:disabled {
+  cursor: default;
+}
+
+.status-strip-line__label {
+  flex: none;
+  width: 84px;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.status-strip-line__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-strip-line__main {
+  color: var(--color-text-primary);
+}
+
+.status-strip-line__muted,
+.status-strip-line__sep {
+  color: var(--color-text-muted);
+}
+
+.status-strip-line__failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--color-signal-fault-text);
+}
+
+.status-strip-line__action {
+  flex: none;
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--color-text-secondary);
+}
+
+button.status-strip-line:hover .status-strip-line__action {
+  color: var(--color-text-primary);
+}
+
+.status-strip-line.is-stale .status-strip-line__main {
+  color: var(--color-text-muted);
+}
+
+.status-strip-line--attention .status-strip-line__label,
+.status-strip-line--attention .status-strip-line__text {
+  color: var(--color-signal-attention-text);
+}
+
+/* The NOW line keeps the composer's live line inside it. */
+.status-strip-line .session-chat-composer__head {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* Background list: lays over the bottom of the transcript, never pushes it. */
+.status-strip-bg {
+  position: relative;
+}
+
+.status-strip-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  max-height: min(340px, 55vh);
+  padding: 6px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 10px;
+  background: var(--color-surface-elevated);
+  box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.status-strip-panel__head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 6px 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: 13px;
+  color: var(--color-text-secondary);
+}
+
+.status-strip-panel__heading {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.status-strip-panel__summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status-strip-panel__hide {
+  margin-left: auto;
+}
+
+.status-strip-btn {
+  flex: none;
+  padding: 2px 10px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.status-strip-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-text-muted);
+}
+
+.status-strip-btn--danger {
+  color: var(--color-signal-fault-text);
+  border-color: color-mix(in srgb, var(--color-signal-fault) 55%, transparent);
+}
+
+.status-strip-panel__rows {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.status-strip-panel__row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 2fr) minmax(0, 3fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.status-strip-panel__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.status-strip-panel__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-primary);
+}
+
+.status-strip-panel__name.is-link {
+  text-decoration: underline;
+  text-decoration-color: var(--color-border-primary);
+  text-underline-offset: 3px;
+}
+
+.status-strip-panel__name.is-link:hover {
+  text-decoration-color: currentColor;
+}
+
+.status-strip-panel__branch,
+.status-strip-panel__kind {
+  flex: none;
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 11.5px;
+}
+
+.status-strip-panel__step {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+}
+
+.status-strip-panel__when {
+  color: var(--color-text-muted);
+  font-family: var(--font-family-mono);
+  font-size: 12px;
+  text-align: right;
+}
+
+.status-strip-panel__row--done .status-strip-panel__name,
+.status-strip-panel__row--done .status-strip-panel__step {
+  color: var(--color-text-muted);
+}
+
+.status-strip-panel__row--failed .status-strip-panel__step {
+  color: var(--color-signal-fault-text);
+}
+
+/* State icons differ in shape, not only colour. */
+.status-strip-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.status-strip-icon--running::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-signal-working, #f08a24);
+}
+
+.status-strip-icon--waiting::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 1.5px solid var(--color-text-muted);
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+.status-strip-icon--failed {
+  background: var(--color-signal-fault);
+  color: #1a0d0b;
+}
+
+.status-strip-icon--failed::before {
+  content: "\2715";
+}
+
+.status-strip-icon--done {
+  color: var(--color-intent-success);
+  font-size: 12px;
+}
+
+.status-strip-icon--done::before {
+  content: "\2713";
+}
+
+@media (max-width: 767px) {
+  .status-strip-line__label {
+    width: auto;
+    min-width: 0;
+  }
+
+  .status-strip-panel__row {
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .status-strip-panel__step {
+    grid-column: 2 / 4;
+    font-size: 12px;
+  }
+}
+
+/* Nothing to say: no strip, no rule above the composer. */
+.session-status-strip:empty {
+  display: none;
+}
+
+.status-strip-line--rest .session-chat-composer__head-detail {
+  color: var(--color-text-muted);
+}
+
+.status-strip-panel__empty {
+  margin: 6px 6px 2px;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+}
+
+/* The goal and plan read as strip lines: no card, no pill, same label column. */
+.session-status-strip .session-plan,
+.session-status-strip .session-plan.is-complete {
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+}
+
+.session-status-strip .session-plan__summary {
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+}
+
+.session-status-strip .session-plan__summary:hover,
+.session-status-strip .session-plan__summary:focus-visible {
+  background: var(--color-surface-elevated);
+}
+
+.session-status-strip .session-plan__head {
+  gap: 8px;
+  font-size: 13px;
+}
+
+.session-status-strip .session-plan__label {
+  width: 84px;
+  font-size: 10.5px;
+  font-weight: 400;
+}
+
+.session-status-strip .session-plan__progress {
+  font-weight: 400;
+}
+
+.session-status-strip .session-plan__more {
+  padding: 0;
+  border: 0;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+}
+
+.session-status-strip .session-plan__track {
+  margin-left: 92px;
+}
+
+.session-status-strip .session-plan__steps,
+.session-status-strip .session-goal__objective {
+  margin-left: 92px;
+}
+
+.session-plan__toggle-word {
+  flex: none;
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+}
+
+.session-plan__summary:hover .session-plan__toggle-word {
+  color: var(--color-text-primary);
+}
+
+@media (max-width: 767px) {
+  .session-status-strip .session-plan__label {
+    width: auto;
+  }
+
+  .session-status-strip .session-plan__track,
+  .session-status-strip .session-plan__steps,
+  .session-status-strip .session-goal__objective {
+    margin-left: 0;
+  }
+}
+
+.status-strip-line__stop {
+  flex: none;
+  margin-left: auto;
+}
+
+.status-strip-line__stop .session-chat-btn--stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 12px;
+}
+
+.status-strip-line__stop .session-chat-action-icon {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.status-strip-line__stop .session-chat-action-label {
+  display: inline;
+}
+
+@media (max-width: 767px) {
+  /* A phone line has no room for a label column; the words name themselves. */
+  .status-strip-line__label,
+  .session-status-strip .session-plan__label {
+    display: none;
+  }
+}

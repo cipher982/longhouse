@@ -99,14 +99,6 @@ function buildBackgroundInspector(
   };
 }
 
-export function delegatedWorkDetailFromFacts(
-  facts: AgentSession["session_state"],
-  nowMs: number,
-): string | null {
-  if (facts.presentation.primary?.key !== "delegated_work") return null;
-  return delegatedWorkDetail(buildBackgroundInspector(facts, nowMs));
-}
-
 function delegatedWorkDetail(inspector: SessionBackgroundInspector | null): string | null {
   if (!inspector) return null;
   const activeTasks = inspector.tasks.filter((task) => !task.recent);

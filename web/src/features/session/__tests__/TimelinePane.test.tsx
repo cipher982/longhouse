@@ -1656,7 +1656,7 @@ describe("TimelinePane turn footers", () => {
     expect(footer).not.toContain("Worked for");
   });
 
-  it("shows pending background agents and inline active work card when stop_hook_summary closes a turn while agents run", () => {
+  it("records the agents a turn left running, in the past tense, and leaves live work to the status strip", () => {
     const waitingTurn: TimelineItem = {
       kind: "message",
       event: {
@@ -1732,15 +1732,11 @@ describe("TimelinePane turn footers", () => {
 
     const turnEnd = screen.getByTestId("session-turn-end");
     expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
-    expect(turnEnd.textContent).toContain("2 agents in background");
+    expect(turnEnd.textContent).toContain("2 agents kept running");
     expect(turnEnd.textContent).not.toContain("Worked for 0s");
-
-    const bgCard = screen.getByTestId("session-timeline-background-work");
-    expect(bgCard.closest(".timeline-pane__bg-work-tail")).not.toBeNull();
-    expect(bgCard.closest(".timeline-pane__rows")).toBeNull();
-    expect(bgCard).toHaveTextContent("Security review");
-    expect(bgCard).toHaveTextContent("Audit ingest routes");
-    expect(bgCard).toHaveTextContent("Billing review");
+    // Live background work is the status strip's, never a card in the transcript.
+    expect(screen.queryByTestId("session-timeline-background-work")).toBeNull();
+    expect(screen.queryByText("Audit ingest routes")).toBeNull();
   });
 
   it("does not mislabel a background shell command as a pending background agent on the tail turn-end", () => {
@@ -1808,8 +1804,7 @@ describe("TimelinePane turn footers", () => {
 
     const turnEnd = screen.getByTestId("session-turn-end");
     expect(turnEnd).toHaveAttribute("data-turn-tone", "completed");
-    expect(turnEnd.textContent).not.toContain("agent in background");
-    expect(screen.getByTestId("session-timeline-background-work")).toHaveTextContent("bun run dev");
+    expect(turnEnd.textContent).not.toContain("kept running");
   });
 });
 

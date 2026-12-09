@@ -7998,6 +7998,8 @@ export interface components {
             tone: string;
             /** Observed At */
             observed_at?: string | null;
+            /** Main Label */
+            main_label?: string | null;
         };
         /**
          * SessionPresentationSignal

@@ -972,7 +972,7 @@ button.timeline-pane__status-chip:hover {
 .timeline-pane__rail-anchor {
   display: none;
   position: sticky;
-  bottom: var(--space-4);
+  bottom: calc(var(--space-4) + var(--session-status-strip-height, 0px));
   align-self: flex-end;
   /* Short or empty transcripts: the auto margin takes the free space above
      the anchor, so it rests at the bottom of the pane instead of under the
@@ -999,7 +999,11 @@ button.timeline-pane__status-chip:hover {
 .timeline-pane--with-dock .timeline-pane__list {
   flex: 1;
   min-height: 0;
-  padding-bottom: var(--space-4);
+  /* Reserve space for the floating status strip above the dock (up to two
+     live lines by default, growing monotonically via --session-status-strip-hold
+     if goal/plan add more) so scrolled-to-bottom rows clear the strip and
+     lines appearing/clearing mid-turn never jump the transcript. */
+  padding-bottom: calc(var(--space-4) + max(64px, var(--session-status-strip-hold, 0px)));
 }
 
 /* The rows themselves, as a plain (non-scrolling) block inside the
@@ -1020,13 +1024,16 @@ button.timeline-pane__status-chip:hover {
 }
 
 .timeline-pane__dock {
+  position: relative;
+  z-index: 5;
   flex: 0 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
   align-items: center;
-  padding: var(--space-3) var(--space-4);
+  --dock-pad-top: var(--space-3);
+  padding: var(--dock-pad-top) var(--space-4) var(--space-3);
   border-top: 1px solid rgba(158, 124, 90, 0.12);
   background: linear-gradient(180deg, transparent, rgba(10, 8, 6, 0.56));
 }
@@ -3301,7 +3308,8 @@ button.timeline-pane__status-chip:hover {
 
   .timeline-pane__dock {
     gap: var(--session-mobile-gap);
-    padding: 6px 8px 8px;
+    --dock-pad-top: 6px;
+    padding: var(--dock-pad-top) 8px 8px;
   }
 }
 
@@ -4899,110 +4907,6 @@ button.timeline-pane__status-chip:hover {
   color: var(--color-intent-warning);
 }
 
-/* In-flow active background work card rendered right below `.timeline-pane__rows`
-   inside the transcript scroller so it scrolls naturally with the conversation and
-   never covers messages. `display: flow-root` captures the card's vertical margins
-   so height-hold stays exact when agents finish, and negative top margin cancels
-   the scroller's flex gap when empty. */
-.timeline-pane__bg-work-tail {
-  flex-shrink: 0;
-  display: flow-root;
-  margin-top: calc(var(--space-2) * -1);
-}
-
-.tl-bg-work {
-  margin: 12px 0 6px var(--tl-gutter, 22px);
-  max-width: var(--tl-tool-max, 820px);
-  border: 1px solid rgba(240, 168, 84, 0.24);
-  border-radius: 10px;
-  background: rgba(240, 168, 84, 0.045);
-  overflow: hidden;
-}
-
-:root[data-theme="light"] .tl-bg-work {
-  border-color: rgba(194, 114, 24, 0.24);
-  background: rgba(240, 168, 84, 0.07);
-}
-
-.tl-bg-work__head {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 9px 12px;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-primary);
-  font-family: var(--font-family-base);
-  font-size: 12.5px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-}
-
-.tl-bg-work__head--static {
-  cursor: default;
-}
-
-.tl-bg-work__head:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.tl-bg-work__head--static:hover {
-  background: transparent;
-}
-
-:root[data-theme="light"] .tl-bg-work__head:hover {
-  background: rgba(0, 0, 0, 0.025);
-}
-
-.tl-bg-work__head:focus {
-  outline: none;
-}
-
-.tl-bg-work__head:focus-visible {
-  outline: 1px solid rgba(240, 168, 84, 0.5);
-  outline-offset: -2px;
-}
-
-.tl-bg-work__title {
-  color: var(--color-text-primary);
-  font-weight: 500;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tl-bg-work__subtitle {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-}
-
-.tl-bg-work__head .session-background-roster__chev {
-  margin-left: auto;
-}
-
-.tl-bg-work__body {
-  padding: 0 8px 8px;
-}
-
-.tl-bg-work__body .session-background-roster__list {
-  max-height: min(36dvh, 280px);
-  padding-top: 6px;
-}
-
-.session-background-roster__detail-meta {
-  padding-left: 15px;
-  margin-top: 3px;
-  font-family: var(--font-family-mono);
-  font-size: 10.5px;
-  color: var(--color-text-muted);
-  word-break: break-word;
-}
 .tl-task-notice.is-status-failed .tl-task-notice__dot,
 .tl-task-notice.is-status-killed .tl-task-notice__dot,
 .tl-task-notice.is-status-cancelled .tl-task-notice__dot {

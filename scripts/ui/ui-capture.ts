@@ -1956,7 +1956,7 @@ async function captureBundle(
       .locator('[data-testid="session-provider-notification"][data-origin="longhouse"]')
       .last();
     await closeRow.waitFor({ state: "visible", timeout: 10_000 });
-    await page.getByRole("button", { name: "Stop background work" }).waitFor({ state: "visible", timeout: 10_000 });
+    await page.locator("[data-testid='session-background-work-toggle']").waitFor({ state: "visible", timeout: 10_000 });
     await closeRow.scrollIntoViewIfNeeded();
   }
 
@@ -2097,10 +2097,10 @@ async function captureBundle(
     if ((await taskToggle.count()) > 0) {
       await taskToggle.first().click();
     }
-    const rosterToggle = page.locator("[data-testid='session-background-roster-toggle']");
-    if ((await rosterToggle.count()) > 0) {
-      await rosterToggle.first().click();
-      await page.waitForSelector("[data-testid='session-background-roster-list']", { timeout: 5000 });
+    const backgroundToggle = page.locator("[data-testid='session-background-work-toggle']:not([disabled])");
+    if ((await backgroundToggle.count()) > 0) {
+      await backgroundToggle.first().click();
+      await page.waitForSelector("[data-testid='session-background-work-list']", { timeout: 5000 });
     }
   }
 
