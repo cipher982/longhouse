@@ -51,20 +51,3 @@ export function lastSeenLabel(machine: MachineDirectoryEntry): string {
   const days = Math.floor(hours / 24);
   return `Offline · Last seen ${RELATIVE_TIME.format(-days, "day")}`;
 }
-
-/**
- * One line for the Machines page: whether the Machine Agent is connected now,
- * and how long it has been, or when it was last heard from.
- */
-export function connectionLabel(machine: MachineDirectoryEntry): string {
-  if (!machine.online) return lastSeenLabel(machine);
-  const since = machine.connected_since ? new Date(machine.connected_since).getTime() : Number.NaN;
-  const elapsedMs = Date.now() - since;
-  if (Number.isNaN(elapsedMs) || elapsedMs < 0) return "Online";
-  const minutes = Math.floor(elapsedMs / 60_000);
-  if (minutes < 1) return "Online · just connected";
-  if (minutes < 60) return `Online · connected ${RELATIVE_TIME.format(-minutes, "minute")}`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `Online · connected ${RELATIVE_TIME.format(-hours, "hour")}`;
-  return `Online · connected ${RELATIVE_TIME.format(-Math.floor(hours / 24), "day")}`;
-}

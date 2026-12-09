@@ -5,7 +5,7 @@ const { fetchWithRefreshMock } = vi.hoisted(() => ({
 
 
 // Mock the config module before importing buildUrl
-vi.mock("@/features/auth/auth-refresh", () => ({
+vi.mock("@/shared/auth/auth-refresh", () => ({
   fetchWithRefresh: fetchWithRefreshMock,
 }));
 

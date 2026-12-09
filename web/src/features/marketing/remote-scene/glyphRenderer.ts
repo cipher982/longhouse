@@ -145,7 +145,3 @@ export function renderGlyphFrame(
   }
   return frame;
 }
-
-export function getGlyphSignaturesForTest(): readonly GlyphSignature[] {
-  return GLYPH_SIGNATURES;
-}

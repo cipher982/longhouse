@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { StaticRouter } from "react-router";
 import { prerender } from "react-dom/static";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { PageMetaCollectorContext, type CollectedPageMeta } from "@/shared/hooks/usePageMeta";
 import { AppContent, AppProviders } from "./AppRoot";
 export { routeChunkModules } from "./routeChunks";

@@ -4,12 +4,8 @@
  * server/zerg/services/machine_status.py) so every client shows the same line;
  * the contract is control-plane/docs/specs/machines-surface.md.
  */
-import type { MachineActivity, MachineDirectoryEntry, MachineSummary, MachineSync } from "@/shared/api/index";
-import { getProviderLabel } from "@/shared/lib/providers";
+import type { MachineActivity, MachineDirectoryEntry, MachineSync } from "@/shared/api/index";
 import { parseUTC } from "@/shared/lib/dateUtils";
-
-export type MachineStatus = MachineSummary["status"];
-export type MachineTone = MachineStatus["tone"];
 
 const RELATIVE = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
 

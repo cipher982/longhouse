@@ -60,7 +60,7 @@ BASELINE_ROOT ?= .provider-release-proofs
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
 .PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine install-cli validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-provider-cli-canaries validate-ship-monitor validate-ship-register prepush-gate provider-release-proof provider-release-proof-accept provider-release-proof-diff provider-release-proof-old-new provider-release-proof-staged-old-new provider-release-proof-universal-smoke provider-release-proof-status provider-release-proof-status-all regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla managed-claude-truth-probe managed-claude-poc reprovision deploy-status launch-readiness recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-wheel-package test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss vibetest dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
-.PHONY: lint-frontend
+.PHONY: lint-frontend validate-web-dead-code
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
@@ -417,21 +417,24 @@ ios-unit: ## Hermetic iOS unit tests on this machine (TEST=LonghouseIOSTests/Sui
 		-only-testing:$(or $(TEST),LonghouseIOSTests) \
 		test
 
-lint-frontend: ## @internal Frontend ESLint
-	@cd web && bun run lint
+lint-frontend: ## @internal Frontend ESLint (zero warnings)
+	@cd web && bun run lint --max-warnings 0
 
-test-frontend: ## Frontend unit tests + type-check (ARGS="src/path.test.ts" selects a focused run)
+test-frontend: ## Frontend unit tests + type-check + lint (ARGS="src/path.test.ts" selects a focused run)
 	@# One vitest worker per CPU the guest actually has (Node's
 	@# availableParallelism honours the container's cgroup quota). --runInBand
 	@# pinned the suite to one worker: 44s against 15s on a 4-CPU guest.
-	@# tsc is one thread for ~23s; it runs beside vitest instead of before it,
-	@# and its output is printed after the tests. Either failing fails the target.
-	@cd web && types_log=$$(mktemp) && \
+	@# tsc and eslint each run on one thread beside vitest instead of before it,
+	@# and their output is printed after the tests. Any failing fails the target.
+	@cd web && types_log=$$(mktemp) && lint_log=$$(mktemp) && \
 		{ bun run validate:types >"$$types_log" 2>&1 & types_pid=$$!; } && \
+		{ bun run lint --max-warnings 0 >"$$lint_log" 2>&1 & lint_pid=$$!; } && \
 		bun run test -- --run --maxWorkers=100% $(ARGS); tests_rc=$$?; \
 		wait $$types_pid; types_rc=$$?; cat "$$types_log"; rm -f "$$types_log"; \
+		wait $$lint_pid; lint_rc=$$?; cat "$$lint_log"; rm -f "$$lint_log"; \
 		test $$types_rc -eq 0 || echo "type-check failed (exit $$types_rc)" >&2; \
-		test $$tests_rc -eq 0 && test $$types_rc -eq 0
+		test $$lint_rc -eq 0 || echo "lint failed (exit $$lint_rc)" >&2; \
+		test $$tests_rc -eq 0 && test $$types_rc -eq 0 && test $$lint_rc -eq 0
 
 ifeq ($(strip $(TEST)),)
 test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs one)
@@ -797,6 +800,7 @@ VALIDATE_MEMBERS := \
 	validate-release-signing-key \
 	validate-terminal-truth-ci \
 	validate-web-layout \
+	validate-web-dead-code \
 	validate-web-polls \
 	validate-dockerignore-copies \
 	validate-ios-transcript \
@@ -819,6 +823,9 @@ validate-web-api-routes: ## @internal Every API path the web client builds is a 
 
 validate-web-layout: ## @internal web/src stays in app/, features/, shared/ (no file-type roots)
 	@bun web/scripts/check-layout.mjs
+
+validate-web-dead-code: ## @internal Guard against unused web files, exports, and dependencies (knip)
+	@cd web && bun run validate:dead-code
 
 validate-dockerignore-copies: ## @internal Every COPY source in docker/runtime.dockerfile survives .dockerignore
 	@python3 scripts/ci/check-dockerignore-copies.py

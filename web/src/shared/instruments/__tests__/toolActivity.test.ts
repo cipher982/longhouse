@@ -6,8 +6,6 @@ import {
   servedRunningCall,
   servedRunningCallCount,
 } from "../toolActivity";
-import { formatElapsedClock, getSessionHeaderState } from "@/features/session/sessionHeaderState";
-import type { AgentSession } from "@/shared/api/agents";
 
 function toolInteraction(overrides: Partial<ToolInteraction> = {}): ToolInteraction {
   return {
@@ -109,60 +107,6 @@ describe("getRunningTurnStartMs", () => {
   it("returns null when no user message has loaded", () => {
     const items: TimelineItem[] = [toolItem(toolInteraction({ key: "a" }))];
     expect(getRunningTurnStartMs(null, items)).toBeNull();
-  });
-});
-
-/**
- * The bug this closes: the session header, the composer clock, and the
- * readout rail's Turn readout each derived elapsed time from
- * `activity.observed_at` independently — a timestamp that moves every time a
- * new tool call starts, so a turn with 53 tool calls still read close to
- * "0:00" on all three. This feeds one fixture through the one shared anchor
- * (`getRunningTurnStartMs`) and asserts the header text, the composer clock,
- * and the rail's raw seconds all agree with each other.
- */
-describe("turn-elapsed agreement across header, composer, and rail", () => {
-  it("derives the same non-zero elapsed time everywhere from one turn start", () => {
-    const items: TimelineItem[] = [
-      userMessage(1), // timestamp fixed at 2026-04-15T15:59:00Z above
-      toolItem(toolInteraction({ key: "a" })),
-      toolItem(toolInteraction({ key: "b" })),
-    ];
-    const nowMs = Date.parse("2026-04-15T16:12:00Z");
-    const turnStartMs = getRunningTurnStartMs(null, items);
-    expect(turnStartMs).toBe(Date.parse("2026-04-15T15:59:00Z"));
-
-    const session: Pick<AgentSession, "session_state"> = {
-      session_state: {
-        disposition: { state: "open" },
-        pending_interaction: null,
-        activity: {
-          state: "executing",
-          tool: "hub",
-          // Deliberately recent — near `nowMs` — so a fix that still reads
-          // this field for elapsed time would report ~0 instead of ~13m.
-          observed_at: "2026-04-15T16:11:55Z",
-        },
-        presentation: {
-          primary: { key: "executing", tone: "running", label: "Using hub" },
-          signal: { state: "working", valid_until: null },
-        },
-        last_result_at: null,
-      } as never,
-    };
-
-    // The rail's own formula (SessionDetailPage.tsx turnElapsedSeconds).
-    const railSeconds = Math.max(0, Math.floor((nowMs - turnStartMs!) / 1_000));
-    // The composer's own formula (SessionChat.tsx composerElapsedSeconds).
-    const composerSeconds = Math.max(0, Math.floor((nowMs - turnStartMs!) / 1_000));
-    // The header's own formula, driven through the same turnStartMs.
-    const headerState = getSessionHeaderState(session, nowMs, turnStartMs);
-
-    expect(railSeconds).toBe(composerSeconds);
-    expect(railSeconds).toBe(13 * 60);
-    expect(headerState.text).toBe("Using hub for 13 minutes");
-    // Same clock format the composer/rail render this many seconds as.
-    expect(formatElapsedClock(railSeconds)).toBe("13:00");
   });
 });
 

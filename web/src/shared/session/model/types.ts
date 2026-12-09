@@ -1,7 +1,5 @@
 import type { AgentEvent, AgentEventId, AgentSessionTranscriptAction, AgentToolPresentation } from "@/shared/api/agents";
 
-export type EventFilter = "all" | "messages" | "tools";
-
 /**
  * One worker transcript a tool call spawned. A subagent is a turn artifact of
  * its parent, not a session: it is hidden from the timeline and reachable only

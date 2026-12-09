@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useSearchParams } from 'react-router';
-import { sanitizeReturnTo } from './loginRedirect';
-import config from '@/shared/lib/config';
+import { sanitizeReturnTo } from '@/shared/auth/loginRedirect';
+import { config } from '@/shared/lib/config';
 import { clearLogoutIntent, hasLogoutIntent, useAuth, useAuthMethods } from './auth';
 import { Button, Input } from '@/shared/ui';
 import { useReadinessFlag } from '@/shared/lib/readiness-contract';
@@ -239,6 +239,3 @@ export default function LoginPage() {
     </div>
   );
 }
-
-// Named export so AuthGuard can pass clientId — kept for backward compat during transition
-export { LoginPage };

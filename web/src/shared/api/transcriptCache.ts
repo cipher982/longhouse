@@ -110,11 +110,6 @@ let currentScope: string | null = null;
 /** Bumped by every scope change; a write that straddles one removes what it wrote. */
 let scopeEpoch = 0;
 
-/** Origin plus user id; null while signed out, which disables the cache. */
-export function transcriptCacheScope(): string | null {
-  return currentScope;
-}
-
 const metaKey = (scope: string, sessionId: string) => ["meta", scope, sessionId].join(SEP);
 const dataKey = (scope: string, sessionId: string, kind: TranscriptRecordKind) =>
   ["data", scope, sessionId, kind].join(SEP);

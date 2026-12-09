@@ -80,5 +80,3 @@ export function usePerformanceMonitoring(
     renderTime: mountTimeRef.current ? mountTimeRef.current - renderStartTime.current : 0,
   };
 }
-
-export default usePerformanceMonitoring;

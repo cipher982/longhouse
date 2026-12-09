@@ -12,9 +12,9 @@ vi.mock("../useServiceHealth", () => ({
   useServiceHealth: () => ({ status: health.status, retryCount: 2, retry: vi.fn() }),
 }));
 vi.mock("@/shared/lib/config", async (importOriginal) => {
-  const original = await importOriginal<{ default: object; config: object }>();
+  const original = await importOriginal<{ config: object }>();
   const patched = { ...original.config, authEnabled: true, demoMode: false };
-  return { ...original, default: patched, config: patched };
+  return { ...original, config: patched };
 });
 
 import { AuthGuard, AuthProvider } from "../auth";

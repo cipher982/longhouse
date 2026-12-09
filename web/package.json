@@ -15,7 +15,8 @@
     "validate:contracts": "bun ./scripts/contract-validator.ts",
     "validate:types": "tsc --noEmit --skipLibCheck",
     "precommit": "bun run validate:types && bun run validate:contracts && bun run test -- --run",
-    "validate:bundle-size": "node ./scripts/check-bundle-size.mjs"
+    "validate:bundle-size": "node ./scripts/check-bundle-size.mjs",
+    "validate:dead-code": "knip"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -52,6 +53,7 @@
     "eslint-plugin-react-refresh": "^0.4.8",
     "globals": "^16.4.0",
     "jsdom": "^25.0.1",
+    "knip": "^6.54.0",
     "openapi-typescript": "^7.13.0",
     "typescript": "^5.5.4",
     "vite": "^8.3.1",

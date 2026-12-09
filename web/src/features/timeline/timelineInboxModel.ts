@@ -180,11 +180,6 @@ export function canMarkSessionDone(card: TimelineSessionCard): boolean {
   return true;
 }
 
-/** Completion time of the unread result, for row labels. */
-export function unreadResultAtMs(card: TimelineSessionCard): number {
-  return parseMs(card.head?.session_state.last_result_at);
-}
-
 /**
  * Build the visible inbox layout:
  *   - Open (shelf): flat list of sessions the server says are open now

@@ -1108,7 +1108,7 @@ export function SessionChat({
   const handleDraftChange = useCallback((nextDraft: string) => {
     setDraft(nextDraft);
     if (!nextDraft.trim()) setBlockedKeyboardSubmit(false);
-  }, []);
+  }, [setDraft]);
 
   const refreshCurrentSessionWorkspace = useCallback(async () => {
     await Promise.all([
@@ -2446,6 +2446,7 @@ export function SessionChat({
     isSendBlocked,
     isSubmitting,
     primaryIntent,
+    setDraft,
   ]);
 
   const executeContinuationSend = useCallback(async () => {
@@ -2662,6 +2663,7 @@ export function SessionChat({
     isRelocatedTarget,
     canFollowUpNow,
     handleManagedLocalSend,
+    setDraft,
   ]);
 
   const handleFollowUpInsteadAfterTurnEnded = useCallback(async () => {
@@ -2718,7 +2720,7 @@ export function SessionChat({
       composerAttachments.restore(pending.attachments);
       setError(null);
     },
-    [composerAttachments, handleSelectedModelChange, session.id],
+    [composerAttachments, handleSelectedModelChange, session.id, setDraft],
   );
 
   // Actions go through a ref so the reported entries only change when what

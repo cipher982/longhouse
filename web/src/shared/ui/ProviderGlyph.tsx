@@ -1,5 +1,4 @@
 import { useId } from "react";
-import type { SVGProps } from "react";
 import {
   lookupProviderBrand,
   hexToRgb,
@@ -266,5 +265,3 @@ export function ProviderGlyph({
     </span>
   );
 }
-
-export type { SVGProps };

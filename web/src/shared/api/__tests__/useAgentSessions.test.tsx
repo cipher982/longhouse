@@ -15,8 +15,6 @@ const apiMocks = vi.hoisted(() => ({
   nudgeEventStreams: vi.fn(),
   fetchAgentSessionProjection: vi.fn(),
   fetchAgentSessionWorkspace: vi.fn(),
-  fetchAgentSessionSummaries: vi.fn(),
-  fetchAgentSessionPreview: vi.fn(),
   fetchAgentFilters: vi.fn(),
   fetchRecall: vi.fn(),
   fetchRecallContext: vi.fn(),

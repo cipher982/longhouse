@@ -17,7 +17,7 @@ import {
   usePerformanceMonitoring,
 } from "./usePerformance";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { Spinner } from "@/shared/ui/Spinner";
 import { loadDocsRoutes, loadMachinesPage, sessionDetailRoute, sessionRailLayoutRoute } from "./routeChunks";
 

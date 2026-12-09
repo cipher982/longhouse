@@ -269,8 +269,3 @@ export function prewarmLiveSession(): LiveSession {
   }
   return current;
 }
-
-export function releaseLiveSession(): void {
-  current?.close();
-  current = null;
-}

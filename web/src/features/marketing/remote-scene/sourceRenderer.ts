@@ -6,7 +6,6 @@ import {
   normalize,
   projectPoint,
   rotateAroundY,
-  scale,
   smoothstep,
   subtract,
   type CameraFrame,

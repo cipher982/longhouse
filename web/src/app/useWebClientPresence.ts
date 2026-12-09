@@ -1,6 +1,6 @@
 import { useEffect, useMemo } from "react";
 import { useLocation } from "react-router";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { postWebClientPresence } from "@/shared/api/clientPresence";
 import { useDocumentVisible } from "@/shared/hooks/useDocumentVisible";
 import { getWindowActivity } from "@/shared/hooks/useWindowActivity";

@@ -441,38 +441,6 @@ export interface AgentSessionWorkspaceResponse {
   control_only?: boolean;
 }
 
-export interface AgentSessionSummary {
-  id: string;
-  project: string | null;
-  provider: string;
-  cwd: string | null;
-  git_repo: string | null;
-  git_branch: string | null;
-  started_at: string;
-  ended_at: string | null;
-  duration_minutes: number | null;
-  turn_count: number;
-  last_user_message: string | null;
-  last_ai_message: string | null;
-}
-
-export interface AgentSessionSummaryListResponse {
-  sessions: AgentSessionSummary[];
-  total: number;
-}
-
-export interface AgentSessionPreviewMessage {
-  role: "user" | "assistant";
-  content: string;
-  timestamp: string;
-}
-
-export interface AgentSessionPreview {
-  id: string;
-  messages: AgentSessionPreviewMessage[];
-  total_messages: number;
-}
-
 export type AgentSessionStatus =
   | "working"
   | "thinking"
@@ -749,16 +717,6 @@ export interface SearchLaneFailure {
   code: string;
   message: string;
   reason?: string | null;
-}
-
-export interface AgentSessionSummaryFilters {
-  query?: string;
-  project?: string;
-  provider?: string;
-  device_id?: string;
-  days_back?: number;
-  limit?: number;
-  offset?: number;
 }
 
 export interface AgentFiltersResponse {
@@ -1273,39 +1231,6 @@ export function connectSessionWorkspaceStream(
   });
 }
 
-/**
- * List agent session summaries for picker UI.
- */
-export async function fetchAgentSessionSummaries(
-  filters: AgentSessionSummaryFilters = {},
-): Promise<AgentSessionSummaryListResponse> {
-  const params = new URLSearchParams();
-
-  if (filters.query) params.set("query", filters.query);
-  if (filters.project) params.set("project", filters.project);
-  if (filters.provider) params.set("provider", filters.provider);
-  if (filters.device_id) params.set("device_id", filters.device_id);
-  if (filters.days_back) params.set("days_back", String(filters.days_back));
-  if (filters.limit) params.set("limit", String(filters.limit));
-  if (filters.offset) params.set("offset", String(filters.offset));
-
-  const queryString = params.toString();
-  const path = `${TIMELINE_SESSIONS_PREFIX}/summary${queryString ? `?${queryString}` : ""}`;
-
-  return request<AgentSessionSummaryListResponse>(path, { method: "GET" });
-}
-
-/**
- * Get a preview of a session's recent messages.
- */
-export async function fetchAgentSessionPreview(
-  sessionId: string,
-  lastN: number = 6,
-): Promise<AgentSessionPreview> {
-  const path = `${TIMELINE_SESSIONS_PREFIX}/${sessionId}/preview?last_n=${lastN}`;
-  return request<AgentSessionPreview>(path, { method: "GET" });
-}
-
 /** Re-check ended Helm Resume eligibility and return its terminal handoff. */
 export async function createSessionResumeIntent(
   sessionId: string,
@@ -1525,8 +1450,6 @@ export async function fetchAgentFilters(
 export type RecallSearchResult = components["schemas"]["RecallSearchResult"];
 export type RecallExpandedTurn = components["schemas"]["RecallExpandedTurn"];
 export type RecallResponse = components["schemas"]["RecallResponse"];
-export type RecallCoverageSummary =
-  components["schemas"]["RecallCoverageSummary"];
 export type RecallContextResponse =
   components["schemas"]["RecallContextResponse"];
 

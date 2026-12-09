@@ -19,8 +19,6 @@ import {
   nudgeEventStreams,
   fetchAgentSessionProjection,
   fetchAgentSessionWorkspace,
-  fetchAgentSessionSummaries,
-  fetchAgentSessionPreview,
   fetchAgentFilters,
   fetchRecall,
   fetchRecallContext,
@@ -28,9 +26,6 @@ import {
   type TimelineSessionsListResponse,
   type AgentSessionProjectionResponse,
   type AgentSessionWorkspaceResponse,
-  type AgentSessionSummaryFilters,
-  type AgentSessionSummaryListResponse,
-  type AgentSessionPreview,
   type AgentFiltersResponse,
   type RecallFilters,
   type RecallResponse,
@@ -569,35 +564,6 @@ export function applyPushedProjectionDelta(
     });
   }
   return applied;
-}
-
-/**
- * Hook to fetch and search session summaries.
- */
-export function useAgentSessionSummaries(
-  filters: AgentSessionSummaryFilters = {},
-  options: { enabled?: boolean } = {}
-) {
-  return useQuery<AgentSessionSummaryListResponse>({
-    queryKey: ["agent-session-summaries", filters],
-    queryFn: () => fetchAgentSessionSummaries(filters),
-    enabled: options.enabled !== false,
-    staleTime: 30_000,
-    gcTime: 5 * 60_000,
-  });
-}
-
-/**
- * Hook to preview a session's recent messages.
- */
-export function useAgentSessionPreview(sessionId: string | null, lastN: number = 6) {
-  return useQuery<AgentSessionPreview>({
-    queryKey: ["agent-session-preview", sessionId, lastN],
-    queryFn: () => fetchAgentSessionPreview(sessionId!, lastN),
-    enabled: !!sessionId,
-    staleTime: 60_000,
-    gcTime: 10 * 60_000,
-  });
 }
 
 /**

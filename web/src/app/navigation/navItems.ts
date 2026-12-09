@@ -1,4 +1,4 @@
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 
 export type NavItem = {
   label: string;

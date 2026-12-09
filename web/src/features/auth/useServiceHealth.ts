@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import config from '@/shared/lib/config';
+import { config } from '@/shared/lib/config';
 
 export type ServiceStatus = 'checking' | 'available' | 'unavailable' | 'error';
 

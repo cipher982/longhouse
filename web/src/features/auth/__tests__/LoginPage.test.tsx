@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Route, Routes } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { TestRouter } from "@/shared/test/test-utils";
 import LoginPage from "../LoginPage";
 

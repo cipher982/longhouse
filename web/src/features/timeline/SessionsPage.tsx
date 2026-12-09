@@ -13,7 +13,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useNavigate, useSearchParams, useLocation } from "react-router";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "react-hot-toast";
 import {
   agentSessionWorkspaceQueryOptions,
   useAgentSessions,

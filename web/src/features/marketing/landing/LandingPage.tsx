@@ -1,7 +1,7 @@
 import { lazy } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
 import { useAuth } from "@/features/auth/auth";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { AfterHydration } from "../AfterHydration";
 import { usePublicPageScroll } from "../usePublicPageScroll";

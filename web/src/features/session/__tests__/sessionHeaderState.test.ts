@@ -7,6 +7,8 @@ import {
   permissionModeLabel,
 } from "../sessionHeaderState";
 import type { AgentSession } from "@/shared/api/agents";
+import { getRunningTurnStartMs } from "@/shared/instruments/toolActivity";
+import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import { mirrorServedSignal } from "@/shared/test/sessionState";
 
 function session(overrides: {
@@ -436,5 +438,95 @@ describe("permissionModeLabel", () => {
     expect(permissionModeLabel("bypassPermissions")).toBe("bypass permissions");
     expect(permissionModeLabel("acceptEdits")).toBe("accept edits");
     expect(permissionModeLabel("dontAsk")).toBe("don't ask");
+  });
+});
+
+/**
+ * The bug this closes: the session header, the composer clock, and the
+ * readout rail's Turn readout each derived elapsed time from
+ * `activity.observed_at` independently — a timestamp that moves every time a
+ * new tool call starts, so a turn with 53 tool calls still read close to
+ * "0:00" on all three. This feeds one fixture through the one shared anchor
+ * (`getRunningTurnStartMs`) and asserts the header text, the composer clock,
+ * and the rail's raw seconds all agree with each other.
+ */
+describe("turn-elapsed agreement across header, composer, and rail", () => {
+  function toolInteraction(key: string): ToolInteraction {
+    return {
+      key,
+      toolName: "Bash",
+      callEvent: null,
+      resultEvent: {
+        id: 2,
+        role: "tool",
+        content_text: null,
+        tool_name: "Bash",
+        tool_input_json: null,
+        tool_output_text: "ok",
+        tool_call_id: "c1",
+        timestamp: "2026-04-15T16:00:00Z",
+        in_active_context: true,
+      },
+      pairing: "id",
+      anchorId: 1,
+      timestamp: "2026-04-15T16:00:00Z",
+      presentation: null,
+    };
+  }
+
+  it("derives the same non-zero elapsed time everywhere from one turn start", () => {
+    const items: TimelineItem[] = [
+      {
+        kind: "message",
+        event: {
+          id: 1,
+          role: "user",
+          content_text: "go",
+          tool_name: null,
+          tool_input_json: null,
+          tool_output_text: null,
+          tool_call_id: null,
+          timestamp: "2026-04-15T15:59:00Z",
+          in_active_context: true,
+        },
+      },
+      { kind: "tool", interaction: toolInteraction("a") },
+      { kind: "tool", interaction: toolInteraction("b") },
+    ];
+    const nowMs = Date.parse("2026-04-15T16:12:00Z");
+    const turnStartMs = getRunningTurnStartMs(null, items);
+    expect(turnStartMs).toBe(Date.parse("2026-04-15T15:59:00Z"));
+
+    const targetSession: Pick<AgentSession, "session_state"> = {
+      session_state: {
+        disposition: { state: "open" },
+        pending_interaction: null,
+        activity: {
+          state: "executing",
+          tool: "hub",
+          // Deliberately recent — near `nowMs` — so a fix that still reads
+          // this field for elapsed time would report ~0 instead of ~13m.
+          observed_at: "2026-04-15T16:11:55Z",
+        },
+        presentation: {
+          primary: { key: "executing", tone: "running", label: "Using hub" },
+          signal: { state: "working", valid_until: null },
+        },
+        last_result_at: null,
+      } as never,
+    };
+
+    // The rail's own formula (SessionDetailPage.tsx turnElapsedSeconds).
+    const railSeconds = Math.max(0, Math.floor((nowMs - turnStartMs!) / 1_000));
+    // The composer's own formula (SessionChat.tsx composerElapsedSeconds).
+    const composerSeconds = Math.max(0, Math.floor((nowMs - turnStartMs!) / 1_000));
+    // The header's own formula, driven through the same turnStartMs.
+    const headerState = getSessionHeaderState(targetSession, nowMs, turnStartMs);
+
+    expect(railSeconds).toBe(composerSeconds);
+    expect(railSeconds).toBe(13 * 60);
+    expect(headerState.text).toBe("Using hub for 13 minutes");
+    // Same clock format the composer/rail render this many seconds as.
+    expect(formatElapsedClock(railSeconds)).toBe("13:00");
   });
 });

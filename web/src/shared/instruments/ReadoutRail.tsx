@@ -10,7 +10,7 @@
  * bar only.
  */
 import type { ReactNode } from "react";
-import { formatElapsedClock } from "@/features/session/sessionHeaderState";
+import { formatElapsedClock } from "@/shared/lib/dateUtils";
 import { Nixie } from "./Nixie";
 
 export interface ReadoutRailProps {

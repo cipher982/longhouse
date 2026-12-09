@@ -1,5 +1,5 @@
 import { config } from "@/shared/lib/config";
-import { fetchWithRefresh } from "@/features/auth/auth-refresh";
+import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
 import { logger } from "@/shared/lib/logger";
 import {
   observeHostLinkApiError,

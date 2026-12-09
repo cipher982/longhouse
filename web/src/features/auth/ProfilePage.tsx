@@ -14,7 +14,7 @@ import {
 } from "@/shared/ui";
 
 import { parseUTC } from "@/shared/lib/dateUtils";
-import { fetchWithRefresh } from "./auth-refresh";
+import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
 import "./profile-admin.css";
 
 interface UserUpdatePayload {

@@ -55,7 +55,7 @@ export default [
       "no-undef": "off",
       // Disabled: too noisy for co-located hooks/contexts, doesn't affect prod
       "react-refresh/only-export-components": "off",
-      "@typescript-eslint/no-explicit-any": "warn",
+      "@typescript-eslint/no-explicit-any": "error",
     },
   },
   {
@@ -129,6 +129,23 @@ export default [
           selector: "CallExpression[callee.object.name='React'][callee.property.name='useEffect']",
           message:
             "Page-level useEffect is restricted. Prefer route/query ownership or a named browser-sync hook. If the effect is truly necessary, add an explicit allowlist entry in eslint.config.js.",
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/shared/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^(@/features|(\\.\\./)+features)(/|$)",
+              message:
+                "src/shared/ cannot import from src/features/. Move shared code into src/shared/ instead.",
+            },
+          ],
         },
       ],
     },

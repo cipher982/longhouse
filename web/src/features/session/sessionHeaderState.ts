@@ -40,17 +40,7 @@ export function formatClockTime(ms: number): string | null {
 }
 
 /** Composer timer readout: "35:37" (mm:ss), "1:05:12" past an hour. */
-export function formatElapsedClock(totalSeconds: number): string {
-  const s = Math.max(0, Math.floor(totalSeconds));
-  const hours = Math.floor(s / 3_600);
-  const minutes = Math.floor((s % 3_600) / 60);
-  const seconds = s % 60;
-  const ss = String(seconds).padStart(2, "0");
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, "0")}:${ss}`;
-  }
-  return `${minutes}:${ss}`;
-}
+export { formatElapsedClock } from "@/shared/lib/dateUtils";
 
 /**
  * The header's right-side state: a dot plus one sentence. Four shapes only —

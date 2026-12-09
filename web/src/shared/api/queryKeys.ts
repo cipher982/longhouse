@@ -17,9 +17,7 @@
 export const QUERY_KEY_ROOTS = [
   "agent-session-event-bodies",
   "agent-session-filters",
-  "agent-session-preview",
   "agent-session-projection-infinite",
-  "agent-session-summaries",
   "agent-session-turn-index",
   "agent-session-workspace",
   "agent-sessions",

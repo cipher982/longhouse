@@ -1,7 +1,7 @@
 import type { AgentEvent, AgentEventInputOrigin, AgentSession } from "@/shared/api/agents";
 import { parseUTC } from "@/shared/lib/dateUtils";
 
-export { getProviderColor, getProviderLabel as formatProviderLabel } from "@/shared/lib/providers";
+export { getProviderLabel as formatProviderLabel } from "@/shared/lib/providers";
 
 export function formatTime(dateStr: string): string {
   return parseUTC(dateStr).toLocaleTimeString(undefined, {

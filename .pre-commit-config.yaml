@@ -128,11 +128,11 @@ repos:
         pass_filenames: false
 
       # -----------------------------------------------------------------------
-      # Frontend lint (ESLint) - warn only, don't block on existing warnings
+      # Frontend lint (ESLint) - zero warnings allowed
       # -----------------------------------------------------------------------
       - id: frontend-lint
         name: Frontend lint
-        entry: bash -c 'cd web && bun run lint --max-warnings 100'
+        entry: bash -c 'cd web && bun run lint --max-warnings 0'
         language: system
         files: ^web/src/.*\.(ts|tsx|js|jsx)$
         pass_filenames: false

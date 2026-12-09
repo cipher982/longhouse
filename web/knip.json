@@ -1,0 +1,16 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": [
+    "src/app/main.tsx",
+    "src/app/prerender.tsx",
+    "src/dev/hearth-reel/App.tsx",
+    "src/dev/live-status/App.tsx",
+    "src/embeds/ios-transcript/main.ts",
+    "vite.transcript.config.ts"
+  ],
+  "project": ["src/**/*.{ts,tsx}"],
+  "ignore": ["src/generated/**"],
+  "ignoreDependencies": ["openapi-typescript"],
+  "ignoreBinaries": ["uv", "ffmpeg"],
+  "ignoreExportsUsedInFile": true
+}

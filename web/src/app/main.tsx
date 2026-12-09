@@ -2,7 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { shouldRetryQuery } from "./queryRetry";
 import { loadRouteChunks } from "./routeChunks";
 

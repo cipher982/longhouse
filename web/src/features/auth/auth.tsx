@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, type ReactNode } from 'react';
-import config from '@/shared/lib/config';
+import { config } from '@/shared/lib/config';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Navigate, useLocation } from 'react-router';
 import { toast } from 'react-hot-toast';
@@ -8,9 +8,9 @@ import {
   refreshAccessToken,
   RefreshUnavailableError,
   withRefreshesStopped,
-} from './auth-refresh';
-import { buildLoginUrl } from './loginRedirect';
-import { requestNativeAuth, supportsNativeAuthBridge } from './nativeAuthBridge';
+} from '@/shared/auth/auth-refresh';
+import { buildLoginUrl } from '@/shared/auth/loginRedirect';
+import { requestNativeAuth, supportsNativeAuthBridge } from '@/shared/auth/nativeAuthBridge';
 import { useServiceHealth, isServiceUnavailable } from './useServiceHealth';
 import { ReconnectingBanner, ServiceUnavailable } from './ServiceUnavailable';
 

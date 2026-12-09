@@ -3,8 +3,8 @@ import { useState, useCallback, useEffect, useRef, type PropsWithChildren } from
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useAuth, useAuthMethods } from "@/features/auth/auth";
-import { buildLoginUrl } from "@/features/auth/loginRedirect";
-import { requestNativeAuth } from "@/features/auth/nativeAuthBridge";
+import { buildLoginUrl } from "@/shared/auth/loginRedirect";
+import { requestNativeAuth } from "@/shared/auth/nativeAuthBridge";
 import { useApiHealth } from "./apiHealth";
 import { request } from "@/shared/api/base";
 import {

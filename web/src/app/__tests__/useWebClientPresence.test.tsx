@@ -4,10 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWebClientPresence } from "../useWebClientPresence";
 import { postWebClientPresence } from "@/shared/api/clientPresence";
 
-vi.mock("@/shared/lib/config", () => {
-  const config = { authEnabled: true, demoMode: false };
-  return { default: config, config };
-});
+vi.mock("@/shared/lib/config", () => ({
+  config: { authEnabled: true, demoMode: false },
+}));
 
 vi.mock("@/shared/api/clientPresence", () => ({
   postWebClientPresence: vi.fn(() =>

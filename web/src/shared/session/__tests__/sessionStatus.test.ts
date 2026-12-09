@@ -13,7 +13,6 @@ function reserve(facts: SessionStateFacts): SessionStateFacts {
 import {
   delegatedWorkLabel,
   executingToolName,
-  pendingInteractionLabel,
   sessionIsWorking,
   sessionNeedsInteraction,
   servedSignal,

@@ -579,23 +579,26 @@ export function SessionRuntimeStrip({
   );
   const runtimeEvidence =
     resolveSessionRuntimeState(session).stateFacts.activity;
-  const currentTransition: ProviderEvidence = {
-    sessionId: session.id,
-    tone: state.tone,
-    resultAt: session.session_state.last_result_at,
-    streamConnected,
-    providerEvidenceIdentity: providerEvidenceIdentity(runtimeEvidence),
-    preInterruptionEvidenceIdentity: null,
-    hadObservedWork: false,
-    interrupted: false,
-  };
+  const evidenceIdentity = providerEvidenceIdentity(runtimeEvidence);
+  const lastResultAt = session.session_state.last_result_at;
+  const lastResultOutcome = session.session_state.last_result_outcome;
   const previousTransitionRef = useRef<ProviderEvidence | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
+    const currentTransition: ProviderEvidence = {
+      sessionId: session.id,
+      tone: state.tone,
+      resultAt: lastResultAt,
+      streamConnected,
+      providerEvidenceIdentity: evidenceIdentity,
+      preInterruptionEvidenceIdentity: null,
+      hadObservedWork: false,
+      interrupted: false,
+    };
     const transition = advanceProviderEvidenceTransition(
       previousTransitionRef.current,
       currentTransition,
-      session.session_state.last_result_outcome,
+      lastResultOutcome,
     );
     previousTransitionRef.current = transition.snapshot;
     if (transition.noticeAction === "show") {
@@ -604,12 +607,12 @@ export function SessionRuntimeStrip({
       setNotice(null);
     }
   }, [
-    currentTransition.providerEvidenceIdentity,
-    currentTransition.resultAt,
-    currentTransition.sessionId,
-    currentTransition.streamConnected,
-    currentTransition.tone,
-    session.session_state.last_result_outcome,
+    evidenceIdentity,
+    lastResultAt,
+    lastResultOutcome,
+    session.id,
+    state.tone,
+    streamConnected,
   ]);
   useEffect(() => {
     if (!notice) return;

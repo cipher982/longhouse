@@ -7,7 +7,7 @@ const configState = {
 };
 
 vi.mock("@/shared/lib/config", () => ({
-  default: configState,
+  config: configState,
 }));
 
 describe("getNavItems", () => {

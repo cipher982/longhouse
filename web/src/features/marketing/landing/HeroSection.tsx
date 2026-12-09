@@ -1,7 +1,7 @@
 import { lazy, useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "@/shared/ui";
-import config from "@/shared/lib/config";
+import { config } from "@/shared/lib/config";
 import { AfterHydration } from "../AfterHydration";
 import { trackAcquisitionEvent } from "../analytics";
 import { HeroDemoFallback } from "../hero-demo/HeroDemoFallback";

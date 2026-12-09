@@ -3,9 +3,7 @@ import type {
   AgentSessionWorkspaceResponse,
 } from "@/shared/api/agents";
 import type {
-  LedgerConnection,
   LedgerReceiptMark,
-  LedgerTone,
   SessionLedgerState,
 } from "@/features/session/SessionLedger";
 
@@ -31,8 +29,6 @@ export type Scene =
   | "finished";
 export type ReceiptMark = LedgerReceiptMark;
 export type RibbonState = SessionLedgerState;
-export type RibbonTone = LedgerTone;
-export type RibbonConnection = LedgerConnection;
 
 export interface ReplayFrame {
   ribbon: RibbonState;

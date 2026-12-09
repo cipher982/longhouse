@@ -20,20 +20,12 @@ import type { OutboxEntry } from "../../OutboxRow";
 import { HOST_LINK_COPY } from "@/shared/hostLink/copy";
 import { hostLinkStore } from "@/shared/hostLink/store";
 
-const { fetchWithRefreshMock } = vi.hoisted(() => ({
-  fetchWithRefreshMock: vi.fn(),
-}));
-
 const { requestMock } = vi.hoisted(() => ({
   requestMock: vi.fn(),
 }));
 
 const { writeTextMock } = vi.hoisted(() => ({
   writeTextMock: vi.fn(),
-}));
-
-vi.mock("@/features/auth/auth-refresh", () => ({
-  fetchWithRefresh: fetchWithRefreshMock,
 }));
 
 vi.mock("@/shared/api/base", () => {
@@ -86,47 +78,6 @@ function makeSession(
       interruptAvailable: true,
     }),
     ...overrides,
-  };
-}
-
-function jsonResponse(body: unknown, status: number = 200): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
-
-function getRequestCallCount(pathSuffix: string) {
-  return fetchWithRefreshMock.mock.calls.filter(([url]) =>
-    String(url).endsWith(pathSuffix),
-  ).length;
-}
-
-function getLastRequestBody(pathSuffix: string) {
-  const call = [...fetchWithRefreshMock.mock.calls]
-    .reverse()
-    .find(([url]) => String(url).endsWith(pathSuffix));
-  if (!call) {
-    throw new Error(`Expected a ${pathSuffix} request`);
-  }
-  const options = call[1] as RequestInit | undefined;
-  return JSON.parse(String(options?.body ?? "{}"));
-}
-
-function createDeferredResponse() {
-  let resolve: ((response: Response) => void) | null = null;
-  const promise = new Promise<Response>((nextResolve) => {
-    resolve = nextResolve;
-  });
-  return {
-    promise,
-    resolve(response: Response) {
-      if (!resolve) {
-        throw new Error("Deferred response already resolved");
-      }
-      resolve(response);
-      resolve = null;
-    },
   };
 }
 
@@ -251,7 +202,6 @@ describe("SessionChat", () => {
       state: "serving",
       runtime_epoch: "session-chat-test",
     });
-    fetchWithRefreshMock.mockReset();
     window.sessionStorage.clear();
     clearComposerDrafts();
     requestMock.mockReset();

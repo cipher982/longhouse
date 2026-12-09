@@ -275,5 +275,3 @@ if (config.isDevelopment) {
     performanceMonitoring: config.enablePerformanceMonitoring,
   });
 }
-
-export default config;
