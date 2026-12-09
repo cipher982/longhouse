@@ -1,5 +1,11 @@
 import { expect, test } from "../fixtures";
 import type { Page } from "../fixtures";
+import { resetDatabase } from "../test-utils";
+
+// The assertions start from the empty timeline, so earlier specs' sessions must not leak in.
+test.beforeEach(async ({ request }) => {
+  await resetDatabase(request);
+});
 
 async function assertMachinesPrefetch(page: Page, trigger: "hover" | "keyboard"): Promise<void> {
   await page.goto("/timeline");
