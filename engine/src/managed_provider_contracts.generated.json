@@ -172,7 +172,6 @@
       ],
       "harness_real_managed_session_e2e": true,
       "launch_local": true,
-      "run_once": true,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -654,13 +653,6 @@
           "level": "live_token",
           "source": "factory assertions: helm_launch_visibility_preserved"
         },
-        "run_once": {
-          "level": "hermetic",
-          "source": "engine codex_exec argv/runtime terminal tests plus server one-shot launch tests",
-          "disposition": "implemented",
-          "owner_action": "codex exec live-token transcript canary",
-          "blocker": "budget"
-        },
         "fork_thread": {
           "level": "live_no_token",
           "source": "engine codex_exec installed_codex_forks_into_a_new_thread_that_remembers_the_parent",
@@ -780,8 +772,6 @@
         "codex.interrupt",
         "codex.steer",
         "codex.answer_pause",
-        "codex.run_once",
-        "codex.resume_run_once",
         "codex.turn_start",
         "codex.turn_steer",
         "codex.turn_interrupt",
@@ -1169,7 +1159,6 @@
       "harness_safe_managed_session_scenarios": [],
       "harness_real_managed_session_e2e": true,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -1735,13 +1724,6 @@
           "level": "live_token",
           "source": "factory assertions: claude_helm_launch_registration"
         },
-        "run_once": {
-          "level": "none",
-          "source": "legacy session.run_once is retired; Claude Console uses session.turn.start through claude_print",
-          "disposition": "policy_disabled",
-          "reason": "Legacy session.run_once is retired for Claude; Console turns are turn-scoped rather than one-shot runs.",
-          "routed_to": "session.turn.start through the claude_print adapter"
-        },
         "reattach": {
           "level": "hermetic",
           "source": "Claude channel bridge session state and resume unit coverage",
@@ -2245,7 +2227,6 @@
       ],
       "harness_real_managed_session_e2e": true,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -2619,13 +2600,6 @@
           ],
           "level": "live_token",
           "source": "factory assertions: opencode_helm_launch_registration"
-        },
-        "run_once": {
-          "level": "none",
-          "source": "OpenCode Console uses turn_start; session.run_once is not supported by the engine",
-          "disposition": "policy_disabled",
-          "reason": "The engine has no OpenCode one-shot run path; Console work is turn-scoped.",
-          "routed_to": "session.turn.start through the opencode_run adapter"
         },
         "reattach": {
           "disposition": "implemented",
@@ -3049,7 +3023,6 @@
       "harness_safe_managed_session_scenarios": [],
       "harness_real_managed_session_e2e": true,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -3406,14 +3379,6 @@
           ],
           "level": "live_no_token",
           "source": "factory assertions: hook_inbox_contract_preserved, antigravity_helm_launch_registration"
-        },
-        "run_once": {
-          "level": "none",
-          "source": "Console routes through session.turn.start, not the legacy run_once command",
-          "disposition": "policy_disabled",
-          "reason": "The engine's session.run_once command accepts Codex only. Antigravity Console has one turn-scoped path through session.turn.start. The bounded `agy -p` invocation is still proven upstream behaviour (scripts/qa/provider-control-e2e-canary.py --antigravity-real-run-once), but it is reached only through that path.",
-          "routed_to": "turn_start",
-          "observed_provider_version": "1.5.9"
         },
         "reattach": {
           "disposition": "implemented",
@@ -3842,7 +3807,6 @@
       "harness_safe_managed_session_scenarios": [],
       "harness_real_managed_session_e2e": false,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -4234,13 +4198,6 @@
           ],
           "level": "live_token",
           "source": "factory assertions: cursor_helm_launch_registration"
-        },
-        "run_once": {
-          "level": "none",
-          "source": "Cursor Console mints or resumes a provider thread through cursor_print; the legacy session.run_once command is intentionally Codex-only",
-          "disposition": "policy_disabled",
-          "reason": "Cursor Console has a durable headless path; only the legacy session.run_once command is Codex-only.",
-          "routed_to": "session.turn.start via the cursor_print adapter"
         },
         "reattach": {
           "level": "live_token",
@@ -4648,7 +4605,6 @@
       "harness_safe_managed_session_scenarios": [],
       "harness_real_managed_session_e2e": false,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -5038,13 +4994,6 @@
           ],
           "level": "live_token",
           "source": "factory assertions: pi_helm_launch_registration"
-        },
-        "run_once": {
-          "level": "none",
-          "source": "Console routes through session.turn.start, not the legacy run_once command",
-          "disposition": "policy_disabled",
-          "reason": "Pi Console has one turn-scoped path through session.turn.start.",
-          "routed_to": "turn_start"
         },
         "reattach": {
           "disposition": "implemented",
@@ -5587,7 +5536,6 @@
       "harness_safe_managed_session_scenarios": [],
       "harness_real_managed_session_e2e": false,
       "launch_local": true,
-      "run_once": false,
       "reattach": true,
       "send_input": true,
       "interrupt": true,
@@ -5638,13 +5586,6 @@
           ],
           "level": "live_token",
           "source": "factory assertions: omp_helm_launch_registration"
-        },
-        "run_once": {
-          "level": "none",
-          "source": "Console routes through session.turn.start, not the legacy run_once command",
-          "disposition": "policy_disabled",
-          "reason": "OMP Console has one turn-scoped path through session.turn.start.",
-          "routed_to": "turn_start"
         },
         "reattach": {
           "disposition": "implemented",

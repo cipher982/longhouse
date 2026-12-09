@@ -78,7 +78,6 @@ const COMMAND_INTERRUPT: &str = "session.interrupt";
 const COMMAND_STEER_TEXT: &str = "session.steer_text";
 const COMMAND_ANSWER_PAUSE: &str = "session.answer_pause";
 const COMMAND_TERMINATE: &str = "session.terminate";
-const COMMAND_RUN_ONCE: &str = "session.run_once";
 const COMMAND_TURN_START: &str = "session.turn.start";
 const COMMAND_INVOCATION_CLOSE: &str = "session.invocation.close";
 const COMMAND_TURN_INTERRUPT: &str = "session.turn.interrupt";
@@ -104,7 +103,6 @@ const COMMAND_EXPORT_NATIVE_STATE: &str = "session.export_native_state";
 /// Advertised when this engine can download, decompress, re-key, and resume a
 /// cross-device Antigravity native fork from cached native state.
 const CAPABILITY_ANTIGRAVITY_NATIVE_FORK: &str = "antigravity.native_fork";
-const DEFAULT_CODEX_BIN: &str = "codex";
 const DEFAULT_CURSOR_BIN: &str = "cursor-agent";
 const DEFAULT_OPENCODE_BIN: &str = "opencode";
 const DEFAULT_LONGHOUSE_BIN: &str = "longhouse";
@@ -475,67 +473,6 @@ fn payload_required_string(
             code: "invalid_command".to_string(),
             message: format!("payload.{key} is required"),
         })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LaunchResumeTarget {
-    thread_id: String,
-    thread_path: Option<String>,
-}
-
-fn payload_resume_target(
-    payload: &Value,
-) -> std::result::Result<Option<LaunchResumeTarget>, CommandError> {
-    let mode = payload
-        .get("mode")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("fresh");
-    if mode != "fresh" && mode != "continue" {
-        return Err(CommandError {
-            code: "invalid_command".to_string(),
-            message: "payload.mode must be fresh or continue".to_string(),
-        });
-    }
-    let resume = payload.get("resume");
-    if mode != "continue" && resume.is_none() {
-        return Ok(None);
-    }
-    if mode != "continue" {
-        return Err(CommandError {
-            code: "invalid_command".to_string(),
-            message: "payload.resume requires mode=continue".to_string(),
-        });
-    }
-    let Some(resume) = resume.and_then(Value::as_object) else {
-        return Err(CommandError {
-            code: "invalid_command".to_string(),
-            message: "payload.resume is required for mode=continue".to_string(),
-        });
-    };
-    let thread_id = resume
-        .get("thread_id")
-        .or_else(|| resume.get("threadId"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| CommandError {
-            code: "invalid_command".to_string(),
-            message: "payload.resume.thread_id is required for mode=continue".to_string(),
-        })?;
-    let thread_path = resume
-        .get("thread_path")
-        .or_else(|| resume.get("threadPath"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string);
-    Ok(Some(LaunchResumeTarget {
-        thread_id,
-        thread_path,
-    }))
 }
 
 fn payload_optional_string(payload: &Value, key: &'static str) -> Option<String> {
@@ -1775,10 +1712,10 @@ mod tests {
         assert!(supports
             .iter()
             .any(|item| item.as_str() == Some("codex.send")));
-        assert!(supports
+        assert!(!supports
             .iter()
             .any(|item| item.as_str() == Some("codex.run_once")));
-        assert!(supports
+        assert!(!supports
             .iter()
             .any(|item| item.as_str() == Some("codex.resume_run_once")));
         assert!(supports
@@ -1825,49 +1762,6 @@ mod tests {
     }
 
     #[test]
-    fn launch_resume_target_parses_continue_payload() {
-        let target = payload_resume_target(&json!({
-            "mode": "continue",
-            "resume": {
-                "thread_id": "thread-abc",
-                "thread_path": "/tmp/thread-abc.jsonl",
-            }
-        }))
-        .unwrap()
-        .unwrap();
-
-        assert_eq!(target.thread_id, "thread-abc");
-        assert_eq!(target.thread_path.as_deref(), Some("/tmp/thread-abc.jsonl"));
-    }
-
-    #[test]
-    fn launch_resume_target_requires_thread_id_for_continue() {
-        let err = payload_resume_target(&json!({
-            "mode": "continue",
-            "resume": {
-                "thread_path": "/tmp/thread-abc.jsonl",
-            }
-        }))
-        .unwrap_err();
-
-        assert_eq!(err.code, "invalid_command");
-        assert!(err.message.contains("thread_id"));
-    }
-
-    #[test]
-    fn launch_resume_target_rejects_resume_without_continue_mode() {
-        let err = payload_resume_target(&json!({
-            "resume": {
-                "thread_id": "thread-abc",
-            }
-        }))
-        .unwrap_err();
-
-        assert_eq!(err.code, "invalid_command");
-        assert!(err.message.contains("mode=continue"));
-    }
-
-    #[test]
     fn console_turn_provider_admission_covers_every_admitted_console_adapter() {
         for provider in ["codex", "claude", "opencode", "cursor", "pi"] {
             assert!(
@@ -1888,7 +1782,7 @@ mod tests {
         assert_eq!(resolved, "/provider/codex-1.2.3/codex");
         assert_eq!(
             console_provider_binary_with_env("codex", &|_| None),
-            DEFAULT_CODEX_BIN
+            "codex"
         );
 
         let staged_claude = OsString::from("/provider/claude-4.5.0/claude-staged");
@@ -1968,7 +1862,6 @@ mod tests {
             let evidence = provider["operation_evidence"].as_object().unwrap();
             for operation in [
                 "launch_local",
-                "run_once",
                 "reattach",
                 "send_input",
                 "interrupt",
@@ -2114,22 +2007,6 @@ mod tests {
                 COMMAND_ANSWER_PAUSE,
                 uuid::Uuid::new_v4().to_string(),
                 json!({"provider": provider, "request_key": "probe", "provider_request_id": "probe", "decision": "answer"}),
-            ),
-            "run_once" => (
-                COMMAND_RUN_ONCE,
-                uuid::Uuid::new_v4().to_string(),
-                json!({"provider": provider, "cwd": missing_cwd, "initial_prompt": "probe", "run_id": run_id}),
-            ),
-            "resume_run_once" => (
-                COMMAND_RUN_ONCE,
-                uuid::Uuid::new_v4().to_string(),
-                json!({
-                    "provider": provider,
-                    "cwd": missing_cwd,
-                    "initial_prompt": "probe",
-                    "run_id": run_id,
-                    "resume_thread_id": thread_id,
-                }),
             ),
             "turn_start" => (
                 COMMAND_TURN_START,
@@ -2517,6 +2394,8 @@ mod tests {
             ("claude", "launch"),
             ("claude", "continue"),
             ("codex", "terminate"),
+            ("codex", "run_once"),
+            ("codex", "resume_run_once"),
             ("codex", "launch"),
             ("codex", "continue"),
             ("antigravity", "invocation_close"),
@@ -2608,8 +2487,8 @@ mod tests {
         );
         assert!(!supports.contains(&"codex.launch".to_string()));
         assert!(!supports.contains(&"codex.continue".to_string()));
-        assert!(supports.contains(&"codex.run_once".to_string()));
-        assert!(supports.contains(&"codex.resume_run_once".to_string()));
+        assert!(!supports.contains(&"codex.run_once".to_string()));
+        assert!(!supports.contains(&"codex.resume_run_once".to_string()));
         assert!(supports.contains(&"codex.turn_start".to_string()));
 
         // Capability discovery and Console dispatch resolve the same exact
@@ -2662,8 +2541,8 @@ mod tests {
         assert!(supports.contains(&"codex.sign_in".to_string()));
         assert!(!supports.contains(&"codex.launch".to_string()));
         assert!(!supports.contains(&"codex.continue".to_string()));
-        assert!(supports.contains(&"codex.run_once".to_string()));
-        assert!(supports.contains(&"codex.resume_run_once".to_string()));
+        assert!(!supports.contains(&"codex.run_once".to_string()));
+        assert!(!supports.contains(&"codex.resume_run_once".to_string()));
         assert!(supports.contains(&"codex.turn_start".to_string()));
         assert!(!supports.contains(&"claude.launch".to_string()));
         assert!(!supports.contains(&"claude.continue".to_string()));
@@ -3578,46 +3457,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn run_once_rejects_missing_initial_prompt() {
+    async fn retired_session_run_once_command_is_rejected() {
         let mut cache = command_cache();
         let result = handle_command_frame(
             json!({
                 "type": "command",
-                "command_id": "cmd-run-once-no-prompt",
+                "command_id": "cmd-run-once-retired",
                 "session_id": "00000000-0000-0000-0000-000000000101",
-                "command_type": COMMAND_RUN_ONCE,
+                "command_type": "session.run_once",
                 "payload": {
                     "provider": "codex",
                     "cwd": "/tmp",
                     "run_id": "00000000-0000-0000-0000-000000000201",
-                },
-            }),
-            &mut cache,
-            &test_config(),
-        )
-        .await;
-
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["error"]["code"], "invalid_command");
-        assert!(result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("initial_prompt"));
-    }
-
-    #[tokio::test]
-    async fn run_once_rejects_unsupported_provider() {
-        let mut cache = command_cache();
-        let result = handle_command_frame(
-            json!({
-                "type": "command",
-                "command_id": "cmd-run-once-provider",
-                "session_id": "00000000-0000-0000-0000-000000000102",
-                "command_type": COMMAND_RUN_ONCE,
-                "payload": {
-                    "provider": "claude",
-                    "cwd": "/tmp",
-                    "run_id": "00000000-0000-0000-0000-000000000202",
                     "initial_prompt": "do it",
                 },
             }),
@@ -3627,40 +3478,7 @@ mod tests {
         .await;
 
         assert_eq!(result["ok"], false);
-        assert_eq!(result["error"]["code"], "provider_unsupported");
-    }
-
-    #[tokio::test]
-    async fn run_once_resume_rejects_missing_thread_id() {
-        let mut cache = command_cache();
-        let result = handle_command_frame(
-            json!({
-                "type": "command",
-                "command_id": "cmd-run-once-resume-no-thread",
-                "session_id": "00000000-0000-0000-0000-000000000103",
-                "command_type": COMMAND_RUN_ONCE,
-                "payload": {
-                    "provider": "codex",
-                    "cwd": "/tmp",
-                    "run_id": "00000000-0000-0000-0000-000000000203",
-                    "initial_prompt": "continue it",
-                    "mode": "continue",
-                    "resume": {
-                        "thread_path": "/tmp/thread.jsonl"
-                    }
-                },
-            }),
-            &mut cache,
-            &test_config(),
-        )
-        .await;
-
-        assert_eq!(result["ok"], false);
-        assert_eq!(result["error"]["code"], "invalid_command");
-        assert!(result["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("thread_id"));
+        assert_eq!(result["error"]["code"], "unsupported_command");
     }
 
     #[tokio::test]

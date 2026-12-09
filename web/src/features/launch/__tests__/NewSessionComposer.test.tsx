@@ -289,7 +289,7 @@ describe("NewSessionComposer", () => {
           machine_name: "cinder",
           online: true,
           control_channel_status: "connected",
-          supports: ["codex.turn_start", "codex.run_once"],
+          supports: ["codex.turn_start"],
           control_operations_by_provider: { codex: ["turn_start"] },
           last_seen_at: "2026-05-12T13:00:00Z",
           engine_build: "abc",

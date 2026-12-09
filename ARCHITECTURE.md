@@ -94,7 +94,7 @@ supports. The modes map to its fields as follows.
 | --- | --- |
 | Shadow | discovered or unmanaged import; no `launch_*` capability |
 | Helm | `launch_local`, plus adapter-proven live controls such as `steer_active_turn` and `send_input` |
-| Console | `turn_start`; `run_once` (legacy, being retired) |
+| Console | `turn_start` |
 
 A persistent no-terminal process is not a fourth mode and not a valid Helm launch.
 
