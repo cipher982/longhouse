@@ -959,4 +959,211 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn is_unrestricted_and_describe_cover_all_scope_combinations() {
+        let all = ImportScope::all("cli");
+        assert!(all.is_unrestricted());
+        assert_eq!(all.describe(), "all local history");
+
+        // Projects listed alongside an unrestricted scope do not change the description.
+        let all_with_projects = ImportScope {
+            projects: vec![PathBuf::from("/work/a")],
+            ..all
+        };
+        assert!(all_with_projects.is_unrestricted());
+        assert_eq!(all_with_projects.describe(), "all local history");
+
+        let bounded = scope_since("2026-09-30T12:00:00Z", &[]);
+        assert!(!bounded.is_unrestricted());
+        let bounded_desc = bounded.describe();
+        assert!(bounded_desc.starts_with("sessions that start on or after "));
+        assert!(!bounded_desc.contains("plus the full history"));
+
+        let bounded_with_projects = scope_since("2026-09-30T12:00:00Z", &["/work/a", "/work/b"]);
+        assert!(!bounded_with_projects.is_unrestricted());
+        let projects_desc = bounded_with_projects.describe();
+        assert!(projects_desc.starts_with("sessions that start on or after "));
+        assert!(projects_desc.ends_with(", plus the full history of: /work/a, /work/b"));
+    }
+
+    #[test]
+    fn exact_since_boundary_is_admitted_and_not_older() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boundary.jsonl");
+        let exact_record = at("2026-09-30T12:00:00Z");
+        fs::write(
+            &path,
+            format!("{{\"timestamp\":\"{}\"}}\n", exact_record.to_rfc3339()),
+        )
+        .unwrap();
+
+        // First record timestamp == since: must be admitted (not strictly older).
+        let scope_at_record = ImportScope::starting(exact_record, "cli");
+        assert!(scope_at_record.admits_file(&path));
+
+        // File creation/mtime == since: file_is_older must be false.
+        let exact_file = file_time(&path).unwrap();
+        let scope_at_file = ImportScope::starting(exact_file, "cli");
+        assert!(!scope_at_file.file_is_older(&path));
+    }
+
+    #[test]
+    fn load_errors_on_non_not_found_io_failure_and_fingerprint_tracks_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(fingerprint(dir.path()), None);
+
+        // Creating a directory at the scope file path triggers EISDIR (not NotFound).
+        fs::create_dir(ImportScope::path(dir.path())).unwrap();
+        assert!(ImportScope::load(dir.path()).is_err());
+        fs::remove_dir(ImportScope::path(dir.path())).unwrap();
+
+        let first = ImportScope::all("cli");
+        first.save(dir.path()).unwrap();
+        let fp1 = fingerprint(dir.path()).expect("fingerprint exists after save");
+        assert!(fp1.1 > 0);
+
+        let second = scope_since("2026-09-30T12:00:00Z", &["/work/a", "/work/b"]);
+        second.save(dir.path()).unwrap();
+        let fp2 = fingerprint(dir.path()).expect("fingerprint exists after update");
+        assert_ne!(fp1.1, fp2.1);
+    }
+
+    #[test]
+    fn file_started_at_keeps_file_time_when_first_record_is_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("future-record.jsonl");
+        let future = Utc::now() + chrono::Duration::hours(1);
+        fs::write(
+            &path,
+            format!("{{\"timestamp\":\"{}\"}}\n", future.to_rfc3339()),
+        )
+        .unwrap();
+        let expected_file_time = file_time(&path).unwrap();
+        assert_eq!(file_started_at(&path), Some(expected_file_time));
+    }
+
+    #[test]
+    fn peek_head_handles_long_lines_split_facts_and_exact_window_limit() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // A ~4 KiB first line (e.g. Codex system prompt) is well above `64 + 1024`
+        // and inside `64 * 1024`, so it must still be parsed.
+        let codex_long = dir.path().join("codex-long.jsonl");
+        let prompt = "p".repeat(4096);
+        fs::write(
+            &codex_long,
+            format!("{{\"prompt\":\"{prompt}\",\"cwd\":\"/work/codex-long\"}}\n"),
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&codex_long).as_deref(), Some("/work/codex-long"));
+
+        // Split facts across lines: line 1 has only cwd, line 2 has timestamp.
+        let split = dir.path().join("split.jsonl");
+        fs::write(
+            &split,
+            "{\"cwd\":\"/work/split\"}\n{\"timestamp\":\"2026-01-05T00:00:00Z\"}\n",
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&split).as_deref(), Some("/work/split"));
+        assert_eq!(
+            file_first_record_at(&split),
+            Some(at("2026-01-05T00:00:00Z"))
+        );
+
+        // Single line without a trailing newline shorter than CWD_PEEK_BYTES is parsed.
+        let no_nl = dir.path().join("no-nl.jsonl");
+        fs::write(
+            &no_nl,
+            "{\"cwd\":\"/work/no-nl\",\"timestamp\":\"2026-01-06T00:00:00Z\"}",
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&no_nl).as_deref(), Some("/work/no-nl"));
+
+        // Single line without a trailing newline at EXACTLY CWD_PEEK_BYTES may be
+        // truncated at the window edge and must not be parsed.
+        let exact_limit = dir.path().join("exact-limit.jsonl");
+        let prefix = "{\"cwd\":\"/work/exact\",\"pad\":\"";
+        let suffix = "\"}";
+        let pad_len = CWD_PEEK_BYTES - prefix.len() - suffix.len();
+        let body = format!("{prefix}{}{suffix}", "x".repeat(pad_len));
+        assert_eq!(body.len(), CWD_PEEK_BYTES);
+        fs::write(&exact_limit, body).unwrap();
+        assert_eq!(file_cwd(&exact_limit), None);
+    }
+
+    #[test]
+    fn head_cache_re_reads_partial_entries_and_retains_final_ones() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. Partial facts (timestamp only): must re-read once the file grows with cwd.
+        let partial = dir.path().join("partial.jsonl");
+        fs::write(&partial, "{\"timestamp\":\"2026-01-01T00:00:00Z\"}\n").unwrap();
+        assert_eq!(
+            file_first_record_at(&partial),
+            Some(at("2026-01-01T00:00:00Z"))
+        );
+        assert_eq!(file_cwd(&partial), None);
+        fs::write(
+            &partial,
+            "{\"timestamp\":\"2026-01-01T00:00:00Z\"}\n{\"cwd\":\"/work/partial\"}\n",
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&partial).as_deref(), Some("/work/partial"));
+
+        // 2. Complete facts (both cwd and timestamp): cached even if the file length
+        //    later changes or another file is read in between.
+        let complete = dir.path().join("complete.jsonl");
+        fs::write(
+            &complete,
+            "{\"cwd\":\"/work/original\",\"timestamp\":\"2026-01-02T00:00:00Z\"}\n",
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&complete).as_deref(), Some("/work/original"));
+        let other = dir.path().join("other.jsonl");
+        fs::write(&other, "{\"cwd\":\"/work/other\"}\n").unwrap();
+        assert_eq!(file_cwd(&other).as_deref(), Some("/work/other"));
+        // Overwrite with different length and different cwd; complete cache entry stays final.
+        fs::write(
+            &complete,
+            "{\"cwd\":\"/work/changed-after-complete\",\"timestamp\":\"2026-01-03T00:00:00Z\"}\n",
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&complete).as_deref(), Some("/work/original"));
+
+        // 3. Full peek window (>= CWD_PEEK_BYTES) with missing facts stays final even
+        //    if the file length later changes.
+        let full_window = dir.path().join("full-window.jsonl");
+        let filler = format!("{{\"note\":\"{}\"}}\n", "x".repeat(1000));
+        fs::write(&full_window, filler.repeat(80)).unwrap();
+        assert_eq!(file_cwd(&full_window), None);
+        fs::write(
+            &full_window,
+            format!("{{\"cwd\":\"/work/rewritten\"}}\n{}", filler.repeat(85)),
+        )
+        .unwrap();
+        assert_eq!(file_cwd(&full_window), None);
+    }
+
+    #[test]
+    fn record_timestamp_distinguishes_epoch_seconds_and_millis_at_boundary() {
+        // Epoch seconds (<= 100_000_000_000).
+        let sec = serde_json::json!({"timestamp": 1_768_039_200_i64});
+        assert_eq!(
+            record_timestamp(&sec),
+            DateTime::from_timestamp(1_768_039_200, 0)
+        );
+        // Exact threshold 100_000_000_000 is still treated as seconds (`>` not `>=`).
+        let boundary = serde_json::json!({"timestamp": 100_000_000_000_i64});
+        assert_eq!(
+            record_timestamp(&boundary),
+            DateTime::from_timestamp(100_000_000_000, 0)
+        );
+        // Just above threshold is treated as milliseconds.
+        let millis = serde_json::json!({"timestamp": 100_000_000_001_i64});
+        assert_eq!(
+            record_timestamp(&millis),
+            DateTime::from_timestamp_millis(100_000_000_001)
+        );
+    }
 }

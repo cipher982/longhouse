@@ -182,6 +182,18 @@ mod tests {
             );
         }
         assert_eq!(console_argv("omp"), vec!["--auto-approve".to_string()]);
+        assert_eq!(
+            console_argv("cursor"),
+            vec![
+                "--trust".to_string(),
+                "--force".to_string(),
+                "--approve-mcps".to_string(),
+            ]
+        );
+        for provider in ["codex", "opencode", "pi"] {
+            assert!(console_argv(provider).is_empty(), "{provider}");
+        }
+        assert!(console_posture("unknown-provider").is_none());
     }
 
     /// Helm passes through the user's own flags and adds no permission flag.

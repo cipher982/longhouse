@@ -671,4 +671,51 @@ mod tests {
         assert!(next.is_ok(), "{:?}", next.err());
         monitor.await.unwrap();
     }
+
+    #[test]
+    fn ending_debug_includes_struct_name() {
+        let ending = Ending::default();
+        assert!(format!("{ending:?}").contains("Ending"));
+    }
+
+    /// Dropping an unrelated lock within [`FORK_SHARED_LOCK_GRACE`] must retain
+    /// another session's recent-release record so its fork-shared-descriptor
+    /// retry still succeeds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dropping_another_lock_preserves_recent_release_grace_for_first_session() {
+        use std::os::unix::io::AsRawFd;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let first = ConversationLock::acquire(&home, "codex", "sess-a", None).unwrap();
+        // SAFETY: duplicate descriptor owned by this test; closed below.
+        let shared = unsafe {
+            libc::fcntl(
+                first._session_lock.file.as_ref().unwrap().as_raw_fd(),
+                libc::F_DUPFD_CLOEXEC,
+                0,
+            )
+        };
+        assert!(shared >= 0);
+        // Drop first session (recording its release), then immediately acquire and drop
+        // a second unrelated session (triggering `recently_released().retain(...)`).
+        drop(first);
+        let second = ConversationLock::acquire(&home, "codex", "sess-b", None).unwrap();
+        drop(second);
+
+        let closer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            // SAFETY: closes the duplicate made above once.
+            unsafe { libc::close(shared) };
+        });
+        let reacquired = ConversationLock::acquire_after_own_release(
+            &home,
+            "codex",
+            "sess-a",
+            None,
+            OWN_RELEASE_WAIT,
+        )
+        .await;
+        assert!(reacquired.is_ok(), "{:?}", reacquired.err());
+        closer.await.unwrap();
+    }
 }

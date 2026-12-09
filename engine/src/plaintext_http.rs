@@ -68,9 +68,7 @@ fn parse_ipv4(host: &str) -> Option<Ipv4Addr> {
     let mut parts = host.split('.');
     for octet in &mut octets {
         let part = parts.next()?;
-        if part.is_empty()
-            || part.len() > 3
-            || !part.bytes().all(|byte| byte.is_ascii_digit())
+        if !part.bytes().all(|byte| byte.is_ascii_digit())
             || (part.len() > 1 && part.starts_with('0'))
         {
             return None;
@@ -131,12 +129,14 @@ pub fn classify_host(host: &str) -> HostClass {
     if let Some(address) = parse_ipv4(host) {
         return classify_ipv4(address);
     }
-    if host.is_empty() || host.split('.').any(str::is_empty) {
+    // Empty strings and leading/trailing/consecutive dots (including bare
+    // ".ts.net" and ".local") produce an empty label here and fall to Public.
+    if host.split('.').any(str::is_empty) {
         return HostClass::Public;
     }
-    if host.ends_with(TAILSCALE_SUFFIX) && host.len() > TAILSCALE_SUFFIX.len() {
+    if host.ends_with(TAILSCALE_SUFFIX) {
         HostClass::Tailscale
-    } else if host.ends_with(LOCAL_SUFFIX) && host.len() > LOCAL_SUFFIX.len() {
+    } else if host.ends_with(LOCAL_SUFFIX) {
         HostClass::Lan
     } else {
         HostClass::Public
@@ -255,6 +255,15 @@ impl LocalNetwork for SystemNetwork {
 }
 
 #[cfg(unix)]
+fn interface_addr_from_flags(addr: IpAddr, flags: libc::c_int) -> InterfaceAddr {
+    InterfaceAddr {
+        addr,
+        up: flags & libc::IFF_UP != 0,
+        point_to_point: flags & libc::IFF_POINTOPOINT != 0,
+    }
+}
+
+#[cfg(unix)]
 fn system_interface_addrs() -> Vec<InterfaceAddr> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `head` with a list this function frees below.
@@ -286,11 +295,7 @@ fn system_interface_addrs() -> Vec<InterfaceAddr> {
             }
         };
         let flags = entry.ifa_flags as libc::c_int;
-        out.push(InterfaceAddr {
-            addr,
-            up: flags & libc::IFF_UP != 0,
-            point_to_point: flags & libc::IFF_POINTOPOINT != 0,
-        });
+        out.push(interface_addr_from_flags(addr, flags));
     }
     // SAFETY: `head` came from a successful getifaddrs and is freed once.
     unsafe { libc::freeifaddrs(head) };
@@ -749,10 +754,103 @@ mod tests {
     fn the_system_interface_list_includes_loopback() {
         let interfaces = SystemNetwork.interface_addrs();
         assert!(
-            interfaces
-                .iter()
-                .any(|entry| entry.addr.is_loopback() && entry.up),
-            "{interfaces:?}"
+            interfaces.iter().any(|entry| {
+                entry.addr == IpAddr::V4(Ipv4Addr::LOCALHOST) && entry.up && !entry.point_to_point
+            }),
+            "missing IPv4 loopback: {interfaces:?}"
+        );
+        assert!(
+            interfaces.iter().any(|entry| {
+                entry.addr == IpAddr::V6(Ipv6Addr::LOCALHOST) && entry.up && !entry.point_to_point
+            }),
+            "missing IPv6 loopback: {interfaces:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interface_addr_from_flags_decodes_up_and_point_to_point_bits() {
+        let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let neither = interface_addr_from_flags(ip, 0);
+        assert!(!neither.up && !neither.point_to_point);
+
+        let up_only = interface_addr_from_flags(ip, libc::IFF_UP);
+        assert!(up_only.up && !up_only.point_to_point);
+
+        let p2p_only = interface_addr_from_flags(ip, libc::IFF_POINTOPOINT);
+        assert!(!p2p_only.up && p2p_only.point_to_point);
+
+        let both = interface_addr_from_flags(ip, libc::IFF_UP | libc::IFF_POINTOPOINT);
+        assert!(both.up && both.point_to_point);
+    }
+
+    #[test]
+    fn outcome_usable_is_true_only_for_allowed_variants() {
+        assert!(Outcome::Allowed.usable());
+        assert!(Outcome::AllowedWarn.usable());
+        assert!(!Outcome::RefusedLan.usable());
+        assert!(!Outcome::RefusedPublic.usable());
+        assert!(!Outcome::Invalid.usable());
+    }
+
+    #[test]
+    fn parse_ipv4_rejects_signs_leading_zeros_and_overlong_octets() {
+        assert_eq!(parse_ipv4("0.0.0.0"), Some(Ipv4Addr::new(0, 0, 0, 0)));
+        assert_eq!(parse_ipv4("127.0.0.1"), Some(Ipv4Addr::LOCALHOST));
+        // Rust's `u8::from_str` accepts leading '+', so explicit digit filtering matters.
+        assert_eq!(parse_ipv4("127.+0.0.1"), None);
+        assert_eq!(parse_ipv4("+10.0.0.1"), None);
+        // Leading zeros could be parsed as octal by other components.
+        assert_eq!(parse_ipv4("010.0.0.1"), None);
+        assert_eq!(parse_ipv4("127.0.0.01"), None);
+        assert_eq!(parse_ipv4("0001.0.0.1"), None);
+        assert_eq!(parse_ipv4("1000.0.0.1"), None);
+        assert_eq!(parse_ipv4("10..0.1"), None);
+        assert_eq!(classify_host("010.0.0.1"), HostClass::Public);
+        assert_eq!(classify_host("127.+0.0.1"), HostClass::Public);
+        assert_eq!(classify_host(".ts.net"), HostClass::Public);
+        assert_eq!(classify_host(".local"), HostClass::Public);
+    }
+
+    #[test]
+    fn needs_tailscale_route_matches_only_plain_http_tailscale_destinations() {
+        assert!(needs_tailscale_route("http://100.64.0.1:8080"));
+        assert!(needs_tailscale_route("http://box.tail1234.ts.net:8080"));
+        assert!(!needs_tailscale_route("https://100.64.0.1:8080"));
+        assert!(!needs_tailscale_route("https://box.tail1234.ts.net"));
+        assert!(!needs_tailscale_route("http://127.0.0.1:8080"));
+        assert!(!needs_tailscale_route("http://192.168.1.20:8080"));
+        assert!(!needs_tailscale_route("http://demo.longhouse.ai"));
+    }
+
+    #[test]
+    fn env_opt_in_accepts_truthy_values_and_rejects_falsy_ones() {
+        for truthy in ["1", "true", "TRUE", " yes ", "On"] {
+            temp_env::with_var(OPT_IN_ENV, Some(truthy), || {
+                assert!(env_opt_in(), "expected {truthy:?} to enable opt-in");
+            });
+        }
+        for falsy in ["", "0", "false", "no", "off", "2"] {
+            temp_env::with_var(OPT_IN_ENV, Some(falsy), || {
+                assert!(!env_opt_in(), "expected {falsy:?} not to enable opt-in");
+            });
+        }
+        temp_env::with_var_unset(OPT_IN_ENV, || {
+            assert!(!env_opt_in());
+        });
+    }
+
+    #[test]
+    fn system_network_resolves_loopback_and_require_tailscale_route_enforces_errors() {
+        let resolved = SystemNetwork.resolve("127.0.0.1").unwrap();
+        assert!(
+            resolved.contains(&IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            "{resolved:?}"
+        );
+        assert!(require_tailscale_route("http://127.0.0.1:8080").is_ok());
+        assert!(
+            require_tailscale_route("http://nonexistent-longhouse-test.invalid.ts.net:8080")
+                .is_err()
         );
     }
 
