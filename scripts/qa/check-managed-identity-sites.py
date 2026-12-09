@@ -53,6 +53,11 @@ PROVIDER_SPAWN = re.compile(
     # spawn needs one however it is imported or aliased, and the function
     # that builds it is the one that must apply the overlay.
     r"|\bPtyCommand\s*\{"
+    # Providers are spawned through spawn_responsibility's factories so macOS
+    # charges privacy prompts to the provider, not longhouse-engine. The call
+    # site is the spawn: matching only Command::new stopped checking every
+    # launcher the day they moved to the factory.
+    r"|\b(?:tokio_)?provider_command\("
 )
 SPAWN_WINDOW = 2500
 NO_IDENTITY_MARKER = "no managed identity:"

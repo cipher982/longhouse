@@ -53,6 +53,8 @@ pub fn run_trampoline_if_requested() {
 /// A `std::process::Command` for a provider: through the disclaiming trampoline
 /// when a Longhouse process would otherwise be charged, else the program itself.
 pub fn provider_command(program: impl AsRef<OsStr>) -> std::process::Command {
+    // no managed identity: this only builds the command; every caller is a
+    // launch site the identity check holds to applying the overlay itself.
     match trampoline_binary() {
         Some(binary) => {
             let mut command = std::process::Command::new(binary);
@@ -68,6 +70,7 @@ pub fn provider_command(program: impl AsRef<OsStr>) -> std::process::Command {
 
 /// [`provider_command`] for tokio.
 pub fn tokio_provider_command(program: impl AsRef<OsStr>) -> tokio::process::Command {
+    // no managed identity: as for provider_command, the caller applies it.
     match trampoline_binary() {
         Some(binary) => {
             let mut command = tokio::process::Command::new(binary);
