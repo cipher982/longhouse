@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { connectEventStream, connectSessionWorkspaceStream, connectTimelineSessionsStream, nudgeEventStreams } from "../agents";
 import { hostLinkStore } from "@/shared/hostLink/store";
+import { noteAccessExpiry, resetAccessRefreshForTests } from "@/shared/auth/auth-refresh";
 
 type EventListener = (event: MessageEvent) => void;
 
@@ -314,5 +315,27 @@ describe("connectEventStream recovery", () => {
     nudgeEventStreams();
     expect(MockEventSource.instances.length).toBe(before + 1);
     stop();
+  });
+
+  it("refreshes a lapsed access cookie before it reconnects", async () => {
+    // EventSource cannot see the 401 a lapsed cookie earns, so each reconnect
+    // after a deploy failed until some other request happened to refresh.
+    vi.stubGlobal("navigator", {});
+    const order: string[] = [];
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      order.push(`fetch ${String(input)}`);
+      return new Response(JSON.stringify({ expires_in: 600 }), { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+    const stop = connectEventStream("/s", () => order.push("connect"));
+    order.length = 0;
+    // The tab slept past the cookie's expiry; its refresh timer never ran.
+    vi.setSystemTime(Date.now() + 700_000);
+    fail(MockEventSource.instances.at(-1)!);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(order).toEqual([expect.stringContaining("/auth/refresh"), "connect"]);
+    stop();
+    resetAccessRefreshForTests();
   });
 });

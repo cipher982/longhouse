@@ -139,6 +139,22 @@ def _issue_access_token(
     return _encode_jwt(payload, JWT_SECRET)
 
 
+def unverified_token_expiry(token: str | None) -> float | None:
+    """Return a validated token's ``exp`` (epoch seconds), or None.
+
+    Callers verify the token first. This second, unverified decode is only a
+    timer input (when to close a socket, when a page should refresh); a forged
+    expiry authorizes nothing because validation remains the gate.
+    """
+    if not token:
+        return None
+    try:
+        payload = jwt.decode(token, options={"verify_signature": False})
+        return float(payload["exp"])
+    except (KeyError, TypeError, ValueError, jwt.PyJWTError):
+        return None
+
+
 def _encode_jwt(payload: dict[str, Any], secret: str) -> str:
     """Encode a compact HS256 JWT."""
 
@@ -147,6 +163,7 @@ def _encode_jwt(payload: dict[str, Any], secret: str) -> str:
 
 __all__ = [
     "ACCESS_TOKEN_LIFETIME",
+    "unverified_token_expiry",
     "JWT_SECRET",
     "SESSION_TOKEN_KIND",
     "_clear_refresh_cookie",

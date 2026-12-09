@@ -51,6 +51,8 @@ from zerg.auth.session_tokens import _clear_session_cookie
 from zerg.auth.session_tokens import _issue_access_token
 from zerg.auth.session_tokens import _set_refresh_cookie
 from zerg.auth.session_tokens import _set_session_cookie
+from zerg.auth.session_tokens import unverified_token_expiry
+from zerg.auth.strategy import request_session_cookie
 from zerg.config import get_settings
 from zerg.dependencies.browser_auth import get_current_browser_user
 from zerg.dependencies.browser_auth import get_optional_browser_user
@@ -472,14 +474,31 @@ def verify_session(_request: Request, _user=Depends(get_current_browser_user)):
     return response
 
 
+def _access_expires_in(request: Request) -> int | None:
+    """Seconds left on this browser's access cookie, or None when it has none.
+
+    The cookie is HttpOnly, so the page cannot read when it lapses. Without
+    this the page learned only from a 401: the first request after the cookie
+    expired (a presence heartbeat, an event-stream reconnect) failed before
+    anything refreshed it. The page refreshes a little before this instead.
+    """
+    if request.headers.get("Authorization") is not None:
+        return None
+    expires_at = unverified_token_expiry(request_session_cookie(request))
+    if expires_at is None:
+        return None
+    return max(0, int(expires_at - time.time()))
+
+
 @router.get("/status")
-def auth_status(response: Response, _request: Request, user=Depends(get_optional_browser_user)):
+def auth_status(response: Response, request: Request, user=Depends(get_optional_browser_user)):
     _set_no_store(response)
     if not user:
         return {"authenticated": False, "user": None}
 
     return {
         "authenticated": True,
+        "access_expires_in": _access_expires_in(request),
         "user": {
             "id": user.id,
             "email": user.email,

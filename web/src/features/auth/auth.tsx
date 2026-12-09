@@ -5,6 +5,7 @@ import { Navigate, useLocation } from 'react-router';
 import { toast } from 'react-hot-toast';
 import {
   AUTH_REQUEST_TIMEOUT_MS,
+  noteAccessExpiry,
   refreshAccessToken,
   RefreshUnavailableError,
   withRefreshesStopped,
@@ -175,6 +176,8 @@ async function loginWithPassword(password: string): Promise<{ access_token: stri
 type AuthStatusResponse = {
   authenticated: boolean;
   user: User | null;
+  /** Seconds left on the HttpOnly access cookie; null without one (auth disabled, bearer). */
+  access_expires_in?: number | null;
 };
 
 async function fetchSignedInUser(): Promise<User | null> {
@@ -185,7 +188,10 @@ async function fetchSignedInUser(): Promise<User | null> {
     throw new HttpError(`Failed to get auth status (${response.status})`, response.status);
   }
   const data = await readAuthJson<AuthStatusResponse>(response);
-  return data.authenticated ? data.user : null;
+  if (!data.authenticated) return null;
+  // Refresh before the cookie lapses instead of after the first 401.
+  noteAccessExpiry(data.access_expires_in);
+  return data.user;
 }
 
 async function getCurrentUser(): Promise<User | null> {

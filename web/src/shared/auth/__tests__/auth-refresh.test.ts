@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as loginRedirect from "../loginRedirect";
-import { fetchWithRefresh, refreshAccessToken, withRefreshesStopped } from "../auth-refresh";
+import {
+  fetchWithRefresh,
+  noteAccessExpiry,
+  refreshAccessIfDue,
+  refreshAccessToken,
+  resetAccessRefreshForTests,
+  withRefreshesStopped,
+} from "../auth-refresh";
 
 describe("fetchWithRefresh", () => {
   beforeEach(() => {
@@ -190,5 +197,104 @@ describe("refresh and logout share one lock", () => {
     finish("this tab");
 
     expect(await first).toBe("this tab");
+  });
+});
+
+describe("refresh ahead of access-cookie expiry", () => {
+  const refreshCalls = (fetchMock: ReturnType<typeof vi.fn>) =>
+    fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/auth/refresh")).length;
+  const refreshed = (expiresIn: number) =>
+    new Response(JSON.stringify({ expires_in: expiresIn, token_type: "bearer" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse("2026-12-09T20:00:00Z"));
+    window.localStorage.clear();
+    resetAccessRefreshForTests();
+    vi.stubGlobal("navigator", {});
+  });
+
+  afterEach(() => {
+    resetAccessRefreshForTests();
+    window.localStorage.clear();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("refreshes a minute before a ten-minute cookie lapses, then again on the new one", async () => {
+    // The bug: nothing refreshed until a request got a 401, so the presence
+    // heartbeat 10-11 minutes after sign-in always failed first.
+    const fetchMock = vi.fn(async () => refreshed(600));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+
+    await vi.advanceTimersByTimeAsync(539_000);
+    expect(refreshCalls(fetchMock)).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(refreshCalls(fetchMock)).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(540_000);
+    expect(refreshCalls(fetchMock)).toBe(2);
+  });
+
+  it("refreshes at once when the tab wakes after its timer was held back", async () => {
+    const fetchMock = vi.fn(async () => refreshed(600));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+    // A sleeping laptop: the clock moves, no timer runs.
+    vi.setSystemTime(Date.now() + 700_000);
+    expect(refreshCalls(fetchMock)).toBe(0);
+
+    window.dispatchEvent(new Event("focus"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(refreshCalls(fetchMock)).toBe(1);
+  });
+
+  it("does not rotate again when another tab already refreshed", async () => {
+    const fetchMock = vi.fn(async () => refreshed(600));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+    // Another tab refreshed at 8 minutes and recorded the new expiry.
+    window.localStorage.setItem("longhouse:access-expires-at", String(Date.now() + 1_080_000));
+
+    await vi.advanceTimersByTimeAsync(540_000);
+    expect(refreshCalls(fetchMock)).toBe(0);
+  });
+
+  it("stops after a definitive rejection and retries while the server cannot answer", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+
+    await vi.advanceTimersByTimeAsync(540_000);
+    expect(refreshCalls(fetchMock)).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(refreshCalls(fetchMock)).toBe(2);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(refreshCalls(fetchMock)).toBe(2);
+  });
+
+  it("knows nothing, and refreshes nothing, without a server expiry", async () => {
+    const fetchMock = vi.fn(async () => refreshed(600));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(null);
+    expect(refreshAccessIfDue()).toBeNull();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("logout stops the schedule", async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+    noteAccessExpiry(600);
+    await withRefreshesStopped(async () => undefined);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(refreshCalls(fetchMock)).toBe(0);
   });
 });

@@ -14,12 +14,12 @@ import uuid
 from typing import Optional
 from urllib.parse import urlparse
 
-import jwt
 from fastapi import APIRouter
 from fastapi import HTTPException
 from fastapi import WebSocket
 from fastapi import WebSocketDisconnect
 
+from zerg.auth.session_tokens import unverified_token_expiry
 from zerg.auth.strategy import request_session_cookie
 from zerg.config import get_settings
 from zerg.config import resolve_cors_origins
@@ -49,22 +49,6 @@ def _origin_is_allowed(origin: str) -> bool:
     if origin in resolve_cors_origins(get_settings()):
         return True
     return urlparse(origin).hostname in {"localhost", "127.0.0.1", "::1"}
-
-
-def _unverified_expiry(token: str | None) -> float | None:
-    """Return a validated token's expiry for connection lifetime fencing.
-
-    Authentication already verified the token before this helper runs. This
-    second, unverified decode is only a timer input; a forged expiry cannot
-    authorize a socket because ``validate_ws_jwt`` remains the gate.
-    """
-    if not token:
-        return None
-    try:
-        payload = jwt.decode(token, options={"verify_signature": False})
-        return float(payload["exp"])
-    except (KeyError, TypeError, ValueError, jwt.PyJWTError):
-        return None
 
 
 async def _close_after_expiry(websocket: WebSocket, expires_at: float) -> None:
@@ -169,7 +153,7 @@ async def websocket_endpoint(
         if release_runtime_admission is not None:
             await release_runtime_admission()
         logger.info(f"WebSocket connection established for client {client_id}")
-        expires_at = _unverified_expiry(auth_token)
+        expires_at = unverified_token_expiry(auth_token)
         if expires_at is not None:
             expiry_task = asyncio.create_task(_close_after_expiry(websocket, expires_at))
 
