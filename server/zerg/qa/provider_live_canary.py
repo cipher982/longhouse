@@ -606,7 +606,7 @@ def _wait_for_opencode_server_url(log_path: Path, process: subprocess.Popen[str]
 
 
 def _basic_auth_header(username: str, password: str) -> str:
-    return "Basic " + base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode("ascii")
 
 
 def _request_json(

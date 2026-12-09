@@ -698,7 +698,7 @@ def check_checkpoint_ledger(
             )
     if "child_workspace_titles" in expect:
         actual_child_titles = {
-            str(((cw.get("session") or {}).get("timeline_title") or (cw.get("session") or {}).get("summary_title") or "")).strip()
+            str((cw.get("session") or {}).get("timeline_title") or (cw.get("session") or {}).get("summary_title") or "").strip()
             for cw in (child_workspaces or {}).values()
         }
         expected_child_titles = set(expect["child_workspace_titles"])

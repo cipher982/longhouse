@@ -167,7 +167,7 @@ class Unit:
     id: str
     cell: str
     scenario: str
-    options: Options = Options()
+    options: Options = dataclasses.field(default_factory=Options)
     mutation: str | None = None  # the mutation whose defect this run carries
     extra: str | None = None  # a key of EXTRA_CHECKS
 

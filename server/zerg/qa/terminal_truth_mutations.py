@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -831,15 +832,18 @@ def run_mutations(args: argparse.Namespace) -> int:
         for m in selected:
             spec = tt.CellSpec(*m.cell.split("/"), m.scenario) if m.scenario else tt.CellSpec(*m.cell.split("/"))
 
-            def unmutated() -> tuple[str, str | None, str]:
+            def unmutated(spec: tt.CellSpec = spec, m: Mutation = m) -> tuple[str, str | None, str]:
                 return (
                     scenario_cell(spec, base_engine, base_cli, **m.run_options)
                     if m.scenario
                     else _verdict([cell(spec, base_engine, base_cli)])
                 )
 
-            def judged_unmutated() -> tuple[str, str | None, str, dict[str, Any] | None]:
-                outcome, stage, reason, finding = judge_unmutated(m, unmutated())
+            def judged_unmutated(
+                m: Mutation = m,
+                run_unmutated: Callable[[], tuple[str, str | None, str]] = unmutated,
+            ) -> tuple[str, str | None, str, dict[str, Any] | None]:
+                outcome, stage, reason, finding = judge_unmutated(m, run_unmutated())
                 return outcome, stage, reason, ({"reason": finding, "evidence": dict(last_kinds)} if finding else None)
 
             baseline_outcome, baseline_stage, baseline_reason, state_finding = judged_unmutated()

@@ -7,6 +7,7 @@ import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -49,7 +50,7 @@ def paint_lag_budget_s(model_sent: Sequence[float]) -> float:
     """The paint-lag budget for a reply whose markers the model wrote at these times."""
 
     times = sorted(model_sent)
-    gaps = [later - earlier for earlier, later in zip(times, times[1:], strict=False)]
+    gaps = [later - earlier for earlier, later in pairwise(times)]
     spacing = statistics.median(gaps) if gaps else 0.0
     return max(PAINT_LAG_BUDGET_S, PAINT_LAG_BUDGET_MARKER_SPACINGS * spacing)
 
@@ -170,7 +171,7 @@ def stream_checks(obs: Observation) -> list[tuple[str, bool, str]]:
     missing = [m for m in markers if m not in obs.stream_first_seen]
     checks.append(("every_marker_delivered", not missing, f"{len(markers) - len(missing)} of {len(markers)} markers on the live stream"))
     times = [obs.stream_first_seen[m] for m in markers if m in obs.stream_first_seen]
-    in_order = all(a <= b for a, b in zip(times, times[1:], strict=False))
+    in_order = all(a <= b for a, b in pairwise(times))
     checks.append(
         ("markers_in_order", in_order, "first-seen times nondecreasing along the reply" if in_order else "a later marker arrived first")
     )

@@ -196,7 +196,7 @@ class FileWatcher(threading.Thread):
     """
 
     # Never a transcript, and most of the files in a HOME (3700 of 4812 were under node_modules, bench 2026-11-13).
-    SKIP_DIRS = {".longhouse", "node_modules", ".git", "bin"}
+    SKIP_DIRS = frozenset({".longhouse", "node_modules", ".git", "bin"})
 
     def __init__(
         self, root: Path, markers: Sequence[str], stop: threading.Event, interval: float = 0.2, only_under: Sequence[str] = ()

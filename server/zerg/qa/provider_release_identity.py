@@ -457,7 +457,7 @@ def run_identity_profile(
     store = ProviderCapabilityProofStore(output_root / "proof-store")
     provider_version = reported_version or "unreported"
     records = []
-    for assertion_id, outcome in zip(ASSERTIONS, (identity_outcome, version_outcome)):
+    for assertion_id, outcome in zip(ASSERTIONS, (identity_outcome, version_outcome), strict=True):
         record = _record(
             profile=profile,
             request=request,

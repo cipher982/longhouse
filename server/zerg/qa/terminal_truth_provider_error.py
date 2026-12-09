@@ -380,7 +380,7 @@ def run_error_cell_in(pas: Any, plan: ErrorPlan, *, ready_timeout: float, driver
         def failure_shown() -> bool:
             nonlocal view
             view = workspace(api, str(sid))
-            return bool(failure_rows(plan, view)) and (mode == "shadow" and plan.error != CRASH or shows_failure(view))
+            return bool(failure_rows(plan, view)) and ((mode == "shadow" and plan.error != CRASH) or shows_failure(view))
 
         shown = _wait(failure_shown, wait_s)
         out["after_failure"] = summary(view, plan)

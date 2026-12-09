@@ -741,7 +741,7 @@ def _scripted_tool_call(payload: dict, spec: dict) -> tuple[str, dict]:
             None,
         )
     is_shell = spec.get("type") == "shell" or (
-        spec.get("type") is None and (name is None or isinstance(name, str) and name.lower() in SHELL_TOOL_NAMES)
+        spec.get("type") is None and (name is None or (isinstance(name, str) and name.lower() in SHELL_TOOL_NAMES))
     )
     if is_shell:
         if not isinstance(command, str):
@@ -966,9 +966,9 @@ class MockHandler(BaseHTTPRequestHandler):
                 if model_request_id is not None and index == len(frames) - 1:
                     self.server.mark_model_request_served(model_request_id)
                 if event:
-                    self.wfile.write(f"event: {event}\n".encode("utf-8"))
+                    self.wfile.write(f"event: {event}\n".encode())
                 encoded = data if isinstance(data, str) else json.dumps(data, separators=(",", ":"))
-                self.wfile.write(f"data: {encoded}\n\n".encode("utf-8"))
+                self.wfile.write(f"data: {encoded}\n\n".encode())
                 self.wfile.flush()
                 if at > 0 or getattr(self.server, "log_all_frames", False):
                     self.server.log_paced_frame(time.monotonic(), encoded)

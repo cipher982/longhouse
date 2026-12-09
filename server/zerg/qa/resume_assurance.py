@@ -156,25 +156,25 @@ class ProducerRegistration:
         return payload
 
 
-def capability_contract_shape(assertions: Sequence[object], *, provider: str, capability: str) -> list[dict[str, Any]]:
+def capability_contract_shape(assertions: Sequence[Any], *, provider: str, capability: str) -> list[dict[str, Any]]:
     """Render one authored capability into the compiler's stable input shape."""
 
     rows = []
     for assertion in assertions:
-        if getattr(assertion, "provider") != provider or getattr(assertion, "capability") != capability:
+        if assertion.provider != provider or assertion.capability != capability:
             continue
         row = {
             "subject_kind": PROVIDER_RELEASE_SUBJECT,
             "provider": provider,
             "capability": capability,
             "disposition": getattr(assertion, "disposition", "implemented"),
-            "assertion_id": getattr(assertion, "assertion_id"),
-            "variant": getattr(assertion, "variant"),
-            "scenario_id": getattr(assertion, "scenario_id"),
-            "minimum_scenario_revision": getattr(assertion, "minimum_scenario_revision"),
-            "oracle_source": getattr(assertion, "oracle_source"),
-            "acceptable_evidence": sorted(getattr(assertion, "acceptable_evidence")),
-            "max_age_seconds": getattr(assertion, "max_age_seconds"),
+            "assertion_id": assertion.assertion_id,
+            "variant": assertion.variant,
+            "scenario_id": assertion.scenario_id,
+            "minimum_scenario_revision": assertion.minimum_scenario_revision,
+            "oracle_source": assertion.oracle_source,
+            "acceptable_evidence": sorted(assertion.acceptable_evidence),
+            "max_age_seconds": assertion.max_age_seconds,
             "assurance_priority": getattr(assertion, "assurance_priority", "release_gate"),
         }
         required_classes = getattr(assertion, "required_evidence_classes", None)

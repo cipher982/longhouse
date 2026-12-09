@@ -167,16 +167,16 @@ class ProviderPtySession:
                     raise OSError(errno.EBADF, os.strerror(errno.EBADF))
                 try:
                     written = os.write(writer_fd, view[offset:])
-                except BlockingIOError:
+                except BlockingIOError as exc:
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
-                        raise TimeoutError("provider PTY input remained backpressured")
+                        raise TimeoutError("provider PTY input remained backpressured") from exc
                     try:
                         _, writable, _ = select.select([], [writer_fd], [], remaining)
                     except InterruptedError:
                         continue
                     if not writable:
-                        raise TimeoutError("provider PTY input remained backpressured")
+                        raise TimeoutError("provider PTY input remained backpressured") from exc
                     continue
                 if written <= 0:
                     raise OSError(errno.EIO, os.strerror(errno.EIO))

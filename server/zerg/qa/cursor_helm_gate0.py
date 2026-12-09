@@ -1918,7 +1918,12 @@ def _snapshot_native_evidence(report: dict[str, Any], artifact_root: Path) -> li
             continue
         candidates: list[tuple[str, str | None]] = []
 
-        def add_scenario_sources(source_record: dict[str, Any], *, label: str) -> None:
+        def add_scenario_sources(
+            source_record: dict[str, Any],
+            *,
+            label: str,
+            out: list[tuple[str, str | None]] = candidates,
+        ) -> None:
             expected_agent_id = next(
                 (
                     str(source_record.get(key) or "").strip()
@@ -1931,7 +1936,7 @@ def _snapshot_native_evidence(report: dict[str, Any], artifact_root: Path) -> li
             if isinstance(store_db, str) and store_db.strip():
                 if expected_agent_id is None:
                     raise RuntimeError(f"Cursor native store source has no provider identity: {label}")
-                candidates.append((store_db, expected_agent_id))
+                out.append((store_db, expected_agent_id))
             raw_source_ids = source_record.get("raw_source_ids")
             if isinstance(raw_source_ids, list):
                 for raw_source in raw_source_ids:
@@ -1939,7 +1944,7 @@ def _snapshot_native_evidence(report: dict[str, Any], artifact_root: Path) -> li
                         continue
                     if expected_agent_id is None:
                         raise RuntimeError(f"Cursor native source has no provider identity: {label}")
-                    candidates.append((raw_source, expected_agent_id))
+                    out.append((raw_source, expected_agent_id))
 
         add_scenario_sources(scenario, label=scenario_name)
         for nested_name in ("before", "after"):

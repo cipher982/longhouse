@@ -2282,9 +2282,9 @@ class Lifecycle:
             try:
                 with urllib.request.urlopen(f"{server.endpoint}/healthz", timeout=0.5):
                     break
-            except (OSError, urllib.error.URLError):
+            except (OSError, urllib.error.URLError) as exc:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("scripted model server did not become ready on loopback")
+                    raise RuntimeError("scripted model server did not become ready on loopback") from exc
                 time.sleep(0.01)
         self.scripted_model_expected_turns = expected
         self.scripted_model_script = script

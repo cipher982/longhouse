@@ -202,7 +202,7 @@ def wait_for_marker_reply(
     for attempt in range(2):
         seen_texts: list[str] = []
 
-        def read() -> Any:
+        def read(start: int = start, seen_texts: list[str] = seen_texts) -> Any:
             payload = hosted_events()
             seen_texts[:] = _assistant_texts(payload) if payload else []
             state = reply_state(hook_rows()[start:], seen_texts, marker)
@@ -212,7 +212,7 @@ def wait_for_marker_reply(
             read,
             timeout=timeout,
             description=description,
-            waited_on=lambda: hosted_reply_waited_on(hook_rows()[start:], marker, seen_texts),
+            waited_on=lambda start=start, seen_texts=seen_texts: hosted_reply_waited_on(hook_rows()[start:], marker, seen_texts),
         )
         if outcome is not _DECLINED:
             return outcome

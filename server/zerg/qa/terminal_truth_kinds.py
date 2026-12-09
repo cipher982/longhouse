@@ -243,7 +243,7 @@ def plan_kind_cell(spec: CellSpec, mutation: str | None = None, *, text_before_t
         ]
         if mutation == "no_subagent":  # the model answers at once and never spawns the subagent
             turns[2] = {"id": f"{spec.key}:a", "match": f"TTRUTH{nonce}", "match_scope": scope, "pace": _pace(reply)}
-        signals = [Signal("subagent_started", "subagent_started", _marker(spawn, 0))] + sub_signals + reply_signals
+        signals = [Signal("subagent_started", "subagent_started", _marker(spawn, 0)), *sub_signals, *reply_signals]
         ids = [f"{spec.key}:a", f"{spec.key}:sub", f"{spec.key}:b"]
         groups = ("subagent_text", "reply")
         if spec.provider == "codex":
@@ -1470,11 +1470,7 @@ def reclassify(cell: dict[str, Any], group: str, entry: dict[str, Any]) -> str:
         return "delivered" if sse == "live" else "delivered (partial)"
     posted = _group_class(entry, "engine_runtime_post")
     if posted in {"live", "partial"}:
-        return (
-            "engine posts it; the host does not publish it"
-            if cell["mode"] == "console"
-            else "engine posts it; the host does not publish it"
-        )
+        return "engine posts it; the host does not publish it"
     known = LIVE_SOURCE.get((cell["provider"], cell["mode"], group))
     if known is None:
         return "unclassified (no engine post, no audit row)"

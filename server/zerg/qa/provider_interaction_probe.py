@@ -86,8 +86,7 @@ def _scrub_scripted_model_observation(observation: dict[str, Any]) -> dict[str, 
                 if (
                     key == "live_model_evidence"
                     or any(part in str(key).casefold() for part in accounting_key_parts)
-                    or isinstance(item, str)
-                    and item == "live_token"
+                    or (isinstance(item, str) and item == "live_token")
                 ):
                     continue
                 cleaned[key] = scrub(item)

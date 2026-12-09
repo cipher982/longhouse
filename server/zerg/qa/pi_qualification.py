@@ -127,7 +127,7 @@ def _execute(binary: Path, evidence_root: Path):
                 AssertionOutcome.PASS if passed else AssertionOutcome.SEMANTIC_FAIL,
                 EvidenceClass.LIVE_TOKEN,
             )
-            for assertion, passed in zip(ASSERTIONS, conditions)
+            for assertion, passed in zip(ASSERTIONS, conditions, strict=True)
         ),
         (secret,) if secret else (),
     )

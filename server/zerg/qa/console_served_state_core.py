@@ -176,7 +176,7 @@ class Client:
                 # one as fatal reported "provider unavailable" for what was a
                 # server hiccup, which is a lie about which system is at fault.
                 if error.code < 500 or attempt == API_RETRY_ATTEMPTS - 1:
-                    raise ApiError(error.code, f"{method} {path} returned HTTP {error.code}: {last_detail[:600]}")
+                    raise ApiError(error.code, f"{method} {path} returned HTTP {error.code}: {last_detail[:600]}") from error
                 time.sleep(API_RETRY_DELAY_S * (attempt + 1))
         raise ApiError(0, f"{method} {path} exhausted retries: {last_detail[:600]}")
 

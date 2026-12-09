@@ -274,9 +274,9 @@ def start(
             try:
                 with urllib.request.urlopen(f"{server.endpoint}/healthz", timeout=0.5):
                     break
-            except (OSError, urllib.error.URLError):
+            except (OSError, urllib.error.URLError) as exc:
                 if time.monotonic() >= deadline:
-                    raise RuntimeError("scripted model server did not become ready on loopback")
+                    raise RuntimeError("scripted model server did not become ready on loopback") from exc
                 time.sleep(0.01)
         environment[scripted_model_profiles.SCRIPTED_MODEL_BASE_URL_ENV] = server.endpoint
         environment[scripted_model_profiles.SCRIPTED_MODEL_SCRIPT_ENV] = str(path)

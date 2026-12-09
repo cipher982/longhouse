@@ -4169,7 +4169,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ]
         },
@@ -4222,7 +4222,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             },
             {
               "id": "cursor_helm_send_idle",
@@ -4233,7 +4233,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             },
             {
               "id": "cursor_helm_steer_active",
@@ -4244,7 +4244,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             },
             {
               "id": "cursor_helm_abort_native",
@@ -4255,7 +4255,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             },
             {
               "id": "cursor_helm_terminate_owned",
@@ -4266,7 +4266,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ]
         },
@@ -4517,7 +4517,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ],
           "level": "live_token",
@@ -4547,7 +4547,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ],
           "level": "live_token",
@@ -4565,7 +4565,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ],
           "level": "live_token",
@@ -4583,7 +4583,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ],
           "level": "live_token",
@@ -4608,7 +4608,7 @@
                 "live_token"
               ],
               "max_age_seconds": 604800,
-              "oracle_digest": "be52ecdb309168e51053f2890ea8ea43c01eb5edf81fc1232712ec43a5529018"
+              "oracle_digest": "76965d8c33e6ef1cfe5342a6669d4b63cf3ec8d9cee933a0b69addc9d171a2dd"
             }
           ],
           "level": "live_token",
