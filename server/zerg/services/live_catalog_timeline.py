@@ -38,9 +38,9 @@ from zerg.services.catalog_read_gateway import canonical_timeline_snapshot
 from zerg.services.catalog_read_gateway import shadow_session_state_snapshot
 from zerg.services.catalog_read_gateway import shadow_session_states_snapshot
 from zerg.services.console_control_projection import project_console_control
-from zerg.services.live_control_catalog import CONSOLE_RUN_LAUNCH_ORIGIN
-from zerg.services.live_control_catalog import is_active_helm_connection
-from zerg.services.live_control_catalog import session_has_active_helm_ownership
+from zerg.services.helm_ownership import CONSOLE_RUN_LAUNCH_ORIGIN
+from zerg.services.helm_ownership import is_active_helm_connection
+from zerg.services.helm_ownership import session_has_active_helm_ownership
 from zerg.services.live_launch_readiness import LiveLaunchReadinessView
 from zerg.services.live_launch_readiness import project_live_launch_readiness
 from zerg.services.machine_control_channel import get_machine_control_channel_registry

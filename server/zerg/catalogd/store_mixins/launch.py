@@ -60,8 +60,8 @@ from zerg.services.codex_launch_visibility_repair import CodexLaunchVisibilityRe
 from zerg.services.codex_launch_visibility_repair import codex_launch_visibility_repair_fingerprint
 from zerg.services.codex_launch_visibility_repair import codex_launch_visibility_repair_refusals
 from zerg.services.codex_launch_visibility_repair import plan_codex_launch_visibility_repair
-from zerg.services.live_control_catalog import latest_run_order_by
-from zerg.services.live_control_catalog import thread_has_active_helm_ownership
+from zerg.services.helm_ownership import latest_run_order_by
+from zerg.services.helm_ownership import thread_has_active_helm_ownership
 
 
 class LaunchMixin:

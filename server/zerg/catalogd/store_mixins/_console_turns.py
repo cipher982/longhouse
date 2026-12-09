@@ -37,8 +37,8 @@ from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
-from zerg.services.live_control_catalog import latest_run_order_by
-from zerg.services.live_control_catalog import thread_has_active_helm_ownership
+from zerg.services.helm_ownership import latest_run_order_by
+from zerg.services.helm_ownership import thread_has_active_helm_ownership
 
 
 def _json_launch_result(result: dict[str, Any]) -> dict[str, Any]:

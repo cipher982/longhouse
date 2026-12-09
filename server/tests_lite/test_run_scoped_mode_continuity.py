@@ -936,8 +936,8 @@ def test_console_origin_open_longhouse_spawned_run_agrees_across_all_surfaces(tm
 
     from zerg.catalogd.store import _enqueue_console_wake_turn
     from zerg.services.live_control_catalog import _resolve_command_family
-    from zerg.services.live_control_catalog import is_helm_run_origin
-    from zerg.services.live_control_catalog import session_has_active_helm_ownership
+    from zerg.services.helm_ownership import is_helm_run_origin
+    from zerg.services.helm_ownership import session_has_active_helm_ownership
 
     assert is_helm_run_origin("longhouse_spawned") is True
     assert is_helm_run_origin("longhouse_continued") is True

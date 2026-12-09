@@ -63,7 +63,7 @@ from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.session_title import sanitize_timeline_title
-from zerg.services.live_control_catalog import latest_run_order_by
+from zerg.services.helm_ownership import latest_run_order_by
 
 
 def _storage_catalog_compat_row(row) -> dict[str, Any]:
