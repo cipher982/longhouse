@@ -731,6 +731,14 @@
       ]
     },
     {
+      "path": "engine/src/watcher.rs",
+      "providers": [
+        "claude",
+        "codex",
+        "opencode"
+      ]
+    },
+    {
       "path": "engine/tests/adversarial_parser.rs",
       "providers": [
         "claude",

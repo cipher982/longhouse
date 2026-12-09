@@ -7,10 +7,12 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use notify::event::{CreateKind, DataChange, EventKind, ModifyKind};
+use notify::event::{CreateKind, DataChange, EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
@@ -43,6 +45,145 @@ fn is_temp_file(path: &std::path::Path) -> bool {
         || name == "engine-status.json"
 }
 
+/// How long after a directory appears under a recursively watched root its
+/// contents are listed. inotify reports nothing for files already inside a
+/// new directory, and notify adds the new directory's watch only after this
+/// callback has handled the batch that reported it, so a transcript created
+/// and written in one burst in a new project directory raised no event at all
+/// (the v0.1.98 upgrade check, 2026-12-08). A directory moved into place has
+/// the same gap on every backend. Listing it once the watch is in place
+/// covers both: what was already there is found here, anything written after
+/// raises its own event.
+const NEW_DIRECTORY_LIST_DELAY: Duration = Duration::from_millis(200);
+/// Deepest a new directory is listed: Claude's nested subagent transcripts
+/// (`discovery::provider_root_depth`).
+const NEW_DIRECTORY_LIST_DEPTH: usize = 8;
+
+/// The filtered, bounded hand-off from the OS watcher thread to the daemon.
+#[derive(Clone)]
+struct EventSink {
+    tx: mpsc::Sender<WatcherEvent>,
+    losses: Arc<AtomicU64>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl EventSink {
+    fn deliver(&self, path: PathBuf) {
+        // Bump watched dir_cache generation immediately on the OS
+        // watcher thread (before extension/temp filtering, channel
+        // coalescing, or bounded-channel drops) so cached managed
+        // state snapshots never serve stale parses across a write.
+        crate::dir_cache::notify_watched_dir_changed(&path);
+
+        // Filter by extension
+        if !has_session_extension(&path) {
+            tracing::debug!(path = %path.display(), "Skipping watcher event path without session extension");
+            return;
+        }
+
+        // Skip temp files
+        if is_temp_file(&path) {
+            tracing::debug!(path = %path.display(), "Skipping temporary watcher event path");
+            return;
+        }
+
+        // Bounded send. If the OS watcher floods, reconciliation
+        // scan repairs missed files.
+        let observed_at_ms = chrono::Utc::now().timestamp_millis();
+        let display_path = path.display().to_string();
+        let watcher_event = WatcherEvent {
+            path,
+            observed_at_ms,
+            latest_observed_at_ms: observed_at_ms,
+        };
+        if self.tx.try_send(watcher_event).is_err() {
+            self.losses.fetch_add(1, Ordering::Relaxed);
+            let n = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+            // Warn once per 1000 drops. This used to be an
+            // ``eprintln!``, which put the only evidence of a
+            // starved live lane on stderr in a rotating stdout log
+            // where an operator reading the engine log could not see
+            // it. A dropped event for a managed transcript is not
+            // repaired reliably: the reconciliation scan that is
+            // supposed to cover for it does not run while Live work
+            // is pending, which is exactly the backlog state that
+            // causes the flood.
+            if n.is_multiple_of(1000) {
+                tracing::warn!(
+                    dropped_total = n,
+                    path = %display_path,
+                    "Watcher channel full; transcript events dropped (reconciliation scan repairs only when no Live work is pending)"
+                );
+            }
+        }
+    }
+}
+
+/// Directories an event says appeared: created, or renamed into place. The
+/// source side of a rename no longer exists, so it is not one.
+fn appeared_directories(event: &notify::Event) -> impl Iterator<Item = &PathBuf> {
+    let appeared = matches!(
+        event.kind,
+        EventKind::Create(CreateKind::Folder | CreateKind::Any)
+            | EventKind::Modify(ModifyKind::Name(
+                RenameMode::To | RenameMode::Both | RenameMode::Any
+            ))
+    );
+    event
+        .paths
+        .iter()
+        .filter(move |path| appeared && path.is_dir())
+}
+
+fn note_recursive_root(roots: &Mutex<Vec<PathBuf>>, root: &Path, mode: RecursiveMode) {
+    if mode == RecursiveMode::Recursive {
+        if let Ok(mut roots) = roots.lock() {
+            roots.push(root.to_path_buf());
+        }
+    }
+}
+
+/// One thread that lists each new directory `NEW_DIRECTORY_LIST_DELAY` after
+/// it appeared and delivers the session files already in it. It ends when the
+/// watcher (the only sender) is dropped. `None` if the thread cannot start: the
+/// watcher still runs, and the reconciliation walk is the backstop.
+fn spawn_new_directory_lister(
+    sink: EventSink,
+    recursive_roots: Arc<Mutex<Vec<PathBuf>>>,
+) -> Option<std::sync::mpsc::Sender<(Instant, PathBuf)>> {
+    let (tx, rx) = std::sync::mpsc::channel::<(Instant, PathBuf)>();
+    let spawned = std::thread::Builder::new()
+        .name("longhouse-new-dir-lister".to_string())
+        .spawn(move || {
+            while let Ok((appeared_at, dir)) = rx.recv() {
+                let due = appeared_at + NEW_DIRECTORY_LIST_DELAY;
+                std::thread::sleep(due.saturating_duration_since(Instant::now()));
+                let watched = recursive_roots
+                    .lock()
+                    .is_ok_and(|roots| roots.iter().any(|root| dir.starts_with(root)));
+                if !watched {
+                    continue;
+                }
+                for entry in walkdir::WalkDir::new(&dir)
+                    .min_depth(1)
+                    .max_depth(NEW_DIRECTORY_LIST_DEPTH)
+                    .into_iter()
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| entry.file_type().is_file())
+                {
+                    sink.deliver(entry.into_path());
+                }
+            }
+        });
+    match spawned {
+        Ok(_) => Some(tx),
+        Err(error) => {
+            tracing::warn!(%error, "Could not start the new-directory lister; files in new directories wait for the reconciliation walk");
+            None
+        }
+    }
+}
+
 /// File watcher that delivers batches of changed session file paths.
 pub struct SessionWatcher {
     // Must stay alive — dropping stops the watcher.
@@ -52,7 +193,10 @@ pub struct SessionWatcher {
     /// a rescan flag (FSEvents `MustScanSubDirs`/dropped, inotify queue
     /// overflow) or an event dropped on a full channel. While it stands still,
     /// every change under a watched root has been delivered.
-    losses: Arc<std::sync::atomic::AtomicU64>,
+    losses: Arc<AtomicU64>,
+    /// Roots watched recursively: a directory that appears under one of
+    /// them has its contents listed (`spawn_new_directory_lister`).
+    recursive_roots: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 /// A filesystem change after provider/session filtering.
@@ -67,23 +211,32 @@ impl SessionWatcher {
     /// Start watching all provider directories.
     pub fn new(providers: &[ProviderConfig], managed_state_dirs: &[PathBuf]) -> Result<Self> {
         let (tx, rx) = mpsc::channel(WATCHER_CHANNEL_CAPACITY);
-        let dropped_events = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let dropped_clone = dropped_events.clone();
-        let losses = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let losses_clone = losses.clone();
+        let losses = Arc::new(AtomicU64::new(0));
+        let sink = EventSink {
+            tx,
+            losses: losses.clone(),
+            dropped: Arc::new(AtomicU64::new(0)),
+        };
+        let recursive_roots: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let lister = spawn_new_directory_lister(sink.clone(), recursive_roots.clone());
 
-        let watcher_tx = tx.clone();
-        let mut watcher = notify::recommended_watcher(
-            move |res: notify::Result<notify::Event>| {
+        let mut watcher =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
                 let event = match res {
                     Ok(e) => e,
                     Err(_) => {
-                        losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        sink.losses.fetch_add(1, Ordering::Relaxed);
                         return;
                     }
                 };
                 if event.need_rescan() {
-                    losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    sink.losses.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Some(lister) = &lister {
+                    for dir in appeared_directories(&event) {
+                        // A closed lister only means the watcher is shutting down.
+                        let _ = lister.send((Instant::now(), dir.clone()));
+                    }
                 }
 
                 // Filter to content-change events only
@@ -100,62 +253,16 @@ impl SessionWatcher {
                 }
 
                 for path in event.paths {
-                    // Bump watched dir_cache generation immediately on the OS
-                    // watcher thread (before extension/temp filtering, channel
-                    // coalescing, or bounded-channel drops) so cached managed
-                    // state snapshots never serve stale parses across a write.
-                    crate::dir_cache::notify_watched_dir_changed(&path);
-
-                    // Filter by extension
-                    if !has_session_extension(&path) {
-                        tracing::debug!(path = %path.display(), "Skipping watcher event path without session extension");
-                        continue;
-                    }
-
-                    // Skip temp files
-                    if is_temp_file(&path) {
-                        tracing::debug!(path = %path.display(), "Skipping temporary watcher event path");
-                        continue;
-                    }
-
-                    // Bounded send. If the OS watcher floods, reconciliation
-                    // scan repairs missed files.
-                    let observed_at_ms = chrono::Utc::now().timestamp_millis();
-                    let display_path = path.display().to_string();
-                    let watcher_event = WatcherEvent {
-                        path,
-                        observed_at_ms,
-                        latest_observed_at_ms: observed_at_ms,
-                    };
-                    if watcher_tx.try_send(watcher_event).is_err() {
-                        losses_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let n =
-                            dropped_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                        // Warn once per 1000 drops. This used to be an
-                        // ``eprintln!``, which put the only evidence of a
-                        // starved live lane on stderr in a rotating stdout log
-                        // where an operator reading the engine log could not see
-                        // it. A dropped event for a managed transcript is not
-                        // repaired reliably: the reconciliation scan that is
-                        // supposed to cover for it does not run while Live work
-                        // is pending, which is exactly the backlog state that
-                        // causes the flood.
-                        if n.is_multiple_of(1000) {
-                            tracing::warn!(
-                                dropped_total = n,
-                                path = %display_path,
-                                "Watcher channel full; transcript events dropped (reconciliation scan repairs only when no Live work is pending)"
-                            );
-                        }
-                    }
+                    sink.deliver(path);
                 }
-            },
-        )?;
+            })?;
 
         // Watch all provider root directories recursively
         for provider in providers {
             if provider.root.exists() {
-                watcher.watch(&provider.root, root_watch_mode(provider.name))?;
+                let mode = root_watch_mode(provider.name);
+                watcher.watch(&provider.root, mode)?;
+                note_recursive_root(&recursive_roots, &provider.root, mode);
                 tracing::info!(
                     "Watching {} for {} sessions",
                     provider.root.display(),
@@ -166,6 +273,7 @@ impl SessionWatcher {
         for state_dir in managed_state_dirs {
             if state_dir.exists() && !provider_owns_root(providers, state_dir) {
                 watcher.watch(state_dir, RecursiveMode::Recursive)?;
+                note_recursive_root(&recursive_roots, state_dir, RecursiveMode::Recursive);
                 tracing::info!(
                     path = %state_dir.display(),
                     "Watching managed provider state"
@@ -177,13 +285,14 @@ impl SessionWatcher {
             _watcher: watcher,
             rx,
             losses,
+            recursive_roots,
         })
     }
 
     /// How many possible misses the OS watcher has reported so far
     /// (see [`SessionWatcher::losses`]).
     pub fn loss_count(&self) -> u64 {
-        self.losses.load(std::sync::atomic::Ordering::Relaxed)
+        self.losses.load(Ordering::Relaxed)
     }
 
     /// Watch an auxiliary directory non-recursively (e.g. outbox, status slots,
@@ -218,11 +327,10 @@ impl SessionWatcher {
                 candidates.swap_remove(index);
                 continue;
             }
-            match self
-                ._watcher
-                .watch(&root, root_watch_mode(candidates[index].name))
-            {
+            let mode = root_watch_mode(candidates[index].name);
+            match self._watcher.watch(&root, mode) {
                 Ok(()) => {
+                    note_recursive_root(&self.recursive_roots, &root, mode);
                     let mut provider = candidates.swap_remove(index);
                     provider.root = root;
                     tracing::info!(provider = provider.name, path = %provider.root.display(), "Enrolled new provider transcript root");
@@ -429,6 +537,112 @@ mod tests {
             observed.path.canonicalize().unwrap(),
             path.canonicalize().unwrap()
         );
+    }
+
+    /// Wait for the watcher to deliver `expected`, ignoring other paths.
+    async fn delivered(watcher: &mut SessionWatcher, expected: &Path) -> bool {
+        let expected = expected.canonicalize().unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let event = watcher.next_event().await.unwrap();
+                if event.path.canonicalize().ok().as_deref() == Some(expected.as_path()) {
+                    return;
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    fn claude_root(temp: &tempfile::TempDir) -> Vec<ProviderConfig> {
+        let root = temp.path().join("projects");
+        std::fs::create_dir_all(&root).unwrap();
+        vec![ProviderConfig {
+            name: "claude",
+            root,
+            extension: "jsonl",
+        }]
+    }
+
+    /// A project directory that arrives with its transcript already written
+    /// (moved into place) raises one event, for the directory. No backend
+    /// reports the file inside it, so before the new-directory lister this
+    /// transcript waited for the reconciliation walk (up to 30 minutes).
+    #[tokio::test]
+    async fn a_transcript_in_a_directory_moved_into_a_root_is_delivered() {
+        // FSEvents can omit the system temporary tree; stay on the source volume.
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let providers = claude_root(&temp);
+        let mut watcher = SessionWatcher::new(&providers, &[]).unwrap();
+        #[cfg(target_os = "macos")]
+        std::thread::sleep(Duration::from_secs(1));
+
+        let staged = temp.path().join("staging").join("upgrade-test");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("moved.jsonl"), b"{\"type\":\"user\"}\n").unwrap();
+        let project = providers[0].root.join("upgrade-test");
+        std::fs::rename(&staged, &project).unwrap();
+
+        assert!(
+            delivered(&mut watcher, &project.join("moved.jsonl")).await,
+            "a transcript inside a directory moved into the root raised no event"
+        );
+    }
+
+    /// The v0.1.98 upgrade check: a new project directory and a transcript
+    /// written into it in one burst, never appended again. On inotify the
+    /// file can land before the directory's watch exists.
+    #[tokio::test]
+    async fn a_transcript_written_at_once_into_a_new_directory_is_delivered() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let providers = claude_root(&temp);
+        let mut watcher = SessionWatcher::new(&providers, &[]).unwrap();
+        #[cfg(target_os = "macos")]
+        std::thread::sleep(Duration::from_secs(1));
+
+        let project = providers[0].root.join("new-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let transcript = project.join("burst.jsonl");
+        std::fs::write(&transcript, b"{\"type\":\"user\"}\n").unwrap();
+
+        assert!(
+            delivered(&mut watcher, &transcript).await,
+            "a transcript written at once into a new directory raised no event"
+        );
+    }
+
+    /// A directory that appears under a root watched without recursion is
+    /// not listed: that provider's sources sit directly in its root.
+    #[tokio::test]
+    async fn a_directory_under_a_non_recursive_root_is_not_listed() {
+        let temp = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = temp.path().join("opencode");
+        std::fs::create_dir_all(&root).unwrap();
+        let providers = vec![ProviderConfig {
+            name: "opencode",
+            root: root.clone(),
+            extension: "db",
+        }];
+        let mut watcher = SessionWatcher::new(&providers, &[]).unwrap();
+        #[cfg(target_os = "macos")]
+        std::thread::sleep(Duration::from_secs(1));
+
+        let staged = temp.path().join("staging").join("storage");
+        std::fs::create_dir_all(&staged).unwrap();
+        std::fs::write(staged.join("part.json"), b"{}").unwrap();
+        std::fs::rename(&staged, root.join("storage")).unwrap();
+
+        let inner = root.join("storage").join("part.json");
+        let listed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let event = watcher.next_event().await.unwrap();
+                if event.path.ends_with("storage/part.json") {
+                    return event.path;
+                }
+            }
+        })
+        .await;
+        assert!(listed.is_err(), "{} was listed", inner.display());
     }
 
     #[test]
