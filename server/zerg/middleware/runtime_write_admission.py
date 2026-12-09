@@ -207,9 +207,12 @@ async def _serve_event_stream(app: ASGIApp, scope: Scope, receive: Receive, send
             stream.complete = True
         await send(message)
 
+    async def run_app() -> None:
+        await app(scope, receive, tracking_send)
+
     # No await between the drain check above and this registration, so a
     # stream is either refused as draining or ended with the others.
-    stream.task = asyncio.create_task(app(scope, receive, tracking_send))
+    stream.task = asyncio.create_task(run_app())
     _EVENT_STREAMS.add(stream)
     try:
         await asyncio.wait({stream.task})
