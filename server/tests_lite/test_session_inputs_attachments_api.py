@@ -881,7 +881,7 @@ async def test_console_multipart_cleans_group_after_definite_dispatch_rejection(
             current_user=SimpleNamespace(id=7),
         )
 
-    assert excinfo.value.status_code == 502
+    assert excinfo.value.status_code == 424
     assert calls["deleted_group"] == calls["group_id"]
 
 

@@ -169,7 +169,7 @@ def test_catalog_mode_http_console_lifecycle_survives_ambiguous_start_and_crash_
                 json={"message": "first", "client_request_id": "http-turn-1"},
                 headers={"X-Agents-Token": "dev"},
             )
-            assert uncertain.status_code == 502, uncertain.text
+            assert uncertain.status_code == 503, uncertain.text
             starting = client.get(f"/timeline/sessions/{session_id}")
             assert starting.status_code == 200, starting.text
             starting_state = starting.json()["session_state"]

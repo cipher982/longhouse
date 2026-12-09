@@ -30,6 +30,8 @@ from zerg.models.device_token import DeviceToken
 from zerg.models.user import User
 from zerg.provider_contract.session_execution_home import ManagedSessionTransport
 from zerg.provider_contract.session_execution_home import SessionExecutionHome
+from zerg.services.input_failure_copy import INPUT_FAILED_STATUS
+from zerg.services.input_failure_copy import INPUT_OUTCOME_UNKNOWN_STATUS
 from zerg.services.managed_local_control import ManagedLocalTerminalResult
 from zerg.services.managed_local_control import await_managed_local_hook_phase_update
 from zerg.services.managed_local_control import await_managed_local_turn_terminal
@@ -1124,9 +1126,10 @@ async def _dispatch_catalog_managed_text(
                     "request_id": request_id,
                 },
             )
-        error_code = "delivery_unknown" if result.failure_reason == "indeterminate" else SESSION_TURN_ERROR_SEND_FAILED
+        unknown = result.failure_reason == "indeterminate"
+        error_code = "delivery_unknown" if unknown else SESSION_TURN_ERROR_SEND_FAILED
         return JSONResponse(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=INPUT_OUTCOME_UNKNOWN_STATUS if unknown else INPUT_FAILED_STATUS,
             content={
                 "accepted": False,
                 "error": detail,

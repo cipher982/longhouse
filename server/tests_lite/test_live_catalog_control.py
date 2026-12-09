@@ -660,7 +660,7 @@ async def test_catalog_runtime_restarting_replay_keeps_operation_id_and_dispatch
                 body=SessionInputRequest(text="uncertain", client_request_id="uncertain-1"),
                 db=db,
             )
-        assert uncertain.value.status_code == 502
+        assert uncertain.value.status_code == 503
         assert uncertain.value.detail["error_code"] == "delivery_unknown"
         replayed_unknown = await _create_session_input_response(
             source_session=session,

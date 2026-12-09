@@ -51,6 +51,8 @@ from zerg.services.console_turns import enqueue_catalog_console_turn
 from zerg.services.directed_input_envelope import provider_supports_coordination_tools
 from zerg.services.directed_input_envelope import provider_supports_live_directed_input
 from zerg.services.directed_input_envelope import render_directed_input_envelope
+from zerg.services.input_failure_copy import INPUT_FAILED_STATUS
+from zerg.services.input_failure_copy import INPUT_OUTCOME_UNKNOWN_STATUS
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import stream_live_catalog_machine_sessions
@@ -961,8 +963,9 @@ async def create_console_turn(
     except ConsoleTurnConflict as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if turn.error:
+        unknown = turn.error_code in {"turn_start_ambiguous", "turn_start_outcome_unknown", "attachment_stage_outcome_unknown"}
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=INPUT_OUTCOME_UNKNOWN_STATUS if unknown else INPUT_FAILED_STATUS,
             detail={"code": turn.error_code or "provider_launch_failed", "message": turn.error},
         )
     return ConsoleTurnCreateResponse(

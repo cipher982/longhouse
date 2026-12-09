@@ -1586,7 +1586,7 @@ def _assert_provider_inflight_disconnect_fails_cleanly(
         # The engine dropped mid-command: the provider may or may not have
         # received the text, so the client must see an explicit unknown
         # outcome, never a false "sent" and never a replay-inviting failure.
-        assert resp.status_code == 502, resp.text
+        assert resp.status_code == 503, resp.text
         assert resp.json()["detail"]["error_code"] == "delivery_unknown"
         assert len(websocket.sent) == 1
         assert websocket.sent[0]["command_type"] == "session.send_text"
@@ -1926,7 +1926,7 @@ def _send_unanswered_helm_input(live: LiveCatalog, client, *, email: str, client
         json={"text": "is the rebase done?", "intent": "auto", "client_request_id": client_request_id},
         cookies=cookies,
     )
-    assert resp.status_code == 502, resp.text
+    assert resp.status_code == 503, resp.text
     assert resp.json()["detail"]["error_code"] == "delivery_unknown"
     assert len(websocket.sent) == 1
     assert websocket.sent[0]["command_type"] == "session.send_text"
@@ -2679,7 +2679,7 @@ def test_queue_drain_requeues_transient_machine_control_unavailable(monkeypatch,
 
     async def fake_dispatch(**_kwargs):
         return JSONResponse(
-            status_code=502,
+            status_code=424,
             content={
                 "accepted": False,
                 "error": MANAGED_CONTROL_UNAVAILABLE_ERROR,
@@ -2780,7 +2780,7 @@ def test_next_attempt_at_is_respected_after_transient_failure(monkeypatch, tmp_p
     async def fake_dispatch(*, lock_scope_id, request_id, **_kwargs):
         await session_lock_manager.release(lock_scope_id, request_id)
         return JSONResponse(
-            status_code=502,
+            status_code=424,
             content={
                 "accepted": False,
                 "error": MANAGED_CONTROL_UNAVAILABLE_ERROR,
@@ -2845,7 +2845,7 @@ def test_attempt_count_increments_on_retry(monkeypatch, tmp_path):
     async def fake_transient(*, lock_scope_id, request_id, **_kwargs):
         await session_lock_manager.release(lock_scope_id, request_id)
         return JSONResponse(
-            status_code=502,
+            status_code=424,
             content={
                 "accepted": False,
                 "error": MANAGED_CONTROL_UNAVAILABLE_ERROR,
@@ -2932,7 +2932,7 @@ def test_permanent_dispatch_failure_marks_input_and_attempt_failed(monkeypatch, 
     async def fake_permanent(*, lock_scope_id, request_id, **_kwargs):
         await session_lock_manager.release(lock_scope_id, request_id)
         return JSONResponse(
-            status_code=502,
+            status_code=424,
             content={
                 "accepted": False,
                 "error": "session is closed",

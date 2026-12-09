@@ -21,6 +21,15 @@ from zerg.generated.provider_brands import provider_display_name
 from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.provider_failure import failure_sentence
 
+# HTTP status for a send or turn start whose outcome the server knows failed
+# (the machine refused it, the provider did not launch) and for one whose
+# outcome it does not know. Never 502 or 504: Cloudflare replaces any origin
+# 502 or 504 with its own HTML page, so the typed body below never reached a
+# browser and the web app re-sent a failed message as if the edge had dropped
+# it. 424 and 503 pass through. Clients read the code, not the status.
+INPUT_FAILED_STATUS = 424
+INPUT_OUTCOME_UNKNOWN_STATUS = 503
+
 _CODE = re.compile(r"^([a-z][a-z0-9_]{2,63})(?::\s*(.*))?$", re.DOTALL)
 # An engine steer refusal: "<Provider> Console turn <run> did not take the steer: <reason>".
 _ENGINE_STEER = re.compile(r"did not take the steer: ([a-z][a-z0-9_]+)\s*$")

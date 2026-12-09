@@ -692,7 +692,8 @@ def _report_continue_failure(
     """Explain what the server refused, in the sender's terms."""
 
     detail = response.json().get("detail") if _looks_like_json(response) else None
-    code = detail.get("error_code") if isinstance(detail, dict) else None
+    # The send route names the code `error_code`; a Console turn names it `code`.
+    code = (detail.get("error_code") or detail.get("code")) if isinstance(detail, dict) else None
     message = detail.get("message") if isinstance(detail, dict) else None
     if not isinstance(message, str) or not message:
         message = detail if isinstance(detail, str) and detail else response.text[:200]
@@ -711,6 +712,12 @@ def _report_continue_failure(
             typer.echo("The target is not running a turn. Re-run without --steer to start one with it.")
         else:
             typer.echo("The target is not running a turn this steer could join.")
+        return 1
+
+    if response.status_code == 424 or (isinstance(detail, dict) and detail.get("delivery_status") == "failed"):
+        # Longhouse knows this one failed (the machine refused it, the provider
+        # did not start): sending it again with the same key changes nothing.
+        typer.secho(f"Not delivered: {message}", fg=typer.colors.RED, bold=True)
         return 1
 
     typer.secho(f"API error: {response.status_code} {message}", fg=typer.colors.RED)

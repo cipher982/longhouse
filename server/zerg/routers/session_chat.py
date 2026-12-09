@@ -55,6 +55,8 @@ from zerg.services.console_turns import create_branch_with_first_turn
 from zerg.services.console_turns import enqueue_catalog_console_turn
 from zerg.services.console_turns import interrupt_console_turn
 from zerg.services.input_attachments_support import attachments_supported
+from zerg.services.input_failure_copy import INPUT_FAILED_STATUS
+from zerg.services.input_failure_copy import INPUT_OUTCOME_UNKNOWN_STATUS
 from zerg.services.input_failure_copy import input_failure_code
 from zerg.services.input_failure_copy import input_failure_sentence
 from zerg.services.live_archive_outbox import project_session_input_receipt_to_archive
@@ -1948,7 +1950,7 @@ def _console_turn_outcome(state: str) -> InputOutcome:
 def _console_turn_failure(turn, *, client_request_id: str, code_key: str = "error_code") -> HTTPException:
     turn_response = _console_turn_response(turn)
     return HTTPException(
-        status_code=status.HTTP_502_BAD_GATEWAY,
+        status_code=INPUT_FAILED_STATUS,
         detail=_input_error_detail(
             getattr(turn, "error_code", None) or "provider_launch_failed",
             getattr(turn, "error", None) or "Console turn failed",
@@ -2435,7 +2437,7 @@ async def _retry_runtime_draining_catalog_input(
                 error=f"delivery_unknown: {error}",
             )
             raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
+                status_code=INPUT_OUTCOME_UNKNOWN_STATUS,
                 detail=_augment_receipt_error(
                     {"error_code": "delivery_unknown", "message": error},
                     client_request_id=body.client_request_id,
@@ -2649,7 +2651,7 @@ async def _dispatch_provider_native_send(
             # Hold the lock: the drain must not replay a command that may
             # already be running.
             raise HTTPException(
-                status_code=502,
+                status_code=INPUT_OUTCOME_UNKNOWN_STATUS,
                 detail=_input_error_detail(
                     "delivery_unknown",
                     error,
@@ -2687,7 +2689,7 @@ async def _dispatch_provider_native_send(
         if attachments:
             await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
         raise HTTPException(
-            status_code=502,
+            status_code=INPUT_FAILED_STATUS,
             detail=_input_error_detail(
                 failure_code,
                 error,
@@ -3004,7 +3006,7 @@ async def _steer_console_session_input(
             payload_digest=uploads.payload_digest if uploads is not None else None,
         )
         raise HTTPException(
-            status_code=502,
+            status_code=INPUT_OUTCOME_UNKNOWN_STATUS,
             detail=_input_error_detail(
                 "delivery_unknown",
                 message,
@@ -3578,7 +3580,7 @@ async def _create_catalog_session_input_response(
                     )
                     receipt_settled = True
                     raise HTTPException(
-                        status_code=502,
+                        status_code=INPUT_OUTCOME_UNKNOWN_STATUS,
                         detail=_input_error_detail(
                             "delivery_unknown",
                             str(result.error or "steer outcome is unknown"),

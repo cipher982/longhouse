@@ -538,7 +538,7 @@ def test_managed_local_dispatch_send_failure_returns_502(live_catalog, live_cata
             json={"message": "continue"},
             cookies=cookies,
         )
-        assert response.status_code == 502, response.text
+        assert response.status_code == 424, response.text
         data = response.json()
         assert data["accepted"] is False
         assert "Machine Agent send failed" in data["error"]
@@ -566,7 +566,7 @@ def test_managed_local_dispatch_send_failure_releases_lock_for_retry(live_catalo
             json={"message": "continue"},
             cookies=cookies,
         )
-        assert first.status_code == 502, first.text
+        assert first.status_code == 424, first.text
 
         second = live_catalog_client.post(
             f"/sessions/{session_id}/send-live",
@@ -574,7 +574,7 @@ def test_managed_local_dispatch_send_failure_releases_lock_for_retry(live_catalo
             cookies=cookies,
         )
         # A retained lock would answer 409 here without ever reaching the machine.
-        assert second.status_code == 502, second.text
+        assert second.status_code == 424, second.text
         assert [frame["payload"]["text"] for frame in websocket.sent] == ["continue", "retry"]
     finally:
         asyncio.run(_clear_machine_control_registry())
