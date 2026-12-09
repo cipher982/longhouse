@@ -5676,3 +5676,7 @@ mod runtime_status_collection_tests {
         assert_eq!(ready_files(dir), 2);
     }
 }
+
+#[cfg(test)]
+#[path = "outbox_proptest.rs"]
+mod outbox_proptest;

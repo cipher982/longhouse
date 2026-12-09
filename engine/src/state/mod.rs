@@ -9,6 +9,8 @@ pub mod file_state;
 pub mod no_absorbing_states;
 pub mod payload_store;
 pub mod pending_source_envelope;
+#[cfg(test)]
+mod pending_source_envelope_proptest;
 pub mod recover;
 pub mod session_binding;
 pub mod session_phase;

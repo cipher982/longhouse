@@ -2239,6 +2239,58 @@ fn project_from_cwd_basename(cwd: &Path) -> Option<String> {
 /// another process truncated mid-parse into a SIGBUS; a short read here just
 /// ends the batch at the last complete line. Lines are bytes, so a line that is
 /// not UTF-8 is still consumed rather than stopping the parse.
+#[cfg(test)]
+pub(super) fn parse_buffered_and_large_for_test(
+    source: &dyn SourceBytes,
+    witness: &dyn Witness,
+    offset: u64,
+    end_limit: Option<u64>,
+    provider: Option<&str>,
+) -> Result<(ParseResult, ParseResult)> {
+    let native_flavor = match provider.map(|value| value.to_ascii_lowercase()).as_deref() {
+        Some("omp") => Some(NativeFlavor::Omp),
+        Some("pi") => Some(NativeFlavor::Pi),
+        _ => None,
+    };
+    let session_id = if native_flavor == Some(NativeFlavor::Omp) {
+        crate::pipeline::omp_header::deterministic_session_id(&source.omp_header()?.native_id)
+    } else {
+        source.identity().location_session_id.clone()
+    };
+    let cursor_order_anchor = witness
+        .cursor_transcript_timestamps()
+        .map(|(started_at, _)| started_at);
+    let buffered = {
+        let _clock = FallbackClock::set(witness.fallback_time());
+        let mut r = parse_buffered(
+            source,
+            witness,
+            offset,
+            end_limit,
+            &session_id,
+            cursor_order_anchor,
+            native_flavor,
+        )?;
+        r.last_clock = LAST_CLOCK.with(|cell| cell.get());
+        r
+    };
+    let large = {
+        let _clock = FallbackClock::set(witness.fallback_time());
+        let mut r = parse_large_file(
+            source,
+            witness,
+            offset,
+            end_limit,
+            &session_id,
+            cursor_order_anchor,
+            native_flavor,
+        )?;
+        r.last_clock = LAST_CLOCK.with(|cell| cell.get());
+        r
+    };
+    Ok((buffered, large))
+}
+
 fn parse_large_file(
     source: &dyn SourceBytes,
     witness: &dyn Witness,
@@ -2446,7 +2498,8 @@ fn parse_buffered(
     cursor_order_anchor: Option<DateTime<Utc>>,
     native_flavor: Option<NativeFlavor>,
 ) -> Result<ParseResult> {
-    let mut reader = BufReader::with_capacity(64 * 1024, source.reader(offset, u64::MAX)?);
+    let reader_end = end_limit.unwrap_or(u64::MAX);
+    let mut reader = BufReader::with_capacity(64 * 1024, source.reader(offset, reader_end)?);
 
     let mut events = Vec::new();
     let mut source_lines = Vec::new();
@@ -9746,7 +9799,7 @@ fn extract_user_events(
     }
 }
 
-fn extract_assistant_events(
+pub(super) fn extract_assistant_events(
     content_str: &str,
     stop_reason: Option<&str>,
     session_id: &str,

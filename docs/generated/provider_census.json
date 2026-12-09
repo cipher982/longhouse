@@ -478,6 +478,17 @@
       ]
     },
     {
+      "path": "engine/src/pipeline/parser_proptest.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/pipeline/source.rs",
       "providers": [
         "codex",
@@ -550,6 +561,14 @@
         "codex",
         "cursor",
         "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "engine/src/state/pending_source_envelope_proptest.rs",
+      "providers": [
+        "claude",
+        "codex",
         "pi"
       ]
     },
