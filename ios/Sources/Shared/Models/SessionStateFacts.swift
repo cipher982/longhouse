@@ -33,11 +33,19 @@ extension SessionStateFacts {
     var terminalFailureLabel: String? {
         guard dispositionState != "closed", let primary else { return nil }
         guard primary.key == "launch_failed" || primary.key == "provider_error"
+            || primary.key == "provider_model_unavailable"
             || (primary.key == "ended" && primary.tone == "blocked")
         else {
             return nil
         }
         return primary.label
+    }
+
+    /// The provider said the model this session asked for does not exist or
+    /// is not available to its account: the one failure where picking another
+    /// model is the fix, so the only one the composer offers it for.
+    var modelUnavailable: Bool {
+        dispositionState != "closed" && primary?.key == "provider_model_unavailable"
     }
 
     var canMarkConsoleDone: Bool {

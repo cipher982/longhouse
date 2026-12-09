@@ -26,7 +26,7 @@ struct SessionView: View {
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
-    /// The failed run whose "Try another model" was answered; its row hides.
+    /// The failed run whose "Pick another model" was answered; its row hides.
     @State private var anotherModelChosenForRunId: String?
     /// Set when the picker opened from the failed-run row: a pick also puts
     /// the last message back in an empty composer.
@@ -391,10 +391,12 @@ struct SessionView: View {
         return ModelChipDisplay.resolve(model: composerModel, choices: composerModelChoices, noModelTitle: "Default")
     }
 
-    /// "Run failed" while the last run failed and no other model was chosen
-    /// for it yet.
+    /// "Model unavailable" while the provider said the model was the problem,
+    /// no turn is running, and no other model was chosen for that run yet.
+    /// Any other failure keeps its own headline and is never blamed on the model.
     private var composerFailedRunLabel: String? {
-        guard let facts = viewModel.detail?.stateFacts, let label = facts.terminalFailureLabel else { return nil }
+        guard let facts = viewModel.detail?.stateFacts, facts.modelUnavailable, let label = facts.primary?.label else { return nil }
+        if facts.runLifecycle == "starting" || facts.runLifecycle == "running" { return nil }
         if let runId = facts.runId, runId == anotherModelChosenForRunId { return nil }
         return label
     }

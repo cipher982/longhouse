@@ -2065,11 +2065,15 @@ def test_a_run_ended_by_a_provider_failure_says_which(terminal_reason, label):
     )
 
     assert facts.presentation.primary is not None
+    # Only an unavailable model has its own key: it is the one failure where the
+    # clients offer another model, so they must never have to guess it.
+    key = "provider_model_unavailable" if terminal_reason == "provider_model_unavailable" else "provider_error"
     assert (facts.presentation.primary.key, facts.presentation.primary.label, facts.presentation.primary.tone) == (
-        "provider_error",
+        key,
         label,
         "blocked",
     )
+    assert facts.presentation.signal.state == "attention"
 
 
 def _fact(kind: str, at: datetime, position: int, **payload):

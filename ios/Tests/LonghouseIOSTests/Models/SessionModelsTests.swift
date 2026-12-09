@@ -420,6 +420,23 @@ struct SessionModelsTests {
         )
         #expect(closedFailure.terminalFailureLabel == nil)
         #expect(summary(closedFailure).spokenStatusLabel(asOf: later) == "Closed")
+        let crashed = makeSessionStateFacts(
+            activity: "unknown",
+            primaryOverride: SessionStateLabel(key: "provider_error", label: "Provider crashed", tone: "blocked", observedAt: nil)
+        )
+        #expect(crashed.terminalFailureLabel == "Provider crashed")
+        #expect(!crashed.modelUnavailable)
+        let missingModel = makeSessionStateFacts(
+            activity: "unknown",
+            primaryOverride: SessionStateLabel(key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked", observedAt: nil)
+        )
+        #expect(missingModel.terminalFailureLabel == "Model unavailable")
+        #expect(missingModel.modelUnavailable)
+        #expect(!makeSessionStateFacts(
+            activity: "unknown",
+            closed: true,
+            primaryOverride: SessionStateLabel(key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked", observedAt: nil)
+        ).modelUnavailable)
     }
 
     @Test

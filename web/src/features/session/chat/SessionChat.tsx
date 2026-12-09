@@ -58,7 +58,7 @@ import { useComposerAttachments } from "./useComposerAttachments";
 import { Button } from "@/shared/ui";
 import { AttachmentTray } from "./AttachmentTray";
 import { rememberSendPreviews, sendPreviewUrls } from "./sendPreviews";
-import { isSessionClosed, sessionHasFailedRun } from "@/shared/session/sessionRuntime";
+import { isSessionClosed, sessionModelUnavailable } from "@/shared/session/sessionRuntime";
 import { copyToClipboard } from "@/shared/lib/clipboard";
 import { ManagedLaunchHintCard } from "../ManagedLaunchHintCard";
 import {
@@ -3381,10 +3381,14 @@ export function SessionChat({
     otherAvailableTargets.length > 0 ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
-  // A failed Console run is most often a model the CLI refused. Offer the
-  // picker right where the next message goes, and put the last message back.
+  // Offer another model only when the provider said the model was the
+  // problem, and never beside a turn that is running: any other failure (a
+  // crash, a sign-in, a usage limit) has its own headline and its own fix.
   const offerModelRecovery =
-    session.session_state.mode === "console" && hasComposerToolbar && sessionHasFailedRun(session);
+    session.session_state.mode === "console" &&
+    hasComposerToolbar &&
+    !isSendLocked &&
+    sessionModelUnavailable(session);
   const recoverWithAnotherModel = () => {
     const lastText = lastUserMessageText(timelineItems);
     if (!draft.trim() && lastText) setDraft(lastText);
@@ -3952,7 +3956,7 @@ export function SessionChat({
                 <div className="session-chat-model-recovery" data-testid="session-model-recovery">
                   <span className="session-chat-model-recovery__dot" aria-hidden="true" />
                   <span className="session-chat-model-recovery__copy">
-                    <strong>The last run failed.</strong> If the model was the problem, pick another and send again.
+                    <strong>Model unavailable.</strong> The agent could not use this model. Pick another and send again.
                   </span>
                   <button
                     type="button"
@@ -3960,7 +3964,7 @@ export function SessionChat({
                     onClick={recoverWithAnotherModel}
                     data-testid="session-model-recovery-action"
                   >
-                    Try another model
+                    Pick another model
                   </button>
                 </div>
               ) : null}

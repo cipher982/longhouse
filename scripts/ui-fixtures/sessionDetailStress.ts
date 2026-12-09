@@ -2193,10 +2193,10 @@ export function buildSessionConsoleModelFailedFixture(): SessionDetailFixture {
   const state = fixture.session.session_state as JsonObject;
   fixture.session.session_state = {
     ...state,
-    run: { id: "console-run-fixture", lifecycle: "ended", started_at: "2026-04-15T16:02:31Z", ended_at: now, end_reason: "run_failed" },
+    run: { id: "console-run-fixture", lifecycle: "ended", started_at: "2026-04-15T16:02:31Z", ended_at: now, end_reason: "provider_model_unavailable" },
     presentation: {
       ...(state.presentation as JsonObject),
-      primary: { key: "ended", label: "Run failed", tone: "blocked", observed_at: now },
+      primary: { key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked", observed_at: now },
     },
   };
   fixture.thread.sessions = [fixture.session];

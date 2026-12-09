@@ -376,7 +376,7 @@ describe("SessionChat", () => {
     expect(chip.querySelector(".model-chip__caution-dot")).not.toBeNull();
   });
 
-  it("offers another model after a failed Console run and puts the last message back", async () => {
+  it("offers another model only when the provider said the model was unavailable", async () => {
     requestMock.mockImplementation((path: string) => {
       if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
       if (String(path).endsWith("/machines/cinder/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
@@ -386,7 +386,7 @@ describe("SessionChat", () => {
     const failedState = makeSessionStateFacts({ access: "live_control", mode: "console" });
     failedState.presentation = {
       ...failedState.presentation,
-      primary: { key: "ended", label: "Run failed", tone: "blocked", observed_at: "2026-12-08T03:20:00Z" },
+      primary: { key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked", observed_at: "2026-12-08T03:20:00Z" },
     };
     renderSessionChat({
       chatMode: "managed_local",
@@ -404,9 +404,32 @@ describe("SessionChat", () => {
       }),
     });
 
-    await user.click(await screen.findByTestId("session-model-recovery-action"));
+    expect(await screen.findByTestId("session-model-recovery")).toHaveTextContent("Model unavailable.");
+    await user.click(screen.getByTestId("session-model-recovery-action"));
     expect(screen.getByRole("textbox", { name: "Next instruction" })).toHaveValue("Fix the picker please");
     expect(screen.getByTestId("session-model-select")).toHaveAttribute("open");
+  });
+
+  it.each([
+    ["a crash", { key: "provider_error", label: "Provider crashed", tone: "blocked" }, false],
+    ["a generic failed run", { key: "ended", label: "Run failed", tone: "blocked" }, false],
+    ["a turn that is running", { key: "provider_model_unavailable", label: "Model unavailable", tone: "blocked" }, true],
+  ])("does not blame the model for %s", async (_case, primary, locked) => {
+    requestMock.mockImplementation((path: string) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked, fork_available: false });
+      if (String(path).endsWith("/machines/cinder/models")) return Promise.resolve({ device_id: "cinder", providers: [] });
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const state = makeSessionStateFacts({ access: "live_control", mode: "console" });
+    state.presentation = { ...state.presentation, primary: { ...primary, observed_at: "2026-12-08T03:20:00Z" } };
+    renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({ device_id: "cinder", provider: "omp", selected_model: "gemini-4-neon", session_state: state }),
+    });
+
+    await screen.findByRole("textbox", { name: "Next instruction" });
+    await waitFor(() => expect(requestMock.mock.calls.some(([path]) => String(path).endsWith("/lock"))).toBe(true));
+    await waitFor(() => expect(screen.queryByTestId("session-model-recovery")).toBeNull());
   });
 
   it("hydrates a late session model without replacing a user's multipart choice", async () => {

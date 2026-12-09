@@ -208,8 +208,8 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     /// carry a model (Console sessions and a relocated continuation).
     let modelChip: ModelChipDisplay?
     let onModelTap: () -> Void
-    /// "Run failed" when the session's last run failed; the composer then
-    /// offers another model.
+    /// "Model unavailable" when the provider said the session's model was the
+    /// problem; the composer then offers another model.
     let failedRunLabel: String?
     let onTryAnotherModel: () -> Void
     @Binding var text: String
@@ -711,7 +711,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     }
 
     private func failedRunRow(_ label: String) -> some View {
-        let headline = label == "Run failed" ? "The last run failed." : "\(label)."
+        let headline = "\(label)."
         return VStack(alignment: .leading, spacing: 3) {
             HStack(alignment: .center, spacing: 8) {
                 Circle()
@@ -724,7 +724,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     .lineLimit(1)
                 Spacer(minLength: 6)
                 Button(action: onTryAnotherModel) {
-                    Text("Try another model")
+                    Text("Pick another model")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Ember.signalAttentionText)
                         .padding(.horizontal, 11)
@@ -736,7 +736,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("session-chat-try-another-model")
             }
-            Text("If the model was the problem, pick another and send again.")
+            Text("The agent could not use this model. Pick another and send again.")
                 .font(.caption)
                 .foregroundStyle(Ember.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

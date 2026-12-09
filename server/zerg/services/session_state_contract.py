@@ -54,6 +54,7 @@ PRIMARY_PRESENTATION_KEYS: tuple[str, ...] = (
     "stalled",
     "delegated_work",
     "provider_auth_required",
+    "provider_model_unavailable",
     "provider_error",
     "idle",
     "ended",
@@ -1233,6 +1234,15 @@ def _provider_failure_label(failure_class: str, observed_at: datetime | None) ->
         return SessionPresentationLabel(
             key="provider_auth_required",
             label="Provider authentication required",
+            tone="blocked",
+            observed_at=observed_at,
+        )
+    if failure_class == "model":
+        # Its own key, so a client offers another model only when the provider
+        # said the model was the problem, never as a guess at any failure.
+        return SessionPresentationLabel(
+            key="provider_model_unavailable",
+            label=failure_headline(failure_class),
             tone="blocked",
             observed_at=observed_at,
         )

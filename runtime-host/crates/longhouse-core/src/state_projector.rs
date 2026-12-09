@@ -2390,9 +2390,14 @@ fn assemble_presentation(
         .filter(|r| r.lifecycle == "ended")
         .and_then(|r| provider_failure_headline(r.end_reason.as_deref()))
     {
-        // Mirrors `failure_headline` in server/zerg/services/provider_failure.py.
+        // Mirrors `failure_headline` in server/zerg/services/provider_failure.py
+        // and `_provider_failure_label`'s own key for an unavailable model.
         Some(badge(
-            "provider_error",
+            if run.and_then(|r| r.end_reason.as_deref()) == Some("provider_model_unavailable") {
+                "provider_model_unavailable"
+            } else {
+                "provider_error"
+            },
             label.to_string(),
             "blocked",
             run.and_then(|r| r.ended_at.clone()),

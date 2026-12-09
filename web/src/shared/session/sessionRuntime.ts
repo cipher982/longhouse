@@ -65,7 +65,20 @@ export function sessionHasFailedRun(
   const primary = session.session_state.presentation.primary;
   return primary?.key === "launch_failed"
     || primary?.key === "provider_error"
+    || primary?.key === "provider_model_unavailable"
     || (primary?.key === "ended" && primary.tone === "blocked");
+}
+
+/**
+ * The provider said the model this session asked for does not exist or is not
+ * available to its account. The only failure where picking another model is
+ * the fix, so the only one that offers it.
+ */
+export function sessionModelUnavailable(
+  session: Pick<AgentSession, "session_state">,
+): boolean {
+  if (isSessionClosed(session)) return false;
+  return session.session_state.presentation.primary?.key === "provider_model_unavailable";
 }
 
 /**

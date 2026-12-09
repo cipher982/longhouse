@@ -553,7 +553,7 @@ private func consoleIdleFacts(failed: Bool) -> String {
         activity: ActivityPulseStore(),
         transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
         modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
-        failedRunLabel: "Run failed"
+        failedRunLabel: "Model unavailable"
     )
     .preferredColorScheme(.dark)
     .emberChrome()
@@ -565,7 +565,7 @@ private func consoleIdleFacts(failed: Bool) -> String {
         activity: ActivityPulseStore(),
         transcript: ["There's an issue with the selected model (claude-opus-5.5). It may not exist or you may not have access to it."],
         modelChip: ModelChipDisplay(title: "claude-opus-5.5", isUnlisted: true),
-        failedRunLabel: "Run failed"
+        failedRunLabel: "Model unavailable"
     )
     .preferredColorScheme(.light)
     .emberChrome()

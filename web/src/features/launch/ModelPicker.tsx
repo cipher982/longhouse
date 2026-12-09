@@ -304,7 +304,7 @@ export default function ModelPicker({
   );
 }
 
-/** Open a picker from another control (the failed-run "Try another model" button). */
+/** Open a picker from another control (the "Model unavailable" banner's "Pick another model" button). */
 export function openModelPicker(ref: RefObject<HTMLDetailsElement | null>) {
   const details = ref.current;
   if (!details) return;
