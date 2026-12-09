@@ -672,7 +672,7 @@ export async function sendManagedLocalInput(
       }
     }
     const attempt = options.autoRetryAttempt ?? 0;
-    const retryDelay = autoRetryDelayMs(attempt);
+    const retryDelay = autoRetryDelayMs(attempt, !(error instanceof TypeError));
     if (isTransientSendFailure(error, structured) && retryDelay !== null) {
       setPendingManagedLocalInputs((current) =>
         current.map((pending) =>

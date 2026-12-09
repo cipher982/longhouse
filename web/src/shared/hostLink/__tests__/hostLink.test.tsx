@@ -108,6 +108,24 @@ describe("host-link store", () => {
     expect(store.getSnapshot().state).toBe("unreachable");
   });
 
+  it("does not call an update slow before this page has watched it for 10 s, even when expected_back_by already passed", () => {
+    // The served expected_back_by was anchored when the warm candidate was
+    // created, before the drain, so it could already be in the past when the
+    // first claim arrived (rh canary, 2026-12-09: 5.9 s before the drain).
+    let now = Date.parse("2026-10-06T12:00:20.000Z");
+    const store = new HostLinkStore({ pageCommit, now: () => now });
+    store.observeLifecycle(claim({ expected_back_by: "2026-10-06T12:00:14.000Z", deadline: "2026-10-06T12:01:00.000Z", cutoff: "2026-10-06T12:02:00.000Z" }));
+    expect(store.getSnapshot().state).toBe("updating");
+
+    now += 9_999;
+    store.refreshSnapshot();
+    expect(store.getSnapshot().state).toBe("updating");
+
+    now += 1;
+    store.refreshSnapshot();
+    expect(store.getSnapshot().state).toBe("slow_update");
+  });
+
   it("recovers from an initial health failure and offers the changed build", async () => {
     vi.useFakeTimers();
     const fetchHealth = vi

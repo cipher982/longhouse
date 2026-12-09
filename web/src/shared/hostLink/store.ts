@@ -70,6 +70,9 @@ function effectiveClaimDeadline(claim: HostLifecycle): number | null {
   return Math.min(deadline, cutoff);
 }
 
+/** The control plane's floor for expected_back_by: drain start plus at least 10 s. */
+const MIN_EXPECTED_UPDATE_MS = 10_000;
+
 export class HostLinkStore {
   private readonly listeners = new Set<() => void>();
   private readonly servingWaiters = new Set<() => void>();
@@ -312,7 +315,14 @@ export class HostLinkStore {
         state = "unreachable";
       } else {
         const expectedBack = timestampMs(this.claim.expected_back_by);
-        state = expectedBack !== null && now >= expectedBack ? "slow_update" : "updating";
+        // "Taking longer" is measured from when this page saw the update start,
+        // never less than the shortest update the server plans for. The served
+        // expected_back_by was anchored when the warm candidate was created, 10
+        // to 18 s before the drain, so every deploy after a tenant's first
+        // opened with the amber "Update is taking longer than usual · 0s".
+        const seenSince = this.claimStartedAtMs ?? now;
+        const slowAt = expectedBack === null ? null : Math.max(expectedBack, seenSince + MIN_EXPECTED_UPDATE_MS);
+        state = slowAt !== null && now >= slowAt ? "slow_update" : "updating";
       }
     }
 

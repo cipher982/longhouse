@@ -63,8 +63,10 @@ export interface TurnEndedDraft {
 // for the receipt, and a read that finds none makes it "Not sent" with Retry.
 // The iOS app uses the same delays (SessionViewModel.automaticResendDelays).
 const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
-// Past that ladder (about 30 s) a send the server keeps answering "wait" keeps
-// waiting, every 15 s, for about three minutes in all. A catalog that is busy
+// Past that ladder (about 30 s) a send Longhouse itself keeps answering "wait"
+// (a 503 it marked retryable, a draining or busy catalog) keeps waiting, every
+// 15 s, for about three minutes in all. A dropped network keeps the 30 s ladder:
+// that row already stays "Sending" until a receipt read can answer. A catalog that is busy
 // after a deploy took one to five minutes to catch up (david010, 2026-12-08 and
 // 12-09), and a row that turned into "Not sent" with Retry after 30 s had the
 // user pressing Retry into the same wait. The web app goes further than the
@@ -72,10 +74,13 @@ const AUTO_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000];
 const AUTO_RETRY_WAIT_DELAY_MS = 15_000;
 const AUTO_RETRY_MAX_ATTEMPTS = AUTO_RETRY_DELAYS_MS.length + 10;
 
-/** Delay before automatic re-send number `attempt` (0 first), or null when the page stops trying. */
-export function autoRetryDelayMs(attempt: number): number | null {
+/**
+ * Delay before automatic re-send number `attempt` (0 first), or null when the
+ * page stops trying. `serverSaidWait` is true when Longhouse answered.
+ */
+export function autoRetryDelayMs(attempt: number, serverSaidWait: boolean): number | null {
   if (attempt < AUTO_RETRY_DELAYS_MS.length) return AUTO_RETRY_DELAYS_MS[attempt];
-  return attempt < AUTO_RETRY_MAX_ATTEMPTS ? AUTO_RETRY_WAIT_DELAY_MS : null;
+  return serverSaidWait && attempt < AUTO_RETRY_MAX_ATTEMPTS ? AUTO_RETRY_WAIT_DELAY_MS : null;
 }
 export const RECONNECTING_DETAIL = "reconnecting to Longhouse";
 // "Sending…" lasts only while a request is out, so a request must end. fetch
@@ -133,10 +138,15 @@ export function isTransientSendFailure(
   // Read routes name the code `code`; the send path names it `error_code`.
   const code = structured?.error_code ?? structured?.code;
   if (code === "runtime_draining" || code === "runtime_restarting" || isTransientCatalogCode(code)) return true;
+  // The server could not confirm it saved the message and says to send it
+  // again under the same request ID ("it will not be sent twice"). A send in
+  // flight when a deploy's drain began got exactly this, then a receipt read
+  // that found nothing, then "Not delivered" with Retry: a person pressing the
+  // button the page could have pressed itself.
+  if (code === "input_receipt_unknown") return true;
   // Any other structured answer came from Longhouse itself and says what it
-  // knows about the operation (for example input_receipt_unknown): the row
-  // follows the receipt from here, as the iOS app does, instead of re-sending
-  // into the same trouble.
+  // knows about the operation: the row follows the receipt from here, as the
+  // iOS app does, instead of re-sending into the same trouble.
   if (code) return false;
   // fetch rejects with a TypeError only for a network failure; its message
   // differs by engine. Anything else is a bug and must surface, not retry.
