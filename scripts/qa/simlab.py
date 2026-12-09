@@ -465,9 +465,15 @@ def cmd_up(args: argparse.Namespace) -> None:
         wait_for("client relay health", lambda: http("GET", f"{state['client_url']}/api/health", timeout=2), timeout_s=15)
         record_timing(state, "proxy_readiness", started)
 
+        # The Console scenario's provider: a stand-in `omp` that replays stock
+        # OMP's RPC stream (simlab_fake_omp.py). It is first on the Machine
+        # Agent's PATH, so no real provider CLI can run from a scratch run.
+        fake_bin = scratch / "bin"
+        fake_bin.mkdir()
+        (fake_bin / "omp").symlink_to(ROOT / "scripts/qa/simlab_fake_omp.py")
         # Explicit provider roots prevent inherited overrides reaching real user data.
         agent_env = {
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "HOME": str(home),
             "LONGHOUSE_HOME": str(home / ".longhouse"),
@@ -1396,6 +1402,79 @@ def scenario_image_fidelity(state: dict, deploy: bool) -> dict:
     return save_verdict(state, "image-fidelity", envelope)
 
 
+CONSOLE_PROMPT = "PROOFSTART please answer at length"
+
+
+def scenario_console_live_reply(state: dict, deploy: bool) -> dict:
+    """A Console turn sent from another client, watched on the phone while its reply streams.
+
+    The provider is simlab_fake_omp.py, OMP's own RPC stream replayed through the
+    real Machine Agent: its `message_start` already holds the first chunk, and a
+    new session writes no transcript until the turn ends, so while the reply
+    streams the prompt exists only as a served receipt. Two frames, mid stream
+    and settled, are the evidence: the prompt above the reply, the reply's first
+    word once.
+    """
+
+    scenario = "console-live-reply"
+    base = state["base_url"]
+    created = http(
+        "POST", f"{base}/api/sessions/console",
+        {"device_id": DEVICE_ID, "provider": "omp", "cwd": state["scratch"], "launch_surface": "qa"},
+    )
+    session_id = created["session_id"]
+    state["session_id"] = session_id
+    save_state(state)
+    sim(state, deploy)
+    wait_for(
+        "client stream connected",
+        lambda: any(mark["stage"] == "stream_connected" for mark in latest_open_marks(app_marks(state, session_id, "10m"))),
+        timeout_s=90,
+    )
+    request_id = f"simlab-{uuid.uuid4().hex[:12]}"
+    http("POST", f"{base}/api/sessions/{session_id}/input",
+         {"text": CONSOLE_PROMPT, "intent": "auto", "client_request_id": request_id}, timeout=30)
+
+    def receipt() -> dict:
+        session = server_projection(state, session_id).get("session") or {}
+        return next((row for row in session.get("input_receipts") or [] if row.get("client_request_id") == request_id), {})
+
+    # About a third of the reply: the turn is running and the prompt has no transcript row yet.
+    time.sleep(5)
+    mid_receipt = receipt()
+    mid_items = (server_projection(state, session_id).get("projection") or {}).get("items") or []
+    screenshot(state, scenario, "mid-stream")
+    wait_for("turn completed", lambda: receipt().get("turn_state") == "completed", timeout_s=60)
+    time.sleep(3)
+    artifacts, marks, workspace, errors = collect_evidence(state, scenario, "5m")
+    events = [item.get("event") or {} for item in (workspace.get("projection") or {}).get("items") or []]
+    users = [event for event in events if event.get("role") == "user"]
+    replies = [event.get("content_text") or "" for event in events if event.get("role") == "assistant"]
+    checks = [
+        {
+            "id": "prompt_only_on_receipt_mid_stream",
+            "status": "pass" if mid_receipt.get("turn_state") == "active" and not mid_receipt.get("event_id")
+            and not any((item.get("event") or {}).get("role") == "user" for item in mid_items) else "fail",
+            "detail": f"receipt turn_state={mid_receipt.get('turn_state')} event_id={mid_receipt.get('event_id')} items={len(mid_items)}",
+        },
+        {
+            "id": "settled_transcript_has_prompt_and_reply_once",
+            "status": "pass" if len(users) == 1 and len(replies) == 1 and replies[0].count("PROOFSTART") == 1 else "fail",
+            "detail": f"user_rows={len(users)} replies={len(replies)} reply_head={replies[0][:40] if replies else ''!r}",
+        },
+    ]
+    if errors:
+        checks.append({"id": "evidence_captured", "status": "fail", "detail": "; ".join(errors)})
+    envelope = {
+        "status": "pass" if all(check["status"] == "pass" for check in checks) else "fail",
+        "checks": checks,
+        "metrics": {"marks": len(marks), "projected_items": len(events)},
+        "evidence": {"note": "look at mid-stream.png: the prompt above the streaming reply, PROOFSTART once"},
+        "artifacts": artifacts,
+    }
+    return save_verdict(state, scenario, envelope)
+
+
 SCENARIOS = {
     "open-imported-session": scenario_open_imported,
     "live-turns-into-open-session": scenario_live_turns,
@@ -1404,6 +1483,7 @@ SCENARIOS = {
     "interrupted-client-recovery": scenario_interrupted_client,
     "client-network-recovery": scenario_network_recovery,
     "image-fidelity": scenario_image_fidelity,
+    "console-live-reply": scenario_console_live_reply,
 }
 
 
