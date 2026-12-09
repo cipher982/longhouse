@@ -8,6 +8,12 @@ this fence was a BaseHTTPMiddleware no JSON response left the origin gzipped.
 An admitted request counts as in flight until it starts its response, the same
 boundary BaseHTTPMiddleware's ``call_next`` gave: a long streamed body must not
 hold a drain open.
+
+Every API event stream ends at drain completion (``end_event_streams``). One
+left open holds the drained process in uvicorn's graceful shutdown (5 s) after
+SIGTERM, and with it the catalog lock the warm candidate is waiting for: every
+deploy that found a browser's machines stream open was closed to writes 5 s
+longer.
 """
 
 from __future__ import annotations
@@ -127,21 +133,24 @@ def _wants_event_stream(scope: Scope) -> bool:
     return False
 
 
+def _lifecycle_frame() -> bytes:
+    from zerg.services.runtime_admission import runtime_admission
+
+    lifecycle = runtime_admission().host_lifecycle()
+    return f"event: host_lifecycle\ndata: {json.dumps(lifecycle, separators=(',', ':'))}\n\n".encode()
+
+
 async def _end_stream_with_lifecycle(scope: Scope, receive: Receive, send: Send) -> bool:
     """A stream opened on a draining process gets the lifecycle and ends at once.
 
-    Streams open at drain completion are ended the same way. One opened later
-    (a client reconnecting before the edge moves) would otherwise stay open and
-    hold this process's shutdown for uvicorn's whole graceful timeout (5 s),
-    and with it the catalog lock a warm candidate is waiting for.
+    One opened after the drain began (a client reconnecting before the edge
+    moves) would otherwise stay open past drain completion.
     """
     from zerg.services.runtime_admission import runtime_admission
 
-    runtime = runtime_admission()
-    if getattr(runtime, "state", None) not in {"draining", "drained"}:
+    if getattr(runtime_admission(), "state", None) not in {"draining", "drained"}:
         return False
-    lifecycle = runtime.host_lifecycle()
-    body = f"event: host_lifecycle\ndata: {json.dumps(lifecycle, separators=(',', ':'))}\n\n".encode()
+    body = _lifecycle_frame()
     await send(
         {
             "type": "http.response.start",
@@ -157,14 +166,80 @@ async def _end_stream_with_lifecycle(scope: Scope, receive: Receive, send: Send)
     return True
 
 
+class _EventStream:
+    def __init__(self) -> None:
+        self.task: asyncio.Task | None = None
+        self.started = False
+        self.complete = False
+        self.ended = False
+
+
+# API event streams being served by this process.
+_EVENT_STREAMS: set[_EventStream] = set()
+
+
+def end_event_streams() -> int:
+    """End every API event stream in flight; called once the drain completes.
+
+    The drained process serves nothing more: clients reconnect to the
+    candidate. Streams that watch the lifecycle topic end themselves, but a
+    stream that does not (or sse_starlette, which misses uvicorn's exit
+    signal) would hold the process's shutdown. Returns how many were ended.
+    """
+    ended = 0
+    for stream in list(_EVENT_STREAMS):
+        if not stream.ended and stream.task is not None:
+            stream.ended = True
+            stream.task.cancel()
+            ended += 1
+    return ended
+
+
+async def _serve_event_stream(app: ASGIApp, scope: Scope, receive: Receive, send: Send) -> None:
+    if await _end_stream_with_lifecycle(scope, receive, send):
+        return
+    stream = _EventStream()
+
+    async def tracking_send(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            stream.started = True
+        elif message["type"] == "http.response.body" and not message.get("more_body", False):
+            stream.complete = True
+        await send(message)
+
+    # No await between the drain check above and this registration, so a
+    # stream is either refused as draining or ended with the others.
+    stream.task = asyncio.create_task(app(scope, receive, tracking_send))
+    _EVENT_STREAMS.add(stream)
+    try:
+        await asyncio.wait({stream.task})
+    except asyncio.CancelledError:
+        stream.task.cancel()
+        raise
+    finally:
+        _EVENT_STREAMS.discard(stream)
+    if not (stream.ended and stream.task.cancelled()):
+        stream.task.result()
+        return
+    body = _lifecycle_frame()
+    if not stream.started:
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/event-stream; charset=utf-8"), (b"cache-control", b"no-cache")],
+            }
+        )
+    if not stream.complete:
+        await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
 class RuntimeWriteAdmissionMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         path = scope.get("path", "")
-        if scope["type"] == "http" and _wants_event_stream(scope) and await _end_stream_with_lifecycle(scope, receive, send):
-            return
         if scope["type"] in {"http", "websocket"} and not path.startswith(_INTERNAL_CONTROL_PREFIXES) and not _is_web_shell(scope):
             if not await _await_catalog_handoff():
                 content = _restarting_payload(path)
@@ -210,6 +285,9 @@ class RuntimeWriteAdmissionMiddleware:
             return
         if scope["type"] != "http":
             await self.app(scope, receive, send)
+            return
+        if _wants_event_stream(scope):
+            await _serve_event_stream(self.app, scope, receive, send)
             return
         if scope.get("method") not in _MUTATING_METHODS or path.startswith(_INTERNAL_CONTROL_PREFIXES):
             await self.app(scope, receive, send)

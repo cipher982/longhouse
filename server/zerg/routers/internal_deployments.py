@@ -195,6 +195,9 @@ async def _signal_runtime_lifecycle(
     except Exception:
         logger.exception("Could not publish runtime_lifecycle system event")
     if drain_complete:
+        from zerg.middleware.runtime_write_admission import end_event_streams
+
+        end_event_streams()
         try:
             await topic_manager.close_all_for_host(code=1012, reason="host.lifecycle")
         except Exception:

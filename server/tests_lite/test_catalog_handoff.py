@@ -470,6 +470,94 @@ async def test_a_stream_opened_on_a_draining_process_ends_with_the_lifecycle(mon
 
 
 @pytest.mark.asyncio
+async def test_drain_completion_ends_a_stream_that_does_not_watch_the_lifecycle(monkeypatch) -> None:
+    """A stream open at drain completion must not hold the drained process's shutdown.
+
+    The browser's machines stream never ended on its own, so uvicorn waited
+    its whole graceful timeout after SIGTERM before the catalog lock was
+    released, and the warm candidate stayed closed to writes 5 s longer.
+    """
+    from zerg.middleware import runtime_write_admission as middleware_module
+    from zerg.routers import internal_deployments
+    from zerg.services import machine_control_channel
+    from zerg.services import runtime_admission as admission_module
+    from zerg.services import session_pubsub
+    from zerg.websocket.manager import topic_manager
+
+    runtime = RuntimeAdmission()
+    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(internal_deployments, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(session_pubsub, "get_pubsub", lambda: SimpleNamespace(publish=lambda *_args: 0))
+    monkeypatch.setattr(
+        machine_control_channel,
+        "get_machine_control_channel_registry",
+        lambda: SimpleNamespace(broadcast_host_lifecycle=AsyncMock()),
+    )
+    monkeypatch.setattr(topic_manager, "broadcast_to_topic", AsyncMock())
+    monkeypatch.setattr(topic_manager, "close_all_for_host", AsyncMock())
+
+    streaming = asyncio.Event()
+
+    async def endless_stream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"event: machines\ndata: {}\n\n", "more_body": True})
+        streaming.set()
+        await asyncio.Event().wait()
+
+    sent: list[dict] = []
+
+    async def receive():
+        await asyncio.Event().wait()
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "GET", "path": "/api/timeline/machines/stream", "headers": [(b"accept", b"text/event-stream")]}
+    served = asyncio.create_task(RuntimeWriteAdmissionMiddleware(endless_stream)(scope, receive, send))
+    await asyncio.wait_for(streaming.wait(), timeout=1)
+    assert len(middleware_module._EVENT_STREAMS) == 1
+
+    runtime._state = "drained"
+    await internal_deployments._signal_runtime_lifecycle({"state": "drained"}, drain_complete=True)
+    await asyncio.wait_for(served, timeout=1)
+
+    assert sent[-1]["type"] == "http.response.body" and sent[-1]["more_body"] is False
+    assert sent[-1]["body"].startswith(b"event: host_lifecycle\ndata: ")
+    assert not middleware_module._EVENT_STREAMS
+
+
+@pytest.mark.asyncio
+async def test_a_stream_that_ends_or_fails_by_itself_is_served_unchanged(monkeypatch) -> None:
+    from zerg.middleware import runtime_write_admission as middleware_module
+    from zerg.services import runtime_admission as admission_module
+
+    monkeypatch.setattr(admission_module, "runtime_admission", lambda: RuntimeAdmission())
+    scope = {"type": "http", "method": "GET", "path": "/api/agents/sessions/stream", "headers": [(b"accept", b"text/event-stream")]}
+    sent: list[dict] = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def short_stream(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"data: x\n\n"})
+
+    await RuntimeWriteAdmissionMiddleware(short_stream)(scope, receive, send)
+    assert [message["type"] for message in sent] == ["http.response.start", "http.response.body"]
+    assert middleware_module.end_event_streams() == 0
+
+    async def failing_stream(scope, receive, send):
+        raise RuntimeError("stream failed")
+
+    with pytest.raises(RuntimeError, match="stream failed"):
+        await RuntimeWriteAdmissionMiddleware(failing_stream)(scope, receive, send)
+    assert not middleware_module._EVENT_STREAMS
+
+
+@pytest.mark.asyncio
 async def test_drain_post_answers_drained_once_writers_finish_instead_of_draining(monkeypatch) -> None:
     from zerg.routers import internal_deployments
 
