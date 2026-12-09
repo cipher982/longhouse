@@ -227,5 +227,5 @@ async def request_relay_session_title(
     try:
         title = response.json().get("title")
     except (ValueError, AttributeError) as exc:
-        raise TitleRelayError(502, "control_plane_unreadable_reply") from exc
+        raise TitleRelayError(503, "control_plane_unreadable_reply") from exc
     return title.strip() if isinstance(title, str) and title.strip() else None

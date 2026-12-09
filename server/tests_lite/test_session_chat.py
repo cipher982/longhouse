@@ -740,9 +740,9 @@ def test_agents_interrupt_live_route_releases_lock_on_dispatch_failure(live_cata
             f"/agents/sessions/{session_id}/interrupt-live",
             headers={"X-Agents-Token": token},
         )
-        assert response.status_code == 502, response.text
+        assert response.status_code == 424, response.text
         detail = response.json()["detail"]
-        assert detail["error_code"] == "interrupt_failed"
+        assert detail["code"] == detail["error_code"] == "interrupt_failed"
         assert detail["exit_code"] == 7
         assert detail["released_lock"] is True
         assert detail["confirmed_stopped"] is False
@@ -822,9 +822,9 @@ def test_agents_terminate_live_route_releases_lock_on_dispatch_failure(live_cata
             f"/agents/sessions/{session_id}/terminate-live",
             headers={"X-Agents-Token": token},
         )
-        assert response.status_code == 502, response.text
+        assert response.status_code == 424, response.text
         detail = response.json()["detail"]
-        assert detail["error_code"] == "terminate_failed"
+        assert detail["code"] == detail["error_code"] == "terminate_failed"
         assert detail["exit_code"] == 7
         assert detail["released_lock"] is True
         assert asyncio.run(session_chat.session_lock_manager.get_lock_info(str(session_id))) is None

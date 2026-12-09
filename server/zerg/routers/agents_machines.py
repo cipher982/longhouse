@@ -235,8 +235,11 @@ async def control_machine_archive_backlog(
     if not message.get("ok"):
         error = message.get("error") if isinstance(message.get("error"), dict) else {}
         raise HTTPException(
-            status_code=502,
-            detail=error.get("message") or "Machine Agent archive backlog control failed",
+            status_code=424,
+            detail={
+                "code": str(error.get("code") or "archive_backlog_control_failed"),
+                "message": error.get("message") or "Machine Agent archive backlog control failed",
+            },
         )
     return ArchiveBacklogControlResponse(
         device_id=device_id,

@@ -681,8 +681,9 @@ async def _interrupt_live_session_response(
         )
     if not result.ok:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_424_FAILED_DEPENDENCY,
             detail={
+                "code": "interrupt_failed",
                 "error_code": "interrupt_failed",
                 "message": str(result.error or "Managed local interrupt failed"),
                 "exit_code": result.exit_code,
@@ -754,8 +755,9 @@ async def _terminate_live_session_response(
         )
     if not result.ok:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_424_FAILED_DEPENDENCY,
             detail={
+                "code": "terminate_failed",
                 "error_code": "terminate_failed",
                 "message": str(result.error or "Managed local terminate failed"),
                 "exit_code": result.exit_code,
@@ -863,11 +865,17 @@ async def _resolve_catalog_interaction(
             # them it has already resolved -- two contradictory messages for a
             # decision that worked.
             raise HTTPException(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail=(
-                    "Your answer may already have been recorded; the catalog did not answer in time. "
-                    "Re-read this request before answering again."
-                ),
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "pause_response_outcome_unknown",
+                    "error_code": "pause_response_outcome_unknown",
+                    "message": (
+                        "Your answer may already have been recorded; the catalog did not answer in time. "
+                        "Re-read this request before answering again."
+                    ),
+                    "retryable": False,
+                    "refetch_required": True,
+                },
             ) from exc
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="live interaction resolution failed") from exc
     except CatalogRemoteError as exc:
@@ -1044,7 +1052,7 @@ async def _respond_to_live_pause_request(
         )
     if not result.ok:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_424_FAILED_DEPENDENCY,
             detail={
                 "code": "pause_response_dispatch_failed",
                 "error_code": "pause_response_dispatch_failed",
@@ -1197,7 +1205,7 @@ async def interrupt_current_console_turn(
     except ConsoleTurnUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": exc.code, "message": str(exc)}) from exc
     if not result.dispatched:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail={"code": "interrupt_failed", "message": result.error})
+        raise HTTPException(status_code=status.HTTP_424_FAILED_DEPENDENCY, detail={"code": "interrupt_failed", "message": result.error})
     return SessionInterruptResponse(
         interrupt_dispatched=True,
         session_id=str(session_id),
@@ -1258,7 +1266,7 @@ async def interrupt_current_console_turn_agents(
     except ConsoleTurnUnavailable as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail={"code": exc.code, "message": str(exc)}) from exc
     if not result.dispatched:
-        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail={"code": "interrupt_failed", "message": result.error})
+        raise HTTPException(status_code=status.HTTP_424_FAILED_DEPENDENCY, detail={"code": "interrupt_failed", "message": result.error})
     return SessionInterruptResponse(
         interrupt_dispatched=True,
         session_id=str(session_id),

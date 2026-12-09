@@ -149,7 +149,7 @@ def _hosted_refresh_cookie_max_age(payload: dict) -> int:
     raw_expiry = payload.get("refresh_token_expires_at")
     if not isinstance(raw_expiry, str) or not raw_expiry:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane returned no refresh expiry."},
         )
     try:
@@ -157,7 +157,7 @@ def _hosted_refresh_cookie_max_age(payload: dict) -> int:
     except ValueError as exc:
         logger.error("control_plane_refresh_expiry_invalid")
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane returned an invalid refresh expiry."},
         ) from exc
     if expires_at.tzinfo is None:
@@ -166,7 +166,7 @@ def _hosted_refresh_cookie_max_age(payload: dict) -> int:
     if remaining <= 0:
         logger.error("control_plane_refresh_expiry_elapsed")
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane returned an elapsed refresh expiry."},
         )
     if remaining > _HOSTED_REFRESH_COOKIE_MAX_AGE:
@@ -196,7 +196,7 @@ class NativeRevokeRequest(BaseModel):
 def _runtime_payload(data: dict) -> dict:
     def contract_error(message: str) -> HTTPException:
         return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": message},
         )
 
@@ -255,20 +255,20 @@ def _validate_runtime_payload(payload: dict, *, audience: str) -> dict:
         ) from exc
     except CPTokenError as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane returned an invalid runtime token."},
         ) from exc
 
     expected_session_id = payload.get("device_session_id")
     if expected_session_id is not None and expected_session_id != claims.device_session_id:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane runtime session binding changed."},
         )
     remaining = claims.expires_at - int(time.time())
     if remaining <= 0 or payload["expires_in"] <= 0:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane returned an expired runtime token."},
         )
     # ``expires_in`` was calculated before the CP response crossed the
@@ -292,7 +292,7 @@ def _validate_runtime_payload(payload: dict, *, audience: str) -> dict:
 def _json_object(response: httpx.Response) -> dict:
     def contract_error(message: str) -> HTTPException:
         return HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": message},
         )
 
@@ -316,8 +316,13 @@ def _raise_control_plane_error(response: httpx.Response, *, default: str) -> Non
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_unavailable", "message": "Control plane authentication is unavailable."},
         )
+    # A 502 or 504 from the control plane (or the edge in front of it) means it
+    # could not answer; relaying it would let Cloudflare swap our JSON for HTML.
+    upstream_status = response.status_code
+    if upstream_status in {502, 504}:
+        upstream_status = status.HTTP_503_SERVICE_UNAVAILABLE
     raise HTTPException(
-        status_code=response.status_code,
+        status_code=upstream_status,
         detail=detail or default,
     )
 
@@ -354,7 +359,7 @@ def _exchange_handoff_code(
         )
     except httpx.HTTPError as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Control plane handoff exchange failed",
         ) from exc
 
@@ -372,7 +377,7 @@ def _exchange_handoff_code(
 
 def _is_transient_handoff_error(exc: HTTPException) -> bool:
     detail = exc.detail if isinstance(exc.detail, dict) else {}
-    return exc.status_code in {502, 503} or detail.get("code") in {
+    return exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE or detail.get("code") in {
         "cp_unavailable",
         "cp_contract_invalid",
         "tenant_internal_auth_failed",
@@ -436,7 +441,7 @@ def _refresh_through_control_plane(*, settings, refresh_token: str, transaction_
         )
     except httpx.HTTPError as exc:
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_unavailable", "message": "Control plane native session refresh failed."},
         ) from exc
     if exchange.status_code >= 400:
@@ -788,7 +793,7 @@ async def accept_handoff_request(
         exchange_error = exc
 
     if exchange_error is not None or payload is None:
-        exc = exchange_error or HTTPException(status_code=502, detail={"code": "cp_unavailable"})
+        exc = exchange_error or HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail={"code": "cp_unavailable"})
         detail = exc.detail if isinstance(exc.detail, dict) else {}
         if detail.get("code") == "cp_contract_invalid":
             await _best_effort_revoke_native_session(
@@ -976,7 +981,7 @@ async def accept_native_handoff(request: Request, response: Response, body: Nati
             transaction_id=transaction_id,
         )
         raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail={"code": "cp_contract_invalid", "message": "Control plane response missing native refresh token."},
         )
 

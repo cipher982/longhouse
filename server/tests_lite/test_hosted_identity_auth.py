@@ -662,7 +662,7 @@ async def test_accept_handoff_revokes_web_orphan_on_invalid_refresh_contract(mon
     )
     monkeypatch.setattr(
         "zerg.routers.auth_sso._hosted_refresh_cookie_max_age",
-        lambda payload: (_ for _ in ()).throw(HTTPException(status_code=502, detail={"code": "cp_contract_invalid"})),
+        lambda payload: (_ for _ in ()).throw(HTTPException(status_code=503, detail={"code": "cp_contract_invalid"})),
     )
     revoked = []
 
@@ -946,24 +946,24 @@ async def test_accept_native_handoff_revokes_orphan_when_refresh_payload_missing
             NativeHandoffRequest(code="one-use-code", tenant_state="verifier", code_verifier="v" * 43),
         )
 
-    assert exc.value.status_code == 502
+    assert exc.value.status_code == 503
     assert revoked == [(auth_sso._handoff_transaction_id("verifier"), False)]
 
 
 def test_runtime_payload_rejects_missing_or_nonpositive_credentials():
     with pytest.raises(HTTPException) as missing:
         _runtime_payload({"expires_in": 600})
-    assert missing.value.status_code == 502
+    assert missing.value.status_code == 503
     assert "missing token" in str(missing.value.detail).lower()
 
     with pytest.raises(HTTPException) as missing_refresh:
         _runtime_payload({"runtime_token": "runtime", "expires_in": 600})
-    assert missing_refresh.value.status_code == 502
+    assert missing_refresh.value.status_code == 503
     assert "missing refresh token" in str(missing_refresh.value.detail).lower()
 
     with pytest.raises(HTTPException) as invalid_expiry:
         _runtime_payload({"runtime_token": "runtime", "expires_in": 0})
-    assert invalid_expiry.value.status_code == 502
+    assert invalid_expiry.value.status_code == 503
     assert "invalid expiry" in str(invalid_expiry.value.detail).lower()
 
 
@@ -1686,7 +1686,7 @@ async def test_refresh_native_session_propagates_cp_rejection(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_native_session_returns_502_on_cp_network_error(monkeypatch):
+async def test_refresh_native_session_returns_503_on_cp_network_error(monkeypatch):
     def fake_post(*a, **k):
         raise httpx.HTTPError("connection refused")
 
@@ -1703,7 +1703,7 @@ async def test_refresh_native_session_returns_502_on_cp_network_error(monkeypatc
             Response(),
             NativeRefreshRequest(refresh_token="lhr_current", tenant="david010"),
         )
-    assert exc.value.status_code == 502
+    assert exc.value.status_code == 503
 
 
 @pytest.mark.asyncio

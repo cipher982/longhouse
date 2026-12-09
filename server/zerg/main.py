@@ -472,7 +472,7 @@ async def download_macos_desktop_app():
         return await download_macos_desktop_app_response()
     except PublicDownloadUnavailable as exc:
         logger.warning("Public macOS download unavailable: %s", exc)
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        raise HTTPException(status_code=503, detail={"code": "download_unavailable", "message": str(exc)}) from exc
 
 
 # A short link is a convenience, not a capability. Below 8 hex chars the route

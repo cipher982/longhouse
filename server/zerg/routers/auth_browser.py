@@ -621,8 +621,11 @@ async def refresh_session(request: Request, response: Response) -> RefreshOut | 
                 # not proof that the browser refresh family expired. Preserve
                 # cookies so the user can retry after the control plane recovers.
                 raise HTTPException(
-                    status_code=status.HTTP_502_BAD_GATEWAY,
-                    detail={"code": "cp_contract_invalid"},
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail={
+                        "code": "cp_contract_invalid",
+                        "message": "The control plane sent an unreadable sign-in reply. Try again shortly.",
+                    },
                 ) from exc
             if detail.get("code") in {"cp_unavailable", "tenant_internal_auth_failed"} or exc.status_code >= 500:
                 raise HTTPException(

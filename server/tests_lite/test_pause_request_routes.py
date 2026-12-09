@@ -363,7 +363,7 @@ def test_pause_response_dispatch_failure_leaves_request_pending(monkeypatch, liv
         cookies=_browser_cookies(live_catalog, pause),
     )
 
-    assert response.status_code == 502, response.text
+    assert response.status_code == 424, response.text
     assert response.json()["detail"]["code"] == "pause_response_dispatch_failed"
     assert response.json()["detail"]["retryable"] is True
     assert response.json()["detail"]["refetch_required"] is True

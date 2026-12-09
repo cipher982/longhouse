@@ -156,7 +156,7 @@ def test_download_macos_route_falls_back_to_legacy_zip(monkeypatch):
     assert fake_client.closed is True
 
 
-def test_download_macos_route_returns_502_when_upstream_fails(monkeypatch):
+def test_download_macos_route_returns_503_when_upstream_fails(monkeypatch):
     async def _boom(*args, **kwargs):
         raise httpx.ConnectError("boom")
 
@@ -179,8 +179,8 @@ def test_download_macos_route_returns_502_when_upstream_fails(monkeypatch):
     with TestClient(app) as client:
         response = client.get("/download/macos")
 
-    assert response.status_code == 502
-    assert response.json() == {"detail": "macOS download is temporarily unavailable"}
+    assert response.status_code == 503
+    assert response.json() == {"detail": {"code": "download_unavailable", "message": "macOS download is temporarily unavailable"}}
     assert fake_client.closed is True
 
 

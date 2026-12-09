@@ -1922,11 +1922,14 @@ async def _directed_input_call(method: str, params: dict[str, Any]) -> dict[str,
             # client_request_id, so the catalog's own dedupe cannot match it and
             # the peer receives the message twice. Say what is actually known.
             raise HTTPException(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
-                detail=(
-                    "Directed input may already have been delivered; the catalog did not answer in time. "
-                    "Check the target session's inbox before sending again."
-                ),
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail={
+                    "code": "directed_input_outcome_unknown",
+                    "message": (
+                        "Directed input may already have been delivered; the catalog did not answer in time. "
+                        "Check the target session's inbox before sending again."
+                    ),
+                },
             ) from exc
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Directed input is unavailable") from exc
 

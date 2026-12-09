@@ -42,7 +42,7 @@ async def _command(*, owner_id: int, device_id: str, command_type: str, payload:
         timeout_secs=timeout_secs,
     )
     if not response.transport_ok:
-        raise ProviderSignInError(504, "machine_unreachable", response.error or f"{device_id} did not answer")
+        raise ProviderSignInError(503, "machine_unreachable", response.error or f"{device_id} did not answer")
     message = response.message or {}
     if not message.get("ok"):
         error = message.get("error") or {}
