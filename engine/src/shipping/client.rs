@@ -1377,7 +1377,7 @@ fn is_import_budget_reached_response(status_code: u16, headers: &HeaderMap, body
             || body.contains(crate::import_history::BUDGET_REACHED_CODE))
 }
 
-fn parse_storage_v2_backpressure(
+pub(crate) fn parse_storage_v2_backpressure(
     status_code: u16,
     headers: &reqwest::header::HeaderMap,
     body: &str,

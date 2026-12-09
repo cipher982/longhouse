@@ -131,8 +131,8 @@ impl ArchiveRepairMode {
 /// and the reconciliation scanner.
 const WATCHER_FLUSH_INTERVAL: Duration = Duration::from_millis(15);
 
-const LOCAL_RETRY_DELAY_SECS: u64 = 5;
-const LIVE_LOCAL_RETRY_DELAY: Duration = Duration::from_millis(500);
+pub(crate) const LOCAL_RETRY_DELAY_SECS: u64 = 5;
+pub(crate) const LIVE_LOCAL_RETRY_DELAY: Duration = Duration::from_millis(500);
 /// After a restart the startup scan waits this long, so the sessions a user is
 /// working in reconnect before a walk of every provider root competes with
 /// them. A first run has nothing to reconnect and every transcript to import,
@@ -2119,7 +2119,7 @@ impl SessionSnapshotState {
     }
 }
 
-fn local_retry_delay(priority: WorkPriority) -> Duration {
+pub(crate) fn local_retry_delay(priority: WorkPriority) -> Duration {
     if priority == WorkPriority::Live {
         LIVE_LOCAL_RETRY_DELAY
     } else {
@@ -2127,7 +2127,7 @@ fn local_retry_delay(priority: WorkPriority) -> Duration {
     }
 }
 
-fn storage_v2_backpressure_retry_delay(
+pub(crate) fn storage_v2_backpressure_retry_delay(
     priority: WorkPriority,
     retry_after: Duration,
     host_updating: bool,

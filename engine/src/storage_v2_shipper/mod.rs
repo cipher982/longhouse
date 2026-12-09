@@ -55,6 +55,8 @@ mod rebuild_tests;
 mod reconcile;
 mod resume;
 mod ship;
+#[cfg(test)]
+mod shipper_dst;
 mod skipped_source;
 
 pub(crate) use self::cursor_acp_source::*;
