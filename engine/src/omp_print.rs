@@ -84,7 +84,7 @@ struct OmpPrintSink {
     session_dir: PathBuf,
     session_file: PathBuf,
     provider_thread_id: Option<String>,
-    source_start_len: u64,
+    source_anchor_id: Option<String>,
     binding_emitted: bool,
 }
 
@@ -248,11 +248,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         set_private_dir(&session_root)?;
         (session_root, None)
     };
-    let mut source_start_len = session_file
-        .as_ref()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
+    let mut source_anchor_id = session_file.as_deref().and_then(last_assistant_record_id);
     let local_db_path = config
         .local_db_path
         .clone()
@@ -400,7 +396,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         "provider": "omp",
         "transport": OMP_PRINT_ADAPTER,
         "provider_thread_id": expected_provider_thread_id,
-        "source_start_len": source_start_len,
+        "source_anchor_id": source_anchor_id,
         "launch_id": launch_id,
         "pid": pid,
         "process_group_id": process_group_id,
@@ -449,7 +445,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         session_dir: session_dir.clone(),
         session_file: session_file.clone().unwrap_or_default(),
         provider_thread_id: expected_provider_thread_id.clone(),
-        source_start_len,
+        source_anchor_id: source_anchor_id.clone(),
         binding_emitted: false,
     };
     // Nothing is written until OMP says `ready`: see `stdout_has_ready`.
@@ -562,9 +558,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
             let _ = registry.mark_failed(&config.run_id, &error.to_string());
             return Err(error).context("claiming the fresh OMP native source");
         }
-        source_start_len = std::fs::metadata(&exact_session_file)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
+        source_anchor_id = last_assistant_record_id(&exact_session_file);
     }
     if let Some(parent) = exact_session_file.parent() {
         session_dir = parent.to_path_buf();
@@ -572,7 +566,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     session_file = Some(exact_session_file.clone());
     sink.session_dir = session_dir.clone();
     sink.session_file = exact_session_file.clone();
-    sink.source_start_len = source_start_len;
+    sink.source_anchor_id = source_anchor_id;
     sink.provider_thread_id = Some(provider_thread_id.clone());
     // `get_state` reports the exact native identity before a fresh session's
     // JSONL is materialized. Reserve it now; the monitor verifies the provider
@@ -805,7 +799,7 @@ struct OmpExistingRun {
     stderr_path: PathBuf,
     session_dir: PathBuf,
     session_file: PathBuf,
-    source_start_len: u64,
+    source_anchor_id: Option<String>,
     argv: Vec<String>,
 }
 
@@ -834,9 +828,7 @@ fn existing_run(invocation: &ConsoleInvocation) -> Result<OmpExistingRun> {
         .and_then(Value::as_str)
         .map(PathBuf::from)
         .context("parked OMP invocation has no session directory")?;
-    let source_start_len = std::fs::metadata(&session_file)
-        .map(|metadata| metadata.len())
-        .unwrap_or_default();
+    let source_anchor_id = last_assistant_record_id(&session_file);
     let argv = result
         .get("argv")
         .and_then(Value::as_array)
@@ -853,7 +845,7 @@ fn existing_run(invocation: &ConsoleInvocation) -> Result<OmpExistingRun> {
         stderr_path: PathBuf::from(stderr_path),
         session_dir,
         session_file,
-        source_start_len,
+        source_anchor_id,
         argv,
     })
 }
@@ -870,7 +862,7 @@ fn invocation_spawn_result(
         "provider": "omp",
         "transport": OMP_PRINT_ADAPTER,
         "provider_thread_id": invocation.provider_thread_id,
-        "source_start_len": run.source_start_len,
+        "source_anchor_id": run.source_anchor_id,
         "launch_id": invocation.launch_id,
         "pid": run.pid,
         "process_group_id": run.process_group_id,
@@ -910,7 +902,7 @@ fn sink_for_existing_run(
         session_dir: run.session_dir.clone(),
         session_file: run.session_file.clone(),
         provider_thread_id: Some(invocation.provider_thread_id.clone()),
-        source_start_len: run.source_start_len,
+        source_anchor_id: run.source_anchor_id.clone(),
         binding_emitted: true,
     })
 }
@@ -968,10 +960,10 @@ fn sink_for_claim(
         session_dir,
         session_file,
         provider_thread_id,
-        source_start_len: result
-            .get("source_start_len")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
+        source_anchor_id: result
+            .get("source_anchor_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         binding_emitted,
     })
 }
@@ -1301,7 +1293,7 @@ async fn cancel_missing_wake(config: &OmpPrintRunConfig) -> Result<OmpPrintRunSu
         session_dir: session_file.parent().unwrap_or(Path::new("")).to_path_buf(),
         session_file: session_file.clone(),
         provider_thread_id: Some(provider_thread_id.clone()),
-        source_start_len: 0,
+        source_anchor_id: None,
         binding_emitted: true,
     };
     sink.post_terminal_with_lifecycle(
@@ -1603,12 +1595,12 @@ pub async fn recover_omp_print_turns(
                     .map(PathBuf::from)
                     .or_else(|| session_file.parent().map(Path::to_path_buf))
                     .unwrap_or_else(|| PathBuf::from("."));
-                let source_start_len = claim
+                let source_anchor_id = claim
                     .result
                     .as_ref()
-                    .and_then(|result| result.get("source_start_len"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
+                    .and_then(|result| result.get("source_anchor_id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
                 let sink = OmpPrintSink {
                     run: ConsoleRun {
                         provider: &OMP_CONSOLE,
@@ -1628,7 +1620,7 @@ pub async fn recover_omp_print_turns(
                     session_dir,
                     session_file,
                     provider_thread_id: Some(provider_thread_id.to_string()),
-                    source_start_len,
+                    source_anchor_id,
                     binding_emitted: false,
                 };
                 let input = Arc::new(crate::console_rpc::ConsoleRpcInput::new(fifo));
@@ -2047,7 +2039,7 @@ async fn monitor_omp_print(
                     .await;
                 }
                 let source_bound = sink.ensure_transcript_binding().await.unwrap_or(false);
-                let source_drained = sink.source_is_drained(&projection).unwrap_or(false);
+                let source_drained = sink.check_source_drained(&projection);
                 if source_bound {
                     sink.wake_transcript_shipper().await;
                 }
@@ -2727,7 +2719,7 @@ async fn settle_recovered_dead_claim(
     .err()
     .map(|error| error.to_string());
     let source_bound = sink.ensure_transcript_binding().await.unwrap_or(false);
-    let source_drained = sink.source_is_drained(&projection).unwrap_or(false);
+    let source_drained = sink.check_source_drained(&projection);
     if source_bound {
         sink.wake_transcript_shipper().await;
     }
@@ -2884,6 +2876,7 @@ struct OmpStreamProjection {
     provider_thread_id: Option<String>,
     assistant_message_index: u64,
     final_assistant_id: Option<String>,
+    final_assistant_timestamp: Option<i64>,
     current_assistant: Option<String>,
     final_stop_reason: Option<String>,
     turn_settled: bool,
@@ -2907,6 +2900,7 @@ impl OmpStreamProjection {
     fn begin_turn(&mut self) {
         self.current_assistant = None;
         self.final_assistant_id = None;
+        self.final_assistant_timestamp = None;
         self.final_stop_reason = None;
         self.turn_settled = false;
         self.session_settled = false;
@@ -2944,6 +2938,7 @@ impl OmpStreamProjection {
                         Some(message_text(event.get("message").unwrap_or(&Value::Null)));
                     self.assistant_message_index += 1;
                     self.final_assistant_id = None;
+                    self.final_assistant_timestamp = None;
                     self.final_stop_reason = None;
                     // A retry after a refused attempt is a new attempt; a
                     // refusal that holds is reported again by its message_end.
@@ -2975,6 +2970,8 @@ impl OmpStreamProjection {
                     self.current_assistant = Some(message_text(message));
                     self.final_assistant_id =
                         message.get("id").and_then(Value::as_str).map(str::to_owned);
+                    self.final_assistant_timestamp =
+                        message.get("timestamp").and_then(Value::as_i64);
                     self.final_stop_reason = message
                         .get("stopReason")
                         .and_then(Value::as_str)
@@ -3485,7 +3482,8 @@ async fn publish_stdout_growth(
                     .is_some_and(|claim| claim.cancel_requested_at.is_some());
                 let mut turn_sink = sink.for_binding(&binding);
                 let source_bound = turn_sink.ensure_transcript_binding().await.unwrap_or(false);
-                let source_drained = turn_sink.source_is_drained(projection).unwrap_or(false);
+                let source_drained = turn_sink.check_source_drained(projection);
+                sink.source_anchor_id = turn_sink.source_anchor_id.clone();
                 if source_bound {
                     turn_sink.wake_transcript_shipper().await;
                 }
@@ -3605,6 +3603,58 @@ fn replay_projection(path: &Path, limit: u64, expected: Option<&str>) -> OmpStre
     projection
 }
 
+fn last_assistant_record_id(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    for line in bytes
+        .rsplit(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let Ok(record) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        if record.get("type").and_then(Value::as_str) == Some("message")
+            && record.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
+        {
+            if let Some(id) = record
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn matches_projection_assistant(record: &Value, projection: &OmpStreamProjection) -> bool {
+    if record.get("type").and_then(Value::as_str) != Some("message")
+        || record.pointer("/message/role").and_then(Value::as_str) != Some("assistant")
+    {
+        return false;
+    }
+    if let Some(expected_id) = projection.final_assistant_id.as_deref() {
+        if record.get("id").and_then(Value::as_str) != Some(expected_id) {
+            return false;
+        }
+    }
+    if let Some(expected_ts) = projection.final_assistant_timestamp {
+        if record.pointer("/message/timestamp").and_then(Value::as_i64) != Some(expected_ts) {
+            return false;
+        }
+    }
+    let native_text = record
+        .pointer("/message")
+        .map(message_text)
+        .unwrap_or_default();
+    let native_stop_reason = record
+        .pointer("/message/stopReason")
+        .and_then(Value::as_str);
+    !native_text.trim().is_empty()
+        && projection.current_assistant.as_deref() == Some(native_text.as_str())
+        && matches!(native_stop_reason, Some("stop" | "length"))
+}
+
 impl OmpPrintSink {
     fn for_binding(&self, binding: &TurnBinding) -> Self {
         let mut sink = self.clone();
@@ -3666,65 +3716,71 @@ impl OmpPrintSink {
         Ok(true)
     }
 
-    fn source_is_drained(&self, projection: &OmpStreamProjection) -> Result<bool> {
-        let bytes = std::fs::read(&self.session_file)?;
-        if bytes.is_empty()
-            || !bytes.ends_with(b"\n")
-            || bytes.len() as u64 <= self.source_start_len
-        {
-            return Ok(false);
+    fn check_source_drained(&mut self, projection: &OmpStreamProjection) -> bool {
+        match self.source_is_drained(projection) {
+            Ok(drained) => drained,
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %self.session_id,
+                    run_id = %self.run_id,
+                    session_file = %self.session_file.display(),
+                    %error,
+                    "OMP native session source drain check failed"
+                );
+                false
+            }
         }
-        for line in bytes
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            serde_json::from_slice::<Value>(line)
-                .context("OMP native source contains an incomplete record")?;
+    }
+
+    fn source_is_drained(&mut self, projection: &OmpStreamProjection) -> Result<bool> {
+        let bytes = std::fs::read(&self.session_file)?;
+        if bytes.is_empty() || !bytes.ends_with(b"\n") {
+            return Ok(false);
         }
         let header = crate::omp_session::read_session_header(&self.session_file)?;
         if self.provider_thread_id.as_deref() != Some(header.native_id.as_str()) {
             return Ok(false);
         }
-        let start = (self.source_start_len as usize).min(bytes.len());
-        // An async completion can append a wake response before this monitor
-        // drains the earlier response's `agent_end`. Match the stream message
-        // id so a later native transcript entry cannot invalidate this turn.
-        let expected_id = projection.final_assistant_id.as_deref();
-        let mut matching_assistant: Option<Value> = None;
-        for line in bytes[start..]
+        // OMP can atomically rewrite its native JSONL (title updates, metadata
+        // pruning, compaction), shifting or shrinking byte offsets. Validate the
+        // file in a single pass and anchor on the prior assistant entry id
+        // rather than a byte offset.
+        let mut anchor_seen = false;
+        let mut matched_after_anchor: Option<Option<String>> = None;
+        let mut matched_any: Option<Option<String>> = None;
+        for line in bytes
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty())
         {
-            let record: Value = serde_json::from_slice(line)?;
-            if record.get("type").and_then(Value::as_str) != Some("message")
-                || record.pointer("/message/role").and_then(Value::as_str) != Some("assistant")
-                || expected_id.is_some_and(|expected| {
-                    record.get("id").and_then(Value::as_str) != Some(expected)
-                })
-            {
-                continue;
+            let record: Value = serde_json::from_slice(line)
+                .context("OMP native source contains an incomplete record")?;
+            let record_id = record
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            if matches_projection_assistant(&record, projection) {
+                if anchor_seen {
+                    matched_after_anchor = Some(record_id.clone());
+                }
+                matched_any = Some(record_id.clone());
             }
-            matching_assistant = Some(record);
+            if self.source_anchor_id.is_some() && record_id == self.source_anchor_id {
+                anchor_seen = true;
+            }
         }
-        let Some(last_assistant) = matching_assistant else {
+        let matched = if self.source_anchor_id.is_some() && anchor_seen {
+            matched_after_anchor
+        } else {
+            matched_any
+        };
+        let Some(matched_id) = matched else {
             return Ok(false);
         };
-        let native_id = last_assistant.get("id").and_then(Value::as_str);
-        let native_text = last_assistant
-            .pointer("/message")
-            .map(message_text)
-            .unwrap_or_default();
-        let native_stop_reason = last_assistant
-            .pointer("/message/stopReason")
-            .and_then(Value::as_str);
-        let id_matches = projection
-            .final_assistant_id
-            .as_deref()
-            .is_none_or(|expected| native_id == Some(expected));
-        Ok(id_matches
-            && !native_text.trim().is_empty()
-            && projection.current_assistant.as_deref() == Some(native_text.as_str())
-            && matches!(native_stop_reason, Some("stop" | "length")))
+        if let Some(id) = matched_id {
+            self.source_anchor_id = Some(id);
+        }
+        Ok(true)
     }
 
     async fn post_binding(&self, provider_thread_id: &str) {
@@ -4129,7 +4185,7 @@ mod tests {
             session_dir: home.temp.path().join("sessions"),
             session_file: home.temp.path().join("sessions/native.jsonl"),
             provider_thread_id: Some(PROVIDER_THREAD.to_string()),
-            source_start_len: 0,
+            source_anchor_id: None,
             binding_emitted: false,
         }
     }
@@ -6786,7 +6842,6 @@ for line in sys.stdin:
                 json!({
                     "session_file": session_file,
                     "session_dir": session_dir,
-                    "source_start_len": 0,
                 }),
             )
             .unwrap();
@@ -6811,7 +6866,7 @@ for line in sys.stdin:
             session_dir,
             session_file,
             provider_thread_id: Some("native-thread".to_string()),
-            source_start_len: 0,
+            source_anchor_id: None,
             binding_emitted: true,
         };
         std::fs::create_dir_all(&sink.runtime_events_outbox_dir).unwrap();
@@ -7511,5 +7566,307 @@ for line in sys.stdin:
             Some(home) => unsafe { std::env::set_var("LONGHOUSE_HOME", home) },
             None => unsafe { std::env::remove_var("LONGHOUSE_HOME") },
         }
+    }
+
+    fn drain_test_sink(session_file: PathBuf, anchor: Option<String>) -> OmpPrintSink {
+        let dir = session_file
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        OmpPrintSink {
+            run: ConsoleRun {
+                provider: &OMP_CONSOLE,
+                session_id: "00000000-0000-0000-0000-000000000001".into(),
+                thread_id: "00000000-0000-0000-0000-000000000002".into(),
+                turn_id: Some("00000000-0000-0000-0000-000000000003".into()),
+                run_id: "00000000-0000-0000-0000-000000000004".into(),
+                client_request_id: None,
+                launch_id: "launch-drain-test".into(),
+                process_group_id: None,
+                machine_name: "omp-test".into(),
+                local_db_path: None,
+                runtime_events_outbox_dir: dir.join("outbox"),
+            },
+            stdout_path: dir.join("stdout.log"),
+            session_dir: dir,
+            session_file,
+            provider_thread_id: Some("native-omp-drain".into()),
+            source_anchor_id: anchor,
+            binding_emitted: true,
+        }
+    }
+
+    fn omp_jsonl_lines(records: &[Value]) -> String {
+        let mut out = String::new();
+        for record in records {
+            out.push_str(&serde_json::to_string(record).unwrap());
+            out.push('\n');
+        }
+        out
+    }
+
+    #[test]
+    fn source_is_drained_survives_atomic_rewrite_that_shifts_and_shrinks_offsets() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_file = temp.path().join("native.jsonl");
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": "native-omp-drain",
+            "timestamp": "2026-12-09T21:24:18.565Z",
+            "cwd": temp.path().display().to_string(),
+        });
+        let long_padding = "x".repeat(2000);
+        let prior_records = vec![
+            header.clone(),
+            json!({
+                "type": "message",
+                "id": "prev-assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": format!("prior reply {long_padding}")}],
+                    "stopReason": "stop",
+                    "timestamp": 1796856000000_i64,
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&prior_records)).unwrap();
+        let anchor = last_assistant_record_id(&session_file);
+        assert_eq!(anchor.as_deref(), Some("prev-assistant"));
+
+        // OMP rewrites the file with a leading title line and shorter earlier
+        // records so total length shrinks and old byte offsets land mid-line.
+        let rewritten_records = vec![
+            json!({"type": "title", "v": 1, "title": "Work summary", "updatedAt": "2026-12-09T22:54:00.000Z"}),
+            header,
+            json!({
+                "type": "message",
+                "id": "prev-assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "prior reply"}],
+                    "stopReason": "stop",
+                    "timestamp": 1796856000000_i64,
+                },
+            }),
+            json!({
+                "type": "message",
+                "id": "turn-2-assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Updated the configuration."}],
+                    "stopReason": "stop",
+                    "timestamp": 1796856837821_i64,
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&rewritten_records)).unwrap();
+
+        let mut projection = OmpStreamProjection::default();
+        projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Updated the configuration."}],
+                        "stopReason": "stop",
+                        "timestamp": 1796856837821_i64,
+                    },
+                }),
+            )
+            .unwrap();
+
+        let mut sink = drain_test_sink(session_file, anchor);
+        assert!(sink.source_is_drained(&projection).unwrap());
+        assert_eq!(sink.source_anchor_id.as_deref(), Some("turn-2-assistant"));
+    }
+
+    #[test]
+    fn source_is_drained_survives_compaction_that_drops_prior_anchor() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_file = temp.path().join("native.jsonl");
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": "native-omp-drain",
+            "timestamp": "2026-12-09T21:24:18.565Z",
+            "cwd": temp.path().display().to_string(),
+        });
+        let compacted = vec![
+            header,
+            json!({
+                "type": "message",
+                "id": "compacted-turn",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Compacted reply."}],
+                    "stopReason": "stop",
+                    "timestamp": 1796857000000_i64,
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&compacted)).unwrap();
+
+        let mut projection = OmpStreamProjection::default();
+        projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Compacted reply."}],
+                        "stopReason": "stop",
+                        "timestamp": 1796857000000_i64,
+                    },
+                }),
+            )
+            .unwrap();
+
+        let mut sink = drain_test_sink(session_file, Some("pruned-anchor-id".into()));
+        assert!(sink.source_is_drained(&projection).unwrap());
+        assert_eq!(sink.source_anchor_id.as_deref(), Some("compacted-turn"));
+    }
+
+    #[test]
+    fn source_is_drained_rejects_unpersisted_duplicate_reply_and_incomplete_json() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_file = temp.path().join("native.jsonl");
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": "native-omp-drain",
+            "timestamp": "2026-12-09T21:24:18.565Z",
+            "cwd": temp.path().display().to_string(),
+        });
+        let records = vec![
+            header,
+            json!({
+                "type": "message",
+                "id": "turn-1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Done."}],
+                    "stopReason": "stop",
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&records)).unwrap();
+        let anchor = last_assistant_record_id(&session_file);
+        assert_eq!(anchor.as_deref(), Some("turn-1"));
+
+        // Turn 2 produced the same text "Done." on stdout, but OMP never
+        // persisted it to the bound JSONL file.
+        let mut projection = OmpStreamProjection::default();
+        projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Done."}],
+                        "stopReason": "stop",
+                    },
+                }),
+            )
+            .unwrap();
+
+        let mut sink = drain_test_sink(session_file.clone(), anchor);
+        assert!(!sink.source_is_drained(&projection).unwrap());
+
+        // Appending a truncated JSON line still fails the drain check.
+        let mut corrupted = std::fs::read_to_string(&session_file).unwrap();
+        corrupted.push_str("{\"type\":\"message\",\"id\":\"broken\"\n");
+        std::fs::write(&session_file, corrupted).unwrap();
+        assert!(sink.source_is_drained(&projection).is_err());
+        assert!(!sink.check_source_drained(&projection));
+    }
+
+    #[test]
+    fn source_is_drained_advances_anchor_past_first_turn_when_wake_reply_already_landed() {
+        let temp = tempfile::tempdir().unwrap();
+        let session_file = temp.path().join("native.jsonl");
+        let header = json!({
+            "type": "session",
+            "version": 3,
+            "id": "native-omp-drain",
+            "timestamp": "2026-12-09T21:24:18.565Z",
+            "cwd": temp.path().display().to_string(),
+        });
+        let records = vec![
+            header,
+            json!({
+                "type": "message",
+                "id": "turn-0",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Earlier"}],
+                    "stopReason": "stop",
+                    "timestamp": 1000_i64,
+                },
+            }),
+            json!({
+                "type": "message",
+                "id": "turn-1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "First reply"}],
+                    "stopReason": "stop",
+                    "timestamp": 2000_i64,
+                },
+            }),
+            json!({
+                "type": "message",
+                "id": "wake-1",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Wake reply"}],
+                    "stopReason": "stop",
+                    "timestamp": 3000_i64,
+                },
+            }),
+        ];
+        std::fs::write(&session_file, omp_jsonl_lines(&records)).unwrap();
+
+        let mut sink = drain_test_sink(session_file, Some("turn-0".into()));
+
+        let mut first_projection = OmpStreamProjection::default();
+        first_projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "First reply"}],
+                        "stopReason": "stop",
+                        "timestamp": 2000_i64,
+                    },
+                }),
+            )
+            .unwrap();
+        assert!(sink.source_is_drained(&first_projection).unwrap());
+        assert_eq!(sink.source_anchor_id.as_deref(), Some("turn-1"));
+
+        let mut wake_projection = OmpStreamProjection::default();
+        wake_projection
+            .apply(
+                Some("native-omp-drain"),
+                &json!({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "Wake reply"}],
+                        "stopReason": "stop",
+                        "timestamp": 3000_i64,
+                    },
+                }),
+            )
+            .unwrap();
+        assert!(sink.source_is_drained(&wake_projection).unwrap());
+        assert_eq!(sink.source_anchor_id.as_deref(), Some("wake-1"));
     }
 }
