@@ -667,7 +667,7 @@ async def enqueue_catalog_console_turn(
     turn = dict(result.get("turn") or {})
     turn_id = UUID(str(turn["turn_id"]))
     run_id = UUID(str(turn["run_id"])) if turn.get("run_id") else None
-    receipt_id = UUID(str(turn["receipt_id"])) if turn.get("receipt_id") else None
+    stored_receipt_id = UUID(str(turn["receipt_id"])) if turn.get("receipt_id") else None
     state = str(turn.get("state") or "queued")
     if result.get("created") is True and state == SESSION_TURN_STATE_QUEUED:
         # A queued turn writes only its receipt: no provider frame, runtime
@@ -726,7 +726,7 @@ async def enqueue_catalog_console_turn(
             run_id=run_id,
             state=state,
             created=bool(result.get("created")),
-            receipt_id=receipt_id,
+            receipt_id=stored_receipt_id,
             error_code=error_code,
             error=(str(turn.get("error") or "") or None) if error_code else None,
             is_fresh=bool(turn.get("is_fresh", True)),
@@ -744,7 +744,7 @@ async def enqueue_catalog_console_turn(
             turn=turn,
             turn_id=turn_id,
             run_id=run_id,
-            receipt_id=receipt_id,
+            receipt_id=stored_receipt_id,
             created=bool(result.get("created")),
             accepted_wall_ms=accepted_wall_ms,
             accepted_mono=accepted_mono,
@@ -762,7 +762,7 @@ async def enqueue_catalog_console_turn(
             run_id=run_id,
             state=SESSION_TURN_STATE_STARTING,
             created=bool(result.get("created")),
-            receipt_id=receipt_id,
+            receipt_id=stored_receipt_id,
             is_fresh=bool(turn.get("is_fresh", True)),
             origin=str(turn.get("origin") or "user"),
         )
