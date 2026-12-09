@@ -57,7 +57,7 @@
       "reason": "Marketing landing page steer demo (working pulse, spinners), not an app surface."
     },
     {
-      "file": "src/features/session/chat/SessionChat.tsx",
+      "file": "src/features/session/chat/useSessionInputQueries.ts",
       "refetchInterval": 3,
       "reason": "Bounded waits: lock status while locked, queued inputs until delivered, one pending send until delivered. Each stops when the wait ends."
     },
