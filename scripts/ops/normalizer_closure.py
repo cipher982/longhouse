@@ -156,6 +156,13 @@ def closure(repo, rev: str = "HEAD") -> set[str]:
             if not own:
                 raise Unresolvable(f"module {parent}::{name} has no file")
             files.update(own)
+    # Workspace member crates linked into longhouse-normalizer.
+    files.update(
+        f
+        for f in tree
+        if f.startswith("engine/crates/longhouse-core/")
+        and (f.endswith(".rs") or f.endswith("/Cargo.toml"))
+    )
     for f in list(files):
         if not f.endswith(".rs"):
             continue
@@ -217,7 +224,7 @@ def missing_modules(repo, rev: str = "HEAD") -> list[str]:
     inline = {parent: set(re.findall(r"\bmod\s+(\w+)\s*;", inner)) for parent, inner in re.findall(r"^\s*(?:pub\s+)?mod\s+(\w+)\s*\{([^{}]*)\}", root, flags=re.M)}
     problems = []
     for f in sorted(closure(repo, rev)):
-        if not f.endswith(".rs") or f == ROOT_FILE:
+        if not f.endswith(".rs") or f == ROOT_FILE or not f.startswith(f"{SRC}/"):
             continue
         for path in sorted(_crate_paths(_strip_comments(_git(repo, "show", f"{rev}:{f}")))):
             head = path[0]

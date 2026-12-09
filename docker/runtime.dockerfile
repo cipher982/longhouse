@@ -186,18 +186,20 @@ RUN MODELS_CONFIG_PATH=/config/models.json \
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS engine-builder
 WORKDIR /src
 COPY engine/Cargo.toml engine/Cargo.lock engine/
+COPY engine/crates/longhouse-core/Cargo.toml engine/crates/longhouse-core/
 COPY .cargo/config.toml .cargo/
 # sharing=locked: concurrent image builds on one runner take turns on the
 # shared target cache instead of racing inside it.
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target,sharing=locked \
-    mkdir -p engine/src \
+    mkdir -p engine/src engine/crates/longhouse-core/src \
+    && printf '' > engine/crates/longhouse-core/src/lib.rs \
     && printf 'fn main() {}\n' > engine/src/main.rs \
     && cp engine/src/main.rs engine/src/longhouse.rs \
     && cp engine/src/main.rs engine/src/normalizer.rs \
     && CARGO_TARGET_DIR=/src/target cargo build --manifest-path engine/Cargo.toml \
         --locked --profile ci --bin longhouse-normalizer \
-    && rm -r engine/src
+    && rm -rf engine/src engine/crates/longhouse-core/src
 COPY engine/ engine/
 COPY config/native_device_entrypoints.json config/
 # build.rs reads the repo-level identity; generate_build_identity.py stages

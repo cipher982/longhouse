@@ -956,6 +956,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
+name = "longhouse-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "temp-env",
+ "tempfile",
+ "url",
+ "uuid",
+ "walkdir",
+ "zstd",
+]
+
+[[package]]
 name = "longhouse-engine"
 version = "0.1.98"
 dependencies = [
@@ -967,6 +985,7 @@ dependencies = [
  "futures-util",
  "image",
  "libc",
+ "longhouse-core",
  "notify",
  "parking_lot",
  "pretty_assertions",

@@ -136,6 +136,7 @@ MANIFESTS = (
     "server/pyproject.toml",
     "server/uv.lock",
     "engine/Cargo.toml",
+    "engine/crates/longhouse-core/Cargo.toml",
     "engine/Cargo.lock",
     ".cargo/config.toml",
 )

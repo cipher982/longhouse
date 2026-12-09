@@ -114,6 +114,18 @@
       ]
     },
     {
+      "path": "engine/crates/longhouse-core/src/console_permission.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/claude_channel_server.rs",
       "providers": [
         "claude",
@@ -141,18 +153,6 @@
       "path": "engine/src/console_adapter.rs",
       "providers": [
         "claude",
-        "pi"
-      ]
-    },
-    {
-      "path": "engine/src/console_permission.rs",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
         "pi"
       ]
     },

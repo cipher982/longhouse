@@ -43,10 +43,12 @@ COPY --from=rust /usr/local/rustup /usr/local/rustup
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 COPY engine/Cargo.toml engine/Cargo.lock engine/
+COPY engine/crates/longhouse-core/Cargo.toml engine/crates/longhouse-core/
 COPY .cargo/config.toml .cargo/
-RUN mkdir -p engine/src && touch engine/src/main.rs engine/src/longhouse.rs engine/src/normalizer.rs \
+RUN mkdir -p engine/src engine/crates/longhouse-core/src \
+    && touch engine/src/main.rs engine/src/longhouse.rs engine/src/normalizer.rs engine/crates/longhouse-core/src/lib.rs \
     && cargo fetch --manifest-path engine/Cargo.toml --locked \
-    && rm -rf engine/src
+    && rm -rf engine/src engine/crates/longhouse-core/src
 # Self-contained: inputs are engine/Cargo.toml + Cargo.lock + .cargo/config.toml
 # (already in the image hash, MANIFESTS in scripts/qa/test-isolation.py), the toolchain, and the
 # registry fetched above; the only output is /work/.build/cargo-target, the
@@ -65,18 +67,21 @@ RUN mkdir -p engine/src && touch engine/src/main.rs engine/src/longhouse.rs engi
 # scratch into the same target directory.
 RUN set -eu; \
     target=/work/.build/cargo-target; \
-    mkdir -p engine/src; \
+    mkdir -p engine/src engine/crates/longhouse-core/src; \
+    printf '' > engine/crates/longhouse-core/src/lib.rs; \
     printf 'fn main() {}\n' > engine/src/main.rs; \
     cp engine/src/main.rs engine/src/longhouse.rs; \
     cp engine/src/main.rs engine/src/normalizer.rs; \
     CARGO_TARGET_DIR="$target" cargo build --manifest-path engine/Cargo.toml \
       --locked --offline --profile ci-test --bins; \
     CARGO_TARGET_DIR="$target" cargo test --manifest-path engine/Cargo.toml \
-      --locked --offline --profile ci-test --bins --tests --no-run; \
-    rm -rf engine/src \
+      --locked --offline --profile ci-test --workspace --lib --bins --tests --no-run; \
+    rm -rf engine/src engine/crates/longhouse-core/src \
       "$target"/ci-test/longhouse* \
       "$target"/ci-test/deps/longhouse* \
-      "$target"/ci-test/.fingerprint/longhouse-engine-*; \
+      "$target"/ci-test/deps/liblonghouse* \
+      "$target"/ci-test/.fingerprint/longhouse-engine-* \
+      "$target"/ci-test/.fingerprint/longhouse-core-*; \
     du -sh "$target"
 RUN rustup component add rustfmt clippy
 # cargo-nextest runs each engine test in its own process (`make test-engine`).

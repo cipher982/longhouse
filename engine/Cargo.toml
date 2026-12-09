@@ -1,3 +1,16 @@
+[workspace]
+members = [".", "crates/longhouse-core"]
+resolver = "2"
+
+[workspace.lints.clippy]
+# Internal engine functions, state queries, and stack-only CLI/control enums
+# routinely carry explicit parameter lists, compound return types, and
+# single-use variants; refactoring them for style alone adds boilerplate
+# without preventing bugs.
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"
+
 [package]
 name = "longhouse-engine"
 version = "0.1.98"
@@ -25,6 +38,8 @@ path = "src/normalizer.rs"
 qa-fault-injection = []
 
 [dependencies]
+longhouse-core = { path = "crates/longhouse-core" }
+
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -145,11 +160,5 @@ incremental = false
 [profile.ci-test.package."*"]
 opt-level = 3
 
-[lints.clippy]
-# Internal engine functions, state queries, and stack-only CLI/control enums
-# routinely carry explicit parameter lists, compound return types, and
-# single-use variants; refactoring them for style alone adds boilerplate
-# without preventing bugs.
-too_many_arguments = "allow"
-type_complexity = "allow"
-large_enum_variant = "allow"
+[lints]
+workspace = true

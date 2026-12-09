@@ -422,7 +422,8 @@ lint-frontend: ## @internal Frontend ESLint (zero warnings)
 
 lint-engine: ## Rust engine Clippy gate (strict -D warnings, prod unwrap_used denied)
 	@python3 scripts/build/generate_build_identity.py
-	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --all-targets -- -D warnings
+	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --all-targets -- -D warnings
+	@$(CARGO_ENGINE) clippy --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --all-targets -- -D warnings
 
 test-frontend: ## Frontend unit tests + type-check + lint (ARGS="src/path.test.ts" selects a focused run)
 	@# One vitest worker per CPU the guest actually has (Node's
@@ -448,7 +449,8 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# second invocation for the harnesses waited on the first (44 s, then 72 s,
 	@# on a 4-CPU CI guest). The integration tests need the binaries, so this
 	@# leaves longhouse-engine in place for the projection-failure proof below.
-	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bins --tests --no-run
+	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --no-run
+	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests --no-run
 	@# The hosted normalizer bin compiles no tests (its module list cannot hold them); this fails when a
 	@# module the render path needs is missing from engine/src/normalizer.rs, before the image build does.
 	python3 scripts/build/cargo.py exec -- check --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) --bin longhouse-normalizer
@@ -471,7 +473,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# a backslash-continued recipe hands sh a command with newlines in it, and
 	@# process_identity's procfs-versus-ps test, running meanwhile, finds ps
 	@# printing that shell's command differently from /proc.
-	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
+	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib && $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
 else
 test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one)
 endif
@@ -488,10 +490,12 @@ test-engine-single: ## @internal Filtered Rust engine unit tests (TEST="module::
 	@test -n "$(TEST)" || (echo "TEST is required" >&2; exit 2)
 	@python3 scripts/build/generate_build_identity.py
 	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
-	status=0; $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) --bin longhouse-engine -- $(strip $(TEST)) --nocapture --test-threads=1 >"$$out" || status=$$?; \
+	status=0; \
+	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib -- $(strip $(TEST)) --nocapture --test-threads=1 >"$$out" || status=$$?; \
+	if [ "$$status" -eq 0 ]; then $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bin longhouse-engine --tests -- $(strip $(TEST)) --nocapture --test-threads=1 >>"$$out" || status=$$?; fi; \
 	cat "$$out"; \
 	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
-	if grep -q "running 0 tests" "$$out"; then echo "No engine test matched TEST=$(strip $(TEST))" >&2; exit 1; fi
+	if ! grep -Eq "running [1-9][0-9]* test" "$$out"; then echo "No engine test matched TEST=$(strip $(TEST))" >&2; exit 1; fi
 
 test-engine-focused: test-engine-single test-engine-projection-failure ## @internal Focused native checks sharing one isolated build (TEST required)
 
