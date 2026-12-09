@@ -182,6 +182,22 @@ class HarnessCatalog:
                 stamp,
             ),
         )
+        valid_until_stamp = (now + timedelta(milliseconds=900_000)).replace(tzinfo=None).isoformat(sep=" ")
+        self._catalog.execute(
+            "UPDATE live_session_connections SET control_source = ?, control_state = 'attached', "
+            "control_observed_at = ?, control_lease_ttl_ms = 900000, control_granted_ops_json = ?, "
+            "control_evidence_hash = ?, control_valid_until = ? "
+            "WHERE adapter_connection_id = ? AND lease_generation = ?",
+            (
+                source,
+                stamp,
+                json.dumps(sorted(set(granted_operations))),
+                evidence_hash,
+                valid_until_stamp,
+                connection_id,
+                lease_generation,
+            ),
+        )
 
     def pending_interaction(self, *, session_id: str) -> dict[str, Any] | None:
         """Return the one pending interaction for a session, if any."""
