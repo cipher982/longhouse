@@ -54,6 +54,11 @@ REPAIR_WRITE_QUEUE_DEADLINE_SECONDS = 5.0
 # which costs the 5 s Retry-After plus the same wait again. A warm, full live
 # lane still fails fast.
 LIVE_COLD_START_QUEUE_DEADLINE_SECONDS = 10.0
+# The writes that queued during the spawn still have to pass the lane's later
+# queues (parse, seal admission) after the worker answers, so the lane stays
+# warming this long after its first answer. Ending it at the answer refused
+# 4 of 6 bench live probes on the canary (2026-12-09 22:49, Release 48419596435).
+WORKER_WARMUP_SECONDS = 5.0
 
 
 def write_queue_deadline(lane: str, requested: float | None = None, owner: "_OwnedProcessPool | None" = None) -> float:
@@ -252,9 +257,9 @@ class _OwnedProcessPool:
         self._dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="object-worker-submit")
         self._active_calls = 0
         self._last_used_monotonic = monotonic()
-        # Whether the current executor generation's worker has answered a call
-        # (until then a call waits on its spawn, not on work).
-        self._generation_answered = False
+        # When the current executor generation's worker first answered a call
+        # (None: not yet, so a call waits on its spawn, not on work).
+        self._generation_answered_at: float | None = None
         self._closed = False
 
     def _new_executor(self) -> ProcessPoolExecutor:
@@ -284,17 +289,18 @@ class _OwnedProcessPool:
         return asyncio.ensure_future(self._submit_and_wait(executor, fn, args))
 
     def warming(self) -> bool:
-        """True until the current generation's worker has answered a call.
+        """True until WORKER_WARMUP_SECONDS after the current generation's worker first answered.
 
-        A fixed 5 s allowance after the first call missed the loaded canary's
-        7-8 s spawns; whether the worker has answered is the fact itself.
+        Counted from the answer, not the first call: a fixed 5 s from the first
+        call ran out during the loaded canary's 7-8 s spawns.
         """
 
-        return not self._generation_answered
+        answered = self._generation_answered_at
+        return answered is None or monotonic() - answered < WORKER_WARMUP_SECONDS
 
     def _replace_executor(self) -> None:
         self.executor = self._new_executor()
-        self._generation_answered = False
+        self._generation_answered_at = None
 
     async def _submit_and_wait(self, executor: ProcessPoolExecutor, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
         try:
@@ -323,8 +329,8 @@ class _OwnedProcessPool:
             self._last_used_monotonic = monotonic()
 
     def _mark_answered(self, executor: ProcessPoolExecutor) -> None:
-        if executor is self.executor:
-            self._generation_answered = True
+        if executor is self.executor and self._generation_answered_at is None:
+            self._generation_answered_at = monotonic()
 
     async def reap_if_idle(self, idle_timeout_seconds: float) -> bool:
         """Retire live worker children after ``idle_timeout_seconds`` of inactivity.

@@ -507,7 +507,7 @@ async def test_repair_write_queues_for_a_slot_while_live_fails_fast(tmp_path):
     a rejection costs the Machine Agent a 5 s pause of all archive work."""
     pool = RawObjectWorkerPool(tmp_path, live_workers=1, repair_workers=1, queue_multiplier=1)
     # A warm live worker: one still warming up lets a live write wait (the test below).
-    pool._pool_for_lane("live")._generation_answered = True
+    pool._pool_for_lane("live")._generation_answered_at = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1
     try:
         assert worker_module.write_queue_deadline("repair") == worker_module.REPAIR_WRITE_QUEUE_DEADLINE_SECONDS
         assert worker_module.write_queue_deadline("live") == worker_module.LIVE_WRITE_QUEUE_DEADLINE_SECONDS
@@ -637,7 +637,7 @@ async def test_a_live_write_waits_out_its_worker_warming_up_and_fails_fast_once_
             await asyncio.sleep(1.0)
         assert await waiter >= 0.9
 
-        owner._generation_answered = True
+        owner._generation_answered_at = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1
         assert not owner.warming()
         async with pool.admission("live"):
             started = time.monotonic()
@@ -658,7 +658,7 @@ async def test_render_seal_deadline_follows_its_lane(tmp_path, monkeypatch, lane
     """A repair seal waits in the process queue behind other import work, and a
     missed deadline retires the worker, so it gets the raw seal's 10 s, not 3 s."""
     pool = RenderObjectWorkerPool(tmp_path, lazy_start=True)
-    pool._pool_for_lane(lane)._generation_answered = True  # a warm worker
+    pool._pool_for_lane(lane)._generation_answered_at = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1  # a warm worker
     seen = {}
 
     async def seal_with_recovery(spec, *, lane, queue_timeout_seconds, timeout_seconds, slots):
@@ -693,7 +693,7 @@ async def test_a_live_seal_on_a_cold_lane_gets_the_spawn_inside_its_deadline(tmp
         assert pool._pool_for_lane("live").warming()
         await pool.seal(_render_spec(), lane="live")
         assert seen == {"timeout": REPAIR_SEAL_DEADLINE_SECONDS, "queue": worker_module.LIVE_COLD_START_QUEUE_DEADLINE_SECONDS}
-        pool._pool_for_lane("live")._generation_answered = True
+        pool._pool_for_lane("live")._generation_answered_at = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 1
         await pool.seal(_render_spec(), lane="live")
         assert seen == {"timeout": LIVE_SEAL_DEADLINE_SECONDS, "queue": worker_module.LIVE_WRITE_QUEUE_DEADLINE_SECONDS}
     finally:
@@ -711,14 +711,22 @@ async def test_a_lane_is_warm_once_its_worker_answers_however_long_the_spawn_too
         call = owner.submit(owner.executor, worker_module._worker_ping)
         assert owner.warming(), "submitted is not answered: the worker may still be spawning"
         await asyncio.wait_for(call, timeout=60)
+        answered_at = owner._generation_answered_at
+        assert answered_at is not None
+        # Writes queued during the spawn drain through the lane's later queues
+        # after the answer; ending the allowance at the answer refused 4 of 6
+        # bench live probes (2026-12-09 22:49).
+        assert owner.warming(), "the backlog from the spawn still drains"
+        assert worker_module.write_queue_deadline("live", None, owner) == worker_module.LIVE_COLD_START_QUEUE_DEADLINE_SECONDS
+        owner._generation_answered_at = time.monotonic() - worker_module.WORKER_WARMUP_SECONDS - 0.01
         assert not owner.warming()
 
         # A call that fails inside a running worker still proves it is up.
         owner._replace_executor()
-        assert owner.warming()
+        assert owner.warming() and owner._generation_answered_at is None
         with pytest.raises(ValueError):
             await asyncio.wait_for(owner.submit(owner.executor, int, "not a number"), timeout=60)
-        assert not owner.warming()
+        assert owner._generation_answered_at is not None
     finally:
         await pool.close()
 
