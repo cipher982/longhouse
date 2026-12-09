@@ -1702,6 +1702,21 @@ def test_heartbeat_retention_deletes_in_bounded_batches(tmp_path):
     engine.dispose()
 
 
+def test_default_retention_transaction_is_small(tmp_path):
+    """Each stamp freed costs ~100 ms on a cold catalog; one transaction must not hold the writer for long."""
+    engine = create_catalog_engine(tmp_path / "retention-default.db")
+    initialize_catalog_schema(engine)
+    now = datetime(2026, 11, 11, 12, 0, tzinfo=UTC)
+    with engine.begin() as connection:
+        connection.execute(
+            LiveHeartbeatStamp.__table__.insert(),
+            [{"device_id": "cinder", "received_at": now - timedelta(days=8, seconds=i), "raw_json": None} for i in range(30)],
+        )
+    first = CatalogStore(engine).prune_heartbeat_stamps(now=now)
+    assert first["deleted"] == 25 and first["backlog"] == 1
+    engine.dispose()
+
+
 def test_raw_json_clear_is_bounded_without_process_state(tmp_path):
     """A fresh store (a restart) reads only the clear window before each cutoff, by index.
 

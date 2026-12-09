@@ -61,7 +61,13 @@ from zerg.services.workspace_suggestion_projection import WORKSPACE_CANDIDATE_PA
 from zerg.services.workspace_suggestion_projection import WorkspaceSessionFacts
 from zerg.services.workspace_suggestion_projection import rank_human_workspace_candidates
 
-HEARTBEAT_PRUNE_BATCH = 500
+# Rows per retention transaction. Each cleared or deleted stamp frees its
+# overflow pages, about 100 ms a row on a fresh process on cube (first pass
+# after the 2026-12-09 19:04 deploy: 13 raw clears took 1.4 s), so 500 could
+# hold the single writer for most of a minute. Maintenance loops up to
+# _HEARTBEAT_PRUNE_MAX_BATCHES of these per 30 s tick, with live writes between
+# them: 500 rows a tick against about 460 new stamps an hour.
+HEARTBEAT_PRUNE_BATCH = 25
 # How far behind each cutoff a clear pass looks. Maintenance runs every 30 s, so
 # a row crosses a cutoff and is cleared within a tick or two; the window only
 # has to cover a catalogd that was down or too busy to run maintenance. It was a
