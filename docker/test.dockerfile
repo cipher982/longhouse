@@ -78,7 +78,7 @@ RUN set -eu; \
       "$target"/ci-test/deps/longhouse* \
       "$target"/ci-test/.fingerprint/longhouse-engine-*; \
     du -sh "$target"
-RUN rustup component add rustfmt
+RUN rustup component add rustfmt clippy
 # cargo-nextest runs each engine test in its own process (`make test-engine`).
 # Pinned release binary, verified against the GitHub release asset digest.
 ARG NEXTEST_VERSION=0.9.146

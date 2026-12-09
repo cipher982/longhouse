@@ -392,6 +392,14 @@ jobs:
         timeout-minutes: 5
         run: cargo fmt --manifest-path engine/Cargo.toml -- --check
 
+      - name: Engine clippy gate
+        # Runs in the isolated test image via `make lint-engine` so it reuses
+        # the prebuilt `ci-test` Cargo dependencies offline instead of
+        # recompiling ~240 crates from scratch on the runner host.
+        if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
+        timeout-minutes: 15
+        run: make lint-engine
+
       - name: Run engine and shipper suite in one isolated container
         if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
         run: make test-shipper-premerge
