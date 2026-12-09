@@ -25,8 +25,6 @@ from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import update
 
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.models import ProjectorState
 from zerg.catalogd.models import RawObject as LiveRawObject
 from zerg.catalogd.models import RenderGeneration
@@ -34,6 +32,8 @@ from zerg.catalogd.models import RenderObject
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 from zerg.catalogd.store_mixins._common import KNOWN_PROJECTORS
 from zerg.catalogd.store_mixins._common import SEMANTIC_PROJECTOR_ID
 from zerg.catalogd.store_mixins._common import _as_aware_utc

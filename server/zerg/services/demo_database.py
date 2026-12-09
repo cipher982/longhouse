@@ -20,13 +20,12 @@ from sqlalchemy import update
 from sqlalchemy.orm import sessionmaker
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import RenderObject
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.state_writer import ReducerFact
 from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.crud import get_user_by_email
 from zerg.database import Base
@@ -462,24 +461,6 @@ def _fact_head(
     encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     evidence_hash = canonical_evidence_hash(value)
     source_epoch = str(uuid5(NAMESPACE_URL, f"demo-fact:{session_id}:{family}"))
-    connection.execute(
-        FactHead.__table__.insert().values(
-            family=family,
-            subject_key=subject_key,
-            source=source,
-            source_epoch=source_epoch,
-            session_id=session_id,
-            ordering_mode="observed",
-            source_seq=1,
-            evidence_hash=evidence_hash,
-            observed_at=observed_at,
-            valid_until=valid_until,
-            value_json=encoded,
-            raw_locator=None,
-            updated_commit_seq=1,
-            received_at=observed_at,
-        )
-    )
     apply_state_from_facts(
         connection,
         [

@@ -7,12 +7,13 @@ from uuid import uuid4
 
 from sqlalchemy import select
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store import _bind_control_evidence_identities
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
@@ -293,7 +294,8 @@ def test_omp_control_identity_accepts_a_safe_generation_only_replacement(tmp_pat
             observed_at=now,
         )
         assert _bind_control_evidence_identities(connection, [first], device_id=DEVICE_ID)["bound"] == 1
-        reduce_fact_batch(connection, [first], received_at=now)
+        seq = _advance_commit_seq(connection, now)
+        apply_state_from_facts(connection, [first], received_at=now, commit_seq=seq)
         second = _control_fact(
             session_id=session_id,
             run_id=run_id,

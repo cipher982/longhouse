@@ -19,12 +19,13 @@ os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
 
 import zerg.database as database_module
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.database import initialize_live_database
 from zerg.database import make_live_engine
 from zerg.database import make_sessionmaker
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveRuntimeState
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
@@ -158,7 +159,8 @@ def _seed_canonical_idle_facts(db, session_id):
         "source": "provider_control",
         "observed_at": now.isoformat(),
     }
-    reduce_fact_batch(
+    seq = _advance_commit_seq(db.connection(), now)
+    apply_state_from_facts(
         db.connection(),
         [
             ReducerFact(
@@ -189,6 +191,7 @@ def _seed_canonical_idle_facts(db, session_id):
             ),
         ],
         received_at=now,
+        commit_seq=seq,
     )
     db.commit()
 

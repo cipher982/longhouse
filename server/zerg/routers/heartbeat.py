@@ -47,8 +47,8 @@ from sqlalchemy.orm import Session
 from zerg.auth.caller import caller_principal
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.catalogd.fact_reducer import MAX_RAW_LOCATOR_BYTES as REDUCER_MAX_RAW_LOCATOR_BYTES
-from zerg.catalogd.fact_reducer import MAX_VALUE_JSON_BYTES as REDUCER_MAX_VALUE_JSON_BYTES
+from zerg.catalogd.state_writer import MAX_RAW_LOCATOR_BYTES as REDUCER_MAX_RAW_LOCATOR_BYTES
+from zerg.catalogd.state_writer import MAX_VALUE_JSON_BYTES as REDUCER_MAX_VALUE_JSON_BYTES
 from zerg.config import get_settings
 from zerg.database import catalog_db_dependency
 from zerg.database import live_store_configured

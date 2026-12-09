@@ -22,12 +22,12 @@ from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Connection
 
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.models import ProjectorState
 from zerg.catalogd.models import ProjectorStoreBinding
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _PROJECTOR_REPAIR_BATCH

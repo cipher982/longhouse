@@ -8,16 +8,17 @@ import hashlib
 import json
 from typing import Any
 
+from tests_lite.live_catalog_harness import provision_live_catalog
 from tests_lite.test_heartbeat_endpoint import _catalog_rows  # noqa: F401
 from tests_lite.test_heartbeat_endpoint import _headers
 from tests_lite.test_heartbeat_endpoint import live_catalog  # noqa: F401
 from tests_lite.test_heartbeat_endpoint import live_catalog_client  # noqa: F401
-from zerg.catalogd.fact_reducer import reducer_facts_from_machine_evidence
-from zerg.catalogd.models import FactHead
+from zerg.catalogd.state_writer import reducer_facts_from_machine_evidence
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import validate_machine_evidence_identities
+from zerg.models.live_store import LiveResumeContract
+from zerg.models.live_store import LiveSessionState
 from zerg.routers.heartbeat import MachineEvidenceIn
-from tests_lite.live_catalog_harness import provision_live_catalog
 
 FAMILIES = ("run", "process", "activity", "control", "transcript", "readiness", "continuation")
 FACT_COUNT_PER_FAMILY = 32
@@ -240,33 +241,36 @@ def _wire_sizes(evidence: dict[str, Any]) -> tuple[int, int]:
     return len(serialized), len(gzip.compress(serialized, compresslevel=5, mtime=0))
 
 
-_FACT_HEAD_FIELDS = (
-    "family",
-    "subject_key",
-    "source",
-    "source_epoch",
-    "session_id",
-    "ordering_mode",
-    "source_seq",
-    "evidence_hash",
-    "observed_at",
-    "valid_until",
-    "value_json",
-    "raw_locator",
-    "updated_commit_seq",
-)
-
-
-def _fact_heads() -> list[dict[str, Any]]:
-    rows = _catalog_rows(FactHead.__table__)
-    return sorted(
-        ({field: row[field] for field in _FACT_HEAD_FIELDS} for row in rows),
-        key=lambda row: (row["family"], row["subject_key"], row["source"], row["source_epoch"]),
+def _typed_state_snapshot() -> dict[str, list[dict[str, Any]]]:
+    activity_rows = sorted(
+        (
+            {
+                "session_id": row["session_id"],
+                "activity_run_id": row["activity_run_id"],
+                "activity_kind": row["activity_kind"],
+                "activity_tool": row["activity_tool"],
+                "activity_source": row["activity_source"],
+                "activity_observed_at": row["activity_observed_at"],
+            }
+            for row in _catalog_rows(LiveSessionState.__table__)
+        ),
+        key=lambda row: row["session_id"],
     )
-
-
-def _fact_head_keys(rows: list[dict[str, Any]]) -> set[tuple[str, str, str, str, str]]:
-    return {(row["family"], row["subject_key"], row["source"], row["source_epoch"], row["evidence_hash"]) for row in rows}
+    resume_rows = sorted(
+        (
+            {
+                "session_id": row["session_id"],
+                "contract_state": row["contract_state"],
+                "provider": row["provider"],
+                "provider_session_id": row["provider_session_id"],
+                "cwd": row["cwd"],
+                "evidence_hash": row["evidence_hash"],
+            }
+            for row in _catalog_rows(LiveResumeContract.__table__)
+        ),
+        key=lambda row: row["session_id"],
+    )
+    return {"activity": activity_rows, "continuation": resume_rows}
 
 
 def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_catalog, live_catalog_client):
@@ -289,12 +293,7 @@ def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_cat
     assert full_raw_size > compact_raw_size
     assert full_gzip_size > compact_gzip_size
 
-    served_families = {"activity", "control", "continuation"}
-    expected_head_keys = {
-        (fact.family, fact.subject_key, fact.source, fact.source_epoch, fact.evidence_hash)
-        for fact in full_facts
-        if fact.family in served_families
-    }
+    expected_sessions = sorted({fact.session_id for fact in full_facts if fact.family == "activity" and fact.session_id})
     headers = _headers(live_catalog, "evidence-compaction-machine")
     full_response = live_catalog_client.post(
         "/agents/heartbeat",
@@ -304,10 +303,9 @@ def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_cat
     assert full_response.status_code == 204, full_response.text
     full_disposition = full_response.headers["x-longhouse-machine-evidence"]
     assert full_disposition == "applied"
-    full_heads = _fact_heads()
-    assert {row["family"] for row in full_heads} == served_families
-    assert len(full_heads) == len(expected_head_keys)
-    assert _fact_head_keys(full_heads) == expected_head_keys
+    full_state = _typed_state_snapshot()
+    assert [row["session_id"] for row in full_state["activity"]] == expected_sessions
+    assert [row["session_id"] for row in full_state["continuation"]] == expected_sessions
 
     with provision_live_catalog() as compact_catalog:
         compact_headers = _headers(compact_catalog, "evidence-compaction-machine")
@@ -319,7 +317,5 @@ def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_cat
             )
         assert compact_response.status_code == 204, compact_response.text
         assert compact_response.headers["x-longhouse-machine-evidence"] == full_disposition
-        compact_heads = _fact_heads()
-        assert len(compact_heads) == len(expected_head_keys)
-        assert _fact_head_keys(compact_heads) == expected_head_keys
-        assert compact_heads == full_heads
+        compact_state = _typed_state_snapshot()
+        assert compact_state == full_state

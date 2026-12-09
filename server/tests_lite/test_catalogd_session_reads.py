@@ -20,9 +20,6 @@ from fastapi import HTTPException
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
@@ -35,8 +32,11 @@ from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store import CatalogStore
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveControlLease
 from zerg.models.live_store import LiveDeviceToken
@@ -1630,13 +1630,15 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
         )
         _seed_session(connection, session_id=session_id, device_id="cinder", now=now, owner_id="7")
         _seed_session(connection, session_id=ownerless_session_id, device_id="cinder", now=now)
-        reduced = reduce_fact_batch(
+        expected_commit_seq = _advance_commit_seq(connection, now)
+        apply_state_from_facts(
             connection,
             [
                 _reducer_fact(family="activity", session_id=session_id, now=now),
                 _reducer_fact(family="control", session_id=session_id, now=now),
             ],
             received_at=now,
+            commit_seq=expected_commit_seq,
         )
     engine.dispose()
 
@@ -1649,13 +1651,13 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
             {"session_id": session_id, "owner_id": 7},
         )
         assert result["found"] is True
-        assert result["commit_seq"] == str(reduced.commit_seq)
+        assert result["commit_seq"] == str(expected_commit_seq)
         assert result["head_count"] == 2
         assert result["legacy_facts"]["catalog"]["session_id"] == session_id
         assert {head["family"] for head in result["heads"]} == {"activity", "control"}
         activity = next(head for head in result["heads"] if head["family"] == "activity")
         assert json.loads(activity["value_json"])["tool_name"] == "Shell"
-        assert activity["updated_commit_seq"] == reduced.commit_seq
+        assert activity["updated_commit_seq"] == expected_commit_seq
         observed_at = datetime.fromisoformat(result["observed_at"])
         legacy = project_catalog_session_facts(result["legacy_facts"], observed_at=observed_at).session_state
         canonical = project_catalog_session_facts(
@@ -1680,11 +1682,11 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
         )
         assert shadow.activity.state == "executing"
         assert shadow.control is not None and shadow.control.actions.send_input.state == "available"
-        assert canonical.session_state.commit_seq == reduced.commit_seq
+        assert canonical.session_state.commit_seq == expected_commit_seq
         assert canonical.display_phase == canonical.runtime_display.phase_label
         assert canonical.session_state.presentation.primary is not None
         assert canonical.display_phase == canonical.session_state.presentation.primary.label
-        assert canonical.runtime_version == reduced.commit_seq
+        assert canonical.runtime_version == expected_commit_seq
         assert comparison.status == "different"
         assert comparison.same_commit is True
 
@@ -1703,7 +1705,7 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
             "session.shadow_state.read.batch.v2",
             {"session_ids": [session_id, ownerless_session_id], "owner_id": 7},
         )
-        assert batch["commit_seq"] == str(reduced.commit_seq)
+        assert batch["commit_seq"] == str(expected_commit_seq)
         assert [item["session_id"] for item in batch["sessions"]] == [session_id, ownerless_session_id]
         assert batch["sessions"][0]["found"] is True
         assert {head["family"] for head in batch["sessions"][0]["heads"]} == {"activity", "control"}
@@ -2240,13 +2242,15 @@ async def test_shadow_state_health_summarizes_bounded_recent_outcomes(daemon_pat
             )
         )
         _seed_session(connection, session_id=session_id, device_id="cinder", now=now, owner_id="7")
-        reduce_fact_batch(
+        seq = _advance_commit_seq(connection, now)
+        apply_state_from_facts(
             connection,
             [
                 _reducer_fact(family="activity", session_id=session_id, now=now),
                 _reducer_fact(family="control", session_id=session_id, now=now),
             ],
             received_at=now,
+            commit_seq=seq,
         )
         connection.execute(
             LiveSession.__table__.insert().values(
@@ -2260,20 +2264,16 @@ async def test_shadow_state_health_summarizes_bounded_recent_outcomes(daemon_pat
             )
         )
         connection.execute(
-            FactHead.__table__.insert().values(
-                family="activity",
-                subject_key="run:service-run",
-                source="provider_runtime",
-                source_epoch="service-run",
+            LiveSessionState.__table__.insert().values(
                 session_id="88888888-8888-4888-8888-888888888888",
-                ordering_mode="sequenced",
-                source_seq=1,
-                evidence_hash="e" * 64,
-                observed_at=now,
-                valid_until=now + timedelta(minutes=2),
-                value_json="{}",
                 updated_commit_seq=1,
-                received_at=now,
+                updated_at=now.replace(tzinfo=None),
+                activity_run_id="service-run",
+                activity_kind="idle",
+                activity_observed_at=now.replace(tzinfo=None),
+                activity_received_at=now.replace(tzinfo=None),
+                activity_valid_until=(now + timedelta(minutes=2)).replace(tzinfo=None),
+                delegation_count=0,
             )
         )
         connection.execute(
@@ -2345,7 +2345,7 @@ async def test_shadow_state_health_summarizes_bounded_recent_outcomes(daemon_pat
     try:
         result = await client.call("session.shadow_state.health.v2", {"owner_id": 7})
         assert result["found"] is True
-        assert result["ingest_enabled"] is True and result["parity_enabled"] is True
+        assert result["ingest_enabled"] is True and result["parity_enabled"] is False
         assert result["storage"]["head_counts"] == {"activity": 1, "control": 1}
         assert result["storage"]["head_capacity_per_family"] == 2_048
         assert result["recent_batches"]["sample_size"] == 3

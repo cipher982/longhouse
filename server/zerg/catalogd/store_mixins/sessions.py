@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import functools
-import os
 import re
 import threading
 from collections.abc import Mapping
@@ -27,22 +26,16 @@ from sqlalchemy import union_all
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.fact_reducer import MAX_HEADS_PER_FAMILY
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
-from zerg.catalogd.models import FactConflict
-from zerg.catalogd.models import FactHead
-from zerg.catalogd.models import FactParityDelta
-from zerg.catalogd.models import FactReceipt
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.state_writer import MAX_HEADS_PER_FAMILY
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 from zerg.catalogd.state_writer import read_typed_session_heads
 from zerg.catalogd.state_writer import read_typed_sessions_heads
 from zerg.catalogd.store import _CONSOLE_TURN_FRESHNESS
 from zerg.catalogd.store import _SESSION_READ_DELEGATION_FACT_LIMIT
-from zerg.catalogd.store import _SHADOW_PARITY_ENV
-from zerg.catalogd.store import _TRUTHY_ENV
 from zerg.catalogd.store import MACHINE_ENROLLMENT_LIMIT
 from zerg.catalogd.store import SHADOW_STATE_HEALTH_SAMPLE_LIMIT
 from zerg.catalogd.store import SHADOW_STATE_HEALTH_WINDOW
@@ -75,9 +68,13 @@ from zerg.catalogd.store import _timeline_possibly_open_session_ids
 from zerg.catalogd.store import _write_transaction
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
+from zerg.models.live_store import LiveResumeContract
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
+from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionLaunchAttempt
+from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
@@ -1086,49 +1083,73 @@ class SessionsMixin:
             )
 
             owner_text = str(owner_id)
-            head_table = FactHead.__table__
             live_sessions = LiveSession.__table__
             storage_sessions = StorageSession.__table__
-            head_owner_scope = head_table.outerjoin(
+            state_table = LiveSessionState.__table__
+            resume_table = LiveResumeContract.__table__
+            conn_table = LiveSessionConnection.__table__
+            run_table = LiveSessionRun.__table__
+            thread_table = LiveSessionThread.__table__
+            owner_predicate = or_(live_sessions.c.owner_id == owner_text, storage_sessions.c.owner_id == owner_text)
+
+            state_scope = state_table.outerjoin(
                 live_sessions,
-                live_sessions.c.session_id == head_table.c.session_id,
+                live_sessions.c.session_id == state_table.c.session_id,
             ).outerjoin(
                 storage_sessions,
-                storage_sessions.c.session_id == head_table.c.session_id,
+                storage_sessions.c.session_id == state_table.c.session_id,
             )
-            owner_predicate = or_(live_sessions.c.owner_id == owner_text, storage_sessions.c.owner_id == owner_text)
-            head_counts = {
-                str(family): int(count)
-                for family, count in connection.execute(
-                    select(head_table.c.family, func.count())
-                    .select_from(head_owner_scope)
-                    .where(owner_predicate)
-                    .group_by(head_table.c.family)
-                    .order_by(head_table.c.family.asc())
+            state_counts_row = connection.execute(
+                select(
+                    func.sum(case((state_table.c.activity_observed_at.is_not(None), 1), else_=0)),
+                    func.sum(case((state_table.c.delegation_sources_json.is_not(None), 1), else_=0)),
+                    func.sum(case((state_table.c.runtime_meta_json.is_not(None), 1), else_=0)),
                 )
-            }
-
-            def owned_child_count(child_table, identity_column) -> int:
-                child_scope = (
-                    child_table.join(
-                        head_table,
-                        and_(
-                            child_table.c.family == head_table.c.family,
-                            child_table.c.subject_key == head_table.c.subject_key,
-                            child_table.c.source == head_table.c.source,
-                            child_table.c.source_epoch == head_table.c.source_epoch,
-                        ),
+                .select_from(state_scope)
+                .where(owner_predicate)
+            ).one()
+            resume_scope = resume_table.outerjoin(
+                live_sessions,
+                live_sessions.c.session_id == resume_table.c.session_id,
+            ).outerjoin(
+                storage_sessions,
+                storage_sessions.c.session_id == resume_table.c.session_id,
+            )
+            continuation_count = int(
+                connection.execute(select(func.count()).select_from(resume_scope).where(owner_predicate)).scalar_one() or 0
+            )
+            control_scope = (
+                conn_table.join(run_table, run_table.c.id == conn_table.c.run_id)
+                .join(thread_table, thread_table.c.id == run_table.c.thread_id)
+                .outerjoin(live_sessions, live_sessions.c.session_id == thread_table.c.session_id)
+                .outerjoin(storage_sessions, storage_sessions.c.session_id == thread_table.c.session_id)
+            )
+            control_count = int(
+                connection.execute(
+                    select(func.count())
+                    .select_from(control_scope)
+                    .where(
+                        owner_predicate,
+                        conn_table.c.released_at.is_(None),
+                        conn_table.c.control_observed_at.is_not(None),
                     )
-                    .outerjoin(live_sessions, live_sessions.c.session_id == head_table.c.session_id)
-                    .outerjoin(storage_sessions, storage_sessions.c.session_id == head_table.c.session_id)
+                ).scalar_one()
+                or 0
+            )
+            head_counts = {
+                family: count
+                for family, count in (
+                    ("activity", int(state_counts_row[0] or 0)),
+                    ("continuation", continuation_count),
+                    ("control", control_count),
+                    ("delegation", int(state_counts_row[1] or 0)),
+                    ("runtime_meta", int(state_counts_row[2] or 0)),
                 )
-                return int(
-                    connection.execute(select(func.count(identity_column)).select_from(child_scope).where(owner_predicate)).scalar_one()
-                )
-
-            receipt_count = owned_child_count(FactReceipt.__table__, FactReceipt.id)
-            conflict_count = owned_child_count(FactConflict.__table__, FactConflict.id)
-            parity_delta_count = owned_child_count(FactParityDelta.__table__, FactParityDelta.delta_key)
+                if count > 0
+            }
+            receipt_count = 0
+            conflict_count = 0
+            parity_delta_count = 0
             recent_rows = (
                 connection.execute(
                     select(LiveHeartbeatStamp.received_at, LiveHeartbeatStamp.catalog_result_json)
@@ -1223,7 +1244,7 @@ class SessionsMixin:
                 "commit_seq": str(_current_commit_seq(connection)),
                 "observed_at": observed_at.isoformat(),
                 "ingest_enabled": True,
-                "parity_enabled": os.getenv(_SHADOW_PARITY_ENV, "").strip().lower() in _TRUTHY_ENV,
+                "parity_enabled": False,
                 "storage": {
                     "head_counts": head_counts,
                     "head_capacity_per_family": MAX_HEADS_PER_FAMILY,

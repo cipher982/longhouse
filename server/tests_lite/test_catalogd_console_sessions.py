@@ -15,9 +15,9 @@ from tests_lite._catalog_store_patch import patch_store_global
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
-from zerg.catalogd.fact_reducer import read_session_fact_heads
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import read_typed_session_heads
 from zerg.catalogd.store import CatalogStore
 from zerg.models.live_store import LiveArchiveOutbox
 from zerg.models.live_store import LiveConsoleTurn
@@ -593,7 +593,7 @@ def test_catalog_console_turns_claim_and_wake_fifo(tmp_path, monkeypatch):
     assert runtime_result["activity_facts"]["changed_heads"] == 1
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN")
-        _commit_seq, heads = read_session_fact_heads(connection, session_id=str(session_id))
+        _commit_seq, heads = read_typed_session_heads(connection, session_id=str(session_id))
         connection.rollback()
     activity = next(head for head in heads if head["family"] == "activity")
     assert json.loads(activity["value_json"])["kind"] == "thinking"

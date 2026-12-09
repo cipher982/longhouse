@@ -70,8 +70,6 @@ MACHINE_HEALTH_LIMIT = 100
 # winner preserves semantics while keeping a 100-row page bounded.
 SESSION_CONNECTION_LIMIT = 1
 
-SHADOW_STATE_FACT_HEAD_LIMIT = 256
-
 SHADOW_STATE_HEALTH_SAMPLE_LIMIT = 100
 
 SHADOW_STATE_HEALTH_WINDOW = timedelta(minutes=15)
@@ -85,10 +83,6 @@ _CONTROL_LEASE_TTL = timedelta(minutes=15)
 _CONSOLE_TURN_FRESHNESS = timedelta(minutes=15)
 
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
-
-_SHADOW_PARITY_ENV = "LONGHOUSE_SHADOW_PARITY_ENABLED"
-
-_MAX_PARITY_DELTAS = 2_048
 
 _MACHINE_HEALTH_HEARTBEAT_FIELDS = frozenset(
     {

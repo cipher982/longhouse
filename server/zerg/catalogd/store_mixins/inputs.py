@@ -16,8 +16,8 @@ from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _advance_transcript_revision

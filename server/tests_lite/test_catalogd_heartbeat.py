@@ -7,25 +7,20 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import SQLAlchemyError
-
-from tests_lite._catalog_store_patch import patch_store_global
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
+import zerg.catalogd.state_writer as state_writer
 import zerg.catalogd.store as catalog_store
 from zerg.catalogd import server as catalog_server
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.models import FactHead
-from zerg.catalogd.models import FactParityDelta
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
@@ -41,9 +36,10 @@ from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
-from zerg.routers.heartbeat import ManagedSessionLeaseIn
 from zerg.provider_contract.managed_provider_contracts import require_contract_for_provider
+from zerg.routers.heartbeat import ManagedSessionLeaseIn
 
 
 @pytest.fixture
@@ -527,10 +523,10 @@ async def test_shadow_reducer_uses_heartbeat_transaction_and_one_commit_sequence
 
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        head = connection.execute(FactHead.__table__.select()).mappings().one()
-        assert head["subject_key"] == f"run:{run_id}"
-        assert head["session_id"] == session_id
-        assert head["updated_commit_seq"] == 1
+        state_row = connection.execute(LiveSessionState.__table__.select()).mappings().one()
+        assert state_row["activity_run_id"] == run_id
+        assert state_row["session_id"] == session_id
+        assert state_row["updated_commit_seq"] == 1
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).fetchall()
     engine.dispose()
 
@@ -1028,7 +1024,7 @@ async def test_shadow_reducer_validation_failure_preserves_legacy_heartbeat(daem
     assert result["shadow_reducer"] == {"status": "failed", "reason": "invalid_evidence"}
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        assert connection.execute(FactHead.__table__.select()).first() is None
+        assert connection.execute(LiveSessionState.__table__.select()).first() is None
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is not None
         assert connection.execute(LiveControlLease.__table__.select()).first() is not None
     engine.dispose()
@@ -1051,13 +1047,13 @@ async def test_shadow_reducer_statement_failure_aborts_the_whole_observation(dae
     """
 
     monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    original_reduce = catalog_store.reduce_fact_batch_setwise
+    original_apply = state_writer.apply_state_from_facts
 
     def fail_after_reducer_writes(*args, **kwargs):
-        original_reduce(*args, **kwargs)
+        original_apply(*args, **kwargs)
         raise SQLAlchemyError("forced reducer statement failure")
 
-    patch_store_global(monkeypatch, "reduce_fact_batch_setwise", fail_after_reducer_writes)
+    monkeypatch.setattr(state_writer, "apply_state_from_facts", fail_after_reducer_writes)
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
     session_id = str(uuid4())
@@ -1083,7 +1079,7 @@ async def test_shadow_reducer_statement_failure_aborts_the_whole_observation(dae
 
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        assert connection.execute(FactHead.__table__.select()).first() is None
+        assert connection.execute(LiveSessionState.__table__.select()).first() is None
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is None, (
             "the heartbeat must not commit without the reduction it carried"
         )
@@ -1106,7 +1102,7 @@ async def test_unusable_evidence_still_lets_the_heartbeat_commit(daemon_paths, m
     def reject_evidence(*_args, **_kwargs):
         raise ValueError("unusable machine evidence")
 
-    patch_store_global(monkeypatch, "reduce_fact_batch_setwise", reject_evidence)
+    monkeypatch.setattr(state_writer, "apply_state_from_facts", reject_evidence)
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
     session_id = str(uuid4())
@@ -1132,7 +1128,7 @@ async def test_unusable_evidence_still_lets_the_heartbeat_commit(daemon_paths, m
     assert result["shadow_reducer"] == {"status": "failed", "reason": "invalid_evidence"}
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        assert connection.execute(FactHead.__table__.select()).first() is None
+        assert connection.execute(LiveSessionState.__table__.select()).first() is None
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is not None, (
             "a machine with bad evidence must still register as alive"
         )
@@ -1152,7 +1148,7 @@ async def test_shadow_reducer_invalidated_connection_aborts_outer_heartbeat(daem
             connection_invalidated=True,
         )
 
-    patch_store_global(monkeypatch, "reduce_fact_batch_setwise", fail_with_invalidated_connection)
+    monkeypatch.setattr(state_writer, "apply_state_from_facts", fail_with_invalidated_connection)
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
     session_id = str(uuid4())
@@ -1178,7 +1174,7 @@ async def test_shadow_reducer_invalidated_connection_aborts_outer_heartbeat(daem
 
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        assert connection.execute(FactHead.__table__.select()).first() is None
+        assert connection.execute(LiveSessionState.__table__.select()).first() is None
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is None
         assert connection.execute(LiveControlLease.__table__.select()).first() is None
     engine.dispose()
@@ -1213,421 +1209,8 @@ async def test_shadow_reducer_has_no_source_disable_kill_switch(daemon_paths, mo
     assert result["shadow_reducer"]["changed_heads"] == 1
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        assert connection.execute(FactHead.__table__.select()).first() is not None
+        assert connection.execute(LiveSessionState.__table__.select()).first() is not None
         assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is not None
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_shadow_parity_is_independent_and_upserts_bounded_candidate_delta(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.delenv("LONGHOUSE_SHADOW_PARITY_ENABLED", raising=False)
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_control_evidence(session_id=session_id, observed_at=now)
-    evidence["control"][0]["state"] = "degraded"
-    evidence["identities"][0]["evidence_hash"] = canonical_evidence_hash(evidence["control"][0])
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="parity-seed")
-    params = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [_lease(session_id=session_id, observed_at=now)],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        seeded = await client.call("machine.heartbeat.apply.v2", params)
-        monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "true")
-        compared_params = {
-            **params,
-            "heartbeat": {
-                **heartbeat,
-                "received_at": (now + timedelta(seconds=1)).isoformat(),
-                "sessions_digest": "parity-compare",
-            },
-        }
-        compared = await client.call("machine.heartbeat.apply.v2", compared_params)
-        repeated_params = {
-            **compared_params,
-            "heartbeat": {
-                **compared_params["heartbeat"],
-                "received_at": (now + timedelta(seconds=2)).isoformat(),
-                "sessions_digest": "parity-repeat",
-            },
-        }
-        repeated = await client.call("machine.heartbeat.apply.v2", repeated_params)
-        stale_evidence = json.loads(json.dumps(evidence))
-        stale_evidence["control"][0]["state"] = "attached"
-        stale_evidence["control"][0]["observed_at"] = (now - timedelta(seconds=1)).isoformat()
-        stale_evidence["identities"][0]["dedupe_key"] = hashlib.sha256(b"stale-position").hexdigest()
-        stale_evidence["identities"][0]["evidence_hash"] = canonical_evidence_hash(stale_evidence["control"][0])
-        stale_params = {
-            **params,
-            "heartbeat": {
-                **heartbeat,
-                "received_at": (now + timedelta(seconds=3)).isoformat(),
-                "sessions_digest": "parity-stale",
-            },
-            "machine_evidence": stale_evidence,
-        }
-        stale = await client.call("machine.heartbeat.apply.v2", stale_params)
-        exact_replay = await client.call("machine.heartbeat.apply.v2", stale_params)
-    finally:
-        await client.close()
-        await daemon.close()
-
-    assert seeded["shadow_reducer"]["changed_heads"] == 1
-    assert seeded["shadow_parity"] == {"status": "disabled"}
-    assert compared["shadow_reducer"]["status"] == "applied"
-    assert compared["shadow_reducer"]["duplicates"] == 1
-    assert compared["shadow_parity"] == {
-        "status": "compared",
-        "compared_axes": 3,
-        "deltas": 1,
-        "missing_heads": 0,
-        "unsupported_families": [],
-    }
-    assert repeated["shadow_parity"]["deltas"] == 0
-    assert stale["shadow_reducer"]["stale"] == 1
-    assert stale["shadow_parity"]["deltas"] == 0
-    assert exact_replay == {**stale, "exact_replay": True}
-
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        delta = connection.execute(FactParityDelta.__table__.select()).mappings().one()
-        assert delta["family"] == "control"
-        assert delta["subject_key"] == evidence["identities"][0]["subject_key"]
-        assert delta["source"] == "provider_control_scan"
-        assert delta["source_epoch"] == evidence["identities"][0]["source_epoch"]
-        assert delta["axis"] == "state"
-        assert delta["reason"] == "value_mismatch"
-        assert delta["commit_seq"] == 2
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_shadow_parity_uses_normalized_legacy_control_rows(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_control_evidence(session_id=session_id, observed_at=now)
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="normalized-parity")
-    params = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [
-            _lease(
-                session_id=session_id,
-                observed_at=now,
-                provider=" CoDeX ",
-                state=" ATTACHED ",
-            )
-        ],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        result = await client.call("machine.heartbeat.apply.v2", params)
-    finally:
-        await client.close()
-        await daemon.close()
-
-    assert result["shadow_parity"] == {
-        "status": "compared",
-        "compared_axes": 3,
-        "deltas": 0,
-        "missing_heads": 0,
-        "unsupported_families": [],
-    }
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        assert connection.execute(FactParityDelta.__table__.select()).first() is None
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("candidate_count", [3, 256])
-async def test_shadow_parity_keeps_candidate_and_device_boundaries(daemon_paths, monkeypatch, candidate_count):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    evidence = {"schema_version": 3, "control": [], "identities": []}
-    leases = []
-    for index in range(candidate_count):
-        session_id = str(uuid4())
-        provider = "codex" if index % 2 == 0 else "claude"
-        candidate = _schema_v3_control_evidence(session_id=session_id, observed_at=now, provider=provider)
-        candidate["identities"][0]["fact_index"] = index
-        evidence["control"].extend(candidate["control"])
-        evidence["identities"].extend(candidate["identities"])
-        leases.append(_lease(session_id=session_id, observed_at=now, provider=provider))
-    leases[0]["state"] = "degraded"
-    foreign_lease = {**leases[-1], "machine_id": "cube"}
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        await client.call(
-            "machine.heartbeat.apply.v2",
-            {
-                "heartbeat": _heartbeat(device_id="cube", received_at=now, digest="foreign-lease"),
-                "managed_leases": [foreign_lease],
-                "managed_leases_present": True,
-                "owner_id": 7,
-            },
-        )
-        result = await client.call(
-            "machine.heartbeat.apply.v2",
-            {
-                "heartbeat": _heartbeat(device_id="cinder", received_at=now, digest="mixed-parity"),
-                "machine_evidence": evidence,
-                "managed_leases": leases[:-1],
-                "managed_leases_present": True,
-                "owner_id": 7,
-            },
-        )
-    finally:
-        await client.close()
-        await daemon.close()
-    assert result["shadow_parity"] == {
-        "status": "compared",
-        "compared_axes": 3 * (candidate_count - 1) + 1,
-        "deltas": 2,
-        "missing_heads": 0,
-        "unsupported_families": [],
-    }
-    engine = create_catalog_engine(database_path)
-    try:
-        with engine.connect() as connection:
-            deltas = connection.execute(FactParityDelta.__table__.select()).mappings().all()
-        assert {(row["subject_key"], row["axis"], row["reason"]) for row in deltas} == {
-            (evidence["identities"][0]["subject_key"], "state", "value_mismatch"),
-            (evidence["identities"][-1]["subject_key"], "managed_lease", "legacy_missing"),
-        }
-    finally:
-        engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_shadow_parity_skips_when_legacy_snapshot_is_unavailable(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_control_evidence(session_id=session_id, observed_at=now)
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="snapshot-seed")
-    seed = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [_lease(session_id=session_id, observed_at=now)],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        await client.call("machine.heartbeat.apply.v2", seed)
-        monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "0")
-        monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-        unavailable = await client.call(
-            "machine.heartbeat.apply.v2",
-            {
-                **seed,
-                "heartbeat": {
-                    **heartbeat,
-                    "received_at": (now + timedelta(seconds=1)).isoformat(),
-                    "sessions_digest": "snapshot-unavailable",
-                },
-                "managed_leases": [],
-                "managed_leases_present": False,
-            },
-        )
-    finally:
-        await client.close()
-        await daemon.close()
-
-    assert unavailable["shadow_parity"] == {"status": "legacy_unavailable"}
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        assert connection.execute(FactParityDelta.__table__.select()).first() is None
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_shadow_parity_failure_rolls_back_only_parity_savepoint(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-
-    original_record_delta = catalog_store._record_shadow_parity_delta
-
-    def fail_after_delta_insert(*args, **kwargs):
-        original_record_delta(*args, **kwargs)
-        raise SQLAlchemyError("forced parity write failure")
-
-    patch_store_global(monkeypatch, "_record_shadow_parity_delta", fail_after_delta_insert)
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_control_evidence(session_id=session_id, observed_at=now)
-    evidence["control"][0]["state"] = "degraded"
-    evidence["identities"][0]["evidence_hash"] = canonical_evidence_hash(evidence["control"][0])
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="parity-failure")
-    params = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [_lease(session_id=session_id, observed_at=now)],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        result = await client.call("machine.heartbeat.apply.v2", params)
-    finally:
-        await client.close()
-        await daemon.close()
-
-    assert result["shadow_reducer"]["changed_heads"] == 1
-    assert result["shadow_parity"] == {"status": "failed", "reason": "database_error"}
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        assert connection.execute(FactParityDelta.__table__.select()).first() is None
-        assert connection.execute(FactHead.__table__.select()).first() is not None
-        assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is not None
-        assert connection.execute(LiveControlLease.__table__.select()).first() is not None
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_outer_rollback_does_not_advance_shadow_parity_count_cache(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_control_evidence(session_id=session_id, observed_at=now)
-    evidence["control"][0]["state"] = "degraded"
-    evidence["identities"][0]["evidence_hash"] = canonical_evidence_hash(evidence["control"][0])
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="outer-rollback")
-    params = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [_lease(session_id=session_id, observed_at=now)],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    assert daemon._engine is not None
-
-    def fail_result_receipt(_connection, _cursor, statement, _parameters, _context, _executemany):
-        if statement.startswith("UPDATE live_heartbeat_stamps SET catalog_result_json"):
-            raise SQLAlchemyError("forced outer rollback")
-
-    event.listen(daemon._engine, "before_cursor_execute", fail_result_receipt)
-    client = CatalogClient(socket_path)
-    try:
-        with pytest.raises(CatalogRemoteError):
-            await client.call("machine.heartbeat.apply.v2", params)
-        assert daemon._store is not None
-        assert daemon._store._shadow_parity_delta_count is None
-    finally:
-        await client.close()
-        event.remove(daemon._engine, "before_cursor_execute", fail_result_receipt)
-        await daemon.close()
-
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        assert connection.execute(FactParityDelta.__table__.select()).first() is None
-        assert connection.execute(FactHead.__table__.select()).first() is None
-        assert connection.execute(LiveHeartbeatStamp.__table__.select()).first() is None
-    engine.dispose()
-
-
-@pytest.mark.asyncio
-async def test_shadow_parity_explicitly_reports_activity_as_unsupported(daemon_paths, monkeypatch):
-    monkeypatch.setenv("LONGHOUSE_SHADOW_REDUCER_INGEST_ENABLED", "1")
-    monkeypatch.setenv("LONGHOUSE_SHADOW_PARITY_ENABLED", "1")
-    database_path, socket_path = daemon_paths
-    now = datetime.now(UTC).replace(microsecond=0)
-    session_id = str(uuid4())
-    evidence = _schema_v3_evidence(session_id=session_id, run_id=str(uuid4()), observed_at=now)
-    heartbeat = _heartbeat(device_id="cinder", received_at=now, digest="activity-unsupported")
-    params = {
-        "heartbeat": heartbeat,
-        "machine_evidence": evidence,
-        "managed_leases": [_lease(session_id=session_id, observed_at=now)],
-        "managed_leases_present": True,
-        "owner_id": 7,
-    }
-
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    try:
-        result = await client.call("machine.heartbeat.apply.v2", params)
-    finally:
-        await client.close()
-        await daemon.close()
-
-    assert result["shadow_parity"] == {
-        "status": "compared",
-        "compared_axes": 0,
-        "deltas": 0,
-        "missing_heads": 0,
-        "unsupported_families": [{"family": "activity", "reason": "canonical_projector_unavailable"}],
-    }
-    engine = create_catalog_engine(database_path)
-    with engine.connect() as connection:
-        assert connection.execute(FactParityDelta.__table__.select()).first() is None
-    engine.dispose()
-
-
-def test_shadow_parity_deltas_are_globally_bounded(tmp_path, monkeypatch):
-    patch_store_global(monkeypatch, "_MAX_PARITY_DELTAS", 2)
-    engine = create_catalog_engine(tmp_path / "bounded-parity.db")
-    initialize_catalog_schema(engine)
-    now = datetime.now(UTC).replace(microsecond=0)
-    with engine.begin() as connection:
-        for index in range(3):
-            catalog_store._record_shadow_parity_delta(
-                connection,
-                fact=SimpleNamespace(
-                    family="activity",
-                    subject_key=f"run:{index}",
-                    source="phase_ledger",
-                    source_epoch=f"epoch-{index}",
-                ),
-                head_hash=hashlib.sha256(f"head-{index}".encode()).hexdigest(),
-                axis="phase",
-                legacy_value="idle",
-                reason="value_mismatch",
-                received_at=now + timedelta(seconds=index),
-                commit_seq=index + 1,
-            )
-        retained = catalog_store._prune_shadow_parity_deltas(connection, known_delta_count=3)
-        assert retained == 2
-
-    with engine.connect() as connection:
-        rows = connection.execute(FactParityDelta.__table__.select().order_by(FactParityDelta.commit_seq)).mappings()
-        assert [row["commit_seq"] for row in rows] == [2, 3]
     engine.dispose()
 
 

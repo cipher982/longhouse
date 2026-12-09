@@ -15,15 +15,13 @@ from sqlalchemy import Connection
 from sqlalchemy import case
 from sqlalchemy import select
 
-from zerg.catalogd.fact_reducer import MAX_DELEGATION_VALUE_JSON_BYTES
-from zerg.catalogd.fact_reducer import MAX_VALUE_JSON_BYTES
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import read_registry_lifecycle_heads
-from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import RawObject as LiveRawObject
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import MAX_DELEGATION_VALUE_JSON_BYTES
+from zerg.catalogd.state_writer import MAX_VALUE_JSON_BYTES
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store_mixins._common import _RUNTIME_FAILURES_KEPT
 from zerg.catalogd.store_mixins._common import _as_aware_utc
@@ -130,18 +128,6 @@ _UNFINISHED_SUBAGENT_RUNNING_WINDOW = timedelta(minutes=15)
 _DELEGATION_KIND_LIMIT = 8
 
 _DELEGATION_COUNT_LIMIT = 256
-
-#: Families bounded by SHADOW_STATE_FACT_HEAD_LIMIT. delegation_lifecycle is
-#: read separately, only for subagents a delegation registry names: it keeps
-#: one head per subagent ever started, so a long session outgrows any cap.
-_STATE_HEAD_FAMILIES = ("activity", "control", "continuation", "delegation")
-
-
-def _merge_registry_lifecycle_heads(connection, heads_by_session: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
-    """Append each session's registry-matched lifecycle heads in place."""
-    for session_id, lifecycle in read_registry_lifecycle_heads(connection, heads_by_session=heads_by_session).items():
-        heads_by_session.setdefault(session_id, []).extend(lifecycle)
-    return heads_by_session
 
 
 def _subagent_native_variants(value: Any) -> set[str]:
@@ -1017,26 +1003,26 @@ def _reconcile_delegation_from_task_notifications(
         if tool_use_id and (tool_use_id not in by_tool_use_id or fact_at > by_tool_use_id[tool_use_id][0]):
             by_tool_use_id[tool_use_id] = (fact_at, status, summary)
 
-    head_table = FactHead.__table__
-    head_rows = (
+    state_table = LiveSessionState.__table__
+    state_row = (
         connection.execute(
-            select(head_table).where(
-                head_table.c.session_id == session_id,
-                head_table.c.family == "delegation",
-            )
+            select(state_table.c.delegation_run_id, state_table.c.delegation_sources_json).where(state_table.c.session_id == session_id)
         )
         .mappings()
-        .all()
+        .first()
     )
-    if not head_rows:
+    if state_row is None or not state_row["delegation_sources_json"] or not state_row["delegation_run_id"]:
+        return 0
+    delegation_run_id = str(state_row["delegation_run_id"])
+    try:
+        clips_map = json.loads(state_row["delegation_sources_json"])
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return 0
+    if not isinstance(clips_map, dict) or not clips_map:
         return 0
 
     reducer_facts: list[ReducerFact] = []
-    for row in head_rows:
-        try:
-            prior = json.loads(row["value_json"])
-        except (TypeError, ValueError, json.JSONDecodeError):
-            continue
+    for source_name, prior in clips_map.items():
         if not isinstance(prior, dict) or not isinstance(prior.get("items"), list) or not prior["items"]:
             continue
         remaining_items: list[dict[str, Any]] = []
@@ -1062,11 +1048,11 @@ def _reconcile_delegation_from_task_notifications(
         if not retired_records:
             continue
 
-        prior_observed = _parse_iso_utc(prior.get("observed_at")) or _parse_iso_utc(row["observed_at"]) or now
+        prior_observed = _parse_iso_utc(prior.get("observed_at")) or now
         next_observed = max([prior_observed, *matched_ats])
         if next_observed <= prior_observed:
             next_observed = prior_observed + timedelta(microseconds=1)
-        prior_valid_until = _parse_iso_utc(prior.get("valid_until")) or _parse_iso_utc(row["valid_until"])
+        prior_valid_until = _parse_iso_utc(prior.get("valid_until"))
         fresh_valid_until = next_observed + timedelta(milliseconds=_DELEGATION_DEFAULT_FRESHNESS_MS)
         next_valid_until = max(prior_valid_until, fresh_valid_until) if prior_valid_until is not None else fresh_valid_until
 
@@ -1075,7 +1061,7 @@ def _reconcile_delegation_from_task_notifications(
         recent_items = _merge_recent_delegation_items(prior_recent, retired_records)
 
         next_value = {
-            **prior,
+            **{k: v for k, v in prior.items() if k not in {"received_at", "evidence_hash"}},
             "count": active_count,
             "kinds": kinds,
             "items": remaining_items,
@@ -1085,14 +1071,15 @@ def _reconcile_delegation_from_task_notifications(
         }
         if len(canonical_value_json(next_value).encode()) > MAX_DELEGATION_VALUE_JSON_BYTES:
             continue
+        subject_key = f"run:{delegation_run_id}"
         evidence_hash = canonical_evidence_hash(next_value)
-        dedupe_key = hashlib.sha256(f"task-notif:{session_id}:{row['subject_key']}:{row['source']}:{evidence_hash}".encode()).hexdigest()
+        dedupe_key = hashlib.sha256(f"task-notif:{session_id}:{subject_key}:{source_name}:{evidence_hash}".encode()).hexdigest()
         reducer_facts.append(
             ReducerFact(
                 family="delegation",
-                subject_key=str(row["subject_key"]),
-                source=str(row["source"]),
-                source_epoch=str(row["source_epoch"]),
+                subject_key=subject_key,
+                source=str(source_name),
+                source_epoch=delegation_run_id,
                 source_seq=None,
                 dedupe_key=dedupe_key,
                 evidence_hash=evidence_hash,
@@ -1105,23 +1092,14 @@ def _reconcile_delegation_from_task_notifications(
         )
     if not reducer_facts:
         return 0
-    reduced = reduce_fact_batch_setwise(
+    effective_commit_seq = int(commit_seq) if commit_seq is not None else _advance_commit_seq(connection, now)
+    written = apply_state_from_facts(
         connection,
         reducer_facts,
         received_at=now,
-        commit_seq_override=commit_seq,
+        commit_seq=effective_commit_seq,
     )
-    try:
-        with connection.begin_nested():
-            apply_state_from_facts(
-                connection,
-                reducer_facts,
-                received_at=now,
-                commit_seq=int(commit_seq or reduced.commit_seq),
-            )
-    except Exception:
-        pass
-    return reduced.changed_heads
+    return written.delegation_writes
 
 
 def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
@@ -1131,7 +1109,25 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
 
     run_table = LiveSessionRun.__table__
     thread_table = LiveSessionThread.__table__
-    head_table = FactHead.__table__
+    state_table = LiveSessionState.__table__
+    state_cache: dict[str, dict[str, Any] | None] = {}
+
+    def _load_session_state(sid: str) -> dict[str, Any] | None:
+        if sid not in state_cache:
+            row = (
+                connection.execute(
+                    select(
+                        state_table.c.delegation_run_id,
+                        state_table.c.delegation_sources_json,
+                        state_table.c.delegation_edges_json,
+                    ).where(state_table.c.session_id == sid)
+                )
+                .mappings()
+                .first()
+            )
+            state_cache[sid] = dict(row) if row is not None else None
+        return state_cache[sid]
+
     facts: list[ReducerFact] = []
     prior_by_run: dict[tuple[str, str], dict[str, Any]] = {}
     removed_lifecycle_agents: dict[tuple[str, str, str], datetime | None] = {}
@@ -1273,15 +1269,16 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
         raw_source = str(event.source or "runtime_event").strip() or "runtime_event"
         coordinate = (raw_source, run_id)
         if coordinate not in prior_by_run:
-            previous = connection.execute(
-                select(head_table.c.value_json).where(
-                    head_table.c.family == "delegation",
-                    head_table.c.subject_key == f"run:{run_id}",
-                    head_table.c.source == raw_source,
-                    head_table.c.source_epoch == run_id,
-                )
-            ).scalar_one_or_none()
-            prior_by_run[coordinate] = json.loads(previous) if previous else {}
+            state_row = _load_session_state(session_id)
+            prior_clip: dict[str, Any] = {}
+            if state_row is not None and state_row["delegation_run_id"] == run_id and state_row["delegation_sources_json"]:
+                try:
+                    clips_map = json.loads(state_row["delegation_sources_json"])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    clips_map = {}
+                if isinstance(clips_map, dict) and isinstance(clips_map.get(raw_source), dict):
+                    prior_clip = dict(clips_map[raw_source])
+            prior_by_run[coordinate] = prior_clip
         prior = prior_by_run[coordinate]
         if not isinstance(snapshot, Mapping):
             if str(event.provider) != "claude":
@@ -1557,19 +1554,18 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
                 ]
             else:
                 if agent_coordinate not in lifecycle_by_agent:
-                    existing_lifecycle = connection.execute(
-                        select(head_table.c.value_json).where(
-                            head_table.c.family == "delegation_lifecycle",
-                            head_table.c.subject_key == subject_key,
-                            head_table.c.source == raw_source,
-                            head_table.c.source_epoch == run_id,
-                        )
-                    ).scalar_one_or_none()
-                    try:
-                        decoded_lifecycle = json.loads(existing_lifecycle) if existing_lifecycle else {}
-                    except (TypeError, ValueError, json.JSONDecodeError):
-                        decoded_lifecycle = {}
-                    lifecycle_by_agent[agent_coordinate] = decoded_lifecycle if isinstance(decoded_lifecycle, dict) else {}
+                    state_row = _load_session_state(session_id)
+                    decoded_lifecycle: dict[str, Any] = {}
+                    if state_row is not None and state_row["delegation_run_id"] == run_id and state_row["delegation_edges_json"]:
+                        try:
+                            edges_map = json.loads(state_row["delegation_edges_json"])
+                        except (TypeError, ValueError, json.JSONDecodeError):
+                            edges_map = {}
+                        if isinstance(edges_map, dict):
+                            candidate_edge = edges_map.get(agent_id)
+                            if isinstance(candidate_edge, dict) and str(candidate_edge.get("source") or raw_source) == raw_source:
+                                decoded_lifecycle = dict(candidate_edge)
+                    lifecycle_by_agent[agent_coordinate] = decoded_lifecycle
                 existing_payload = lifecycle_by_agent[agent_coordinate]
                 if source_event in {"PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStop"}:
                     if agent_coordinate not in removed_lifecycle_agents:
@@ -1938,7 +1934,7 @@ def _sanitize_runtime_crons(raw_crons: list[Any]) -> list[dict[str, Any]]:
 
 def _runtime_meta_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
     """Store live session usage, crons, and permission mode without mutating branch readiness."""
-    head_table = FactHead.__table__
+    state_table = LiveSessionState.__table__
     candidate_events: list[Any] = []
     session_ids: set[str] = set()
     for event in sorted(events, key=lambda item: _as_aware_utc(item.occurred_at) or datetime.min.replace(tzinfo=UTC)):
@@ -1959,15 +1955,13 @@ def _runtime_meta_facts(connection, *, events: list[Any]) -> list[ReducerFact]:
 
     state_by_session: dict[str, dict[str, Any]] = {}
     for row in connection.execute(
-        select(head_table.c.session_id, head_table.c.value_json).where(
-            head_table.c.family == "runtime_meta",
-            head_table.c.subject_key.in_([f"session:{sid}" for sid in session_ids]),
-            head_table.c.source == "runtime_meta",
-            head_table.c.source_epoch == "",
+        select(state_table.c.session_id, state_table.c.runtime_meta_json).where(
+            state_table.c.session_id.in_(sorted(session_ids)),
+            state_table.c.runtime_meta_json.is_not(None),
         )
     ).mappings():
         try:
-            decoded = json.loads(row["value_json"])
+            decoded = json.loads(row["runtime_meta_json"])
         except (TypeError, ValueError, json.JSONDecodeError):
             continue
         if isinstance(decoded, dict):

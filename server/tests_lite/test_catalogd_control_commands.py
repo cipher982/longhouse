@@ -10,13 +10,14 @@ import pytest
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store import CatalogStore
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveMachineControlOperation
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
@@ -135,7 +136,8 @@ def _reduce_control_fact(
         session_id=str(session_id),
     )
     with engine.begin() as connection:
-        reduce_fact_batch(connection, [fact], received_at=observed_at)
+        seq = _advance_commit_seq(connection, observed_at)
+        apply_state_from_facts(connection, [fact], received_at=observed_at, commit_seq=seq)
 
 
 def _prepare_params(session_id, *, operation_id=None, command_id=None, provider="codex"):

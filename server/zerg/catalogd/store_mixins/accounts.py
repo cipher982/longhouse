@@ -16,9 +16,9 @@ from sqlalchemy import select
 from sqlalchemy import update
 
 from zerg.auth.device_token_policy import device_token_expired
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import DEVICE_TOKEN_LIMIT_PER_OWNER

@@ -5,12 +5,13 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import read_session_fact_heads
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
+from zerg.catalogd.state_writer import read_typed_session_heads
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 from zerg.services.session_state_contract import SessionHostFacts
 from zerg.services.session_state_contract import SessionTranscriptFacts
@@ -631,14 +632,15 @@ def test_session_head_read_and_projection_share_fact_commit_snapshot(tmp_path):
         valid_until=NOW + timedelta(minutes=1),
     )
     with engine.begin() as connection:
-        reduced = reduce_fact_batch(connection, [fact], received_at=NOW)
+        expected_commit_seq = _advance_commit_seq(connection, NOW)
+        apply_state_from_facts(connection, [fact], received_at=NOW, commit_seq=expected_commit_seq)
     with engine.connect() as connection:
         connection.exec_driver_sql("BEGIN")
         query_plan = connection.exec_driver_sql(
-            "EXPLAIN QUERY PLAN SELECT * FROM fact_heads WHERE session_id = ?",
+            "EXPLAIN QUERY PLAN SELECT * FROM live_session_state WHERE session_id = ?",
             ("session-1",),
         ).all()
-        commit_seq, heads = read_session_fact_heads(connection, session_id="session-1")
+        commit_seq, heads = read_typed_session_heads(connection, session_id="session-1")
         projection = project_shadow_session_state_facts(
             session_id="session-1",
             commit_seq=commit_seq,
@@ -648,9 +650,9 @@ def test_session_head_read_and_projection_share_fact_commit_snapshot(tmp_path):
         )
         connection.rollback()
 
-    assert commit_seq == reduced.commit_seq == projection.commit_seq
+    assert commit_seq == expected_commit_seq == projection.commit_seq
     assert projection.activity.state == "quiescent"
-    assert any("ix_fact_heads_session_family_recent" in str(row) for row in query_plan)
+    assert any("sqlite_autoindex_live_session_state" in str(row) or "USING INDEX" in str(row) for row in query_plan)
 
 
 def test_served_projector_assembles_full_contract_at_snapshot_commit():

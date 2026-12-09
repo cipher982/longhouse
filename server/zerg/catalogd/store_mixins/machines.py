@@ -20,13 +20,11 @@ from sqlalchemy import union
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.fact_reducer import MAX_REDUCER_FACTS
-from zerg.catalogd.fact_reducer import ReducerResult
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
-from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import StateWriteResult
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 from zerg.catalogd.state_writer import apply_state_from_facts
 
 # store.py imports this module after defining these, at its end.
@@ -34,7 +32,6 @@ from zerg.catalogd.store import _MACHINE_HEALTH_QUERY_FIELDS
 from zerg.catalogd.store import MACHINE_ENROLLMENT_LIMIT
 from zerg.catalogd.store import MACHINE_HEALTH_LIMIT
 from zerg.catalogd.store import PreparedHeartbeatEvidence
-from zerg.catalogd.store import _apply_shadow_parity
 from zerg.catalogd.store import _apply_shadow_reducer
 from zerg.catalogd.store import _as_aware_utc
 from zerg.catalogd.store import _decode_json_object
@@ -301,23 +298,13 @@ class MachinesMixin:
                 commit_seq=commit_seq,
             )
             timer.mark("shadow_reducer")
-            shadow_parity, next_shadow_parity_delta_count = _apply_shadow_parity(
-                connection,
-                heartbeat=heartbeat,
-                evidence=evidence,
-                managed_leases_present=managed_leases_present,
-                received_at=received_at,
-                commit_seq=commit_seq,
-                known_delta_count=self._shadow_parity_delta_count,
-            )
-            timer.mark("shadow_parity")
             result = {
                 "previous_sessions_digest": previous_sessions_digest,
                 "commit_seq": str(commit_seq),
                 "touched_session_ids": sorted(str(session_id) for session_id in touched),
                 "exact_replay": False,
                 "shadow_reducer": shadow_reducer,
-                "shadow_parity": shadow_parity,
+                "shadow_parity": {"status": "disabled"},
             }
             connection.execute(
                 update(stamp)
@@ -327,7 +314,6 @@ class MachinesMixin:
             timer.mark("result_update")
         # The gap between the marks and the total is the transaction commit.
         timer.log_if_slow()
-        self._shadow_parity_delta_count = next_shadow_parity_delta_count
         return result
 
     def prune_heartbeat_stamps(self, *, now: datetime | None = None, batch_size: int = HEARTBEAT_PRUNE_BATCH) -> dict[str, int]:
@@ -524,22 +510,6 @@ class MachinesMixin:
                 events=events,
             )
             all_facts = [*activity_facts, *delegation_facts, *meta_facts]
-            reduced_parts = [
-                reduce_fact_batch_setwise(
-                    connection,
-                    all_facts[start : start + MAX_REDUCER_FACTS],
-                    received_at=observed_at,
-                    commit_seq_override=commit_seq,
-                )
-                for start in range(0, len(all_facts), MAX_REDUCER_FACTS)
-            ]
-            reduced = ReducerResult(
-                commit_seq=commit_seq,
-                changed_heads=sum(part.changed_heads for part in reduced_parts),
-                duplicates=sum(part.duplicates for part in reduced_parts),
-                stale=sum(part.stale for part in reduced_parts),
-                conflicts=sum(part.conflicts for part in reduced_parts),
-            )
             event_session_ids = sorted({str(event.session_id) for event in events if event.session_id is not None})
             runtime_asserted: dict[str, datetime] = {}
             if event_session_ids:
@@ -557,27 +527,26 @@ class MachinesMixin:
                         prev = runtime_asserted.get(sid)
                         if prev is None or asserted > prev:
                             runtime_asserted[sid] = asserted
-            if all_facts or runtime_asserted:
-                try:
-                    with connection.begin_nested():
-                        apply_state_from_facts(
-                            connection,
-                            all_facts,
-                            received_at=observed_at,
-                            commit_seq=commit_seq,
-                            runtime_asserted_by_session=runtime_asserted,
-                        )
-                except Exception:
-                    logging.getLogger(__name__).warning("state_writer shadow mirror failed during runtime apply", exc_info=True)
+            written = (
+                apply_state_from_facts(
+                    connection,
+                    all_facts,
+                    received_at=observed_at,
+                    commit_seq=commit_seq,
+                    runtime_asserted_by_session=runtime_asserted,
+                )
+                if (all_facts or runtime_asserted)
+                else StateWriteResult()
+            )
             return {
                 **result.model_dump(mode="json"),
                 "commit_seq": str(commit_seq),
                 "console_next_turns": console_next_turns,
                 "activity_facts": {
-                    "changed_heads": reduced.changed_heads,
-                    "duplicates": reduced.duplicates,
-                    "stale": reduced.stale,
-                    "conflicts": reduced.conflicts,
+                    "changed_heads": written.changed_heads,
+                    "duplicates": written.duplicates,
+                    "stale": written.stale,
+                    "conflicts": written.conflicts,
                 },
                 # Only the delegation-specific number: the reduction counters
                 # above already describe this batch as a whole, and copying

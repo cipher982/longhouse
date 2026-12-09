@@ -15,7 +15,6 @@ produce identical SessionStateFacts JSON to the legacy fact_heads reducer across
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 from datetime import UTC
 from datetime import datetime
@@ -29,11 +28,11 @@ from sqlalchemy import select
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import read_session_fact_heads
-from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
+from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.state_writer import backfill_live_session_state_from_fact_heads
 from zerg.catalogd.state_writer import heads_from_typed_state
@@ -226,47 +225,20 @@ def _typed_heads_for_session(connection, session_id: str) -> list[dict]:
     )
 
 
-def _assert_projection_parity(engine, *, session_id: str, now: datetime) -> dict:
+def _project_typed(engine, *, session_id: str, now: datetime) -> dict:
     store = CatalogStore(engine)
     read = store.read_session(session_id=session_id, owner_id=1)
     assert read["found"] is True
     facts = read["facts"]
     with engine.connect() as connection:
-        commit_seq, legacy_heads = read_session_fact_heads(connection, session_id=session_id)
-        # Format legacy_heads the same way CatalogStore serializes them (ISO timestamps).
-        serialized_legacy = [
-            {
-                "family": h["family"],
-                "session_id": h["session_id"],
-                "subject_key": h["subject_key"],
-                "source": h["source"],
-                "source_epoch": h["source_epoch"],
-                "evidence_hash": h["evidence_hash"],
-                "value_json": h["value_json"],
-                "valid_until": h["valid_until"].isoformat() if h["valid_until"] is not None else None,
-                "updated_commit_seq": h["updated_commit_seq"],
-                "received_at": h["received_at"].isoformat() if h["received_at"] is not None else None,
-            }
-            for h in legacy_heads
-        ]
         typed_heads = _typed_heads_for_session(connection, session_id)
-
-    legacy_proj = project_catalog_session_facts(
-        facts,
-        observed_at=now,
-        canonical_heads=serialized_legacy,
-        commit_seq=commit_seq,
-    )
     typed_proj = project_catalog_session_facts(
         facts,
         observed_at=now,
         canonical_heads=typed_heads,
-        commit_seq=commit_seq,
+        commit_seq=int(read["commit_seq"]),
     )
-    legacy_dump = legacy_proj.session_state.model_dump(mode="json")
-    typed_dump = typed_proj.session_state.model_dump(mode="json")
-    assert typed_dump == legacy_dump
-    return typed_dump
+    return typed_proj.session_state.model_dump(mode="json")
 
 
 def test_parity_console_dual_source_delegation_and_early_lifecycle_edge(catalog_engine):
@@ -425,10 +397,10 @@ def test_parity_console_dual_source_delegation_and_early_lifecycle_edge(catalog_
             },
         )
         batch = [early_edge, console_del, hook_del, print_act, hook_act]
-        reduced = reduce_fact_batch_setwise(connection, batch, received_at=now)
-        apply_state_from_facts(connection, batch, received_at=now, commit_seq=reduced.commit_seq)
+        seq = _advance_commit_seq(connection, now)
+        apply_state_from_facts(connection, batch, received_at=now, commit_seq=seq)
 
-    state = _assert_projection_parity(catalog_engine, session_id=session_id, now=now)
+    state = _project_typed(catalog_engine, session_id=session_id, now=now)
     assert state["delegation"]["state"] == "pending"
     assert state["delegation"]["count"] == 2
     assert state["delegation"]["kinds"] == {"subagent": 1, "shell": 1}
@@ -502,8 +474,8 @@ def test_parity_helm_control_and_continuation_coalescing(catalog_engine):
                 "source": "managed_resume_contract_scan",
             },
         )
-        reduced = reduce_fact_batch_setwise(connection, [control_fact, cont_fact], received_at=now)
-        apply_state_from_facts(connection, [control_fact, cont_fact], received_at=now, commit_seq=reduced.commit_seq)
+        seq = _advance_commit_seq(connection, now)
+        apply_state_from_facts(connection, [control_fact, cont_fact], received_at=now, commit_seq=seq)
 
         # Renewal inside half-window (4m into 20m window) must coalesce cleanly.
         cont_renew = _make_fact(
@@ -525,7 +497,7 @@ def test_parity_helm_control_and_continuation_coalescing(catalog_engine):
         assert res.continuation_writes == 0
         assert session_id not in res.changed_sessions
 
-    state = _assert_projection_parity(catalog_engine, session_id=session_id, now=now)
+    state = _project_typed(catalog_engine, session_id=session_id, now=now)
     assert state["control"]["connection"] == "connected"
     assert state["control"]["terminal_attached"] is True
     assert state["control"]["actions"]["send_input"]["state"] == "available"
@@ -624,7 +596,24 @@ def test_backfill_preserves_original_received_at(catalog_engine):
                 "valid_until": (old_received + timedelta(seconds=90)).isoformat().replace("+00:00", "Z"),
             },
         )
-        reduce_fact_batch_setwise(connection, [act], received_at=old_received)
+        connection.execute(
+            FactHead.__table__.insert().values(
+                family=act.family,
+                subject_key=act.subject_key,
+                source=act.source,
+                source_epoch=act.source_epoch,
+                session_id=act.session_id,
+                ordering_mode="observed_at",
+                source_seq=None,
+                evidence_hash=act.evidence_hash,
+                observed_at=act.observed_at,
+                valid_until=act.valid_until,
+                value_json=act.value_json,
+                raw_locator=act.raw_locator,
+                updated_commit_seq=1,
+                received_at=old_received,
+            )
+        )
         written = backfill_live_session_state_from_fact_heads(connection)
         assert written == 1
         # Second backfill call is a no-op (idempotent).

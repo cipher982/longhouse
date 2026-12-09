@@ -17,13 +17,14 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import select
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import read_session_fact_heads
-from zerg.catalogd.fact_reducer import reduce_fact_batch
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
+from zerg.catalogd.state_writer import read_typed_session_heads
 from zerg.machine_evidence import canonical_evidence_hash
+from zerg.models.live_store import LiveSessionState
 from zerg.services.session_state_facts_projector import ACTIVITY_OBSERVATION_LEASE
 from zerg.services.session_state_facts_projector import MAX_OBSERVATION_DELAY
 from zerg.services.session_state_facts_projector import project_shadow_session_state_facts
@@ -368,7 +369,8 @@ def _reduce_activity(engine, *, observed_at: datetime, received_at: datetime, se
         "valid_until": (observed_at + timedelta(seconds=90)).isoformat(),
     }
     with engine.begin() as connection:
-        result = reduce_fact_batch(
+        commit_seq = _advance_commit_seq(connection, received_at)
+        result = apply_state_from_facts(
             connection,
             [
                 ReducerFact(
@@ -387,18 +389,21 @@ def _reduce_activity(engine, *, observed_at: datetime, received_at: datetime, se
                 )
             ],
             received_at=received_at,
+            commit_seq=commit_seq,
         )
     return result
 
 
 def _head_received_at(engine) -> datetime:
     with engine.begin() as connection:
-        return connection.execute(select(FactHead.__table__.c.received_at).where(FactHead.__table__.c.family == "activity")).scalar_one()
+        return connection.execute(
+            select(LiveSessionState.__table__.c.activity_received_at).where(LiveSessionState.__table__.c.session_id == SESSION_ID)
+        ).scalar_one()
 
 
 def _project_stored_heads(engine, *, now: datetime):
     with engine.begin() as connection:
-        _commit_seq, heads = read_session_fact_heads(connection, session_id=SESSION_ID)
+        _commit_seq, heads = read_typed_session_heads(connection, session_id=SESSION_ID)
     return project_shadow_session_state_facts(
         session_id=SESSION_ID,
         commit_seq=1,

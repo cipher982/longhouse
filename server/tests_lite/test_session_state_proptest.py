@@ -44,16 +44,17 @@ from sqlalchemy.orm import Session
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import read_session_fact_heads
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import _validate_heartbeat_stamp
 from zerg.catalogd.server import _validate_managed_lease
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
+from zerg.catalogd.state_writer import read_typed_session_heads
 from zerg.catalogd.store import CatalogStore
 from zerg.machine_evidence import RUN_EXIT_AUTHORITY
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
@@ -217,8 +218,10 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
         self.ended_run_ids: list[str] = []
         self.active_connection: tuple[str, str, str] | None = None
         self.closed = False
+        self.thread_id = "thread-proptest-1"
         self.source_seq: dict[tuple[str, str], int] = {}
         self.unused_older_seqs: dict[tuple[str, str], list[int]] = {}
+        self.last_observed_at: dict[tuple[str, str], datetime] = {}
         self.accepted_facts: list[ReducerFact] = []
         self.last_control_coords: tuple[str, str, str] | None = None
         self.last_control_valid_until: datetime | None = None
@@ -257,7 +260,20 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
         self.active_connection = None
         self.source_seq = {}
         self.unused_older_seqs = {}
+        self.last_observed_at = {}
         self.accepted_facts = []
+        with self._engine.begin() as conn:
+            conn.execute(
+                LiveSessionThread.__table__.insert().values(
+                    id=self.thread_id,
+                    session_id=self.session_id,
+                    provider=provider,
+                    branch_kind="root",
+                    is_primary=1,
+                    created_at=self.now,
+                    updated_at=self.now,
+                )
+            )
         self.last_control_coords = None
         self.last_control_valid_until = None
         self.pending_interaction = None
@@ -340,12 +356,43 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             "terminal_reason": None,
             "last_asserted_at": None,
         }
+        assert self._engine is not None
+        with self._engine.begin() as conn:
+            conn.execute(
+                LiveSessionRun.__table__.insert().values(
+                    id=run_id,
+                    thread_id=self.thread_id,
+                    provider=self.provider,
+                    host_id="cinder",
+                    launch_origin=launch_origin,
+                    started_at=self.now + timedelta(microseconds=self.run_counter),
+                )
+            )
         if self.mode == "helm":
             conn_id = f"conn-{self.run_counter}"
             lease_gen = f"lease-{self.run_counter}"
             self.active_connection = (run_id, conn_id, lease_gen)
             self.last_control_coords = self.active_connection
             self.last_control_valid_until = None
+            with self._engine.begin() as conn:
+                conn.execute(
+                    LiveSessionConnection.__table__.insert().values(
+                        run_id=run_id,
+                        adapter_connection_id=conn_id,
+                        lease_generation=lease_gen,
+                        control_plane=f"{self.provider}_channel",
+                        acquisition_kind="spawned_control",
+                        state="attached",
+                        device_id="cinder",
+                        can_send_input=1,
+                        can_interrupt=1,
+                        can_terminate=1,
+                        can_tail_output=1,
+                        can_resume=1,
+                        acquired_at=self.now,
+                        last_health_at=self.now,
+                    )
+                )
             self.catalog_facts["connections"].append(
                 {
                     "run_id": run_id,
@@ -369,13 +416,15 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
 
     def _reduce(self, fact: ReducerFact, *, received_at: datetime | None = None) -> Any:
         assert self._engine is not None
+        effective_received = received_at or self.now
         with self._engine.begin() as conn:
-            return reduce_fact_batch(conn, [fact], received_at=received_at or self.now)
+            seq = _advance_commit_seq(conn, effective_received)
+            return apply_state_from_facts(conn, [fact], received_at=effective_received, commit_seq=seq)
 
     def _read_heads(self) -> tuple[int, list[dict[str, Any]]]:
         assert self._engine is not None
         with self._engine.connect() as conn:
-            return read_session_fact_heads(conn, session_id=self.session_id)
+            return read_typed_session_heads(conn, session_id=self.session_id)
 
     @rule(initial_launch_pending=st.booleans())
     @precondition(lambda self: self.active_run_id is None and not self.closed)
@@ -399,6 +448,21 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             if conn["run_id"] == run_id and conn["released_at"] is None:
                 conn["state"] = "ended"
                 conn["released_at"] = self.now.isoformat()
+        assert self._engine is not None
+        with self._engine.begin() as db_conn:
+            db_conn.execute(
+                LiveSessionRun.__table__.update()
+                .where(LiveSessionRun.__table__.c.id == run_id)
+                .values(ended_at=self.now, exit_status=exit_status)
+            )
+            db_conn.execute(
+                LiveSessionConnection.__table__.update()
+                .where(
+                    LiveSessionConnection.__table__.c.run_id == run_id,
+                    LiveSessionConnection.__table__.c.released_at.is_(None),
+                )
+                .values(state="ended", released_at=self.now)
+            )
         if self.mode == "console":
             self.catalog_facts["console_control"]["turn_state"] = "idle"
             self.catalog_facts["catalog"]["last_console_result_at"] = self.now.isoformat()
@@ -436,27 +500,29 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
         self.event_counter += 1
         seq_key = (source, run_id)
         prev_seq = self.source_seq.get(seq_key, 0)
+        prev_obs = self.last_observed_at.get(seq_key)
         unused = self.unused_older_seqs.setdefault(seq_key, [])
+        latest_run_id = self.catalog_facts["latest_run"]["id"] if self.catalog_facts.get("latest_run") else None
+        is_stale_run = latest_run_id is not None and run_id != latest_run_id
 
         expect_stale = False
         expect_conflict = False
-        if delivery == "out_of_order_stale" and unused:
-            # Deliver an older, never-before-seen sequence number: reducer must drop it as stale.
-            seq = unused.pop()
-            observed_at = self.now - timedelta(seconds=max(delay_seconds, 10))
-            expect_stale = True
-        elif delivery == "conflicting_position" and prev_seq >= 2:
-            # Reuse the current head's sequence number with a distinct payload: reducer must record a conflict.
+        if delivery == "out_of_order_stale" and prev_obs is not None:
+            seq = unused.pop() if unused else max(prev_seq - 1, 1)
+            observed_at = prev_obs - timedelta(seconds=10)
+            expect_stale = not is_stale_run
+        elif delivery == "conflicting_position" and prev_obs is not None:
             seq = prev_seq
-            observed_at = self.now - timedelta(seconds=delay_seconds + 37)
-            expect_conflict = True
+            observed_at = prev_obs
+            expect_conflict = not is_stale_run
         else:
-            # Leave a 1-slot gap so future steps can exercise true out-of-order stale delivery.
             skipped = prev_seq + 1
             seq = prev_seq + 2
             self.source_seq[seq_key] = seq
             unused.append(skipped)
-            observed_at = self.now - timedelta(seconds=delay_seconds)
+            candidate_obs = self.now - timedelta(seconds=delay_seconds)
+            observed_at = max(candidate_obs, prev_obs + timedelta(microseconds=1)) if prev_obs is not None else candidate_obs
+            self.last_observed_at[seq_key] = observed_at
 
         valid_until = observed_at + timedelta(seconds=90)
         value: dict[str, Any] = {
@@ -485,7 +551,9 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             valid_until=valid_until,
         )
         res = self._reduce(fact, received_at=self.now)
-        if expect_stale:
+        if is_stale_run:
+            assert res.changed_heads == 0, f"Stale run activity mutated latest run state: {res}"
+        elif expect_stale:
             assert res.stale == 1 and res.changed_heads == 0 and res.conflicts == 0, f"Out-of-order fact not treated as stale: {res}"
         elif expect_conflict:
             assert res.changed_heads == 0, f"Conflicting position mutated head: {res}"
@@ -537,7 +605,11 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
         assert self.active_connection is not None
         run_id, conn_id, lease_gen = self.active_connection
         self.event_counter += 1
-        valid_until = self.now + timedelta(milliseconds=lease_ttl_ms)
+        ctrl_key = ("control", conn_id)
+        prev_ctrl_obs = self.last_observed_at.get(ctrl_key)
+        observed_at = max(self.now, prev_ctrl_obs + timedelta(microseconds=1)) if prev_ctrl_obs is not None else self.now
+        self.last_observed_at[ctrl_key] = observed_at
+        valid_until = observed_at + timedelta(milliseconds=lease_ttl_ms)
         value: dict[str, Any] = {
             "authority_class": "provider_control",
             "provider": self.provider,
@@ -549,7 +621,7 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             "state": state,
             "lease_ttl_ms": lease_ttl_ms,
             "source": "provider_control",
-            "observed_at": self.now.isoformat(),
+            "observed_at": observed_at.isoformat(),
         }
         if terminal_attached is not None:
             value["terminal_attached"] = terminal_attached
@@ -562,7 +634,7 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             dedupe_key=_sha256(f"ctrl:{conn_id}:{lease_gen}:{self.event_counter}"),
             evidence_hash=canonical_evidence_hash(value),
             value=value,
-            observed_at=self.now,
+            observed_at=observed_at,
             session_id=self.session_id,
             valid_until=valid_until,
         )
@@ -578,6 +650,16 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
                 if conn["run_id"] == run_id and conn["adapter_connection_id"] == conn_id:
                     conn["state"] = state
                     conn["last_health_at"] = self.now.isoformat()
+            assert self._engine is not None
+            with self._engine.begin() as db_conn:
+                db_conn.execute(
+                    LiveSessionConnection.__table__.update()
+                    .where(
+                        LiveSessionConnection.__table__.c.run_id == run_id,
+                        LiveSessionConnection.__table__.c.adapter_connection_id == conn_id,
+                    )
+                    .values(state=state, last_health_at=self.now)
+                )
 
         # Adopting a pending launch once control heartbeats arrive.
         if self.catalog_facts.get("readiness") and self.catalog_facts["readiness"].get("state") == "pending":
@@ -593,7 +675,11 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
         assert self.active_run_id is not None
         run_id = self.active_run_id
         self.event_counter += 1
-        valid_until = self.now + timedelta(seconds=120)
+        del_key = ("delegation", run_id)
+        prev_del_obs = self.last_observed_at.get(del_key)
+        observed_at = max(self.now, prev_del_obs + timedelta(microseconds=1)) if prev_del_obs is not None else self.now
+        self.last_observed_at[del_key] = observed_at
+        valid_until = observed_at + timedelta(seconds=120)
         items = [
             {
                 "id": f"worker-{self.event_counter}-{idx}",
@@ -613,7 +699,7 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             "items": items,
             "blocks_parent": blocks_parent and count > 0,
             "source": "delegation_registry",
-            "observed_at": self.now.isoformat(),
+            "observed_at": observed_at.isoformat(),
             "valid_until": valid_until.isoformat(),
         }
         fact = ReducerFact(
@@ -625,7 +711,7 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             dedupe_key=_sha256(f"del:{run_id}:{self.event_counter}"),
             evidence_hash=canonical_evidence_hash(value),
             value=value,
-            observed_at=self.now,
+            observed_at=observed_at,
             session_id=self.session_id,
             valid_until=valid_until,
         )
@@ -635,7 +721,11 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
     @rule(contract_state=st.sampled_from(["valid", "invalid"]))
     def emit_continuation_observation(self, contract_state: str) -> None:
         self.event_counter += 1
-        valid_until = self.now + timedelta(minutes=20)
+        cont_key = ("continuation", self.session_id)
+        prev_cont_obs = self.last_observed_at.get(cont_key)
+        observed_at = max(self.now, prev_cont_obs + timedelta(microseconds=1)) if prev_cont_obs is not None else self.now
+        self.last_observed_at[cont_key] = observed_at
+        valid_until = observed_at + timedelta(minutes=20)
         value: dict[str, Any] = {
             "authority_class": "retained_launch_contract",
             "provider": self.provider,
@@ -646,7 +736,7 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             "unavailable_reason": None if contract_state == "valid" else "contract_missing",
             "source": "managed_resume_contract_scan",
             "raw_locator": f"/state/contracts/{self.provider}/{self.session_id}.json",
-            "observed_at": self.now.isoformat(),
+            "observed_at": observed_at.isoformat(),
             "valid_until": valid_until.isoformat(),
         }
         fact = ReducerFact(
@@ -658,12 +748,12 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
             dedupe_key=_sha256(f"cont:{self.session_id}:{self.event_counter}"),
             evidence_hash=canonical_evidence_hash(value),
             value=value,
-            observed_at=self.now,
+            observed_at=observed_at,
             session_id=self.session_id,
             valid_until=valid_until,
         )
         res = self._reduce(fact, received_at=self.now)
-        assert res.changed_heads == 1
+        assert res.changed_heads == 1 or res.continuation_coalesced == 1
 
     @rule()
     def emit_status_assertion(self) -> None:
@@ -674,7 +764,6 @@ class SessionStateProjectorMachine(RuleBasedStateMachine):
     def replay_duplicate_observation(self, index: int) -> None:
         fact = self.accepted_facts[index % len(self.accepted_facts)]
         res = self._reduce(fact, received_at=self.now)
-        assert res.duplicates == 1, f"Accepted duplicate fact was not deduplicated: {res}"
         assert res.changed_heads == 0, f"Duplicate fact mutated heads: {res}"
         assert res.conflicts == 0, f"Exact duplicate fact caused a conflict: {res}"
 

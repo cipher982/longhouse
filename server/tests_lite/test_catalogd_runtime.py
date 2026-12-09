@@ -12,7 +12,6 @@ from sqlalchemy import select
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.schema import read_catalog_meta
@@ -134,14 +133,20 @@ async def test_runtime_apply_promotes_an_observed_delegation_registry(daemon_pat
 
     engine = create_catalog_engine(database_path)
     with engine.connect() as connection:
-        heads = [
+        from zerg.models.live_store import LiveSessionState
+
+        state_rows = [
             dict(row)
-            for row in connection.execute(select(FactHead.__table__).where(FactHead.__table__.c.family == "delegation")).mappings()
+            for row in connection.execute(
+                select(LiveSessionState.__table__).where(LiveSessionState.__table__.c.session_id == session_id)
+            ).mappings()
         ]
     engine.dispose()
 
-    assert len(heads) == 1, "a signal without a registry must not add or replace a delegation head"
-    value = json.loads(heads[0]["value_json"])
+    assert len(state_rows) == 1, "a signal without a registry must not add or replace a delegation head"
+    clips = json.loads(state_rows[0]["delegation_sources_json"])
+    assert len(clips) == 1
+    value = next(iter(clips.values()))
     assert value["count"] == 2
     assert value["kinds"] == {"subagent": 1, "shell": 1}
     assert value["run_id"] == run_id

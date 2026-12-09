@@ -24,7 +24,6 @@ from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.models import MediaObject
 from zerg.catalogd.models import RawObject
 from zerg.catalogd.models import RenderGeneration
@@ -35,6 +34,7 @@ from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import SessionTombstone
 from zerg.catalogd.models import SourceEpoch
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.store import _promote_generation_if_covering
 from zerg.catalogd.store import _read_snapshot
 from zerg.catalogd.store import _recompute_render_generation_projection

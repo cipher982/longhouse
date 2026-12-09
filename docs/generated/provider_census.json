@@ -1451,13 +1451,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_catalogd_fact_reducer.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_catalogd_heartbeat.py",
       "providers": [
         "claude",
@@ -2696,6 +2689,13 @@
       ]
     },
     {
+      "path": "server/zerg/catalogd/state_writer.py",
+      "providers": [
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "server/zerg/catalogd/store_mixins/_console_turns.py",
       "providers": [
         "claude",
@@ -2710,13 +2710,6 @@
       "providers": [
         "claude",
         "omp"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/_shadow_reducer.py",
-      "providers": [
-        "omp",
-        "pi"
       ]
     },
     {

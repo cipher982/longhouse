@@ -19,8 +19,6 @@ from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from zerg.catalogd.fact_reducer import _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.models import MediaObject
 from zerg.catalogd.models import ProjectorState
 from zerg.catalogd.models import RawObject as LiveRawObject
@@ -31,6 +29,8 @@ from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import SourceEpoch as LiveSourceEpoch
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import _current_commit_seq
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import KNOWN_PROJECTORS

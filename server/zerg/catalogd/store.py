@@ -14,20 +14,24 @@ from sqlalchemy import delete
 from sqlalchemy import update
 
 # Preserved module-level bindings patched by tests or imported by mixins.
-from zerg.catalogd.fact_reducer import _advance_commit_seq as _advance_commit_seq
-from zerg.catalogd.fact_reducer import _current_commit_seq as _current_commit_seq
-from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise as reduce_fact_batch_setwise
 from zerg.catalogd.models import StorageSession as StorageSession
+from zerg.catalogd.state_writer import PreparedHeartbeatEvidence as PreparedHeartbeatEvidence
+from zerg.catalogd.state_writer import _advance_commit_seq as _advance_commit_seq
+from zerg.catalogd.state_writer import _apply_exact_run_terminal_evidence as _apply_exact_run_terminal_evidence
+from zerg.catalogd.state_writer import _apply_shadow_reducer as _apply_shadow_reducer
+from zerg.catalogd.state_writer import _bind_control_evidence_identities as _bind_control_evidence_identities
+from zerg.catalogd.state_writer import _current_commit_seq as _current_commit_seq
+from zerg.catalogd.state_writer import _prepared_facts as _prepared_facts
+from zerg.catalogd.state_writer import _shadow_facts_from_heartbeat as _shadow_facts_from_heartbeat
+from zerg.catalogd.state_writer import prepare_heartbeat_evidence as prepare_heartbeat_evidence
 from zerg.catalogd.store_mixins._common import _CONSOLE_TURN_FRESHNESS as _CONSOLE_TURN_FRESHNESS
 from zerg.catalogd.store_mixins._common import _CONTROL_LEASE_TTL as _CONTROL_LEASE_TTL
 from zerg.catalogd.store_mixins._common import _MACHINE_HEALTH_HEARTBEAT_FIELDS as _MACHINE_HEALTH_HEARTBEAT_FIELDS
 from zerg.catalogd.store_mixins._common import _MACHINE_HEALTH_QUERY_FIELDS as _MACHINE_HEALTH_QUERY_FIELDS
 from zerg.catalogd.store_mixins._common import _MACHINE_HEALTH_RAW_FIELDS as _MACHINE_HEALTH_RAW_FIELDS
 from zerg.catalogd.store_mixins._common import _MACHINE_HEALTH_RAW_MAX_BYTES as _MACHINE_HEALTH_RAW_MAX_BYTES
-from zerg.catalogd.store_mixins._common import _MAX_PARITY_DELTAS as _MAX_PARITY_DELTAS
 from zerg.catalogd.store_mixins._common import _OSS_TRIAL_OWNER_EMAIL as _OSS_TRIAL_OWNER_EMAIL
 from zerg.catalogd.store_mixins._common import _RUNTIME_FAILURES_KEPT as _RUNTIME_FAILURES_KEPT
-from zerg.catalogd.store_mixins._common import _SHADOW_PARITY_ENV as _SHADOW_PARITY_ENV
 from zerg.catalogd.store_mixins._common import _STAGE_TIMER_SLOW_MS as _STAGE_TIMER_SLOW_MS
 from zerg.catalogd.store_mixins._common import _TRUTHY_ENV as _TRUTHY_ENV
 from zerg.catalogd.store_mixins._common import ACTIVE_PROJECTORS as ACTIVE_PROJECTORS
@@ -41,7 +45,6 @@ from zerg.catalogd.store_mixins._common import SEARCH_REPROJECT_SETTLE as SEARCH
 from zerg.catalogd.store_mixins._common import SEMANTIC_PROJECTOR_ID as SEMANTIC_PROJECTOR_ID
 from zerg.catalogd.store_mixins._common import SESSION_CONNECTION_LIMIT as SESSION_CONNECTION_LIMIT
 from zerg.catalogd.store_mixins._common import SESSION_READ_LIMIT as SESSION_READ_LIMIT
-from zerg.catalogd.store_mixins._common import SHADOW_STATE_FACT_HEAD_LIMIT as SHADOW_STATE_FACT_HEAD_LIMIT
 from zerg.catalogd.store_mixins._common import SHADOW_STATE_HEALTH_SAMPLE_LIMIT as SHADOW_STATE_HEALTH_SAMPLE_LIMIT
 from zerg.catalogd.store_mixins._common import SHADOW_STATE_HEALTH_WINDOW as SHADOW_STATE_HEALTH_WINDOW
 from zerg.catalogd.store_mixins._common import SOURCE_RESUME_MAX_SOURCES as SOURCE_RESUME_MAX_SOURCES
@@ -138,7 +141,6 @@ from zerg.catalogd.store_mixins._runtime_delegation import _DELEGATION_TERMINAL_
 from zerg.catalogd.store_mixins._runtime_delegation import _LIVE_ACTIVITY_ALL_STATES as _LIVE_ACTIVITY_ALL_STATES
 from zerg.catalogd.store_mixins._runtime_delegation import _LIVE_ACTIVITY_RUNNING_STATES as _LIVE_ACTIVITY_RUNNING_STATES
 from zerg.catalogd.store_mixins._runtime_delegation import _LIVE_ACTIVITY_WAITING_STATES as _LIVE_ACTIVITY_WAITING_STATES
-from zerg.catalogd.store_mixins._runtime_delegation import _STATE_HEAD_FAMILIES as _STATE_HEAD_FAMILIES
 from zerg.catalogd.store_mixins._runtime_delegation import _UNFINISHED_SUBAGENT_RUNNING_WINDOW as _UNFINISHED_SUBAGENT_RUNNING_WINDOW
 from zerg.catalogd.store_mixins._runtime_delegation import TERMINAL_DELEGATION_STATUSES as TERMINAL_DELEGATION_STATUSES
 from zerg.catalogd.store_mixins._runtime_delegation import _attach_delegation_children as _attach_delegation_children
@@ -152,7 +154,6 @@ from zerg.catalogd.store_mixins._runtime_delegation import _is_interim_task_noti
 from zerg.catalogd.store_mixins._runtime_delegation import _item_live_anchor as _item_live_anchor
 from zerg.catalogd.store_mixins._runtime_delegation import _lookup_terminal_task_notification as _lookup_terminal_task_notification
 from zerg.catalogd.store_mixins._runtime_delegation import _merge_recent_delegation_items as _merge_recent_delegation_items
-from zerg.catalogd.store_mixins._runtime_delegation import _merge_registry_lifecycle_heads as _merge_registry_lifecycle_heads
 from zerg.catalogd.store_mixins._runtime_delegation import (
     _normalize_task_notification_terminal_status as _normalize_task_notification_terminal_status,
 )
@@ -203,17 +204,6 @@ from zerg.catalogd.store_mixins._session_facts import _session_fact_statements a
 from zerg.catalogd.store_mixins._session_facts import _storage_card_compat_row as _storage_card_compat_row
 from zerg.catalogd.store_mixins._session_facts import _storage_catalog_compat_row as _storage_catalog_compat_row
 from zerg.catalogd.store_mixins._session_facts import _stored_live_control_grant_matches as _stored_live_control_grant_matches
-from zerg.catalogd.store_mixins._shadow_reducer import PreparedHeartbeatEvidence as PreparedHeartbeatEvidence
-from zerg.catalogd.store_mixins._shadow_reducer import _apply_exact_run_terminal_evidence as _apply_exact_run_terminal_evidence
-from zerg.catalogd.store_mixins._shadow_reducer import _apply_shadow_parity as _apply_shadow_parity
-from zerg.catalogd.store_mixins._shadow_reducer import _apply_shadow_reducer as _apply_shadow_reducer
-from zerg.catalogd.store_mixins._shadow_reducer import _bind_control_evidence_identities as _bind_control_evidence_identities
-from zerg.catalogd.store_mixins._shadow_reducer import _normalized_parity_axis as _normalized_parity_axis
-from zerg.catalogd.store_mixins._shadow_reducer import _prepared_facts as _prepared_facts
-from zerg.catalogd.store_mixins._shadow_reducer import _prune_shadow_parity_deltas as _prune_shadow_parity_deltas
-from zerg.catalogd.store_mixins._shadow_reducer import _record_shadow_parity_delta as _record_shadow_parity_delta
-from zerg.catalogd.store_mixins._shadow_reducer import _shadow_facts_from_heartbeat as _shadow_facts_from_heartbeat
-from zerg.catalogd.store_mixins._shadow_reducer import prepare_heartbeat_evidence as prepare_heartbeat_evidence
 from zerg.catalogd.store_mixins._storage_render import _NEWEST_SCOPED_SPAWN_FACTS as _NEWEST_SCOPED_SPAWN_FACTS
 from zerg.catalogd.store_mixins._storage_render import _ORPHAN_SCOPE as _ORPHAN_SCOPE
 from zerg.catalogd.store_mixins._storage_render import _ORPHANS_BY_PARENT_NATIVE_ID as _ORPHANS_BY_PARENT_NATIVE_ID
@@ -367,7 +357,6 @@ class CatalogStore(
         from zerg.catalogd.schema import initialize_catalog_schema
 
         initialize_catalog_schema(self.engine)
-        self._shadow_parity_delta_count = None
         return {"reset": True, "tables_cleared": sorted(cleared)}
 
     def retire_archive_outbox(self) -> dict[str, int | str]:
@@ -407,7 +396,6 @@ class CatalogStore(
 
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
-        self._shadow_parity_delta_count: int | None = None
         # Lower bound of heartbeat stamps that may still carry raw_json; None sweeps all.
         # Newest-first search claims resume their session walk below the
         # newest row the previous walk could claim; see SEARCH_CLAIM_WALK_RESTART.

@@ -21,15 +21,17 @@ os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
 
 import zerg.services.managed_control_dispatcher as dispatcher_module
 from tests_lite.live_catalog_harness import live_catalog  # noqa: F401
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveMachineControlOperation
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
+from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.services import catalogd_supervisor
 from zerg.services.machine_control_channel import MachineControlCommandResponse
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
@@ -44,7 +46,6 @@ from zerg.services.managed_control_dispatcher import MANAGED_CONTROL_UNAVAILABLE
 from zerg.services.managed_control_dispatcher import _engine_command_id
 from zerg.services.managed_control_dispatcher import dispatch_managed_control_command
 from zerg.services.managed_control_dispatcher import select_managed_control_transport
-from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 
 
 def _session(**overrides):
@@ -174,7 +175,8 @@ def _seed_live_control_lease(
             session_id=str(session_id),
         )
         with engine.begin() as connection:
-            reduce_fact_batch(connection, [fact], received_at=now)
+            seq = _advance_commit_seq(connection, now)
+            apply_state_from_facts(connection, [fact], received_at=now, commit_seq=seq)
     finally:
         engine.dispose()
 

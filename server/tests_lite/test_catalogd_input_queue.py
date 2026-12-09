@@ -11,14 +11,14 @@ import pytest
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store import CatalogStore
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveArchiveOutbox
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveRuntimeState
@@ -149,7 +149,8 @@ def _seed_queue(engine, *, client_request_id="queued-1"):
             "source": "provider_control",
             "observed_at": now.isoformat(),
         }
-        reduce_fact_batch(
+        seq = _advance_commit_seq(db.connection(), now)
+        apply_state_from_facts(
             db.connection(),
             [
                 ReducerFact(
@@ -180,6 +181,7 @@ def _seed_queue(engine, *, client_request_id="queued-1"):
                 ),
             ],
             received_at=now,
+            commit_seq=seq,
         )
         db.commit()
         return session_id, str(receipt.id)
@@ -200,7 +202,8 @@ def _replace_activity_head(engine, session_id, *, kind: str):
             "observed_at": observed_at.isoformat(),
             "valid_until": (observed_at + timedelta(minutes=2)).isoformat(),
         }
-        reduce_fact_batch(
+        seq = _advance_commit_seq(db.connection(), observed_at)
+        apply_state_from_facts(
             db.connection(),
             [
                 ReducerFact(
@@ -218,6 +221,7 @@ def _replace_activity_head(engine, session_id, *, kind: str):
                 )
             ],
             received_at=observed_at,
+            commit_seq=seq,
         )
         db.commit()
 
@@ -248,7 +252,8 @@ def _replace_expired_activity_head(engine, session_id, *, kind: str, age: timede
             "observed_at": observed_at.isoformat(),
             "valid_until": (observed_at + timedelta(seconds=15)).isoformat(),
         }
-        reduce_fact_batch(
+        seq = _advance_commit_seq(db.connection(), observed_at)
+        apply_state_from_facts(
             db.connection(),
             [
                 ReducerFact(
@@ -266,6 +271,7 @@ def _replace_expired_activity_head(engine, session_id, *, kind: str, age: timede
                 )
             ],
             received_at=observed_at,
+            commit_seq=seq,
         )
         db.commit()
 
@@ -288,7 +294,8 @@ def _replace_control_grants(engine, session_id, *, granted_operations: list[str]
             "source": "provider_control",
             "observed_at": observed_at.isoformat(),
         }
-        reduce_fact_batch(
+        seq = _advance_commit_seq(db.connection(), observed_at)
+        apply_state_from_facts(
             db.connection(),
             [
                 ReducerFact(
@@ -306,6 +313,7 @@ def _replace_control_grants(engine, session_id, *, granted_operations: list[str]
                 )
             ],
             received_at=observed_at,
+            commit_seq=seq,
         )
         db.commit()
 
@@ -664,7 +672,6 @@ def mutates_queue_db(tmp_path):
 
 def _delete_control_heads(engine):
     with Session(engine) as db:
-        db.query(FactHead).filter(FactHead.family == "control").delete(synchronize_session=False)
         db.query(LiveSessionConnection).update(
             {
                 LiveSessionConnection.control_source: None,

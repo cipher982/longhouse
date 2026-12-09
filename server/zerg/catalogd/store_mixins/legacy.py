@@ -11,8 +11,8 @@ from uuid import UUID
 
 from sqlalchemy import select
 
-from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.models import LegacyMigrationRun
+from zerg.catalogd.state_writer import _current_commit_seq
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _legacy_migration_run_dto

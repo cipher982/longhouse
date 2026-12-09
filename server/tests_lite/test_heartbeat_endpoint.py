@@ -1546,14 +1546,13 @@ def test_heartbeat_accepts_live_omp_owner_with_invalid_resume_reason(live_catalo
     retained = json.loads(_one_stamp()["raw_json"])
     assert "machine_evidence" not in retained
     assert evidence["continuation"][0]["unavailable_reason"] == unavailable_reason
-    heads = [row for row in _catalog_rows(FactHead.__table__) if row["family"] == "control" and row["session_id"] == session_id]
-    assert len(heads) == 1
-    assert heads[0]["subject_key"] == f"connection:{connection_id}:{lease_generation}"
-    assert json.loads(heads[0]["value_json"])["provider"] == "omp"
     connections = _catalog_rows(LiveSessionConnection.__table__)
     assert len(connections) == 1
     assert connections[0]["adapter_connection_id"] == connection_id
     assert connections[0]["lease_generation"] == lease_generation
+    assert connections[0]["control_state"] == "attached"
+    assert connections[0]["control_source"] == "omp_helm_scan"
+    assert connections[0]["control_observed_at"] is not None
 
 
 def test_heartbeat_applies_good_facts_when_one_fact_is_refused(live_catalog, live_catalog_client):
@@ -1640,6 +1639,30 @@ def test_heartbeat_applies_good_facts_when_one_fact_is_refused(live_catalog, liv
         ],
     }
 
+    engine = create_catalog_engine(catalogd_paths()[0])
+    try:
+        with engine.begin() as connection:
+            connection.execute(
+                LiveSessionConnection.__table__.insert().values(
+                    run_id=run_id,
+                    adapter_connection_id=None,
+                    lease_generation=None,
+                    control_plane="omp_helm_channel",
+                    acquisition_kind="spawned_control",
+                    state="attached",
+                    device_id=DEVICE_ID,
+                    can_send_input=1,
+                    can_interrupt=1,
+                    can_terminate=1,
+                    can_tail_output=1,
+                    can_resume=1,
+                    acquired_at=observed_at,
+                    last_health_at=observed_at,
+                )
+            )
+    finally:
+        engine.dispose()
+
     response = live_catalog_client.post(
         "/agents/heartbeat",
         headers=_headers(live_catalog),
@@ -1658,9 +1681,12 @@ def test_heartbeat_applies_good_facts_when_one_fact_is_refused(live_catalog, liv
             "count": 1,
         }
     ]
-    heads = [row for row in _catalog_rows(FactHead.__table__) if row["family"] == "control" and row["session_id"] == session_id]
-    assert len(heads) == 1
-    assert [row for row in _catalog_rows(FactHead.__table__) if row["family"] == "run"] == []
+    connections = _catalog_rows(LiveSessionConnection.__table__)
+    assert len(connections) == 1
+    assert connections[0]["adapter_connection_id"] == connection_id
+    assert connections[0]["lease_generation"] == lease_generation
+    assert connections[0]["control_state"] == "attached"
+    assert connections[0]["control_observed_at"] is not None
 
 
 def test_heartbeat_lands_and_drops_machine_evidence_it_cannot_use(live_catalog, live_catalog_client):

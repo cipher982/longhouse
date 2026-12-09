@@ -27,20 +27,21 @@ from uuid import uuid4
 import pytest
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import canonical_evidence_hash
-from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import ReducerFact
+from zerg.catalogd.state_writer import _advance_commit_seq
+from zerg.catalogd.state_writer import apply_state_from_facts
+from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
+from zerg.provider_contract.managed_provider_contracts import all_managed_provider_contracts
+from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.services.live_control_catalog import canonical_command_authorization_providers
 from zerg.services.live_control_catalog import canonical_live_control_capabilities
 from zerg.services.live_control_catalog import get_canonical_live_control_grant
-from zerg.provider_contract.managed_provider_contracts import all_managed_provider_contracts
-from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 
 DEVICE_ID = "cinder"
 
@@ -200,7 +201,8 @@ def _reduce_control_fact(engine, *, provider, session_id, run_id, connection_id,
         session_id=str(session_id),
     )
     with engine.begin() as connection:
-        reduce_fact_batch(connection, [fact], received_at=observed_at)
+        seq = _advance_commit_seq(connection, observed_at)
+        apply_state_from_facts(connection, [fact], received_at=observed_at, commit_seq=seq)
 
 
 @pytest.mark.parametrize(("provider", "operation", "capability"), _advertised_controls())

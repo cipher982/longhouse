@@ -23,15 +23,9 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
 from sqlalchemy import event
-from sqlalchemy import select
 
-import zerg.catalogd.fact_reducer as fact_reducer
 import zerg.catalogd.store as catalog_store
 from zerg.catalogd import server as catalog_server
-from zerg.catalogd.fact_reducer import ReducerFact
-from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
-from zerg.catalogd.models import FactHead
-from zerg.catalogd.models import FactReceipt
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.store import CatalogStore
@@ -129,7 +123,8 @@ def _restating_heartbeat_statements(tmp_path, control_facts: int) -> list[str]:
         owner_id=None,
         machine_evidence=evidence,
     )
-    assert first["shadow_reducer"]["changed_heads"] == control_facts
+    assert first["shadow_reducer"]["status"] == "applied"
+    assert first["shadow_reducer"]["identity_binding"]["unbound"] == control_facts
     counter = _Statements(engine)
     again = store.apply_machine_heartbeat(
         heartbeat=_heartbeat(NOW + timedelta(seconds=5)),
@@ -140,7 +135,6 @@ def _restating_heartbeat_statements(tmp_path, control_facts: int) -> list[str]:
     )
     engine.dispose()
     assert again["shadow_reducer"]["changed_heads"] == 0
-    assert again["shadow_reducer"]["duplicates"] == control_facts
     return counter.statements
 
 
@@ -152,104 +146,6 @@ def test_restated_evidence_costs_the_same_statements_whatever_its_size(tmp_path)
 
     assert len(many) == len(few), "a heartbeat's statement count must not grow with the facts it restates"
     assert sum("live_session_connections" in statement for statement in many) == 1
-
-
-def test_duplicate_batch_reads_only_the_receipts_its_facts_name(tmp_path, monkeypatch):
-    """A candidate's retained history is not read to decide that nothing changed."""
-
-    engine = create_catalog_engine(tmp_path / "catalog.db")
-    initialize_catalog_schema(engine)
-
-    def fact(seq: int) -> ReducerFact:
-        value = {"payload": f"v{seq}", "session_id": "session-1"}
-        return ReducerFact(
-            family="activity",
-            subject_key="run:one",
-            source="phase_ledger",
-            source_epoch="epoch-1",
-            source_seq=seq,
-            dedupe_key=hashlib.sha256(f"dedupe-{seq}".encode()).hexdigest(),
-            evidence_hash=canonical_evidence_hash(value),
-            value=value,
-            observed_at=NOW,
-            session_id="session-1",
-        )
-
-    packed: list[int] = []
-    original = fact_reducer._read_packed
-
-    def counting_read_packed(connection, sql, probes):
-        rows = original(connection, sql, probes)
-        packed.append(len(rows))
-        return rows
-
-    with engine.begin() as connection:
-        for seq in range(1, 17):
-            reduce_fact_batch_setwise(connection, [fact(seq)], received_at=NOW + timedelta(seconds=seq))
-        assert connection.execute(select(FactReceipt.id)).all().__len__() == 16
-        monkeypatch.setattr(fact_reducer, "_read_packed", counting_read_packed)
-        result = reduce_fact_batch_setwise(connection, [fact(16)], received_at=NOW + timedelta(minutes=1))
-    engine.dispose()
-
-    assert result.duplicates == 1 and result.changed_heads == 0
-    receipts_read, heads_read, conflicts_read = packed
-    assert receipts_read == 1, "only the receipt sharing the fact's dedupe key and position is read"
-    assert heads_read == 1
-    assert conflicts_read == 0
-
-
-def test_packed_head_reads_match_what_sqlalchemy_returns(tmp_path):
-    """The packed reads return the rows a SQLAlchemy select would, with the same types."""
-
-    engine = create_catalog_engine(tmp_path / "catalog.db")
-    initialize_catalog_schema(engine)
-    heads = FactHead.__table__
-    rows = [
-        {
-            "family": "control",
-            "subject_key": f"connection:{index}",
-            "source": "scan",
-            "source_epoch": "" if index % 2 else "epoch-é",
-            "session_id": None if index % 3 == 0 else f"session-{index}",
-            "ordering_mode": "observed_at" if index % 2 else "sequenced",
-            "source_seq": None if index % 2 else 2**62 + index,
-            "evidence_hash": "e" * 64,
-            "observed_at": None if index == 4 else NOW + timedelta(microseconds=index * 7),
-            "valid_until": None,
-            "value_json": '{"nested":{"quote":"\\"","list":[1,2]},"text":"naïve ✓"}',
-            "raw_locator": None,
-            "updated_commit_seq": index,
-            "received_at": NOW,
-        }
-        for index in range(7)
-    ]
-    candidates = sorted((row["family"], row["subject_key"], row["source"], row["source_epoch"]) for row in rows)
-    candidates.append(("control", "connection:absent", "scan", ""))
-    key_columns = (heads.c.family, heads.c.subject_key, heads.c.source, heads.c.source_epoch)
-    with engine.begin() as connection:
-        connection.execute(heads.insert(), rows)
-        positions = sorted(fact_reducer._read_head_positions(connection, candidates))
-        values = sorted(fact_reducer._read_head_values(connection, candidates), key=lambda row: row[:4])
-        expected_positions = sorted(
-            tuple(row)
-            for row in connection.execute(
-                select(*key_columns, heads.c.ordering_mode, heads.c.source_seq, heads.c.evidence_hash, heads.c.observed_at)
-            )
-        )
-        expected_values = sorted(
-            (
-                tuple(row)
-                for row in connection.execute(select(*key_columns, heads.c.ordering_mode, heads.c.observed_at, heads.c.value_json))
-            ),
-            key=lambda row: row[:4],
-        )
-        assert fact_reducer._read_head_positions(connection, [("control", "connection:absent", "scan", "")]) == []
-    engine.dispose()
-
-    assert positions == expected_positions
-    assert values == expected_values
-    for packed_row, plain_row in zip(positions, expected_positions, strict=True):
-        assert [type(value) for value in packed_row] == [type(value) for value in plain_row]
 
 
 def test_prepared_evidence_applies_exactly_like_inline_evidence(tmp_path):
