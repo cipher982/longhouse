@@ -901,6 +901,38 @@ async def test_device_auth_reads_remain_live_while_mutation_executor_is_busy(dae
 
 
 @pytest.mark.asyncio
+async def test_console_turn_current_read_answers_while_mutation_executor_is_busy(daemon_paths):
+    """A send asks "is a turn running?" before it writes. On the writer queue
+    that read timed out behind a held writer and every send failed with it
+    (david010, 2026-12-08 and 12-09, minutes after deploys)."""
+    database_path, socket_path = daemon_paths
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    mutation_started = threading.Event()
+    release_mutation = threading.Event()
+
+    def block_mutations():
+        mutation_started.set()
+        release_mutation.wait(timeout=5)
+
+    blocked = asyncio.create_task(daemon._run_store(block_mutations))
+    client = CatalogClient(socket_path)
+    try:
+        assert await asyncio.to_thread(mutation_started.wait, 1)
+        result = await asyncio.wait_for(
+            client.call("session.console.turn.current.v2", {"session_id": str(uuid4()), "owner_id": 1}),
+            timeout=1.5,
+        )
+        assert result == {"found": False}
+        assert not blocked.done()
+    finally:
+        release_mutation.set()
+        await blocked
+        await client.close()
+        await daemon.close()
+
+
+@pytest.mark.asyncio
 async def test_timeline_reads_remain_live_while_mutation_executor_is_busy(daemon_paths):
     database_path, socket_path = daemon_paths
     daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)

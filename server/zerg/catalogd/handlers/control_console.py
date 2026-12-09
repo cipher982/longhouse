@@ -373,9 +373,13 @@ class ControlConsoleHandlersMixin(_DaemonHandlerBase):
         if owner_id <= 0:
             return self._error(request, "invalid_request", "console turn current owner_id must be positive")
         assert self._store is not None
+        # A pure read, so it runs on a read lane. On the writer queue a send's
+        # "is a turn running?" check waited behind every heartbeat, raw commit
+        # and maintenance pass, and a slow writer (5-300 s after a restart)
+        # turned each send into a timeout the user had to retry by hand.
         return CatalogRpcResponse(
             id=request.id,
-            result=await self._run_store(
+            result=await self._run_read_store(
                 self._store.read_current_console_turn,
                 session_id=str(request.params["session_id"]),
                 owner_id=owner_id,

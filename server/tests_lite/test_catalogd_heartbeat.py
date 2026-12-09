@@ -30,6 +30,7 @@ from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
 from zerg.catalogd.store import CatalogStore
+from zerg.catalogd.store_mixins.machines import HEARTBEAT_CLEAR_WINDOW
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import validate_machine_evidence_identities
 from zerg.models.live_store import LiveArchiveOutbox
@@ -1671,9 +1672,9 @@ async def test_heartbeat_retention_runs_in_maintenance_not_in_the_heartbeat(daem
     assert [row["raw_json"] is None for row in rows[:3]] == [True, False, False]
     assert rows[0]["catalog_result_json"] is not None
 
-    # Later passes catch newly aged rows.
-    second = store.prune_heartbeat_stamps(now=now + timedelta(hours=3))
-    assert second["raw_cleared"] == 2
+    # Later passes catch newly aged rows as each crosses the cutoff.
+    assert store.prune_heartbeat_stamps(now=now + timedelta(minutes=95))["raw_cleared"] == 1
+    assert store.prune_heartbeat_stamps(now=now + timedelta(minutes=130))["raw_cleared"] == 1
     third = store.prune_heartbeat_stamps(now=now + timedelta(days=40, minutes=1))
     assert third["deleted"] == 3 and third["backlog"] == 0
     with engine.connect() as connection:
@@ -1702,29 +1703,34 @@ def test_heartbeat_retention_deletes_in_bounded_batches(tmp_path):
 
 
 def test_raw_json_clear_is_bounded_without_process_state(tmp_path):
-    """A fresh store (a restart) reads only the day before the cutoff, by index.
+    """A fresh store (a restart) reads only the clear window before each cutoff, by index.
 
     The floor used to live in memory, so the first pass after each restart
     read every stamp under the writer: 11 s to 7 min on david010 (2026-11-16/17).
+    A one-day window still read ~7,300 stamps per clear and held the writer for
+    25 s to 5 min after restarts (2026-12-06 to 12-09).
     """
 
     engine = create_catalog_engine(tmp_path / "raw-json-bounded.db")
     initialize_catalog_schema(engine)
     stamp = LiveHeartbeatStamp.__table__
     now = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
+    just_crossed = now - timedelta(hours=1, minutes=5)
+    before_window = now - timedelta(hours=1) - HEARTBEAT_CLEAR_WINDOW - timedelta(minutes=1)
     with engine.begin() as connection:
         connection.execute(
             stamp.insert(),
             [
-                {"device_id": "cinder", "received_at": now - timedelta(hours=2), "raw_json": "{}"},
-                {"device_id": "cinder", "received_at": now - timedelta(days=3), "raw_json": "{}"},
+                {"device_id": "cinder", "received_at": just_crossed, "raw_json": "{}", "catalog_result_json": "{}"},
+                {"device_id": "cinder", "received_at": before_window, "raw_json": "{}", "catalog_result_json": None},
+                {"device_id": "cinder", "received_at": now - timedelta(days=3), "raw_json": "{}", "catalog_result_json": None},
             ],
         )
         plan = " ".join(
             str(row[3])
             for row in connection.exec_driver_sql(
                 "EXPLAIN QUERY PLAN SELECT id FROM live_heartbeat_stamps WHERE received_at >= ? AND received_at < ? AND raw_json IS NOT NULL LIMIT 500",
-                ("2026-11-16 11:00:00", "2026-11-17 11:00:00"),
+                ("2026-11-17 10:40:00", "2026-11-17 11:00:00"),
             )
         )
     assert "SCAN live_heartbeat_stamps" not in plan, plan
@@ -1733,7 +1739,17 @@ def test_raw_json_clear_is_bounded_without_process_state(tmp_path):
     assert result == {"deleted": 0, "raw_cleared": 1, "backlog": 1}
     with engine.connect() as connection:
         kept = {row["received_at"].replace(tzinfo=UTC): row["raw_json"] for row in connection.execute(stamp.select()).mappings()}
-    assert kept[now - timedelta(hours=2)] is None
-    # Older than the floor: left for the 30-day delete, never scanned for.
+    assert kept[just_crossed] is None
+    # Older than the window: left for the 7-day delete, never scanned for.
+    assert kept[before_window] == "{}"
     assert kept[now - timedelta(days=3)] == "{}"
+
+    # The catalog_result_json clear reads the same window behind its own cutoff.
+    later = CatalogStore(engine).prune_heartbeat_stamps(now=just_crossed + timedelta(hours=24, minutes=5), batch_size=10)
+    assert later["backlog"] == 0
+    with engine.connect() as connection:
+        results = {
+            row["received_at"].replace(tzinfo=UTC): row["catalog_result_json"] for row in connection.execute(stamp.select()).mappings()
+        }
+    assert results[just_crossed] is None
     engine.dispose()

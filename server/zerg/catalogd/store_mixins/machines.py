@@ -62,6 +62,15 @@ from zerg.services.workspace_suggestion_projection import WorkspaceSessionFacts
 from zerg.services.workspace_suggestion_projection import rank_human_workspace_candidates
 
 HEARTBEAT_PRUNE_BATCH = 500
+# How far behind each cutoff a clear pass looks. Maintenance runs every 30 s, so
+# a row crosses a cutoff and is cleared within a tick or two; the window only
+# has to cover a catalogd that was down or too busy to run maintenance. It was a
+# whole day: about 7,300 stamps read per clear per tick to find the one or two
+# that crossed, which a warm page cache answers in 20 ms but a fresh process on
+# cube's shared btrfs answered in 25 s to 5 min, holding the single writer the
+# whole time (david010, 2026-12-06 to 12-09: 46 holds over 5 s, the longest
+# 317 s, almost all within minutes of a deploy, while every send timed out).
+HEARTBEAT_CLEAR_WINDOW = timedelta(minutes=20)
 
 
 # Recent sessions searched for usage facts; a model last used further back
@@ -317,37 +326,42 @@ class MachinesMixin:
     def prune_heartbeat_stamps(self, *, now: datetime | None = None, batch_size: int = HEARTBEAT_PRUNE_BATCH) -> dict[str, int]:
         """Retention for heartbeat stamps, run from catalogd maintenance and never inside a heartbeat.
 
-        Both steps are bounded per call, and neither depends on process state:
+        Every step is bounded per call, and none depends on process state:
 
-        - the 30-day delete takes at most ``batch_size`` rows;
-        - the raw_json clear looks only at the day before the one-hour cutoff.
-          raw_json is set only at insert and ``received_at`` is the host's own
-          clock, so a pass that ran in that day already cleared anything older.
+        - the 7-day delete takes at most ``batch_size`` rows;
+        - the raw_json and catalog_result_json clears read only the
+          ``HEARTBEAT_CLEAR_WINDOW`` before their cutoffs, by index. Both
+          columns are set only at insert and ``received_at`` is the host's own
+          clock, so a pass that ran in that window already cleared anything
+          older.
 
-        It used to keep that floor in memory, so the first pass after each
-        restart had none and read all ~264k stamps under the writer: 11 s to
-        7 min on david010 after each of 18 restarts on 2026-11-16/17, while
-        every live write behind it timed out. Rows from a catalogd outage
-        longer than a day keep their raw_json until the 30-day delete, which
-        costs bytes, not correctness.
+        It used to keep the floor in memory, so the first pass after each
+        restart read all ~264k stamps under the writer (11 s to 7 min on
+        david010, 2026-11-16/17); then a one-day window, which still read
+        ~7,300 stamps per clear and held the writer for minutes after a
+        restart. Rows from a catalogd outage longer than the window keep their
+        columns until the 7-day delete, which costs bytes, not correctness.
         """
 
         now = now or datetime.now(UTC)
         stamp = LiveHeartbeatStamp.__table__
         retention_cutoff = now - timedelta(days=7)
         raw_cutoff = now - timedelta(hours=1)
-        raw_floor = raw_cutoff - timedelta(days=1)
+        raw_floor = raw_cutoff - HEARTBEAT_CLEAR_WINDOW
         result_cutoff = now - timedelta(hours=24)
-        result_floor = result_cutoff - timedelta(days=1)
+        result_floor = result_cutoff - HEARTBEAT_CLEAR_WINDOW
+        timer = _StageTimer("prune_heartbeat_stamps")
         with _write_transaction(self.engine) as connection:
             expired_ids = select(stamp.c.id).where(stamp.c.received_at < retention_cutoff).limit(batch_size)
             deleted = connection.execute(stamp.delete().where(stamp.c.id.in_(expired_ids))).rowcount or 0
+            timer.mark("delete")
             raw_ids = (
                 select(stamp.c.id)
                 .where(stamp.c.received_at >= raw_floor, stamp.c.received_at < raw_cutoff, stamp.c.raw_json.is_not(None))
                 .limit(batch_size)
             )
             cleared = connection.execute(update(stamp).where(stamp.c.id.in_(raw_ids)).values(raw_json=None)).rowcount or 0
+            timer.mark("raw_clear")
             result_ids = (
                 select(stamp.c.id)
                 .where(
@@ -360,6 +374,9 @@ class MachinesMixin:
             result_cleared = (
                 connection.execute(update(stamp).where(stamp.c.id.in_(result_ids)).values(catalog_result_json=None)).rowcount or 0
             )
+            timer.mark("result_clear")
+        timer.annotate(deleted=int(deleted), raw_cleared=int(cleared), result_cleared=int(result_cleared))
+        timer.log_if_slow()
         backlog = deleted >= batch_size or cleared >= batch_size or result_cleared >= batch_size
         return {"deleted": int(deleted), "raw_cleared": int(cleared), "backlog": int(backlog)}
 
