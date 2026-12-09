@@ -28,7 +28,6 @@ from sqlalchemy import Integer
 from sqlalchemy import MetaData
 from sqlalchemy import Table
 from sqlalchemy import Text
-from sqlalchemy import UniqueConstraint
 from sqlalchemy import create_engine
 from sqlalchemy import event
 from sqlalchemy import inspect
@@ -291,176 +290,37 @@ def _enforce_provider_session_alias_routing(connection: Connection) -> None:
     )
 
 
-_FACT_REDUCER_V1_TABLES = ("fact_heads", "fact_receipts", "fact_conflicts")
-_FACT_REDUCER_TABLES = (*_FACT_REDUCER_V1_TABLES, "fact_parity_deltas")
-_FACT_REDUCER_V1_GENERATION = "edc85ddb74216aec3eca96e055a821bcd317f6ab8563c02e786f99556b1bea92"
-_FACT_REDUCER_V2_GENERATION = "cb7f217f33511609b328bc480d7e63325ecafb95504bd28ffae3eb80b8c142e7"
+RETIRED_FACT_REDUCER_TABLES = ("fact_parity_deltas", "fact_conflicts", "fact_receipts", "fact_heads")
 
 
-def _fact_reducer_generation() -> str:
-    shape: list[dict[str, object]] = []
-    for table_name in _FACT_REDUCER_TABLES:
-        table = CatalogBase.metadata.tables[table_name]
-        shape.append(
-            {
-                "table": table_name,
-                "columns": [
-                    {
-                        "name": column.name,
-                        "type": str(column.type),
-                        "nullable": column.nullable,
-                        "primary_key": column.primary_key,
-                        "server_default": (str(column.server_default.arg) if column.server_default is not None else None),
-                    }
-                    for column in table.columns
-                ],
-                "unique_constraints": sorted(
-                    (
-                        {
-                            "name": constraint.name,
-                            "columns": [column.name for column in constraint.columns],
-                        }
-                        for constraint in table.constraints
-                        if isinstance(constraint, UniqueConstraint)
-                    ),
-                    key=lambda item: str(item["name"]),
-                ),
-                "indexes": sorted(
-                    (
-                        {
-                            "name": index.name,
-                            "columns": [column.name for column in index.columns],
-                            "unique": bool(index.unique),
-                        }
-                        for index in table.indexes
-                    ),
-                    key=lambda item: str(item["name"]),
-                ),
-            }
-        )
-    encoded = json.dumps(shape, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
+def _drop_retired_fact_reducer_tables(engine: Engine) -> None:
+    """Atomically drop the retired EAV fact_heads/fact_receipts/fact_conflicts/fact_parity_deltas tables.
 
-
-FACT_REDUCER_GENERATION = _fact_reducer_generation()
-
-
-def _validate_fact_reducer_schema(bind: Engine | Connection) -> None:
-    inspector = inspect(bind)
-    live_tables = set(inspector.get_table_names())
-    problems = [f"table:{name}" for name in sorted(set(_FACT_REDUCER_TABLES) - live_tables)]
-    for table_name in set(_FACT_REDUCER_TABLES) & live_tables:
-        declared = CatalogBase.metadata.tables[table_name]
-        live_columns = {column["name"]: column for column in inspector.get_columns(table_name)}
-        declared_columns = {column.name: column for column in declared.columns}
-        if set(live_columns) != set(declared_columns):
-            problems.append(f"columns:{table_name}")
-        for name in set(live_columns) & set(declared_columns):
-            live = live_columns[name]
-            expected = declared_columns[name]
-            if bool(live["nullable"]) != bool(expected.nullable):
-                problems.append(f"nullability:{table_name}.{name}")
-            if str(live["type"]).upper() != str(expected.type).upper():
-                problems.append(f"type:{table_name}.{name}")
-            live_default = live.get("default")
-            expected_default = str(expected.server_default.arg).strip() if expected.server_default is not None else None
-            if (str(live_default).strip() if live_default is not None else None) != expected_default:
-                problems.append(f"default:{table_name}.{name}")
-
-        live_pk = tuple(inspector.get_pk_constraint(table_name).get("constrained_columns") or ())
-        declared_pk = tuple(column.name for column in declared.primary_key.columns)
-        if live_pk != declared_pk:
-            problems.append(f"primary-key:{table_name}")
-
-        live_uniques = {
-            (constraint.get("name"), tuple(constraint.get("column_names") or ()))
-            for constraint in inspector.get_unique_constraints(table_name)
-        }
-        declared_uniques = {
-            (constraint.name, tuple(column.name for column in constraint.columns))
-            for constraint in declared.constraints
-            if isinstance(constraint, UniqueConstraint)
-        }
-        if live_uniques != declared_uniques:
-            problems.append(f"unique-constraints:{table_name}")
-
-        live_indexes = {
-            (index.get("name"), tuple(index.get("column_names") or ()), bool(index.get("unique")))
-            for index in inspector.get_indexes(table_name)
-        }
-        declared_indexes = {(index.name, tuple(column.name for column in index.columns), bool(index.unique)) for index in declared.indexes}
-        if live_indexes != declared_indexes:
-            problems.append(f"indexes:{table_name}")
-    if problems:
-        raise CatalogSchemaMismatchError("catalog fact reducer schema is incompatible: " + ", ".join(sorted(set(problems))))
-
-
-def _initialize_fact_reducer_schema(engine: Engine) -> None:
-    """Atomically adopt or validate additive reducer storage on catalog v2."""
-
-    # pysqlite does not begin a transaction for DDL on its own. Force the
-    # boundary before ALTER/CREATE so an interrupted adoption cannot leave a
-    # partial table set or marker column behind.
+    Clears ``catalog_meta.fact_reducer_generation`` in the same transaction so
+    an older build rolling back sees a clean slate instead of failing schema
+    validation on missing tables.
+    """
     with engine.connect() as connection:
+        existing = {name for (name,) in connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type = 'table'").all()}
+        columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(catalog_meta)")}
+        has_marker = "fact_reducer_generation" in columns
+        marker = (
+            connection.exec_driver_sql("SELECT fact_reducer_generation FROM catalog_meta WHERE singleton = 1").scalar_one_or_none()
+            if has_marker
+            else None
+        )
+        if not (existing.intersection(RETIRED_FACT_REDUCER_TABLES)) and marker is None:
+            return
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
-            _initialize_fact_reducer_schema_in_transaction(connection)
+            for table_name in RETIRED_FACT_REDUCER_TABLES:
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
+            if has_marker:
+                connection.exec_driver_sql("UPDATE catalog_meta SET fact_reducer_generation = NULL WHERE singleton = 1")
+            connection.commit()
         except BaseException:
             connection.rollback()
             raise
-        connection.commit()
-
-
-def _initialize_fact_reducer_schema_in_transaction(connection: Connection) -> None:
-    columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(catalog_meta)")}
-    if "fact_reducer_generation" not in columns:
-        connection.exec_driver_sql("ALTER TABLE catalog_meta ADD COLUMN fact_reducer_generation TEXT")
-    marker = connection.exec_driver_sql("SELECT fact_reducer_generation FROM catalog_meta WHERE singleton = 1").scalar_one()
-    tables = set(inspect(connection).get_table_names())
-    present = set(_FACT_REDUCER_TABLES) & tables
-    if marker is not None:
-        if marker == _FACT_REDUCER_V1_GENERATION:
-            if present != set(_FACT_REDUCER_V1_TABLES):
-                raise CatalogSchemaMismatchError("catalog fact reducer v1 schema is partial")
-            CatalogBase.metadata.tables["fact_parity_deltas"].create(bind=connection)
-            present = set(_FACT_REDUCER_TABLES)
-            marker = _FACT_REDUCER_V2_GENERATION
-        if marker == _FACT_REDUCER_V2_GENERATION:
-            if present != set(_FACT_REDUCER_TABLES):
-                raise CatalogSchemaMismatchError("catalog fact reducer v2 schema is partial")
-            head_columns = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(fact_heads)")}
-            head_indexes = {row[1] for row in connection.exec_driver_sql("PRAGMA index_list(fact_heads)")}
-            if "session_id" in head_columns or "ix_fact_heads_session_family_recent" in head_indexes:
-                raise CatalogSchemaMismatchError("catalog fact reducer v2 schema is ambiguous")
-            connection.exec_driver_sql("ALTER TABLE fact_heads ADD COLUMN session_id VARCHAR(255)")
-            connection.exec_driver_sql(
-                "CREATE INDEX ix_fact_heads_session_family_recent ON fact_heads(session_id, family, updated_commit_seq)"
-            )
-            # Schema-v2 facts lack authority classes and true launch-scoped run
-            # identities. Rebuild shadow-only state instead of projecting mixed
-            # generations. The surrounding BEGIN IMMEDIATE makes this atomic.
-            for table_name in ("fact_parity_deltas", "fact_conflicts", "fact_receipts", "fact_heads"):
-                connection.exec_driver_sql(f"DELETE FROM {table_name}")
-            _validate_fact_reducer_schema(connection)
-            connection.exec_driver_sql(
-                "UPDATE catalog_meta SET fact_reducer_generation = ? WHERE singleton = 1",
-                (FACT_REDUCER_GENERATION,),
-            )
-            return
-        if marker != FACT_REDUCER_GENERATION:
-            raise CatalogSchemaMismatchError("catalog fact reducer generation does not match this build")
-        _validate_fact_reducer_schema(connection)
-        return
-    if present and present != set(_FACT_REDUCER_TABLES):
-        raise CatalogSchemaMismatchError("catalog fact reducer adoption is partial")
-    if not present:
-        for table_name in _FACT_REDUCER_TABLES:
-            CatalogBase.metadata.tables[table_name].create(bind=connection)
-    _validate_fact_reducer_schema(connection)
-    connection.exec_driver_sql(
-        "UPDATE catalog_meta SET fact_reducer_generation = ? WHERE singleton = 1",
-        (FACT_REDUCER_GENERATION,),
-    )
 
 
 def _drop_loop_mode_columns(connection: Connection) -> None:
@@ -1703,7 +1563,6 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
                 f"PRAGMA user_version={user_version} does not match catalog metadata schema_version={durable_version}"
             )
         _migrate_catalog_schema(engine, from_version=durable_version)
-        _initialize_fact_reducer_schema(engine)
     elif user_version != 0:
         raise CatalogSchemaMismatchError(f"PRAGMA user_version={user_version} is set but catalog_meta is missing")
 
@@ -1727,7 +1586,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
         _create_declared_indexes(engine, _catalog_metadata)
         _drop_retired_at_trap_indexes(engine)
         _drop_retired_runner_tables(engine)
-    _validate_fact_reducer_schema(engine)
+        _drop_retired_fact_reducer_tables(engine)
 
     if not has_meta_table:
         now = datetime.now(UTC)
@@ -1741,7 +1600,7 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
                     commit_seq=0,
                     created_at=now.isoformat(),
                     updated_at=now.isoformat(),
-                    fact_reducer_generation=FACT_REDUCER_GENERATION,
+                    fact_reducer_generation=None,
                     console_done_generation=CONSOLE_DONE_GENERATION,
                     console_run_origin_generation=CONSOLE_RUN_ORIGIN_GENERATION,
                     receipt_origin_generation=RECEIPT_ORIGIN_GENERATION,
@@ -1752,11 +1611,6 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
     _reconcile_session_render_state(engine)
     _reconcile_vocabulary(engine)
     _initialize_storage_telemetry_accounting(engine)
-    if has_meta_table:
-        from zerg.catalogd.state_writer import backfill_live_session_state_from_fact_heads
-
-        with engine.begin() as connection:
-            backfill_live_session_state_from_fact_heads(connection)
 
     return read_catalog_meta(engine)
 

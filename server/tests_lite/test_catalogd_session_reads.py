@@ -20,7 +20,6 @@ from fastapi import HTTPException
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
@@ -852,9 +851,11 @@ def _insert_page_session(connection, *, session_id: str, activity_at: datetime) 
 def _insert_control_head(connection, *, session_id: str, observed_at: datetime, **overrides) -> str:
     """A control head for one session, returning its subject key for re-stamping."""
 
-    subject_key = overrides.pop("subject_key", f"connection:{uuid4()}:{uuid4()}")
+    thread_id, run_id = str(uuid4()), str(uuid4())
+    connection_id, lease_generation = str(uuid4()), str(uuid4())
+    subject_key = overrides.pop("subject_key", f"connection:{connection_id}:{lease_generation}")
     source = overrides.pop("source", "omp_helm_scan")
-    source_epoch = overrides.pop("source_epoch", str(uuid4()))
+    overrides.pop("source_epoch", None)
     value = {
         "authority_class": "provider_control",
         "session_id": session_id,
@@ -864,20 +865,45 @@ def _insert_control_head(connection, *, session_id: str, observed_at: datetime, 
         "observed_at": observed_at.isoformat(),
         **overrides.pop("value", {}),
     }
+    obs_naive = observed_at.astimezone(UTC).replace(tzinfo=None)
     connection.execute(
-        FactHead.__table__.insert().values(
-            family="control",
-            subject_key=subject_key,
-            source=source,
-            source_epoch=source_epoch,
+        LiveSessionThread.__table__.insert().values(
+            id=thread_id,
             session_id=session_id,
-            ordering_mode="latest",
-            source_seq=1,
-            evidence_hash=hashlib.sha256(f"{subject_key}{observed_at.isoformat()}".encode()).hexdigest(),
-            observed_at=observed_at,
-            value_json=json.dumps(value),
-            updated_commit_seq=1,
-            received_at=observed_at,
+            provider="codex",
+            branch_kind="root",
+            is_primary=1,
+            created_at=observed_at,
+            updated_at=observed_at,
+        )
+    )
+    connection.execute(
+        LiveSessionRun.__table__.insert().values(
+            id=run_id,
+            thread_id=thread_id,
+            provider="codex",
+            launch_origin="longhouse_spawned",
+            started_at=observed_at,
+        )
+    )
+    connection.execute(
+        LiveSessionConnection.__table__.insert().values(
+            run_id=run_id,
+            adapter_connection_id=connection_id,
+            lease_generation=lease_generation,
+            control_plane="codex_app_server",
+            acquisition_kind="spawned_control",
+            state=str(value["state"]),
+            acquired_at=observed_at,
+            last_health_at=observed_at,
+            control_source=source,
+            control_state=str(value["state"]),
+            control_observed_at=obs_naive,
+            control_lease_ttl_ms=int(value["lease_ttl_ms"]),
+            control_terminal_attached=1 if value.get("terminal_attached") else 0,
+            control_granted_ops_json=json.dumps([]),
+            control_evidence_hash=hashlib.sha256(f"{subject_key}{observed_at.isoformat()}".encode()).hexdigest(),
+            control_valid_until=obs_naive + timedelta(milliseconds=int(value["lease_ttl_ms"])),
         )
     )
     return subject_key
@@ -1019,10 +1045,11 @@ def test_timeline_page_is_stable_while_dead_heads_are_restamped(daemon_paths):
     # The next engine sweep re-stamps every control head it carries, including
     # the ones that say the session is not live.
     with engine.begin() as connection:
+        bumped = (dead_at + timedelta(seconds=10)).astimezone(UTC).replace(tzinfo=None)
         connection.execute(
-            FactHead.__table__.update()
-            .where(FactHead.__table__.c.family == "control")
-            .values(observed_at=dead_at + timedelta(seconds=10), received_at=dead_at + timedelta(seconds=10))
+            LiveSessionConnection.__table__.update()
+            .where(LiveSessionConnection.__table__.c.control_state == "detached")
+            .values(control_observed_at=bumped, control_valid_until=bumped + timedelta(milliseconds=900_000))
         )
 
     second = _timeline_page(store, limit=5)
@@ -2955,22 +2982,21 @@ async def test_nested_subagent_bfs_and_child_token_duration_enrichment(daemon_pa
                 },
             ],
         )
+        obs_naive = now.astimezone(UTC).replace(tzinfo=None)
         connection.execute(
-            FactHead.__table__.insert().values(
-                family="activity",
-                subject_key=f"claude:{child_id}",
-                source="native_hook",
-                source_epoch="e1",
+            LiveSessionState.__table__.insert().values(
                 session_id=child_id,
-                ordering_mode="monotone_seq",
-                source_seq=1,
-                evidence_hash="h" * 64,
-                observed_at=now,
-                valid_until=now + timedelta(hours=1),
-                value_json=json.dumps({"state": "thinking"}),
-                raw_locator="claude:hook",
                 updated_commit_seq=1,
-                received_at=now,
+                updated_at=obs_naive,
+                activity_run_id="e1",
+                activity_kind="thinking",
+                activity_raw_kind="thinking",
+                activity_source="native_hook",
+                activity_observed_at=obs_naive,
+                activity_received_at=obs_naive,
+                activity_valid_until=obs_naive + timedelta(hours=1),
+                activity_sources_json=json.dumps({"native_hook": {"kind": "thinking", "observed_at": now.isoformat()}}),
+                delegation_count=0,
             )
         )
     engine.dispose()

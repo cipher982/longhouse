@@ -20,9 +20,9 @@ import zerg.routers.agents_search as agents_search
 import zerg.routers.timeline as timeline_router
 import zerg.services.live_catalog_timeline as live_catalog_timeline
 import zerg.services.runtime_admission as runtime_admission_module
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.state_writer import read_typed_session_heads
 from zerg.catalogd.store import CatalogStore
 from zerg.database import make_live_engine
 from zerg.database import make_sessionmaker
@@ -1777,21 +1777,6 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
             conn_row.control_granted_ops_json = json.dumps(["interrupt", "send_input", "terminate"])
             conn_row.control_evidence_hash = canonical_evidence_hash(value)
             conn_row.control_valid_until = (now + timedelta(milliseconds=60_000)).replace(tzinfo=None)
-            db.add(
-                FactHead(
-                    family="control",
-                    subject_key=f"connection:{connection_id}:{lease_generation}",
-                    source="provider_control",
-                    source_epoch=lease_generation,
-                    session_id=session_id,
-                    ordering_mode="observed_at",
-                    evidence_hash=canonical_evidence_hash(value),
-                    observed_at=now,
-                    value_json=json.dumps(value),
-                    updated_commit_seq=1,
-                    received_at=now,
-                )
-            )
         db.add(conn_row)
         return session_id
 
@@ -1817,20 +1802,8 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
         assert {row["facts"]["catalog"]["session_id"] for row in snapshot["rows"]} == {attached_human_id, stale_connection_id}
         for session_id in (attached_human_id, stale_connection_id):
             row = next(item for item in snapshot["rows"] if item["facts"]["catalog"]["session_id"] == session_id)
-            head = db.query(FactHead).filter(FactHead.session_id == session_id).one()
-            row["heads"] = [
-                {
-                    "family": head.family,
-                    "session_id": head.session_id,
-                    "subject_key": head.subject_key,
-                    "source": head.source,
-                    "source_epoch": head.source_epoch,
-                    "evidence_hash": head.evidence_hash,
-                    "value_json": head.value_json,
-                    "valid_until": None,
-                    "updated_commit_seq": head.updated_commit_seq,
-                }
-            ]
+            _seq, typed_heads = read_typed_session_heads(db.connection(), session_id=session_id)
+            row["heads"] = typed_heads
             row["heads_truncated"] = False
         response = project_catalog_timeline_snapshot(snapshot)
         attached_response = next(card for card in response.sessions if card.head.id == attached_human_id)
@@ -1842,12 +1815,6 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
         assert stale_response.head.session_state.control.terminal_attached is True, stale_response.head.session_state.model_dump()
         assert stale_response.head.session_state.working_set == "open"
 
-        for head in db.query(FactHead).filter(FactHead.session_id.in_((attached_human_id, stale_connection_id))):
-            head.observed_at = now - timedelta(minutes=2)
-            value = json.loads(head.value_json)
-            value["observed_at"] = head.observed_at.isoformat()
-            head.value_json = json.dumps(value)
-            head.evidence_hash = canonical_evidence_hash(value)
         for conn_row in (
             db.query(LiveSessionConnection)
             .join(LiveSessionRun, LiveSessionRun.id == LiveSessionConnection.run_id)

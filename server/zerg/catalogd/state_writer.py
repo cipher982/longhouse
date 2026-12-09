@@ -41,7 +41,6 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import SQLAlchemyError
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import catalog_meta
 from zerg.machine_evidence import MAX_MACHINE_EVIDENCE_BYTES
 from zerg.machine_evidence import canonical_evidence_hash
@@ -1068,82 +1067,6 @@ def heads_from_typed_state(
     return heads
 
 
-def backfill_live_session_state_from_fact_heads(connection: Connection) -> int:
-    """Idempotent one-shot backfill from existing fact_heads on first boot."""
-    state_table = LiveSessionState.__table__
-    resume_table = LiveResumeContract.__table__
-    if connection.execute(select(state_table.c.session_id).limit(1)).first() is not None:
-        return 0
-    if connection.execute(select(resume_table.c.session_id).limit(1)).first() is not None:
-        return 0
-
-    head_table = FactHead.__table__
-    rows = list(
-        connection.execute(
-            select(head_table)
-            .where(
-                head_table.c.family.in_(("activity", "delegation", "delegation_lifecycle", "control", "continuation", "runtime_meta")),
-            )
-            .order_by(head_table.c.updated_commit_seq.asc())
-        ).mappings()
-    )
-    if not rows:
-        return 0
-
-    facts: list[ReducerFact] = []
-    received_by_key: dict[tuple[str, str, str, str], datetime] = {}
-    max_seq = 0
-    now = datetime.now(UTC)
-    for row in rows:
-        try:
-            value = json.loads(row["value_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(value, dict):
-            continue
-        seq = int(row["updated_commit_seq"] or 0)
-        if seq > max_seq:
-            max_seq = seq
-        key = (str(row["family"]), str(row["subject_key"]), str(row["source"]), str(row["source_epoch"] or ""))
-        row_received = _as_aware_utc(row["received_at"])
-        if row_received is not None:
-            received_by_key[key] = row_received
-        facts.append(
-            ReducerFact(
-                family=key[0],
-                subject_key=key[1],
-                source=key[2],
-                source_epoch=key[3],
-                source_seq=row["source_seq"],
-                dedupe_key=str(row["evidence_hash"]),
-                evidence_hash=str(row["evidence_hash"]),
-                value=value,
-                observed_at=_as_aware_utc(row["observed_at"]),
-                session_id=str(row["session_id"]) if row["session_id"] else None,
-                valid_until=_as_aware_utc(row["valid_until"]),
-                raw_locator=row["raw_locator"],
-                value_json=str(row["value_json"]),
-            )
-        )
-    if not facts:
-        return 0
-    written = apply_state_from_facts(
-        connection,
-        facts,
-        received_at=now,
-        commit_seq=max_seq,
-        received_at_by_fact_key=received_by_key,
-    )
-    return (
-        written.activity_writes
-        + written.delegation_writes
-        + written.edge_writes
-        + written.control_writes
-        + written.continuation_writes
-        + written.runtime_meta_writes
-    )
-
-
 def read_typed_session_heads(
     connection: Connection,
     *,
@@ -1606,7 +1529,6 @@ __all__ = [
     "_prepared_facts",
     "_shadow_facts_from_heartbeat",
     "apply_state_from_facts",
-    "backfill_live_session_state_from_fact_heads",
     "heads_from_typed_state",
     "prepare_heartbeat_evidence",
     "read_typed_control_heads",

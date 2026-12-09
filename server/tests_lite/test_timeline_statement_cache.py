@@ -24,7 +24,6 @@ from uuid import uuid4
 
 import pytest
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import SessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import create_catalog_engine
@@ -155,24 +154,6 @@ def _storage(
 def _head(
     connection, *, family: str, session_id: str, value: dict, valid_until: datetime | None = None, observed_at: datetime = T0
 ) -> None:
-    subject_key = f"{family}:{uuid4()}"
-    connection.execute(
-        FactHead.__table__.insert().values(
-            family=family,
-            subject_key=subject_key,
-            source="provider_runtime",
-            source_epoch=str(uuid4()),
-            session_id=session_id,
-            ordering_mode="latest",
-            source_seq=1,
-            evidence_hash=hashlib.sha256(subject_key.encode()).hexdigest(),
-            observed_at=observed_at,
-            valid_until=valid_until,
-            value_json=json.dumps({"session_id": session_id, **value}),
-            updated_commit_seq=1,
-            received_at=observed_at,
-        )
-    )
     obs_naive = observed_at.astimezone(UTC).replace(tzinfo=None)
     val_naive = valid_until.astimezone(UTC).replace(tzinfo=None) if valid_until is not None else None
     if family == "activity":
@@ -244,7 +225,7 @@ def _head(
                     control_lease_ttl_ms=ttl_ms,
                     control_terminal_attached=int(bool(value.get("terminal_attached"))),
                     control_granted_ops_json=json.dumps(value.get("granted_operations") or []),
-                    control_evidence_hash=hashlib.sha256(subject_key.encode()).hexdigest(),
+                    control_evidence_hash=hashlib.sha256(f"{family}:{session_id}:{obs_naive}".encode()).hexdigest(),
                     control_valid_until=ctrl_valid,
                 )
             )

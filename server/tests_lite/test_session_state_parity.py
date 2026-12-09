@@ -28,13 +28,11 @@ from sqlalchemy import select
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.state_writer import ReducerFact
 from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import apply_state_from_facts
-from zerg.catalogd.state_writer import backfill_live_session_state_from_fact_heads
 from zerg.catalogd.state_writer import heads_from_typed_state
 from zerg.catalogd.store import CatalogStore
 from zerg.machine_evidence import canonical_evidence_hash
@@ -565,59 +563,3 @@ def test_activity_equal_timestamp_conflict_never_forges_lease_and_sql_range_work
             select(LiveSessionState.session_id).where(LiveSessionState.activity_valid_until > (now + timedelta(seconds=30)))
         ).scalar_one_or_none()
         assert hit == session_id
-
-
-def test_backfill_preserves_original_received_at(catalog_engine):
-    now = datetime(2026, 12, 9, 18, 25, 0, tzinfo=UTC)
-    old_received = now - timedelta(minutes=5)
-    session_id = str(uuid4())
-    run_id = str(uuid4())
-
-    with catalog_engine.begin() as connection:
-        _seed_session_and_run(connection, session_id=session_id, run_id=run_id, now=now)
-        act = _make_fact(
-            family="activity",
-            subject_key=f"run:{run_id}",
-            source="claude_print",
-            source_epoch=run_id,
-            session_id=session_id,
-            observed_at=old_received,
-            valid_until=old_received + timedelta(seconds=90),
-            value={
-                "authority_class": "provider_runtime",
-                "provider": "claude",
-                "session_id": session_id,
-                "run_id": run_id,
-                "kind": "thinking",
-                "raw_kind": "thinking",
-                "tool_name": None,
-                "source": "claude_print",
-                "observed_at": old_received.isoformat().replace("+00:00", "Z"),
-                "valid_until": (old_received + timedelta(seconds=90)).isoformat().replace("+00:00", "Z"),
-            },
-        )
-        connection.execute(
-            FactHead.__table__.insert().values(
-                family=act.family,
-                subject_key=act.subject_key,
-                source=act.source,
-                source_epoch=act.source_epoch,
-                session_id=act.session_id,
-                ordering_mode="observed_at",
-                source_seq=None,
-                evidence_hash=act.evidence_hash,
-                observed_at=act.observed_at,
-                valid_until=act.valid_until,
-                value_json=act.value_json,
-                raw_locator=act.raw_locator,
-                updated_commit_seq=1,
-                received_at=old_received,
-            )
-        )
-        written = backfill_live_session_state_from_fact_heads(connection)
-        assert written == 1
-        # Second backfill call is a no-op (idempotent).
-        assert backfill_live_session_state_from_fact_heads(connection) == 0
-
-        row = connection.execute(select(LiveSessionState.__table__).where(LiveSessionState.session_id == session_id)).mappings().one()
-        assert row["activity_received_at"] == old_received.replace(tzinfo=None)

@@ -38,7 +38,6 @@ os.environ.setdefault("FERNET_SECRET", Fernet.generate_key().decode())
 
 from tests_lite.live_catalog_harness import live_catalog  # noqa: E402, F401, F811
 from tests_lite.live_catalog_harness import live_catalog_client  # noqa: E402, F401, F811
-from zerg.catalogd.models import FactHead  # noqa: E402
 from zerg.catalogd.schema import create_catalog_engine  # noqa: E402
 from zerg.dependencies.agents_auth import verify_agents_caller  # noqa: E402
 from zerg.machine_evidence import canonical_evidence_hash  # noqa: E402
@@ -1779,7 +1778,11 @@ def test_heartbeat_lands_and_drops_machine_evidence_it_cannot_use(live_catalog, 
     assert sorted(stamp["version"] for stamp in stamps) == [f"phase-2-{index}" for index in range(len(invalid_evidence))]
     assert all("machine_evidence" not in json.loads(stamp["raw_json"]) for stamp in stamps)
     assert _leases() == []
-    assert [row for row in _catalog_rows(FactHead.__table__)] == []
+    from zerg.models.live_store import LiveResumeContract
+    from zerg.models.live_store import LiveSessionState
+
+    assert _catalog_rows(LiveSessionState.__table__) == []
+    assert _catalog_rows(LiveResumeContract.__table__) == []
 
 
 def test_heartbeat_rejects_null_resolved_sessions(live_catalog, live_catalog_client):
