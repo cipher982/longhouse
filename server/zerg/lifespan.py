@@ -76,11 +76,7 @@ def _timed_startup_step(name: str):
         logger.info("Startup step complete: %s elapsed_ms=%.1f", name, elapsed_ms)
 
 
-async def _start_non_gating_runtime_services(app: FastAPI) -> None:
-    """Start derived search and storage lanes without making readiness wait for them."""
-    # Start storage workers and render shadow before searchd so live envelopes
-    # arriving right after warm-handoff reopen can host-render immediately
-    # instead of waiting 2-3s behind searchd startup.
+async def _start_storage_lanes(app: FastAPI) -> None:
     with _timed_startup_step("storage_v2_workers"):
         from zerg.services.raw_object_workers import get_raw_object_worker_pool
         from zerg.services.render_object_workers import get_render_object_worker_pool
@@ -111,6 +107,8 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
         app.state.render_shadow_started = False
         logger.exception("Failed to start render shadow (non-fatal)")
 
+
+async def _start_searchd(app: FastAPI) -> None:
     with _timed_startup_step("searchd_supervisor"):
         try:
             from zerg.services.searchd_supervisor import start_searchd_supervisor
@@ -121,6 +119,14 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
         except Exception:  # search is derived and never gates the launch loop
             app.state.searchd_ping = None
             logger.exception("Failed to start searchd supervisor (non-fatal)")
+
+
+async def _start_non_gating_runtime_services(app: FastAPI) -> None:
+    """Start derived search and storage lanes without making readiness wait for them."""
+    # Side by side: live envelopes arriving right after warm-handoff reopen
+    # host-render without waiting behind searchd startup, and search comes back
+    # without waiting behind worker pool spawn (3.4 s on a large tenant).
+    await asyncio.gather(_start_storage_lanes(app), _start_searchd(app))
 
     try:
         from zerg.services.semantic_v2_projector import start_semantic_v2_projector

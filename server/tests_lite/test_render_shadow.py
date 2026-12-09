@@ -1194,8 +1194,8 @@ async def test_capabilities_do_not_advertise_host_render_when_render_shadow_is_d
 
 
 @pytest.mark.asyncio
-async def test_non_gating_startup_starts_render_shadow_before_searchd(monkeypatch):
-    """Storage workers and render shadow must initialize before searchd so post-reopen envelopes do not stall behind searchd."""
+async def test_non_gating_startup_starts_storage_lanes_and_searchd_side_by_side(monkeypatch):
+    """Post-reopen envelopes must not stall behind searchd startup, and search must not stall behind worker pool spawn."""
     from types import SimpleNamespace
 
     from zerg import lifespan as lifespan_module
@@ -1208,6 +1208,8 @@ async def test_non_gating_startup_starts_render_shadow_before_searchd(monkeypatc
     from zerg.services import storage_telemetry_snapshot
 
     order: list[str] = []
+    searchd_started = asyncio.Event()
+    render_shadow_started = asyncio.Event()
 
     class _DummyPool:
         def __init__(self, label: str) -> None:
@@ -1215,17 +1217,27 @@ async def test_non_gating_startup_starts_render_shadow_before_searchd(monkeypatc
 
         async def start(self) -> None:
             order.append(self._label)
+            # Times out (a worker startup failure) if searchd waits behind the pools.
+            await asyncio.wait_for(searchd_started.wait(), timeout=2.0)
 
     async def _fake_searchd():
         order.append("searchd")
+        searchd_started.set()
+        # Times out (searchd degraded) if render shadow waits behind searchd.
+        await asyncio.wait_for(render_shadow_started.wait(), timeout=2.0)
         return {"ok": True}
+
+    def _fake_render_shadow():
+        order.append("render_shadow")
+        render_shadow_started.set()
+        return True
 
     async def _noop_loop():
         return None
 
     monkeypatch.setattr(raw_object_workers, "get_raw_object_worker_pool", lambda: _DummyPool("raw_workers"))
     monkeypatch.setattr(render_object_workers, "get_render_object_worker_pool", lambda: _DummyPool("render_workers"))
-    monkeypatch.setattr(shadow_module, "start_render_shadow", lambda: order.append("render_shadow") or True)
+    monkeypatch.setattr(shadow_module, "start_render_shadow", _fake_render_shadow)
     monkeypatch.setattr(searchd_supervisor, "start_searchd_supervisor", _fake_searchd)
     monkeypatch.setattr(semantic_v2_projector, "start_semantic_v2_projector", lambda: order.append("semantic") or True)
     monkeypatch.setattr(search_v2_projector, "start_search_v2_projector", lambda: order.append("search") or True)
@@ -1241,7 +1253,8 @@ async def test_non_gating_startup_starts_render_shadow_before_searchd(monkeypatc
         if task is not None:
             await task
 
+    assert app.state.storage_v2_workers_started is True
+    assert app.state.searchd_ping == {"ok": True}
     assert order.index("raw_workers") < order.index("render_shadow")
     assert order.index("render_workers") < order.index("render_shadow")
-    assert order.index("render_shadow") < order.index("searchd")
     assert order.index("searchd") < order.index("search")

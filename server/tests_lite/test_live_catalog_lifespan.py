@@ -213,5 +213,7 @@ async def test_lifespan_stops_searchd_and_catalogd_when_later_startup_fails(monk
         async with lifespan_module.lifespan(FastAPI()):
             pass
 
-    assert calls[:4] == ["catalogd_start", "raw_start", "render_start", "searchd_start"]
+    # The storage worker pools and searchd start side by side after catalogd.
+    assert calls[0] == "catalogd_start"
+    assert sorted(calls[1:4]) == ["raw_start", "render_start", "searchd_start"]
     assert calls[-4:] == ["raw_stop", "render_stop", "searchd_stop", "catalogd_stop"]

@@ -153,14 +153,13 @@ class SearchDaemon:
             pruned = self._store.prune_inactive_embedding_spaces(active_model=ACTIVE_EMBEDDING_MODEL)
             if pruned["vectors"] or pruned["publications"]:
                 logger.info("searchd pruned inactive embedding spaces %s", pruned)
-            # Load the resident vectors before the socket is published. A
-            # searchd that answers `ping.ready` with an unloaded index lets a
-            # semantic query return an empty success, which reads exactly like
-            # an honest miss.
+            # The resident vectors load after the socket is published (below).
+            # Loading them first held lexical search, which never reads them,
+            # at 503 for the length of the load on every restart (3 s for 52k
+            # vectors, longer on bigger stores). Until the first load lands,
+            # `search.embedding.query.v2` answers `dense_index_unavailable`,
+            # never an empty success.
             self._dense_index = ResidentEpisodeIndex(model=ACTIVE_EMBEDDING_MODEL, dims=ACTIVE_EMBEDDING_DIMS)
-            self._dense_index.load(self._connection)
-            self._dense_known_unservable = not self._dense_index.coverage.integrity_ready
-            logger.info("searchd resident index loaded vectors=%d", self._dense_index.size)
             # The commit -> invalidate -> coalesced refresh ordering below is
             # correct because mutations and snapshot loads share exactly one
             # FIFO executor. Raising this count can publish a snapshot that
@@ -184,6 +183,11 @@ class SearchDaemon:
             os.replace(temporary, self.socket_path)
             published = self.socket_path.stat()
             self._published_inode = (published.st_dev, published.st_ino)
+            # The first load is an ordinary full refresh: it runs on the single
+            # writer executor, so a mutation committed meanwhile is either
+            # read by it or refreshed after it, and a failed load retries.
+            self._dense_refresh_generation += 1
+            self._dense_refresh_task = asyncio.create_task(self._refresh_dense_snapshots(), name="searchd-dense-refresh")
             self._fts_merge_task = asyncio.create_task(self._merge_fts_postings(), name="searchd-fts-merge")
         except BaseException:
             await self.close()
@@ -329,7 +333,15 @@ class SearchDaemon:
                 coverage = (
                     self._dense_index.coverage.as_dict() if self._dense_index is not None else {"integrity_ready": False, "complete": False}
                 )
-                return self._result(request, {**ping, "pid": os.getpid(), "embedding_coverage": coverage})
+                return self._result(
+                    request,
+                    {
+                        **ping,
+                        "pid": os.getpid(),
+                        "embedding_coverage": coverage,
+                        "dense_index_ready": self._dense_index is not None and self._dense_index.ready,
+                    },
+                )
             if request.method == "search.index.object.v2":
                 params = _index_object_params(request.params)
                 return self._result(request, await self._run(self._store.index_object, **params))
@@ -712,10 +724,18 @@ class SearchDaemon:
                                     lambda session_id=session_id: self._dense_index.refresh_session(self._connection, session_id),
                                 )
                         else:
+                            first_load = not self._dense_index.ready
+                            load_started = time.monotonic()
                             await asyncio.get_running_loop().run_in_executor(
                                 self._executor,
                                 lambda: self._dense_index.load(self._connection),
                             )
+                            if first_load:
+                                logger.info(
+                                    "searchd resident index loaded vectors=%d elapsed_ms=%.0f",
+                                    self._dense_index.size,
+                                    (time.monotonic() - load_started) * 1000,
+                                )
                         self._dense_known_unservable = not self._dense_index.coverage.integrity_ready
                         break
                     except asyncio.CancelledError:

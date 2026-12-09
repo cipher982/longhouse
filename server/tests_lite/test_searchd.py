@@ -251,6 +251,18 @@ def _seal_search_render_objects(tmp_path, monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "object_set_hash", mapped_object_set_hash)
 
 
+async def _start_with_resident_index(daemon: SearchDaemon) -> None:
+    """Start searchd and wait for its first resident vector load, which runs after the socket is up."""
+
+    await daemon.start()
+    assert daemon._dense_index is not None
+    for _ in range(500):
+        if daemon._dense_index.ready and daemon._dense_refresh_task is None:
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("searchd did not load its resident vectors")
+
+
 def _search_params(query: str) -> dict:
     return {
         "owner_id": "42",
@@ -470,7 +482,7 @@ async def test_searchd_does_not_register_e2e_reset_without_both_test_flags(tmp_p
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     client = CatalogClient(socket_path)
     try:
         with pytest.raises(CatalogRemoteError) as exc_info:
@@ -1150,7 +1162,7 @@ async def test_embedding_source_reads_only_the_fenced_published_projection(tmp_p
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     client = CatalogClient(socket_path)
     session_id = str(uuid4())
     generation_id = str(uuid4())
@@ -1671,7 +1683,7 @@ async def test_search_reads_remain_live_while_projection_writer_is_busy(tmp_path
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     writer_started = threading.Event()
     release_writer = threading.Event()
 
@@ -1715,7 +1727,7 @@ async def test_timed_out_search_is_interrupted_before_later_reads(tmp_path):
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._all_read_workers
     client = CatalogClient(socket_path)
 
@@ -1759,6 +1771,71 @@ async def test_timed_out_search_is_interrupted_before_later_reads(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_lexical_search_serves_while_the_resident_vectors_are_still_loading(tmp_path, monkeypatch):
+    """A restart must not hold lexical search at 503 for the length of the dense load.
+
+    The vector load reads every embedding blob (seconds on a large store) and
+    lexical search never touches it. Until it lands, a dense query is an
+    explicit `dense_index_unavailable`, never an empty success.
+    """
+
+    from zerg.searchd.dense_index import ResidentEpisodeIndex
+
+    release_load = threading.Event()
+    original_load = ResidentEpisodeIndex.load
+
+    def gated_load(self, connection):
+        if not release_load.wait(timeout=5.0):
+            raise AssertionError("the resident vector load was waited on before the socket was published")
+        original_load(self, connection)
+
+    monkeypatch.setattr(ResidentEpisodeIndex, "load", gated_load)
+    socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
+    socket_parent.mkdir(mode=0o700)
+    socket_path = socket_parent / "s"
+    daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
+    client = CatalogClient(socket_path)
+    vector = np.zeros(ACTIVE_EMBEDDING_DIMS, dtype=np.float32)
+    vector[0] = 1.0
+    dense_query = {
+        "model": ACTIVE_EMBEDDING_MODEL,
+        "owner_id": "42",
+        "dims": ACTIVE_EMBEDDING_DIMS,
+        "query_embedding": base64.b64encode(vector.tobytes()).decode("ascii"),
+        "limit": 5,
+        "project": None,
+        "provider": None,
+        "environment": None,
+        "exclude_environments": None,
+        "since_iso": None,
+    }
+    try:
+        await asyncio.wait_for(daemon.start(), timeout=2.0)
+        ping = await client.call("search.ping.v2", timeout_seconds=1.0)
+        assert ping["ready"] is True
+        assert ping["dense_index_ready"] is False
+        lexical = await client.call("search.query.v2", _search_params("anything"), timeout_seconds=1.0)
+        assert lexical["results"] == []
+        with pytest.raises(CatalogRemoteError) as loading:
+            await client.call("search.embedding.query.v2", dense_query, timeout_seconds=1.0)
+        assert loading.value.code == "dense_index_unavailable"
+
+        release_load.set()
+        for _ in range(200):
+            if (await client.call("search.ping.v2", timeout_seconds=1.0))["dense_index_ready"]:
+                break
+            await asyncio.sleep(0.01)
+        dense = await client.call("search.embedding.query.v2", dense_query, timeout_seconds=1.0)
+        assert dense["results"] == []
+        assert dense["coverage"]["integrity_ready"] is True
+    finally:
+        release_load.set()
+        await client.close()
+        await daemon.close()
+        socket_parent.rmdir()
+
+
+@pytest.mark.asyncio
 async def test_dense_rpc_enforces_space_and_refreshes_after_write_and_delete(tmp_path):
     """The daemon wiring, not a hand-called index load, owns snapshot freshness."""
 
@@ -1766,7 +1843,7 @@ async def test_dense_rpc_enforces_space_and_refreshes_after_write_and_delete(tmp
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     client = CatalogClient(socket_path)
     session_id = str(uuid4())
     generation_id = str(uuid4())
@@ -1889,7 +1966,7 @@ async def test_dense_refresh_coalesces_concurrent_writer_mutations(tmp_path):
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     original_load = daemon._dense_index.load
     loads = 0
@@ -1914,7 +1991,7 @@ async def test_dense_refresh_coalesced_unscoped_mutation_uses_one_full_load(tmp_
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     original_load = daemon._dense_index.load
     full_loads = 0
@@ -1945,7 +2022,7 @@ async def test_dense_refresh_applies_session_writes_without_full_reloads(tmp_pat
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     full_loads = 0
     original_load = daemon._dense_index.load
@@ -2000,7 +2077,7 @@ async def test_failed_incremental_apply_stays_stale_until_one_full_reload_comple
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     original_apply = daemon._dense_index.refresh_session
     original_load = daemon._dense_index.load
@@ -2043,7 +2120,7 @@ async def test_dense_refresh_skips_partial_embedding_batches(tmp_path, refresh):
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     loads = 0
     original_load = daemon._dense_index.load
@@ -2069,7 +2146,7 @@ async def test_dense_refresh_skips_noop_mutations(tmp_path):
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     loads = 0
     original_load = daemon._dense_index.load
@@ -2098,7 +2175,7 @@ async def test_dense_refresh_defers_full_rebuild_while_a_corrupt_session_blocks_
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     assert daemon._store is not None
     original_load = daemon._dense_index.load
@@ -2137,7 +2214,7 @@ async def test_dense_refresh_retries_nonrelational_failure_only_for_blocking_ses
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     assert daemon._store is not None
     original_load = daemon._dense_index.load
@@ -2169,7 +2246,7 @@ async def test_dense_refresh_does_not_treat_stale_relational_blockers_as_value_f
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     assert daemon._store is not None
     original_load = daemon._dense_index.load
@@ -2200,7 +2277,7 @@ async def test_dense_refresh_retries_without_reopening_coverage_gate(tmp_path):
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     original_load = daemon._dense_index.load
     attempts = 0
@@ -2228,7 +2305,7 @@ async def test_searchd_close_acknowledges_committed_refresh_waiter(tmp_path):
     socket_parent = Path("/tmp") / f"lhs-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_parent / "s")
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     assert daemon._dense_index is not None
     entered = threading.Event()
     release = threading.Event()
@@ -2262,7 +2339,7 @@ async def test_dense_serves_last_validated_snapshot_until_coalesced_refresh_is_p
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     client = CatalogClient(socket_path)
     assert daemon._dense_index is not None
     original_load = daemon._dense_index.load
@@ -2315,7 +2392,7 @@ async def test_searchd_publishes_only_complete_generations_and_serves_search_wor
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
-    await daemon.start()
+    await _start_with_resident_index(daemon)
     client = CatalogClient(socket_path)
     assert daemon._dense_index is not None
     dense_loads = 0
