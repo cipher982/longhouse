@@ -18,7 +18,6 @@ _NULLABLE_STRING_FIELDS = ("managed_transport", "control_plane")
 _REQUIRED_BOOL_FIELDS = (
     "requires_longhouse_cli",
     "launch_local",
-    "run_once",
     "reattach",
     "send_input",
     "interrupt",
@@ -194,7 +193,7 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
     evidence = item.get("operation_evidence")
     if not isinstance(evidence, dict):
         raise ValueError(f"managed provider contract {provider}: operation_evidence must be an object")
-    missing = [field for field in _OPERATION_EVIDENCE_FIELDS if field not in evidence]
+    missing = [field for field in _OPERATION_EVIDENCE_FIELDS if field not in evidence and field != "run_once"]
     if missing:
         joined = ", ".join(missing)
         raise ValueError(f"managed provider contract {provider}: operation_evidence missing {joined}")
@@ -202,7 +201,8 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
     if extra:
         joined = ", ".join(str(field) for field in extra)
         raise ValueError(f"managed provider contract {provider}: operation_evidence has unknown keys {joined}")
-    for field in _OPERATION_EVIDENCE_FIELDS:
+    present_fields = [field for field in _OPERATION_EVIDENCE_FIELDS if field in evidence]
+    for field in present_fields:
         entry = evidence.get(field)
         if not isinstance(entry, dict):
             raise ValueError(f"managed provider contract {provider}: operation_evidence.{field} must be an object")
@@ -240,7 +240,7 @@ def _validate_operation_evidence(item: dict[str, Any]) -> None:
             raise ValueError(f"managed provider contract {provider}: operation_evidence.{field} has unknown keys {', '.join(unknown_keys)}")
     # Dispositions validate in a second pass so a concrete per-field problem is
     # reported before the blanket classification requirement.
-    for field in _OPERATION_EVIDENCE_FIELDS:
+    for field in present_fields:
         _validate_operation_disposition(
             provider=str(provider),
             operation=field,
@@ -1115,6 +1115,8 @@ def _validated_contract_items(payload: dict[str, Any]) -> list[dict[str, Any]]:
             _validate_string_field(item, "provider_cli_env")
         for field in _REQUIRED_BOOL_FIELDS:
             _validate_bool_field(item, field)
+        if "run_once" in item:
+            _validate_bool_field(item, "run_once")
         for field in _STRING_LIST_FIELDS:
             _validate_string_list_field(item, field)
         _validate_operation_evidence(item)
