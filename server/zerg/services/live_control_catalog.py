@@ -106,16 +106,19 @@ def _resolve_command_family(
 ) -> Literal["console_turn", "live_control"]:
     """Route input to Console when in Console mode or continuing an ended managed Helm run."""
 
-    if str(origin_kind or "").strip().lower() == "console":
+    normalized_origin = str(origin_kind or "").strip().lower()
+    normalized_launch_origin = str(latest_run_launch_origin or "").strip()
+    # An active Helm connection or an open Helm run (resume/adopted) owns live control
+    # even when the conversation originally started in Console.
+    if has_active_helm_connection:
+        return "live_control"
+    if latest_run_ended_at is None and normalized_launch_origin in {"longhouse_continued", "external_adopted"}:
+        return "live_control"
+    if normalized_origin == "console":
         return "console_turn"
-    if str(latest_run_launch_origin or "").strip() == "console_turn":
+    if normalized_launch_origin == "console_turn":
         return "console_turn"
-    if (
-        closed_at is None
-        and not has_active_helm_connection
-        and latest_run_ended_at is not None
-        and str(latest_run_launch_origin or "").strip() in {"longhouse_spawned", "longhouse_continued"}
-    ):
+    if closed_at is None and latest_run_ended_at is not None and normalized_launch_origin in {"longhouse_spawned", "longhouse_continued"}:
         return "console_turn"
     return "live_control"
 

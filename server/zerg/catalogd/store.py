@@ -1259,6 +1259,7 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
             wake_id or None,
         )
         return None
+    assert session is not None and thread is not None
 
     owner_key = CatalogStore._resolve_session_owner_id(orm.connection(), session_id=session_id)
     try:
@@ -1296,6 +1297,28 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         )
         .first()
     )
+    active_helm_run = (
+        orm.query(LiveSessionRun.id)
+        .filter(
+            LiveSessionRun.thread_id == thread.id,
+            LiveSessionRun.ended_at.is_(None),
+            LiveSessionRun.launch_origin != "console_turn",
+        )
+        .first()
+    )
+    pending_helm_launch = (
+        orm.query(LiveSessionLaunchAttempt.id)
+        .filter(
+            LiveSessionLaunchAttempt.session_id == session_id,
+            LiveSessionLaunchAttempt.execution_lifetime == "live_control",
+            LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
+            or_(
+                LiveSessionLaunchAttempt.expires_at.is_(None),
+                LiveSessionLaunchAttempt.expires_at > observed_at,
+            ),
+        )
+        .first()
+    )
     execution_owner = (
         orm.query(LiveSessionRun.id)
         .join(LiveSessionConnection, LiveSessionConnection.run_id == LiveSessionRun.id)
@@ -1307,7 +1330,7 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         )
         .first()
     )
-    if execution_owner is not None and active_turn is None:
+    if (active_helm_run is not None or pending_helm_launch is not None or execution_owner is not None) and active_turn is None:
         logging.getLogger(__name__).warning(
             "Ignoring Console wake signal reason=execution_owner_conflict session=%s wake_id=%s",
             session_id,

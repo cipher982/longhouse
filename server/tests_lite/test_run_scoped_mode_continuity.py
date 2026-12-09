@@ -641,3 +641,290 @@ def test_reconcile_receipt_origins_backfills_null_origins_from_the_turn(tmp_path
     # Reads serve the receipt's own origin.
     served = {row["id"]: row["origin"] for row in store.list_session_input_receipts(session_id=ids["session_id"])["receipts"]}
     assert served[wake_id] == "wake" and served[bare_id] == "wake" and served[user_receipt_id] == "user"
+
+
+def _seed_console_origin_session(
+    store: CatalogStore,
+    *,
+    owner_id: int = 1,
+    provider: str = "claude",
+    device_id: str = "cinder",
+    cwd: str = "/Users/davidrose/git/zerg",
+    now: datetime | None = None,
+) -> dict[str, str]:
+    now = now or datetime.now(UTC)
+    session_id = str(uuid4())
+    thread_id = str(uuid4())
+    provider_session_id = f"native-{uuid4()}"
+    created = store.create_console_session(
+        data={
+            "owner_id": owner_id,
+            "session_id": session_id,
+            "thread_id": thread_id,
+            "provider": provider,
+            "device_id": device_id,
+            "cwd": cwd,
+            "project": "zerg",
+            "started_at": now,
+        }
+    )
+    assert created["created"] is True
+    enqueued = store.enqueue_console_turn(
+        data={
+            "session_id": session_id,
+            "owner_id": owner_id,
+            "message": "Initial console turn",
+            "client_request_id": str(uuid4()),
+            "created_at": now + timedelta(seconds=1),
+        }
+    )
+    assert enqueued["created"] is True
+    turn_id = enqueued["turn"]["turn_id"]
+    with Session(bind=store.engine) as orm:
+        from zerg.catalogd.store import _settle_console_turn
+
+        orm.add(
+            LiveSessionThreadAlias(
+                thread_id=thread_id,
+                provider=provider,
+                alias_kind="provider_session_id",
+                alias_value=provider_session_id,
+                first_seen_at=now,
+                last_seen_at=now,
+            )
+        )
+        turn_row = orm.get(LiveConsoleTurn, turn_id)
+        assert turn_row is not None
+        receipt_row = orm.get(LiveSessionInputReceipt, turn_row.receipt_id)
+        _settle_console_turn(
+            orm,
+            turn_row,
+            receipt_row,
+            next_state="completed",
+            error=None,
+            error_code=None,
+            now=now + timedelta(seconds=2),
+        )
+        orm.commit()
+    return {
+        "session_id": session_id,
+        "thread_id": thread_id,
+        "provider_session_id": provider_session_id,
+    }
+
+
+def test_console_origin_session_respects_active_helm_run_and_connection(tmp_path, monkeypatch):
+    """A Console-originated session resumed in Helm must route to live_control and block Console turns."""
+    from types import SimpleNamespace
+
+    from zerg.catalogd.store import _enqueue_console_wake_turn
+    from zerg.models.live_store import LiveSessionConnection
+    from zerg.models.live_store import LiveSessionLaunchAttempt
+    from zerg.services.live_control_catalog import _resolve_command_family
+
+    # Pure helper check: active Helm connection or open Helm run beats origin_kind == "console".
+    assert (
+        _resolve_command_family(
+            origin_kind="console",
+            closed_at=None,
+            latest_run_launch_origin="console_turn",
+            latest_run_ended_at=None,
+            has_active_helm_connection=True,
+        )
+        == "live_control"
+    )
+    assert (
+        _resolve_command_family(
+            origin_kind="console",
+            closed_at=None,
+            latest_run_launch_origin="longhouse_continued",
+            latest_run_ended_at=None,
+            has_active_helm_connection=False,
+        )
+        == "live_control"
+    )
+    assert (
+        _resolve_command_family(
+            origin_kind="console",
+            closed_at=None,
+            latest_run_launch_origin="longhouse_continued",
+            latest_run_ended_at=datetime.now(UTC),
+            has_active_helm_connection=False,
+        )
+        == "console_turn"
+    )
+
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_console_origin_session(store, provider="claude", device_id="cinder", now=now)
+    _register_online_machine(
+        monkeypatch,
+        owner_id=1,
+        device_id="cinder",
+        capabilities=["claude.turn_start", "claude.turn_interrupt"],
+    )
+
+    # Attach an active Helm run (`longhouse_continued` + `spawned_control` connection) onto the Console-originated session.
+    t_resume = now + timedelta(seconds=10)
+    helm_run_id = str(uuid4())
+    with Session(bind=engine) as orm:
+        orm.add(
+            LiveSessionRun(
+                id=helm_run_id,
+                thread_id=ids["thread_id"],
+                provider="claude",
+                host_id="cinder",
+                cwd="/Users/davidrose/git/zerg",
+                launch_origin="longhouse_continued",
+                started_at=t_resume,
+            )
+        )
+        orm.flush()
+        attached = attach_live_catalog_control(
+            orm,
+            session_id=ids["session_id"],
+            provider="claude",
+            device_id="cinder",
+            state="attached",
+            run_id=helm_run_id,
+            provider_session_id=ids["provider_session_id"],
+            launch_origin="longhouse_continued",
+            observed_at=t_resume,
+        )
+        assert attached is not None
+        orm.commit()
+
+    # 1. With active Helm connection + pending launch + open longhouse_continued run:
+    #    command_family is live_control, capabilities do not flip to console, and Console turns are refused.
+    with Session(bind=engine) as db:
+        live_ctrl = load_live_control_session(db, ids["session_id"])
+        assert live_ctrl is not None
+        assert live_ctrl.command_family == "live_control"
+
+    snapshot = store.read_session(session_id=ids["session_id"], owner_id=1)
+    assert snapshot["found"] is True
+    response = project_catalog_session_facts(
+        snapshot["facts"],
+        observed_at=t_resume + timedelta(seconds=1),
+        canonical_heads=snapshot.get("heads") or [],
+        commit_seq=int(snapshot.get("commit_seq") or 0),
+    )
+    assert response.session_state.mode == "helm"
+    assert response.capabilities.input_mode != "console"
+
+    blocked_active = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "should conflict with live helm",
+            "client_request_id": str(uuid4()),
+            "created_at": t_resume + timedelta(seconds=2),
+        }
+    )
+    assert blocked_active == {"found": True, "unavailable": "execution_owner_conflict"}
+
+    # 2. Simulate a sleeping laptop / detached Helm connection (released_at set, attempt completed,
+    #    but Helm run still open with ended_at IS NULL). Must STILL route to live_control and refuse Console turns & wakes.
+    with Session(bind=engine) as orm:
+        for conn in orm.query(LiveSessionConnection).filter(LiveSessionConnection.run_id == helm_run_id).all():
+            conn.released_at = t_resume + timedelta(seconds=3)
+            conn.state = "released"
+        for attempt in orm.query(LiveSessionLaunchAttempt).filter(LiveSessionLaunchAttempt.session_id == ids["session_id"]).all():
+            attempt.state = "completed"
+        orm.commit()
+
+    with Session(bind=engine) as db:
+        live_ctrl_sleeping = load_live_control_session(db, ids["session_id"])
+        assert live_ctrl_sleeping is not None
+        assert live_ctrl_sleeping.command_family == "live_control"
+
+    blocked_sleeping = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "should conflict with open unended helm run",
+            "client_request_id": str(uuid4()),
+            "created_at": t_resume + timedelta(seconds=4),
+        }
+    )
+    assert blocked_sleeping == {"found": True, "unavailable": "execution_owner_conflict"}
+
+    with Session(bind=engine) as orm:
+        wake_result = _enqueue_console_wake_turn(
+            orm,
+            SimpleNamespace(
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                provider="claude",
+                device_id="cinder",
+                occurred_at=t_resume + timedelta(seconds=5),
+                payload={
+                    "wake_id": "wake-blocked-1",
+                    "invocation_id": "inv-1",
+                    "provider_thread_id": ids["provider_session_id"],
+                    "trigger": {"kind": "task_completed", "summary": "done"},
+                },
+            ),
+            observed_at=t_resume + timedelta(seconds=5),
+        )
+        assert wake_result is None
+        orm.rollback()
+
+    # 3. End the Helm run, then add a pending live_control launch attempt -> still refuses Console enqueue.
+    with Session(bind=engine) as orm:
+        helm_run = orm.get(LiveSessionRun, helm_run_id)
+        assert helm_run is not None
+        helm_run.ended_at = t_resume + timedelta(seconds=6)
+        helm_run.exit_status = "user_closed"
+        orm.add(
+            LiveSessionLaunchAttempt(
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                run_id=str(uuid4()),
+                provider="claude",
+                host_id="cinder",
+                owner_id=1,
+                execution_lifetime="live_control",
+                client_request_id=str(uuid4()),
+                command_id=str(uuid4()),
+                state="pending",
+                expires_at=t_resume + timedelta(minutes=10),
+                created_at=t_resume + timedelta(seconds=7),
+                updated_at=t_resume + timedelta(seconds=7),
+            )
+        )
+        orm.commit()
+
+    blocked_pending = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "should conflict with pending helm launch",
+            "client_request_id": str(uuid4()),
+            "created_at": t_resume + timedelta(seconds=8),
+        }
+    )
+    assert blocked_pending == {"found": True, "unavailable": "execution_owner_conflict"}
+
+    # 4. Once the pending launch completes and the Helm run is ended, Console regains ownership cleanly.
+    with Session(bind=engine) as orm:
+        for attempt in orm.query(LiveSessionLaunchAttempt).filter(LiveSessionLaunchAttempt.session_id == ids["session_id"]).all():
+            attempt.state = "completed"
+        orm.commit()
+
+    with Session(bind=engine) as db:
+        live_ctrl_after = load_live_control_session(db, ids["session_id"])
+        assert live_ctrl_after is not None
+        assert live_ctrl_after.command_family == "console_turn"
+
+    ok_after = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "back in console",
+            "client_request_id": str(uuid4()),
+            "created_at": t_resume + timedelta(seconds=10),
+        }
+    )
+    assert ok_after["found"] is True
+    assert ok_after["created"] is True

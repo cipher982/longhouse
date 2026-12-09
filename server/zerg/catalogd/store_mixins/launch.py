@@ -1444,26 +1444,37 @@ class LaunchMixin:
                     if not is_managed:
                         orm.rollback()
                         return {"found": True, "unavailable": "not_console_session"}
-                    # Never collide with a live or unknown-liveness Helm run (e.g. sleeping laptop).
-                    if str(latest_run.launch_origin or "") != "console_turn" and latest_run.ended_at is None:
-                        orm.rollback()
-                        return {"found": True, "unavailable": "execution_owner_conflict"}
-                    pending_helm_launch = (
-                        orm.query(LiveSessionLaunchAttempt.id)
-                        .filter(
-                            LiveSessionLaunchAttempt.session_id == session.session_id,
-                            LiveSessionLaunchAttempt.execution_lifetime == "live_control",
-                            LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
-                            or_(
-                                LiveSessionLaunchAttempt.expires_at.is_(None),
-                                LiveSessionLaunchAttempt.expires_at > now,
-                            ),
-                        )
-                        .first()
+                # Never collide with a live or unknown-liveness Helm run (e.g. sleeping laptop)
+                # or a pending/dispatched Helm launch, even on a Console-originated conversation.
+                active_helm_run = (
+                    orm.query(LiveSessionRun.id)
+                    .filter(
+                        LiveSessionRun.thread_id == thread.id,
+                        LiveSessionRun.ended_at.is_(None),
+                        LiveSessionRun.launch_origin != "console_turn",
                     )
-                    if pending_helm_launch is not None:
-                        orm.rollback()
-                        return {"found": True, "unavailable": "execution_owner_conflict"}
+                    .first()
+                )
+                if active_helm_run is not None:
+                    orm.rollback()
+                    return {"found": True, "unavailable": "execution_owner_conflict"}
+                pending_helm_launch = (
+                    orm.query(LiveSessionLaunchAttempt.id)
+                    .filter(
+                        LiveSessionLaunchAttempt.session_id == session.session_id,
+                        LiveSessionLaunchAttempt.execution_lifetime == "live_control",
+                        LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
+                        or_(
+                            LiveSessionLaunchAttempt.expires_at.is_(None),
+                            LiveSessionLaunchAttempt.expires_at > now,
+                        ),
+                    )
+                    .first()
+                )
+                if pending_helm_launch is not None:
+                    orm.rollback()
+                    return {"found": True, "unavailable": "execution_owner_conflict"}
+                if not is_console_origin:
                     # Never silently start a blank thread when continuing a Helm conversation.
                     native_alias = (
                         orm.query(LiveSessionThreadAlias.alias_value)

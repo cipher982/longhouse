@@ -329,7 +329,13 @@ def project_catalog_session_facts(
             resume_facts=resume_facts if isinstance(resume_facts, dict) else None,
         )
         facts = {**facts, "console_control": console_control}
-        is_console_now = (
+        has_active_helm = any(
+            conn.released_at is None
+            and str(conn.acquisition_kind or "") in {"spawned_control", "adopted_control"}
+            and str(conn.state or "").lower() not in {"released", "ended"}
+            for conn in connections
+        ) or (run is not None and run.ended_at is None and str(run.launch_origin or "") in {"longhouse_continued", "external_adopted"})
+        is_console_now = not has_active_helm and (
             str(session.origin_kind or "").strip() == "console"
             or (run is not None and str(run.launch_origin or "") == "console_turn")
             or (run is not None and run.ended_at is not None and session.closed_at is None)
