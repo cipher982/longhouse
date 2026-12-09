@@ -3205,7 +3205,7 @@ mod tests {
         // start a turn for the steer.
         assert!(!steerable(&[user.clone(), tool_step], &submitted, false));
         assert!(!steerable(&[user.clone(), working], &submitted, false));
-        assert!(!steerable(&[user.clone()], &submitted, false));
+        assert!(!steerable(std::slice::from_ref(&user), &submitted, false));
         // Busy before its first reply exists: the loop has not opened a step,
         // and a steer posted now would sort before that reply, so it waits.
         assert!(!steerable(&[user], &submitted, true));
