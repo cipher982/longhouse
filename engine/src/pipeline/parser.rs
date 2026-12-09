@@ -5874,11 +5874,18 @@ fn extract_pi_provider_facts(obj: &RawLine, line_offset: u64, facts: &mut Vec<Pa
                 }
                 push("step.usage", Value::Object(payload));
             }
+            // `aborted` is an interruption, not a provider failure: a person
+            // pressed Esc ("Interrupted by user", "Request was aborted"), or OMP,
+            // starting again, closed a turn its last process left open
+            // ("Previous OMP process exited before completing the turn.", written
+            // just before the next message and after turns that finished fine).
+            // Counting it put a false "Provider crashed" on the next turn.
             if message.stop_reason.as_deref() == Some("error")
-                || message
-                    .error_message
-                    .as_deref()
-                    .is_some_and(|value| !value.trim().is_empty())
+                || (message.stop_reason.as_deref() != Some("aborted")
+                    && message
+                        .error_message
+                        .as_deref()
+                        .is_some_and(|value| !value.trim().is_empty()))
             {
                 push(
                     "step.api_error",
@@ -10922,6 +10929,32 @@ mod tests {
             .source_lines
             .iter()
             .any(|line| line.raw_line == "not-json"));
+    }
+
+    #[test]
+    fn omp_aborted_turn_is_not_a_provider_failure_but_an_error_still_is() {
+        // 2026-12-09: OMP, resumed for the next Console turn, closed the turn its
+        // last process left open with this record, 1.3 s before the new message.
+        // As a step.api_error it headlined the running turn "Provider crashed".
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.jsonl");
+        let cwd = dir.path().display().to_string();
+        let lines = [
+            format!(r#"{{"type":"session","id":"omp-native","cwd":"{cwd}"}}"#),
+            r#"{"type":"message","id":"omp-resume","timestamp":"2026-12-09T02:15:51.958Z","message":{"role":"assistant","provider":"cursor","model":"gemini-4-neon","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},"content":[],"stopReason":"aborted","errorMessage":"Previous OMP process exited before completing the turn."}}"#.to_string(),
+            r#"{"type":"message","id":"omp-esc","timestamp":"2026-12-09T02:16:00.000Z","message":{"role":"assistant","content":[],"stopReason":"aborted","errorMessage":"Interrupted by user"}}"#.to_string(),
+            r#"{"type":"message","id":"omp-failed","timestamp":"2026-12-09T02:17:00.000Z","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"Cursor stream ended before turnEnded"}}"#.to_string(),
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let result = parse_session_file_with_provider(&path, 0, Some("omp")).unwrap();
+        let errors: Vec<&str> = result
+            .provider_facts
+            .iter()
+            .filter(|fact| fact.kind == "step.api_error")
+            .map(|fact| fact.payload["error"].as_str().unwrap())
+            .collect();
+        assert_eq!(errors, vec!["Cursor stream ended before turnEnded"]);
     }
 
     #[test]
