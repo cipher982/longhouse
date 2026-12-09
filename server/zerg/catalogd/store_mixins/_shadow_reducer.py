@@ -28,6 +28,7 @@ from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
 from zerg.catalogd.fact_reducer import reducer_facts_from_machine_evidence
 from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import FactParityDelta
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store_mixins._common import _MAX_PARITY_DELTAS
 from zerg.catalogd.store_mixins._common import _SHADOW_PARITY_ENV
 from zerg.catalogd.store_mixins._common import _TRUTHY_ENV
@@ -113,6 +114,17 @@ def _apply_shadow_reducer(
             timer.mark("bind_identities")
             run_terminal = _apply_exact_run_terminal_evidence(connection, facts)
             timer.mark("run_terminal")
+            try:
+                with connection.begin_nested():
+                    apply_state_from_facts(
+                        connection,
+                        served_facts,
+                        received_at=received_at,
+                        commit_seq=commit_seq,
+                    )
+            except Exception:
+                logging.getLogger(__name__).warning("state_writer shadow mirror failed during heartbeat", exc_info=True)
+            timer.mark("state_writer")
             timer.log_if_slow()
             return {
                 "status": "applied",

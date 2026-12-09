@@ -425,6 +425,14 @@ class LiveSessionConnection(LiveBase):
     acquired_at = Column(DateTime(timezone=True), nullable=False)
     released_at = Column(DateTime(timezone=True), nullable=True)
     last_health_at = Column(DateTime(timezone=True), nullable=True)
+    control_source = Column(String(64), nullable=True)
+    control_state = Column(String(32), nullable=True)
+    control_observed_at = Column(DateTime(timezone=True), nullable=True)
+    control_lease_ttl_ms = Column(Integer, nullable=True)
+    control_terminal_attached = Column(Integer, nullable=True)
+    control_granted_ops_json = Column(Text, nullable=True)
+    control_evidence_hash = Column(String(64), nullable=True)
+    control_valid_until = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("run_id", "control_plane", name="uq_live_connection_run_plane"),
@@ -434,6 +442,7 @@ class LiveSessionConnection(LiveBase):
             unique=True,
             sqlite_where=text("adapter_connection_id IS NOT NULL"),
         ),
+        Index("ix_live_connection_control_valid", "control_valid_until"),
     )
 
 
@@ -900,3 +909,62 @@ class LiveHeartbeatStamp(LiveBase):
     catalog_result_json = Column(Text, nullable=True)
 
     __table_args__ = (Index("ix_live_heartbeats_device_received", "device_id", "received_at"),)
+
+
+class LiveResumeContract(LiveBase):
+    """Latest retained-contract observation per session for Resume availability."""
+
+    __tablename__ = "live_resume_contracts"
+
+    session_id = Column(String(36), primary_key=True)
+    contract_state = Column(String(32), nullable=False)
+    provider = Column(String(64), nullable=True)
+    provider_session_id = Column(String(255), nullable=True)
+    cwd = Column(String(1024), nullable=True)
+    unavailable_reason = Column(String(128), nullable=True)
+    source = Column(String(64), nullable=False)
+    observed_at = Column(DateTime(timezone=True), nullable=False)
+    valid_until = Column(DateTime(timezone=True), nullable=False)
+    evidence_hash = Column(String(64), nullable=False)
+    updated_commit_seq = Column(BigInteger, nullable=False, server_default=text("0"))
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+
+
+class LiveSessionState(LiveBase):
+    """1:1 typed live state per session for activity, delegation, and runtime metadata."""
+
+    __tablename__ = "live_session_state"
+
+    session_id = Column(String(36), primary_key=True)
+    updated_commit_seq = Column(BigInteger, nullable=False, server_default=text("0"))
+    updated_at = Column(DateTime(timezone=True), nullable=False)
+
+    # Activity axis: three independent clocks (observed_at, received_at, asserted_at)
+    # plus a bounded per-source clip map for dual-source providers (Claude Console).
+    activity_run_id = Column(String(36), nullable=True)
+    activity_kind = Column(String(32), nullable=True)
+    activity_raw_kind = Column(String(64), nullable=True)
+    activity_tool = Column(String(255), nullable=True)
+    activity_source = Column(String(64), nullable=True)
+    activity_observed_at = Column(DateTime(timezone=True), nullable=True)
+    activity_received_at = Column(DateTime(timezone=True), nullable=True)
+    activity_valid_until = Column(DateTime(timezone=True), nullable=True)
+    activity_asserted_at = Column(DateTime(timezone=True), nullable=True)
+    activity_sources_json = Column(Text, nullable=True)
+
+    # Delegation axis: indexed scalars for visibility plus bounded per-source clips
+    # and active-run lifecycle edges.
+    delegation_run_id = Column(String(36), nullable=True)
+    delegation_count = Column(Integer, nullable=False, server_default=text("0"))
+    delegation_valid_until = Column(DateTime(timezone=True), nullable=True)
+    delegation_sources_json = Column(Text, nullable=True)
+    delegation_edges_json = Column(Text, nullable=True)
+
+    # Runtime metadata axis (usage, crons, permission mode, provider failures).
+    runtime_meta_json = Column(Text, nullable=True)
+    runtime_meta_updated_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_live_session_state_activity_live", "activity_valid_until"),
+        Index("ix_live_session_state_delegation_live", "delegation_valid_until", "delegation_count"),
+    )

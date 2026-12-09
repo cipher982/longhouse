@@ -27,6 +27,7 @@ from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.fact_reducer import reduce_fact_batch_setwise
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import apply_state_from_facts
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import _MACHINE_HEALTH_QUERY_FIELDS
@@ -539,6 +540,35 @@ class MachinesMixin:
                 stale=sum(part.stale for part in reduced_parts),
                 conflicts=sum(part.conflicts for part in reduced_parts),
             )
+            event_session_ids = sorted({str(event.session_id) for event in events if event.session_id is not None})
+            runtime_asserted: dict[str, datetime] = {}
+            if event_session_ids:
+                from zerg.models.live_store import LiveRuntimeState
+
+                for row in connection.execute(
+                    select(LiveRuntimeState.session_id, LiveRuntimeState.last_asserted_at).where(
+                        LiveRuntimeState.session_id.in_(event_session_ids),
+                        LiveRuntimeState.last_asserted_at.is_not(None),
+                    )
+                ).all():
+                    asserted = _as_aware_utc(row.last_asserted_at)
+                    if asserted is not None:
+                        sid = str(row.session_id)
+                        prev = runtime_asserted.get(sid)
+                        if prev is None or asserted > prev:
+                            runtime_asserted[sid] = asserted
+            if all_facts or runtime_asserted:
+                try:
+                    with connection.begin_nested():
+                        apply_state_from_facts(
+                            connection,
+                            all_facts,
+                            received_at=observed_at,
+                            commit_seq=commit_seq,
+                            runtime_asserted_by_session=runtime_asserted,
+                        )
+                except Exception:
+                    logging.getLogger(__name__).warning("state_writer shadow mirror failed during runtime apply", exc_info=True)
             return {
                 **result.model_dump(mode="json"),
                 "commit_seq": str(commit_seq),

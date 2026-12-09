@@ -1752,6 +1752,11 @@ def initialize_catalog_schema(engine: Engine) -> CatalogMeta:
     _reconcile_session_render_state(engine)
     _reconcile_vocabulary(engine)
     _initialize_storage_telemetry_accounting(engine)
+    if has_meta_table:
+        from zerg.catalogd.state_writer import backfill_live_session_state_from_fact_heads
+
+        with engine.begin() as connection:
+            backfill_live_session_state_from_fact_heads(connection)
 
     return read_catalog_meta(engine)
 

@@ -24,6 +24,7 @@ from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import RawObject as LiveRawObject
 from zerg.catalogd.models import SessionProviderFact
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store_mixins._common import _RUNTIME_FAILURES_KEPT
 from zerg.catalogd.store_mixins._common import _as_aware_utc
 from zerg.catalogd.store_mixins._common import _canonical_decimal_str
@@ -1107,6 +1108,16 @@ def _reconcile_delegation_from_task_notifications(
         received_at=now,
         commit_seq_override=commit_seq,
     )
+    try:
+        with connection.begin_nested():
+            apply_state_from_facts(
+                connection,
+                reducer_facts,
+                received_at=now,
+                commit_seq=int(commit_seq or reduced.commit_seq),
+            )
+    except Exception:
+        pass
     return reduced.changed_heads
 
 
