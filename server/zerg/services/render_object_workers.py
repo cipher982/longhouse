@@ -266,9 +266,14 @@ class RenderObjectWorkerPool:
             raise RenderObjectWorkerError("render worker pool is closed")
         if lane not in {"live", "repair"}:
             raise ValueError("render worker lane must be live or repair")
-        if operation_timeout_seconds is None:
-            operation_timeout_seconds = REPAIR_SEAL_DEADLINE_SECONDS if lane == "repair" else LIVE_SEAL_DEADLINE_SECONDS
         owner = self._pool_for_lane(lane)
+        if operation_timeout_seconds is None:
+            # The deadline runs from submit, so on a lane whose worker has not
+            # answered yet it includes the spawn. 3 s killed a worker still
+            # spawning on the loaded canary (2026-12-09 18:26, `storage_worker_unavailable`)
+            # and made the next write spawn another; a cold lane gets the repair seal's 10 s.
+            cold = owner.warming()
+            operation_timeout_seconds = REPAIR_SEAL_DEADLINE_SECONDS if lane == "repair" or cold else LIVE_SEAL_DEADLINE_SECONDS
         queue_timeout_seconds = write_queue_deadline(lane, queue_timeout_seconds, owner)
         if not await owner.recover():
             raise RenderObjectWorkerBusy(f"render {lane} workers are unavailable while child cleanup is pending")

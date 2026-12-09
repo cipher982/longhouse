@@ -44,15 +44,16 @@ from zerg.storage_v2.raw_objects import seal_raw_object
 LIVE_WRITE_QUEUE_DEADLINE_SECONDS = 0.25
 REPAIR_WRITE_QUEUE_DEADLINE_SECONDS = 5.0
 # A lane whose worker is not running yet (lazy start, or reaped after
-# LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS) spends its first write spawning one,
-# about 1.4 s on a hosted tenant, while that write holds a slot. Failing the
-# live writes queued behind it after 0.25 s answered each with a 5 s
-# Retry-After: on 2026-12-08 every hosted shipper bench run had 4 of its 6 live
-# probes refused that way (p50 5.6 s against a 10 s SLA, and failed when one was
-# refused twice). While its worker warms up, a live write waits as long as a
-# refusal would have made it wait; once warm it fails fast again.
-LIVE_COLD_START_QUEUE_DEADLINE_SECONDS = 5.0
-WORKER_WARMUP_SECONDS = 5.0
+# LONGHOUSE_OBJECT_WORKER_IDLE_SECONDS) spends its first write spawning one
+# while that write holds a slot: about 1.4 s on a quiet hosted tenant, 2.5 s on
+# the canary, and 7-8 s per request on the loaded canary of 2026-12-09 18:26.
+# Failing the live writes queued behind it after 0.25 s answered each with a
+# 5 s Retry-After (2026-12-08: 4 of 6 bench live probes on every run). So until
+# the lane's worker has answered once, a live write waits for it: 10 s covers
+# the loaded spawn with margin, and waiting is never slower than a refusal,
+# which costs the 5 s Retry-After plus the same wait again. A warm, full live
+# lane still fails fast.
+LIVE_COLD_START_QUEUE_DEADLINE_SECONDS = 10.0
 
 
 def write_queue_deadline(lane: str, requested: float | None = None, owner: "_OwnedProcessPool | None" = None) -> float:
@@ -251,8 +252,9 @@ class _OwnedProcessPool:
         self._dispatcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix="object-worker-submit")
         self._active_calls = 0
         self._last_used_monotonic = monotonic()
-        # When the current executor generation got its first call (None: not yet, so it has no child).
-        self._generation_first_call: float | None = None
+        # Whether the current executor generation's worker has answered a call
+        # (until then a call waits on its spawn, not on work).
+        self._generation_answered = False
         self._closed = False
 
     def _new_executor(self) -> ProcessPoolExecutor:
@@ -279,19 +281,20 @@ class _OwnedProcessPool:
 
         self._active_calls += 1
         self._last_used_monotonic = monotonic()
-        if executor is self.executor and self._generation_first_call is None:
-            self._generation_first_call = self._last_used_monotonic
         return asyncio.ensure_future(self._submit_and_wait(executor, fn, args))
 
     def warming(self) -> bool:
-        """True until the current generation's child has had WORKER_WARMUP_SECONDS to spawn and import."""
+        """True until the current generation's worker has answered a call.
 
-        first = self._generation_first_call
-        return first is None or monotonic() - first < WORKER_WARMUP_SECONDS
+        A fixed 5 s allowance after the first call missed the loaded canary's
+        7-8 s spawns; whether the worker has answered is the fact itself.
+        """
+
+        return not self._generation_answered
 
     def _replace_executor(self) -> None:
         self.executor = self._new_executor()
-        self._generation_first_call = None
+        self._generation_answered = False
 
     async def _submit_and_wait(self, executor: ProcessPoolExecutor, fn: Callable[..., Any], args: tuple[Any, ...]) -> Any:
         try:
@@ -305,10 +308,23 @@ class _OwnedProcessPool:
                 # reaching it, or the pool is closed. Both read as a broken pool:
                 # the caller retries on the current generation or fails typed.
                 raise BrokenProcessPool(str(exc)) from exc
-            return await asyncio.wrap_future(submitted)
+            try:
+                result = await asyncio.wrap_future(submitted)
+            except (BrokenProcessPool, asyncio.CancelledError):
+                raise
+            except BaseException:
+                # The function failed in a running worker: it is up.
+                self._mark_answered(executor)
+                raise
+            self._mark_answered(executor)
+            return result
         finally:
             self._active_calls = max(0, self._active_calls - 1)
             self._last_used_monotonic = monotonic()
+
+    def _mark_answered(self, executor: ProcessPoolExecutor) -> None:
+        if executor is self.executor:
+            self._generation_answered = True
 
     async def reap_if_idle(self, idle_timeout_seconds: float) -> bool:
         """Retire live worker children after ``idle_timeout_seconds`` of inactivity.
