@@ -927,8 +927,10 @@ def print_table(results: list[Result], current: str) -> None:
         print(f"{r.status:<14}  {r.gate:<{width}}  {r.last_run or '-':<22}  {r.receipt or '-'}")
         print(f"{'':<14}  {r.title}")
         for line in r.why:
-            if line:
-                print(f"{'':<16}- {line}")
+            # A reason can carry a whole log (the upgrade check does); the receipt URL holds the rest.
+            head = line.strip().splitlines()[0] if line.strip() else ""
+            if head:
+                print(f"{'':<16}- {head[:300]}")
     passed = sum(r.ok for r in results)
     unread = sum(r.status == UNREADABLE for r in results)
     print(f"{passed}/{len(results)} gates pass" + (f"; {unread} could not be read (not counted as failures)" if unread else ""))
