@@ -264,6 +264,26 @@ fn interface_addr_from_flags(addr: IpAddr, flags: libc::c_int) -> InterfaceAddr 
 }
 
 #[cfg(unix)]
+unsafe fn ip_addr_from_sockaddr(sa: *const libc::sockaddr) -> Option<IpAddr> {
+    if sa.is_null() {
+        return None;
+    }
+    match i32::from((*sa).sa_family) {
+        libc::AF_INET => {
+            let sin = &*(sa as *const libc::sockaddr_in);
+            Some(IpAddr::V4(Ipv4Addr::from(u32::from_be(
+                sin.sin_addr.s_addr,
+            ))))
+        }
+        libc::AF_INET6 => {
+            let sin6 = &*(sa as *const libc::sockaddr_in6);
+            Some(IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr)))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(unix)]
 fn system_interface_addrs() -> Vec<InterfaceAddr> {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `head` with a list this function frees below.
@@ -276,23 +296,10 @@ fn system_interface_addrs() -> Vec<InterfaceAddr> {
         // SAFETY: `cursor` is a node of the list getifaddrs returned.
         let entry = unsafe { &*cursor };
         cursor = entry.ifa_next;
-        if entry.ifa_addr.is_null() {
-            continue;
-        }
         // SAFETY: a non-null ifa_addr points at a sockaddr whose family says
         // which sockaddr_* it is.
-        let addr = unsafe {
-            match i32::from((*entry.ifa_addr).sa_family) {
-                libc::AF_INET => {
-                    let sin = &*(entry.ifa_addr as *const libc::sockaddr_in);
-                    IpAddr::V4(Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)))
-                }
-                libc::AF_INET6 => {
-                    let sin6 = &*(entry.ifa_addr as *const libc::sockaddr_in6);
-                    IpAddr::V6(Ipv6Addr::from(sin6.sin6_addr.s6_addr))
-                }
-                _ => continue,
-            }
+        let Some(addr) = (unsafe { ip_addr_from_sockaddr(entry.ifa_addr) }) else {
+            continue;
         };
         let flags = entry.ifa_flags as libc::c_int;
         out.push(interface_addr_from_flags(addr, flags));
@@ -759,12 +766,46 @@ mod tests {
             }),
             "missing IPv4 loopback: {interfaces:?}"
         );
-        assert!(
-            interfaces.iter().any(|entry| {
-                entry.addr == IpAddr::V6(Ipv6Addr::LOCALHOST) && entry.up && !entry.point_to_point
-            }),
-            "missing IPv6 loopback: {interfaces:?}"
+        // Only require ::1 from getifaddrs when the host actually has IPv6 loopback enabled;
+        // IPv6-disabled Linux containers have no ::1 interface. The AF_INET6 decoding path
+        // itself is covered unconditionally by `ip_addr_from_sockaddr_decodes_ipv4_ipv6_and_ignores_other_families`.
+        if std::net::TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            assert!(
+                interfaces.iter().any(|entry| {
+                    entry.addr == IpAddr::V6(Ipv6Addr::LOCALHOST)
+                        && entry.up
+                        && !entry.point_to_point
+                }),
+                "missing IPv6 loopback: {interfaces:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ip_addr_from_sockaddr_decodes_ipv4_ipv6_and_ignores_other_families() {
+        assert_eq!(unsafe { ip_addr_from_sockaddr(std::ptr::null()) }, None);
+
+        let mut sin: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+        sin.sin_family = libc::AF_INET as libc::sa_family_t;
+        sin.sin_addr.s_addr = u32::from(Ipv4Addr::new(100, 64, 1, 2)).to_be();
+        assert_eq!(
+            unsafe { ip_addr_from_sockaddr((&sin as *const libc::sockaddr_in).cast()) },
+            Some(IpAddr::V4(Ipv4Addr::new(100, 64, 1, 2)))
         );
+
+        let tailscale_v6: Ipv6Addr = "fd7a:115c:a1e0::1".parse().unwrap();
+        let mut sin6: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+        sin6.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+        sin6.sin6_addr.s6_addr = tailscale_v6.octets();
+        assert_eq!(
+            unsafe { ip_addr_from_sockaddr((&sin6 as *const libc::sockaddr_in6).cast()) },
+            Some(IpAddr::V6(tailscale_v6))
+        );
+
+        let mut unspec: libc::sockaddr = unsafe { std::mem::zeroed() };
+        unspec.sa_family = libc::AF_UNSPEC as libc::sa_family_t;
+        assert_eq!(unsafe { ip_addr_from_sockaddr(&unspec) }, None);
     }
 
     #[cfg(unix)]

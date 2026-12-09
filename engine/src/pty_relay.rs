@@ -735,9 +735,11 @@ mod tests {
         } else {
             std::ptr::null_mut()
         };
-        let size = terminal_winsize(-1);
+        // Linux's `libc::forkpty` takes `*const winsize`, while macOS takes `*mut winsize`.
+        let mut size = terminal_winsize(-1);
+        let size_ptr: *mut libc::winsize = &mut size;
         let pid =
-            unsafe { libc::forkpty(&mut master, slave_name_ptr, std::ptr::null_mut(), &size) };
+            unsafe { libc::forkpty(&mut master, slave_name_ptr, std::ptr::null_mut(), size_ptr) };
         assert!(
             pid >= 0,
             "forkpty failed: {}",
