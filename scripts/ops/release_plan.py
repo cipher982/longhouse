@@ -321,10 +321,11 @@ def plan(sha: str, dogfood: bool, rollback: bool, wait_ci: int = 0, settle: int 
         return {**result, "hold": "true",
                 "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}) and CI is "
                           f"green, but the schema deploy stops {DOGFOOD} and waits for the quiet window "
-                          f"({result['window']}); the canary runs now. To deploy it now: release.yml -f sha={sha} "
-                          "-f dogfood=true -f schema_now=true"}
+                          f"({result['window']}); the canary runs now. {paths.schema_pause_note(DOGFOOD)} To deploy it "
+                          f"now: release.yml -f sha={sha} -f dogfood=true -f schema_now=true"}
     return {**result, "reason": f"{served[:12]}..{sha[:12]} changes what {DOGFOOD}'s database holds ({result['schema']}): "
-                                "dogfood waits for the canary" + (" and Hosted Live QA" if sensitive else "")}
+                                "dogfood waits for the canary" + (" and Hosted Live QA" if sensitive else "")
+                                + f". {paths.schema_pause_note(DOGFOOD)}"}
 
 
 def main_head() -> str:

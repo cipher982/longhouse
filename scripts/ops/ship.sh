@@ -204,6 +204,13 @@ land_commit() {  # land_commit <onto> <sha>: prints the commit to push; returns 
   echo "$tip"
 }
 
+# A schema range stops dogfood when it deploys: say so now, before the push, so the agent can tell David. Never blocks.
+if [[ "$BRANCH" == "main" ]]; then
+  schema_base="$(git -C "$ROOT" merge-base refs/remotes/origin/main "$SHA" 2>/dev/null || true)"
+  [[ -z "$schema_base" ]] || python3 "$ROOT/scripts/ops/dogfood_sensitive_paths.py" --repo "$ROOT" schema \
+    --base "$schema_base" --head "$SHA" || true
+fi
+
 ORIGINAL_SHA="$SHA"
 LANDED=0
 for attempt in 1 2 3 4 5; do

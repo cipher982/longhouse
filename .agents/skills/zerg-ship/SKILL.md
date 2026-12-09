@@ -45,7 +45,9 @@ the canary still runs, the schema-lane job is skipped, and `schema-window.yml` d
 release inside the window. To deploy one now:
 `gh workflow run release.yml -f sha=<sha> -f dogfood=true -f schema_now=true -f schema_now_confirm=<today's UTC date, YYYY-MM-DD>`
 (without the date Plan fails). **An agent dispatches `schema_now` only when David asks for it in that session, never on its own**, because it stops the dogfood tenant
-outside the quiet window. While such a
+outside the quiet window. Before it pushes a schema range, `make ship` prints `SCHEMA CHANGE` with the
+paths and the expected pause (about 75 s of closed writes on david010, sometimes 10+ min); it
+never blocks. Tell David when you see it. While such a
 range is unserved, newer fast-lane commits wait behind it too (dogfood never moves past an
 unserved schema change). The control plane
 rolls back an image that fails readiness. A red main after a fast deploy is fixed

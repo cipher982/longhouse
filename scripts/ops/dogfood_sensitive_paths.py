@@ -172,6 +172,19 @@ def schema_changes(repo: str | Path, base: str, head: str, policy: str | Path = 
     return found
 
 
+# How long a schema deploy stops dogfood: david010's last ten schema deploys (2026-12-04 to 12-09, control-plane
+# deployment phases, drain start to reopen end) closed writes 60, 67, 70, 72, 72, 74, 74, 151, 167, 585 and 773 s.
+# The recovery point and migration scale with the tenant's data; a warm (non-schema) deploy closes them for 3-10 s.
+SCHEMA_PAUSE_TYPICAL_S = 75
+SCHEMA_PAUSE_RANGE = "60-170 s, twice 10-13 min"
+
+
+def schema_pause_note(dogfood: str = "david010") -> str:
+    """One sentence an agent can repeat to David before a schema range deploys."""
+    return (f"A schema deploy stops {dogfood} and pauses writes for about {SCHEMA_PAUSE_TYPICAL_S} s "
+            f"(recent ones: {SCHEMA_PAUSE_RANGE}).")
+
+
 def has_sensitive_paths(repo: str | Path, base: str, head: str,
                         policy: str | Path = POLICY) -> bool:
     return bool(matching_sensitive_paths(repo, base, head, policy))
@@ -184,10 +197,29 @@ def main(argv: list[str] | None = None) -> int:
     check = sub.add_parser("check", help="check whether base..head touches a sensitive path")
     check.add_argument("--base", required=True)
     check.add_argument("--head", required=True)
+    schema = sub.add_parser("schema", help="warn (never fail) when base..head changes what dogfood's database holds")
+    schema.add_argument("--base", required=True)
+    schema.add_argument("--head", required=True)
     preview = sub.add_parser("live-preview", help="print the newest commit in base..head that touches a live-preview path (nothing if none)")
     preview.add_argument("--base", required=True)
     preview.add_argument("--head", required=True)
     args = parser.parse_args(argv)
+    if args.command == "schema":
+        try:
+            found = schema_changes(args.repo, args.base, args.head)
+        except (OSError, ValueError, RuntimeError, tomllib.TOMLDecodeError) as exc:
+            print(f"dogfood-sensitive-paths: could not tell whether this changes the schema: {exc}", file=sys.stderr)
+            return 0
+        if found:
+            print("", file=sys.stderr)
+            print("SCHEMA CHANGE: this push changes what dogfood's database holds:", file=sys.stderr)
+            for path in found:
+                print(f"  {path}", file=sys.stderr)
+            print(f"{schema_pause_note()} Release holds it for green CI and the canary and deploys it in the quiet "
+                  "window (02:00-06:00 America/Chicago) unless David asks for schema_now. Tell David before it "
+                  "deploys.", file=sys.stderr)
+            print("", file=sys.stderr)
+        return 0
     if args.command == "live-preview":
         try:
             commit = newest_live_preview_commit(args.repo, args.base, args.head)
