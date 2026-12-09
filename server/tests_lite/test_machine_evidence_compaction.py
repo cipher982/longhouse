@@ -289,7 +289,12 @@ def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_cat
     assert full_raw_size > compact_raw_size
     assert full_gzip_size > compact_gzip_size
 
-    expected_head_keys = {(fact.family, fact.subject_key, fact.source, fact.source_epoch, fact.evidence_hash) for fact in full_facts}
+    served_families = {"activity", "control", "continuation"}
+    expected_head_keys = {
+        (fact.family, fact.subject_key, fact.source, fact.source_epoch, fact.evidence_hash)
+        for fact in full_facts
+        if fact.family in served_families
+    }
     headers = _headers(live_catalog, "evidence-compaction-machine")
     full_response = live_catalog_client.post(
         "/agents/heartbeat",
@@ -300,6 +305,7 @@ def test_compacted_machine_evidence_preserves_facts_and_heartbeat_heads(live_cat
     full_disposition = full_response.headers["x-longhouse-machine-evidence"]
     assert full_disposition == "applied"
     full_heads = _fact_heads()
+    assert {row["family"] for row in full_heads} == served_families
     assert len(full_heads) == len(expected_head_keys)
     assert _fact_head_keys(full_heads) == expected_head_keys
 

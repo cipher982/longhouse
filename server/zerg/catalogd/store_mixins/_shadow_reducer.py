@@ -40,6 +40,13 @@ from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
 
+# Heartbeat families that are actually read on served state paths.
+# `run` terminal facts are still validated and acted on by
+# `_apply_exact_run_terminal_evidence`; `process`, `transcript`, and
+# `readiness` are never read on any served path and no longer occupy
+# fact_heads/fact_receipts or the global 2,048-head prune pools.
+_SERVED_HEARTBEAT_FACT_FAMILIES = frozenset({"activity", "control", "continuation"})
+
 
 @dataclass(frozen=True, slots=True)
 class PreparedHeartbeatEvidence:
@@ -89,7 +96,8 @@ def _apply_shadow_reducer(
             if evidence_status != "ready":
                 return {"status": evidence_status}
             timer.mark("extract_facts")
-            reducer_facts, coalesced = coalesce_renewals(connection, facts)
+            served_facts = [fact for fact in facts if fact.family in _SERVED_HEARTBEAT_FACT_FAMILIES]
+            reducer_facts, coalesced = coalesce_renewals(connection, served_facts)
             timer.mark("coalesce_renewals")
             reduced = reduce_fact_batch_setwise(
                 connection,
