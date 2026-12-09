@@ -935,7 +935,7 @@ fn collect_outbox_impl(
                 session_id: session_id.clone(),
                 provider: provider.clone(),
                 phase: phase.clone(),
-                observed_at: observed_at.clone(),
+                observed_at,
                 transcript_path,
             });
         }
@@ -1441,7 +1441,7 @@ fn collect_runtime_event_outbox_bounded(
 /// what the Runtime Host compares; the remaining keys only make equal-time
 /// batches deterministic rather than dependent on map iteration order.
 fn sort_by_observation(posts: &mut [PendingRuntimeEventPost]) {
-    posts.sort_by(|left, right| observation_order(left).cmp(&observation_order(right)));
+    posts.sort_by_key(observation_order);
 }
 
 /// Observation time first — it is what the Runtime Host compares — then keys
@@ -2109,7 +2109,7 @@ fn delegation_observed_at(pending: &PendingPresenceFile) -> DateTime<Utc> {
         .and_then(|delegation| delegation.get("observed_at"))
         .and_then(Value::as_str)
         .and_then(parse_rfc3339_utc)
-        .unwrap_or_else(|| pending.observed_at.clone())
+        .unwrap_or(pending.observed_at)
 }
 
 fn prune_stale_dot_file(entry: &std::fs::DirEntry, path: &Path, now: SystemTime) {

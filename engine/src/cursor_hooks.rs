@@ -173,8 +173,8 @@ pub fn lifecycle(event: &str) {
         return;
     }
     let now = Utc::now().to_rfc3339();
-    if claim.get("conversation_uuid").and_then(Value::as_str) != Some(conversation) {
-        if !is_foreground_conversation_rollover(event, &payload)
+    if claim.get("conversation_uuid").and_then(Value::as_str) != Some(conversation)
+        && (!is_foreground_conversation_rollover(event, &payload)
             || !rotate_cursor_conversation(
                 &root,
                 &claim_path,
@@ -182,11 +182,10 @@ pub fn lifecycle(event: &str) {
                 &session_id,
                 conversation,
                 &now,
-            )
-        {
-            println!("{{}}");
-            return;
-        }
+            ))
+    {
+        println!("{{}}");
+        return;
     }
     let phase = match event {
         "beforeSubmitPrompt"

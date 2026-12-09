@@ -34,7 +34,7 @@ impl ErrorTracker {
     /// Logs the 1st failure and every 100th after that.
     pub fn record_error(&self) -> bool {
         let n = self.inner.total_since_reset.fetch_add(1, Ordering::Relaxed);
-        n == 0 || (n + 1) % 100 == 0
+        n == 0 || (n + 1).is_multiple_of(100)
     }
 
     /// Call on success. Returns Some(count) if recovering from errors.

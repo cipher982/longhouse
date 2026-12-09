@@ -22,6 +22,7 @@ pub const LOCK_FILE_NAME: &str = "machine-agent.lock";
 #[derive(Debug)]
 pub struct MachineAgentLock {
     _file: File,
+    #[allow(dead_code)]
     path: PathBuf,
 }
 
@@ -35,6 +36,7 @@ pub enum Acquired {
 }
 
 impl MachineAgentLock {
+    #[allow(dead_code)]
     pub fn path(&self) -> &Path {
         &self.path
     }

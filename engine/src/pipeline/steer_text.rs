@@ -56,6 +56,7 @@ pub(crate) fn steer_from_context(context: &str) -> Option<(&str, Option<&str>)> 
 }
 
 /// The text a steer context carries (see `steer_from_context`).
+#[cfg(test)]
 pub(crate) fn steer_text_from_context(context: &str) -> Option<&str> {
     steer_from_context(context).map(|(text, _)| text)
 }

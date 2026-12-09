@@ -172,6 +172,7 @@ impl std::error::Error for StorageV2EnvelopeRejected {}
 #[derive(Debug, Clone)]
 pub struct StorageV2SessionDeleted {
     pub message: String,
+    #[allow(dead_code)]
     pub response_body: String,
 }
 

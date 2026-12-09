@@ -447,7 +447,7 @@ pub fn bounded_heartbeat_error(error: &str) -> String {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct ShippingProgress {
     pub pending_work: bool,
     pub stalled: bool,
@@ -459,17 +459,6 @@ pub struct ShippingProgress {
 // Native status publication and its consumer add latency after the daemon's
 // monotonic observation crosses the boundary.
 const SHIPPING_PROGRESS_STALL_THRESHOLD_SECS: u64 = 55;
-
-impl Default for ShippingProgress {
-    fn default() -> Self {
-        Self {
-            pending_work: false,
-            stalled: false,
-            seconds_without_progress: 0,
-            observed_at: String::new(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ShippingProgressObservation {
@@ -699,9 +688,7 @@ fn evidence_identity_key_fingerprint(
     identity: &EvidenceIdentity,
     hash_builder: &impl BuildHasher,
 ) -> u64 {
-    let mut hasher = hash_builder.build_hasher();
-    evidence_identity_key_ref(identity).hash(&mut hasher);
-    hasher.finish()
+    hash_builder.hash_one(evidence_identity_key_ref(identity))
 }
 
 fn acknowledged_evidence_hash<'a>(
@@ -5507,7 +5494,7 @@ fn disk_free_bytes(path: &std::path::Path) -> u64 {
         let mut stat: MaybeUninit<libc::statvfs> = MaybeUninit::uninit();
         if libc::statvfs(path_str.as_ptr(), stat.as_mut_ptr()) == 0 {
             let s = stat.assume_init();
-            (s.f_bavail as u64) * (s.f_frsize as u64)
+            s.f_bavail * s.f_frsize
         } else {
             0
         }
@@ -7143,7 +7130,7 @@ mod tests {
         assert_eq!(session.workspace, ResolvedWorkspace::default());
         assert_eq!(session.bridge.ui_presence, None);
         assert_eq!(session.bridge.launch_mode, None);
-        assert_eq!(session.evidence.process_observed, false);
+        assert!(!session.evidence.process_observed);
     }
 
     #[test]
@@ -7173,8 +7160,8 @@ mod tests {
         assert_eq!(session.phase, None);
         assert_eq!(session.provider_session_id, None);
         assert_eq!(session.bridge.status, None);
-        assert_eq!(session.evidence.process_observed, false);
-        assert_eq!(session.evidence.transcript_observed, false);
+        assert!(!session.evidence.process_observed);
+        assert!(!session.evidence.transcript_observed);
         assert_eq!(
             session.evidence.join_keys,
             vec!["session_id=managed-codex".to_string()]
@@ -7240,8 +7227,8 @@ mod tests {
             session.process.process_start_time.as_deref(),
             Some("Mon May  5 11:59:00 2026")
         );
-        assert_eq!(session.evidence.process_observed, true);
-        assert_eq!(session.evidence.transcript_observed, true);
+        assert!(session.evidence.process_observed);
+        assert!(session.evidence.transcript_observed);
         assert_eq!(
             session.evidence.join_keys,
             vec![
@@ -9024,7 +9011,7 @@ mod tests {
             &[],
             &[],
             &[],
-            &[binding.clone()],
+            std::slice::from_ref(&binding),
             &[],
             true,
             true,

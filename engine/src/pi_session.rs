@@ -201,7 +201,7 @@ fn agent_dir(cwd: &Path) -> Result<PathBuf> {
 fn encoded_cwd(cwd: &Path) -> String {
     let resolved = absolute_path(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let text = resolved.to_string_lossy();
-    let without_root = text.trim_start_matches(|character| character == '/' || character == '\\');
+    let without_root = text.trim_start_matches(['/', '\\']);
     format!(
         "--{}--",
         without_root
@@ -344,7 +344,7 @@ pub fn bind_discovered_source(
         };
         let provider_thread_id = claim
             .provider_identity_confirmed
-            .then(|| claim.provider_thread_id.as_deref())
+            .then_some(claim.provider_thread_id.as_deref())
             .flatten()
             .and_then(normalized_uuid);
         let exact_source = claim

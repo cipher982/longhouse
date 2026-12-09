@@ -264,7 +264,6 @@ pub type BlobLookup<'a> = &'a dyn Fn(&str, &str) -> Option<Vec<u8>>;
 /// compared before they are trusted: a store that disagrees with its own name
 /// yields no media rather than bytes of unknown provenance. Symlinks, paths
 /// that leave the store, and oversized blobs are all refused.
-
 pub fn provider_blob_bytes(blob_root: &Path, reference: &str, mime_type: &str) -> Option<Vec<u8>> {
     blob_media_bytes(blob_root, reference, mime_type)
 }

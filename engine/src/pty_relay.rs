@@ -398,9 +398,8 @@ impl DraftState {
                 return;
             }
             EscapeState::ControlString { prev_esc, seen } => {
-                if prev_esc && byte == b'\\' {
-                    self.escape = EscapeState::None;
-                } else if matches!(byte, 0x07 | 0x9c | 0x18 | 0x1a | b'\r' | b'\n')
+                if (prev_esc && byte == b'\\')
+                    || matches!(byte, 0x07 | 0x9c | 0x18 | 0x1a | b'\r' | b'\n')
                     || seen >= CONTROL_STRING_CAP
                 {
                     self.escape = EscapeState::None;
@@ -543,6 +542,8 @@ impl PtyWriteGuard<'_> {
 /// Relay between the user's terminal and the provider until the provider
 /// exits, `stop` is set, or a side fails. Returns the child's wait status when
 /// the loop itself reaped it (macOS), or `None`.
+// Used by the `longhouse` launcher binary.
+#[allow(dead_code)]
 pub fn relay(
     child: &PtyChild,
     writer: &PtyWriter,
@@ -734,9 +735,9 @@ mod tests {
         } else {
             std::ptr::null_mut()
         };
-        let mut size = terminal_winsize(-1);
+        let size = terminal_winsize(-1);
         let pid =
-            unsafe { libc::forkpty(&mut master, slave_name_ptr, std::ptr::null_mut(), &mut size) };
+            unsafe { libc::forkpty(&mut master, slave_name_ptr, std::ptr::null_mut(), &size) };
         assert!(
             pid >= 0,
             "forkpty failed: {}",

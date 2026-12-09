@@ -60,6 +60,7 @@ impl EpochStartReason {
 pub enum SourceChangeHint {
     None,
     Rewrite,
+    #[allow(dead_code)]
     Rewind,
 }
 
@@ -218,7 +219,8 @@ pub fn observe_source(
                     active.source_epoch.to_string()
                 ],
             )?;
-            let resolution = SourceEpochResolution {
+
+            SourceEpochResolution {
                 source_epoch: active.source_epoch,
                 predecessor_epoch: active.predecessor_epoch,
                 created: false,
@@ -227,8 +229,7 @@ pub fn observe_source(
                 bound_session_id: active
                     .bound_session_id
                     .or_else(|| bound_session_id.map(str::to_string)),
-            };
-            resolution
+            }
         }
         (Some(active), Some(reason)) => {
             tx.execute(
@@ -1110,9 +1111,8 @@ mod tests {
         // Positions stay inside the fixture file because observe_file refuses a
         // cursor past the source length.
         let dir = tempfile::tempdir().unwrap();
-        let (mut conn, epoch) = epoch_at(dir.path(), 4000);
-        let previous =
-            resync_to_host_watermark(&mut conn, epoch, SourceLane::Durable, 3081).unwrap();
+        let (conn, epoch) = epoch_at(dir.path(), 4000);
+        let previous = resync_to_host_watermark(&conn, epoch, SourceLane::Durable, 3081).unwrap();
         assert_eq!(previous, 4000);
         assert_eq!(
             lane_position(&conn, epoch, SourceLane::Durable).unwrap(),
@@ -1125,9 +1125,9 @@ mod tests {
         // A manifest claiming more than local progress is not a rewind, and
         // laundering it into one would acknowledge bytes never receipted.
         let dir = tempfile::tempdir().unwrap();
-        let (mut conn, epoch) = epoch_at(dir.path(), 100);
-        assert!(resync_to_host_watermark(&mut conn, epoch, SourceLane::Durable, 500).is_err());
-        assert!(resync_to_host_watermark(&mut conn, epoch, SourceLane::Durable, 100).is_err());
+        let (conn, epoch) = epoch_at(dir.path(), 100);
+        assert!(resync_to_host_watermark(&conn, epoch, SourceLane::Durable, 500).is_err());
+        assert!(resync_to_host_watermark(&conn, epoch, SourceLane::Durable, 100).is_err());
         assert_eq!(
             lane_position(&conn, epoch, SourceLane::Durable).unwrap(),
             100
@@ -1140,7 +1140,7 @@ mod tests {
         // still work from the corrected position.
         let dir = tempfile::tempdir().unwrap();
         let (mut conn, epoch) = epoch_at(dir.path(), 900);
-        resync_to_host_watermark(&mut conn, epoch, SourceLane::Durable, 500).unwrap();
+        resync_to_host_watermark(&conn, epoch, SourceLane::Durable, 500).unwrap();
         acknowledge_position(&mut conn, epoch, SourceLane::Durable, 500, 900).unwrap();
         assert_eq!(
             lane_position(&conn, epoch, SourceLane::Durable).unwrap(),

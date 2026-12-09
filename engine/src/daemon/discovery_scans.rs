@@ -160,6 +160,7 @@ pub(super) fn start_inventory_task(
 /// fallback intervals have passed since the last one started.
 pub(super) const SCAN_OVERDUE_INTERVALS: u32 = 3;
 
+#[cfg(test)]
 pub(super) fn maybe_start_reconciliation_scan(
     discovery_tasks: &mut JoinSet<DiscoveryTaskResult>,
     providers: &[ProviderConfig],

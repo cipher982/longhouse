@@ -2607,7 +2607,7 @@ mod tests {
 
         assert_eq!(retry_paths(&conn).unwrap().len(), 1, "due immediately");
 
-        quarantine(&mut conn, epoch, "source_epoch_conflict", "range gap").unwrap();
+        quarantine(&conn, epoch, "source_epoch_conflict", "range gap").unwrap();
         assert!(
             retry_paths(&conn).unwrap().is_empty(),
             "a freshly blocked source is postponed, not due right now"
@@ -2639,7 +2639,7 @@ mod tests {
         persist_or_load(&mut conn, &candidate(blocked, "/tmp/blocked.jsonl")).unwrap();
         persist_or_load(&mut conn, &candidate(ready, "/tmp/ready.jsonl")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             blocked,
             "source_epoch_conflict_unresolved",
             "old verdict",
@@ -2682,8 +2682,8 @@ mod tests {
         register_epoch(&conn, invalid, "codex");
         persist_or_load(&mut conn, &candidate(older, "/tmp/older.jsonl")).unwrap();
         persist_or_load(&mut conn, &candidate(invalid, "/tmp/invalid.jsonl")).unwrap();
-        quarantine(&mut conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
-        quarantine(&mut conn, invalid, "envelope_rejected", "bad").unwrap();
+        quarantine(&conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
+        quarantine(&conn, invalid, "envelope_rejected", "bad").unwrap();
         // Blocked for two days: the age curve alone would say six hours.
         conn.execute(
             "UPDATE pending_source_envelope SET blocked_at = ?1",
@@ -2723,8 +2723,8 @@ mod tests {
         register_epoch(&conn, invalid, "codex");
         persist_or_load(&mut conn, &candidate(older, "/tmp/older.jsonl")).unwrap();
         persist_or_load(&mut conn, &candidate(invalid, "/tmp/invalid.jsonl")).unwrap();
-        quarantine(&mut conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
-        quarantine(&mut conn, invalid, "envelope_rejected", "bad").unwrap();
+        quarantine(&conn, older, super::SERVER_OLDER_KIND, "old server").unwrap();
+        quarantine(&conn, invalid, "envelope_rejected", "bad").unwrap();
         assert!(retry_paths(&conn).unwrap().is_empty());
 
         assert_eq!(super::wake_server_older_blocks(&conn).unwrap(), 1);
@@ -2741,7 +2741,7 @@ mod tests {
         let epoch = Uuid::new_v4();
         register_epoch(&conn, epoch, "codex");
         persist_or_load(&mut conn, &candidate(epoch, "/tmp/older.jsonl")).unwrap();
-        quarantine(&mut conn, epoch, super::SERVER_OLDER_KIND, "old server").unwrap();
+        quarantine(&conn, epoch, super::SERVER_OLDER_KIND, "old server").unwrap();
         super::relabel_block(&conn, epoch, "envelope_rejected", "really bad").unwrap();
         let (kind, detail): (String, String) = conn
             .query_row(
@@ -2788,7 +2788,7 @@ mod tests {
         .unwrap();
         persist_or_load(&mut conn, &candidate(current, "/tmp/partial-rebind.db")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             current,
             "source_epoch_conflict_unresolved",
             "host predecessor omitted from lane state",
@@ -2886,7 +2886,7 @@ mod tests {
         .unwrap();
         persist_or_load(&mut conn, &candidate(current, "/tmp/revised-store.db")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             current,
             "source_epoch_conflict_unresolved",
             "host predecessor survived a lost local registry",
@@ -3006,7 +3006,7 @@ mod tests {
         )
         .unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             current,
             "source_epoch_conflict_unresolved",
             "predecessor the host has never seen",
@@ -3107,7 +3107,7 @@ mod tests {
         .unwrap();
         persist_or_load(&mut conn, &candidate(current, "/tmp/replaced-host.jsonl")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             current,
             "source_epoch_conflict_unresolved",
             "recovered predecessor closed",
@@ -3186,7 +3186,7 @@ mod tests {
         let epoch = Uuid::new_v4();
         register_epoch(&conn, epoch, "claude");
         persist_or_load(&mut conn, &candidate(epoch, "/tmp/blocked.jsonl")).unwrap();
-        quarantine(&mut conn, epoch, "source_epoch_conflict", "gap").unwrap();
+        quarantine(&conn, epoch, "source_epoch_conflict", "gap").unwrap();
 
         let read_wake = |conn: &rusqlite::Connection| -> chrono::DateTime<chrono::Utc> {
             let raw: String = conn
@@ -3238,13 +3238,13 @@ mod tests {
         let reconciling = Uuid::new_v4();
         register_epoch(&conn, reconciling, "claude");
         persist_or_load(&mut conn, &candidate(reconciling, "/tmp/a.jsonl")).unwrap();
-        quarantine(&mut conn, reconciling, "source_epoch_conflict", "gap").unwrap();
+        quarantine(&conn, reconciling, "source_epoch_conflict", "gap").unwrap();
 
         let unresolved = Uuid::new_v4();
         register_epoch(&conn, unresolved, "claude");
         persist_or_load(&mut conn, &candidate(unresolved, "/tmp/b.jsonl")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             unresolved,
             "source_epoch_conflict_unresolved",
             "host has no epoch",
@@ -3290,13 +3290,13 @@ mod tests {
         let healing = Uuid::new_v4();
         register_epoch(&conn, healing, "claude");
         persist_or_load(&mut conn, &candidate(healing, "/tmp/healing.jsonl")).unwrap();
-        quarantine(&mut conn, healing, "source_epoch_conflict", "range gap").unwrap();
+        quarantine(&conn, healing, "source_epoch_conflict", "range gap").unwrap();
 
         let stuck = Uuid::new_v4();
         register_epoch(&conn, stuck, "claude");
         persist_or_load(&mut conn, &candidate(stuck, "/tmp/stuck.jsonl")).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             stuck,
             "source_epoch_conflict_unresolved",
             "host has no epoch",
@@ -3815,7 +3815,7 @@ mod tests {
         let blocked = candidate(blocked_epoch, "blocked");
         persist_or_load(&mut conn, &blocked).unwrap();
         assert!(quarantine(
-            &mut conn,
+            &conn,
             blocked_epoch,
             "source_epoch_conflict",
             "proof mismatch"
@@ -3911,7 +3911,7 @@ mod tests {
         persist_or_load(&mut conn, &same_path).unwrap();
         let blocked_envelope = candidate(blocked, "/tmp/blocked.jsonl");
         persist_or_load(&mut conn, &blocked_envelope).unwrap();
-        quarantine(&mut conn, blocked, "fixture", "blocked").unwrap();
+        quarantine(&conn, blocked, "fixture", "blocked").unwrap();
 
         // Selection is by time due. A freshly blocked source is postponed, not
         // excluded — it carries a future `wake_at` and returns on its own once
@@ -3955,7 +3955,7 @@ mod tests {
         let pending = candidate(epoch, "/tmp/cursor.db");
         persist_or_load(&mut conn, &pending).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             epoch,
             "source_epoch_conflict_unresolved",
             "source_epoch_not_found: predecessor is absent",
@@ -4052,7 +4052,7 @@ mod tests {
         let pending = candidate(epoch, "/tmp/cursor.db");
         persist_or_load(&mut conn, &pending).unwrap();
         quarantine(
-            &mut conn,
+            &conn,
             epoch,
             "source_epoch_conflict",
             "fixture replacement conflict",

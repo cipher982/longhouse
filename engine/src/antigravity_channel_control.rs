@@ -470,6 +470,8 @@ async fn send_text_with_timeout(
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

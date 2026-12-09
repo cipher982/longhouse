@@ -85,7 +85,7 @@ pub fn compact_finished_console_logs(
                         .and_then(|modified| now.duration_since(modified).ok());
                     if !metadata.is_file()
                         || metadata.len() < MIN_COMPACT_BYTES
-                        || quiet_for.map_or(true, |quiet| quiet < COMPACT_AFTER)
+                        || quiet_for.is_none_or(|quiet| quiet < COMPACT_AFTER)
                     {
                         continue;
                     }

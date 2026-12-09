@@ -6,6 +6,7 @@
 use std::ffi::CString;
 use std::fs;
 use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
+#[cfg(test)]
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -895,6 +896,7 @@ fn mcp_config_lock(state_path: &Path) -> anyhow::Result<fs::File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(lock_path)?;
     fs2_lock(&lock)?;
     Ok(lock)
@@ -1231,7 +1233,16 @@ fn serve(
                     json!({"ok":false,"error":{"code":"input_not_claimed","message":"Someone is typing in Cursor's terminal; the message waits"}}),
                 );
             }
-            let text = request["text"].as_str().unwrap().as_bytes();
+            let Some(text) = request
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::as_bytes)
+            else {
+                return response(
+                    &mut stream,
+                    json!({"ok":false,"error":{"code":"invalid_request","message":"missing send text"}}),
+                );
+            };
             if let Err(error) = terminal.write(text) {
                 return response(
                     &mut stream,
@@ -1311,7 +1322,17 @@ fn serve(
                         .unwrap_or(default),
                 ))
             };
-            let text = request["text"].as_str().unwrap().as_bytes();
+            let Some(text) = request
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::as_bytes)
+            else {
+                return response(
+                    &mut stream,
+                    json!({"ok":false,"error":{"code":"invalid_request","message":"missing send text"}}),
+                );
+            };
+            #[cfg_attr(not(feature = "qa-fault-injection"), allow(unused_mut))]
             let mut writes = vec![
                 (text, "LH_CURSOR_HELM_TEXT_SETTLE_MS", 300),
                 (
@@ -1332,7 +1353,7 @@ fn serve(
                 );
                 crate::qa_fault::record_fired_named(
                     "cursor_steer_queue_only",
-                    &session_id,
+                    session_id,
                     json!({"generation_id":expected}),
                 );
             }
@@ -1380,7 +1401,7 @@ fn serve(
                 );
                 crate::qa_fault::record_fired_named(
                     "cursor_abort_noop",
-                    &session_id,
+                    session_id,
                     json!({"generation_id":expected}),
                 );
                 return response(
@@ -1458,6 +1479,7 @@ pub fn launch(config: LaunchConfig) -> anyhow::Result<i32> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(dir.join(format!("{session_id}.lock")))?;
     if fs2_lock(&lock).is_err() {
         anyhow::bail!("Cursor Helm session {session_id} is already attached");
@@ -1965,7 +1987,7 @@ mod tests {
         assert_eq!(env.get("LONGHOUSE_CURSOR_REGISTRATION_READY").unwrap(), "1");
         assert_eq!(env.get("LONGHOUSE_PERMISSION_HOOK_ENABLED").unwrap(), "0");
         assert_eq!(env.get("PATH").unwrap(), "/usr/bin");
-        assert!(env.get("LONGHOUSE_SESSION_ID").is_none());
+        assert!(!env.contains_key("LONGHOUSE_SESSION_ID"));
     }
 
     #[test]
@@ -2017,15 +2039,15 @@ mod tests {
         );
         assert_eq!(env.get("LONGHOUSE_MANAGED_PROVIDER").unwrap(), "cursor");
         assert_eq!(env.get("LONGHOUSE_PERMISSION_HOOK_ENABLED").unwrap(), "1");
-        assert!(env.get("LONGHOUSE_HOOK_TOKEN").is_none());
-        assert!(env.get("LONGHOUSE_COORDINATION_TOKEN").is_none());
-        assert!(env.get("LONGHOUSE_SESSION_ID").is_none());
+        assert!(!env.contains_key("LONGHOUSE_HOOK_TOKEN"));
+        assert!(!env.contains_key("LONGHOUSE_COORDINATION_TOKEN"));
+        assert!(!env.contains_key("LONGHOUSE_SESSION_ID"));
         // `claude-channel serve` reads these when they are not passed
         // explicitly, so an inherited value speaks for another session.
-        assert!(env.get("LONGHOUSE_RUN_ID").is_none());
-        assert!(env.get("LONGHOUSE_CHANNEL_SESSION_ID").is_none());
-        assert!(env.get("LONGHOUSE_PROVIDER_SESSION_ID").is_none());
-        assert!(env.get("LONGHOUSE_CHANNEL_CWD").is_none());
+        assert!(!env.contains_key("LONGHOUSE_RUN_ID"));
+        assert!(!env.contains_key("LONGHOUSE_CHANNEL_SESSION_ID"));
+        assert!(!env.contains_key("LONGHOUSE_PROVIDER_SESSION_ID"));
+        assert!(!env.contains_key("LONGHOUSE_CHANNEL_CWD"));
     }
 
     use super::*;
@@ -2750,6 +2772,7 @@ mod tests {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false)
             .open(&lock_path)
             .unwrap();
         let second = fs::OpenOptions::new()

@@ -638,6 +638,8 @@ fn hex_hash(hash: [u8; 32]) -> String {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
 
     #[test]
@@ -1067,7 +1069,7 @@ mod tests {
 
     fn cursor_root(ids: &[u8]) -> Vec<u8> {
         let mut root = Vec::new();
-        for id in ids.chunks_exact(32) {
+        for id in ids.as_chunks::<32>().0 {
             root.extend_from_slice(&[0x0a, 0x20]);
             root.extend_from_slice(id);
         }
@@ -1957,7 +1959,7 @@ mod tests {
                 .unwrap();
         }
         let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
-        let mut drain = |conn: &mut Connection| {
+        let drain = |conn: &mut Connection| {
             let mut ids = Vec::new();
             while let Some(prepared) =
                 prepare_next_cursor_envelope(conn, &capabilities(), &path).unwrap()
@@ -3188,7 +3190,7 @@ mod tests {
         )
         .unwrap();
         pending_source_envelope::quarantine(
-            &mut conn,
+            &conn,
             predecessor,
             "source_epoch_conflict_unresolved",
             "source_epoch_not_found: fixture predecessor absent",
@@ -3306,7 +3308,7 @@ mod tests {
             .unwrap()
             .unwrap();
         pending_source_envelope::quarantine(
-            &mut conn,
+            &conn,
             prepared.source_epoch,
             "source_epoch_conflict_unresolved",
             "source_epoch_not_found: fixture missing local epoch",
@@ -4712,7 +4714,7 @@ mod tests {
 
     #[test]
     fn antigravity_pending_init_holds_sources_then_binds_only_its_native_thread() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
+        let _runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap();
@@ -5723,7 +5725,7 @@ mod tests {
             .unwrap()
             .unwrap();
         pending_source_envelope::quarantine(
-            &mut conn,
+            &conn,
             prepared.source_epoch,
             "source_epoch_conflict",
             "host rejected salvaged identity",
@@ -5952,7 +5954,7 @@ mod tests {
             )
             .unwrap();
         pending_source_envelope::quarantine(
-            &mut conn,
+            &conn,
             correct.source_epoch,
             "source_epoch_conflict_unresolved",
             "source_epoch_not_found after generic admission conflict",
@@ -8700,7 +8702,7 @@ mod tests {
             }
         }
 
-        let (_dir, mut conn, path, prepared) = fixture();
+        let (_dir, mut conn, _path, prepared) = fixture();
         let local_before =
             source_epoch::lane_position(&conn, prepared.source_epoch, SourceLane::Durable).unwrap();
         let mut foreign = manifest_for(&prepared, 0, None);
@@ -8713,7 +8715,7 @@ mod tests {
             local_before
         );
 
-        let (_dir, mut conn, path, prepared) = fixture();
+        let (_dir, mut conn, _path, prepared) = fixture();
         let future = manifest_for(&prepared, prepared.range_start + 1, None);
         assert!(resync_behind_host(&mut conn, &prepared, &future)
             .unwrap()
@@ -8723,7 +8725,7 @@ mod tests {
             prepared.range_start
         );
 
-        let (_dir, mut conn, path, prepared) = fixture();
+        let (_dir, mut conn, _path, prepared) = fixture();
         let predecessor = Uuid::new_v4().to_string();
         let mismatched_predecessor = manifest_for(&prepared, 0, Some(predecessor));
         assert!(
@@ -8736,7 +8738,7 @@ mod tests {
             prepared.range_start
         );
 
-        let (_dir, mut conn, path, prepared) = fixture();
+        let (_dir, mut conn, _path, prepared) = fixture();
         let stale = manifest_for(&prepared, 0, None);
         let pending_before = pending_source_envelope::load_for_epoch(&conn, prepared.source_epoch)
             .unwrap()
@@ -8813,7 +8815,9 @@ mod tests {
             live_catch_up_batch_bytes(LIVE_TARGET_BATCH_BYTES as u64 + 1),
             BACKLOG_TARGET_BATCH_BYTES
         );
-        assert!(BACKLOG_TARGET_BATCH_BYTES > LIVE_TARGET_BATCH_BYTES);
+        const {
+            assert!(BACKLOG_TARGET_BATCH_BYTES > LIVE_TARGET_BATCH_BYTES);
+        }
     }
 
     #[test]

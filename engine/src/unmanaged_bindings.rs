@@ -668,8 +668,8 @@ pub fn collect_from_transcripts(
 ) -> Result<Vec<UnmanagedSessionBinding>, String> {
     let processes = processes
         .iter()
+        .filter(|&process| is_provider_process(&process.command).is_some())
         .cloned()
-        .filter(|process| is_provider_process(&process.command).is_some())
         .collect::<Vec<_>>();
     collect_from_transcripts_with_processes(
         machine_id,

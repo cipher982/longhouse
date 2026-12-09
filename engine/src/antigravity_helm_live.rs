@@ -146,6 +146,7 @@ impl HelmLive {
         }
     }
 
+    #[allow(dead_code)]
     pub fn stop(mut self) {
         self.shutdown();
     }
@@ -309,11 +310,13 @@ fn response_texts(payload: &[u8]) -> Result<(Option<String>, Option<String>), Su
 
 /// The reply text of a model-response step payload. `Ok(None)` while the
 /// response has produced no reply text yet (thinking only).
+#[cfg(test)]
 pub fn reply_text(payload: &[u8]) -> Result<Option<String>, Surprise> {
     response_texts(payload).map(|(reply, _)| reply)
 }
 
 /// The thinking so far of a model-response step payload.
+#[allow(dead_code)]
 pub fn thinking_text(payload: &[u8]) -> Result<Option<String>, Surprise> {
     response_texts(payload).map(|(_, thinking)| thinking)
 }

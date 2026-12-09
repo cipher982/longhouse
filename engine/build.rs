@@ -5,6 +5,8 @@
 //! them via `env!(...)`, so a missing or malformed identity file fails
 //! the build instead of silently producing a binary with no provenance.
 
+#![deny(clippy::unwrap_used)]
+
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -144,9 +146,9 @@ fn main() {
     if let Ok(output) = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(
-            Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap())
+            Path::new(&env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set by Cargo"))
                 .parent()
-                .unwrap(),
+                .expect("engine crate manifest directory has workspace parent"),
         )
         .output()
     {

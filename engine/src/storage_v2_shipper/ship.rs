@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[cfg(test)]
 pub(crate) async fn ship_next_envelope(
     conn: &mut Connection,
     client: &ShipperClient,

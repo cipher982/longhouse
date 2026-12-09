@@ -974,7 +974,7 @@ pub async fn answer_antigravity_acp_elicitation(
     let (result, status) = match decision {
         "answer" => {
             let form = match content {
-                Some(Value::Object(_)) if answers.is_none() => content.cloned().unwrap(),
+                Some(value @ Value::Object(_)) if answers.is_none() => value.clone(),
                 _ => elicitation_content(&params, answers, free_text),
             };
             if form.as_object().is_none_or(|form| form.is_empty()) {
@@ -1670,7 +1670,7 @@ async fn monitor_acp_turn(
                 }
             }
         }
-        if tick % 5 == 0 && cancel_at.is_none() {
+        if tick.is_multiple_of(5) && cancel_at.is_none() {
             cancel_at = cancel_request(&sink.run_id);
         }
         tick += 1;
@@ -1974,7 +1974,7 @@ async fn recovered_claim_liveness(
     }
     #[cfg(target_os = "linux")]
     {
-        return unrecorded_stdout_liveness(stdout_path, &claim.claimed_at);
+        unrecorded_stdout_liveness(stdout_path, &claim.claimed_at)
     }
     #[cfg(target_os = "macos")]
     {
@@ -2614,6 +2614,8 @@ fn normalized_optional(value: &Option<String>) -> Option<String> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 
@@ -4839,7 +4841,7 @@ while True:
             &steered.run_id,
             &steered.session_id,
             "LIVE_STEER_NOW change course",
-            &[png.clone()],
+            std::slice::from_ref(&png),
         )
         .await;
         let claim = live_terminal(&steered.run_id, budget).await;

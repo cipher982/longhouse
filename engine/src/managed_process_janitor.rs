@@ -125,9 +125,7 @@ pub fn find_orphan_processes(
             if uuid::Uuid::parse_str(&session_id).is_err() {
                 return None;
             }
-            if crate::unmanaged_bindings::is_provider_process(&fact.command).is_none() {
-                return None;
-            }
+            crate::unmanaged_bindings::is_provider_process(&fact.command)?;
             if retained_session_ids.contains(&session_id) {
                 return None;
             }

@@ -185,7 +185,7 @@ pub async fn start(contract: &Value, binary: OsString) -> Result<Value, SignInEr
         // Keep draining output so the CLI never blocks on a full pipe.
         let drain = async { while line_rx.recv().await.is_some() {} };
         tokio::select! {
-            _ = async { tokio::join!(child.wait(), drain); } => {}
+            _ = async { let _ = tokio::join!(child.wait(), drain); } => {}
             _ = tokio::time::sleep(ATTEMPT_TTL) => {}
             // An explicit cancel wakes this immediately rather than waiting
             // on the CLI to exit by itself or the TTL to elapse.
@@ -379,7 +379,7 @@ mod tests {
 
     #[tokio::test]
     async fn submitting_to_an_unknown_attempt_is_a_typed_error() {
-        let error = submit_code("missing", "abc").await.err().expect("error");
+        let error = submit_code("missing", "abc").await.expect_err("error");
         assert_eq!(error.code, "sign_in_attempt_missing");
     }
 

@@ -60,6 +60,7 @@ mod receipts;
 mod turn_start;
 
 use self::capabilities::*;
+#[cfg(test)]
 use self::connection::*;
 use self::dispatch::*;
 use self::receipts::*;
@@ -588,6 +589,8 @@ impl CommandError {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use parking_lot::Mutex;
@@ -1698,7 +1701,9 @@ mod tests {
 
     #[test]
     fn heartbeat_interval_stays_inside_server_keepalive_window() {
-        assert!(HEARTBEAT_INTERVAL_SECS <= 10);
+        const {
+            assert!(HEARTBEAT_INTERVAL_SECS <= 10);
+        }
     }
 
     #[test]
@@ -1727,7 +1732,7 @@ mod tests {
     fn control_channel_status_tracks_connection_state() {
         let _guard = crate::console_adapter::agent_state_guard();
         let status = new_control_channel_status();
-        assert_eq!(status.snapshot().enabled, false);
+        assert!(!status.snapshot().enabled);
         assert_eq!(status.snapshot().status, "disabled");
 
         status.set_disconnected(
@@ -1737,7 +1742,7 @@ mod tests {
             Some(4),
         );
         let disconnected = status.snapshot();
-        assert_eq!(disconnected.enabled, true);
+        assert!(disconnected.enabled);
         assert_eq!(disconnected.status, "disconnected");
         assert_eq!(
             disconnected.ws_url.as_deref(),

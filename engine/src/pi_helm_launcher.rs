@@ -518,23 +518,21 @@ impl PiHelmServer {
                     frame.get("session_id").and_then(Value::as_str)
                         == Some(guard.state.session_id.as_str())
                 };
-                if session_matches {
-                    if self.update_identity(connection_id, &frame).is_ok() {
-                        let mut guard = self.shared.lock().expect("Pi Helm state mutex poisoned");
-                        guard.state.status = "ready".into();
-                        guard.state.ready = true;
-                        guard.state.updated_at = Utc::now().to_rfc3339();
-                        drop(guard);
-                        let _ = self.persist_state();
-                        if kind == "session_start" {
-                            let mut ack = self.current_authority_frame();
-                            ack["kind"] = json!("session_start_ack");
-                            ack["ok"] = json!(true);
-                            if let Some(request_id) = frame.get("request_id") {
-                                ack["request_id"] = request_id.clone();
-                            }
-                            self.send_extension_frame(connection_id, ack);
+                if session_matches && self.update_identity(connection_id, &frame).is_ok() {
+                    let mut guard = self.shared.lock().expect("Pi Helm state mutex poisoned");
+                    guard.state.status = "ready".into();
+                    guard.state.ready = true;
+                    guard.state.updated_at = Utc::now().to_rfc3339();
+                    drop(guard);
+                    let _ = self.persist_state();
+                    if kind == "session_start" {
+                        let mut ack = self.current_authority_frame();
+                        ack["kind"] = json!("session_start_ack");
+                        ack["ok"] = json!(true);
+                        if let Some(request_id) = frame.get("request_id") {
+                            ack["request_id"] = request_id.clone();
                         }
+                        self.send_extension_frame(connection_id, ack);
                     }
                 }
             }
@@ -1196,6 +1194,7 @@ fn launch_lock(session_id: &str) -> Result<File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(path)?;
     #[cfg(unix)]
     {
@@ -1687,7 +1686,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .env("LONGHOUSE_PI_HELM_CHANNEL_PATH", &socket)
+        .env("LONGHOUSE_PI_HELM_CHANNEL_PATH", socket)
         .env(
             "LONGHOUSE_PI_HELM_CHANNEL_TOKEN",
             &server.current_state().channel_token,
@@ -1763,11 +1762,11 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         }
     };
     let run_elapsed = run_started.elapsed();
-    let exit_code = Some(exit_code);
+    let exit_code_opt = Some(exit_code);
     let remote_terminated = server.terminate_requested.load(Ordering::Acquire);
     let (terminal_state, reason) =
-        crate::managed_terminal::helm_terminal_classification(exit_code, remote_terminated);
-    server.mark_stopped(exit_code, terminal_state, reason)?;
+        crate::managed_terminal::helm_terminal_classification(exit_code_opt, remote_terminated);
+    server.mark_stopped(exit_code_opt, terminal_state, reason)?;
     let final_state = server.current_state();
     crate::warp_cli_agent::emit_session_event(
         "pi",
@@ -1782,7 +1781,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
     match enqueue_terminal_event(
         &final_state,
         &machine_name,
-        exit_code,
+        exit_code_opt,
         terminal_state,
         reason,
     ) {
@@ -1816,11 +1815,11 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         cwd: Path::new(&final_state.cwd),
         elapsed: run_elapsed,
         terminal_reason: reason,
-        exit_code,
+        exit_code: exit_code_opt,
         resumable: true,
     }
     .print();
-    Ok(exit_code.unwrap_or(1))
+    Ok(exit_code)
 }
 
 #[cfg(test)]

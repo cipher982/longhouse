@@ -690,7 +690,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
 /// starts with "error", else the last line that is not a stack frame or a
 /// numbered source excerpt.
 fn provider_error_line(tail: &str) -> Option<String> {
-    let lines = tail.lines().map(str::trim).filter(|line| {
+    let mut lines = tail.lines().map(str::trim).filter(|line| {
         !line.is_empty()
             && !line.starts_with("at ")
             && line
@@ -699,9 +699,8 @@ fn provider_error_line(tail: &str) -> Option<String> {
     });
     lines
         .clone()
-        .filter(|line| line.to_ascii_lowercase().starts_with("error"))
-        .last()
-        .or_else(|| lines.last())
+        .rfind(|line| line.to_ascii_lowercase().starts_with("error"))
+        .or_else(|| lines.next_back())
         .map(|line| line.chars().take(500).collect())
 }
 
@@ -4104,6 +4103,8 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 
@@ -4580,8 +4581,10 @@ mod tests {
 
     #[test]
     fn a_retry_that_succeeds_after_a_refused_attempt_is_not_a_failure() {
-        let mut projection = OmpStreamProjection::default();
-        projection.identity_confirmed = true;
+        let mut projection = OmpStreamProjection {
+            identity_confirmed: true,
+            ..OmpStreamProjection::default()
+        };
         for event in [
             json!({"type":"agent_start"}),
             json!({"type":"message_start","message":{"role":"assistant","content":[]}}),
@@ -5218,8 +5221,6 @@ for line in sys.stdin:
     }
     #[tokio::test]
     async fn live_cleanup_reaps_owned_child_before_verifying_group_death() {
-        use std::os::unix::process::CommandExt;
-
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let longhouse_home = temp.path().join("longhouse");
@@ -6732,8 +6733,6 @@ for line in sys.stdin:
     }
 
     async fn settle_recovered_unacknowledged_claim(claimed_at: String) {
-        use std::os::unix::process::CommandExt;
-
         let _home_guard = crate::console_adapter::longhouse_home_test_guard();
         let temp = tempfile::tempdir().unwrap();
         let previous = set_test_longhouse_home(temp.path().join("longhouse"));

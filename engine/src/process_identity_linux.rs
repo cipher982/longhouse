@@ -209,14 +209,11 @@ pub(super) fn try_collect_process_cwds(pids: &[u32]) -> Option<HashMap<u32, Stri
     let mut cwds = HashMap::with_capacity(requested.len());
     for pid in requested {
         let path = pid_directory(pid).join("cwd");
-        match fs::read_link(path) {
-            Ok(cwd) => {
-                let cwd = cwd.to_string_lossy().into_owned();
-                if !cwd.trim().is_empty() {
-                    cwds.insert(pid, cwd);
-                }
+        if let Ok(cwd) = fs::read_link(path) {
+            let cwd = cwd.to_string_lossy().into_owned();
+            if !cwd.trim().is_empty() {
+                cwds.insert(pid, cwd);
             }
-            Err(_) => {}
         }
     }
     Some(cwds)

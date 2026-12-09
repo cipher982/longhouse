@@ -1035,6 +1035,7 @@ fn acquire_conversation_lock(root: &Path, provider_thread_id: &str) -> Result<Fi
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(locks.join(format!("{provider_thread_id}.lock")))?;
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -1212,6 +1213,8 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

@@ -518,6 +518,7 @@ pub(crate) fn output_with_timeout(mut command: Command, timeout: Duration) -> Op
 /// `pid`, `tty`, and `stat` are whitespace-delimited single tokens; `lstart` is
 /// a fixed-width 24-char field like `Sun Apr 27 10:15:23 2026`; `command` is the
 /// remainder (and may contain spaces), so it stays last.
+#[allow(dead_code)]
 pub fn parse_process_fact(line: &str) -> Option<(u32, ProcessFact)> {
     parse_process_fact_impl(line, true)
 }
@@ -527,6 +528,7 @@ fn parse_process_fact_for_inventory(line: &str) -> Option<(u32, ProcessFact)> {
     parse_process_fact_impl(line, false)
 }
 
+#[allow(dead_code)]
 fn parse_process_fact_impl(line: &str, parse_all_start_times: bool) -> Option<(u32, ProcessFact)> {
     let trimmed = line.trim_start();
     let (pid_text, rest) = trimmed.split_once(char::is_whitespace)?;
@@ -698,6 +700,7 @@ pub fn try_collect_process_lineage() -> Option<Vec<ProcessLineage>> {
 
 /// Parse one `ps -axo pid=,ppid=,pgid=,stat=,command=` line. `command` stays last
 /// because it may contain spaces.
+#[allow(dead_code)]
 pub fn parse_process_lineage(line: &str) -> Option<ProcessLineage> {
     let trimmed = line.trim_start();
     let (pid_text, rest) = trimmed.split_once(char::is_whitespace)?;
@@ -790,11 +793,11 @@ pub(super) fn try_resolve_longhouse_app(cached: Option<(u32, i64)>) -> Option<(u
 /// Transitive descendants of `root`, plus any process sharing `pgid` when one is
 /// recorded. The process-group arm is load-bearing: a wedged command can be
 /// reparented to PID 1 and drop out of the descendant tree entirely.
-pub fn owned_processes<'a, T: ProcessTreeNode>(
-    entries: &'a [T],
+pub fn owned_processes<T: ProcessTreeNode>(
+    entries: &[T],
     root: u32,
     pgid: Option<i32>,
-) -> Vec<(&'a T, &'static str)> {
+) -> Vec<(&T, &'static str)> {
     let mut descendants: std::collections::HashSet<u32> = std::collections::HashSet::new();
     descendants.insert(root);
     // Bounded relaxation: process trees here are shallow, and each pass can only

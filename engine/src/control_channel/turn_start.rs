@@ -853,6 +853,57 @@ pub(super) async fn execute_turn_start(
     }
 }
 
+/// Fetch Console attachment refs into the run-scoped staging directory
+/// (`codex_attachments::tmp_root()/console/<scope_id>/`). Shared by Console
+/// turn start and Console turn steer so both stage the same way. Returns the directory (None
+/// without attachments) and the staged files; a failure removes the directory.
+pub(super) async fn stage_console_attachments(
+    config: &ShipperConfig,
+    session_id: &str,
+    cwd: &Path,
+    scope_id: &str,
+    attachments: &[crate::codex_attachments::AttachmentRef],
+) -> std::result::Result<
+    (
+        Option<PathBuf>,
+        Vec<crate::input_attachments::StagedAttachment>,
+    ),
+    CommandError,
+> {
+    if attachments.is_empty() {
+        return Ok((None, Vec::new()));
+    }
+    let dir = crate::input_attachments::console_staging_dir(cwd, scope_id)
+        .map_err(|error| attachment_stage_command_error(error.to_string()))?;
+    let api_token = config.api_token.as_deref().ok_or_else(|| {
+        attachment_stage_command_error(
+            "cannot fetch attachments without the Machine Agent token".to_string(),
+        )
+    })?;
+    let http =
+        attachment_http_client().map_err(|error| attachment_stage_command_error(error.message))?;
+    let staged = tokio::time::timeout(
+        Duration::from_secs(REPORT_STAGE_DEADLINE_SECS),
+        crate::input_attachments::stage(
+            &http,
+            &config.api_url,
+            api_token,
+            session_id,
+            attachments,
+            &dir,
+        ),
+    )
+    .await
+    .map_err(|_| {
+        crate::input_attachments::cleanup_dir(&dir);
+        attachment_stage_command_error(format!(
+            "attachment staging exceeded {REPORT_STAGE_DEADLINE_SECS}s"
+        ))
+    })?
+    .map_err(|error| attachment_stage_command_error(error.to_string()))?;
+    Ok((Some(dir), staged))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,55 +955,4 @@ mod tests {
             "cwd_not_allowed"
         );
     }
-}
-
-/// Fetch Console attachment refs into the run-scoped staging directory
-/// (`codex_attachments::tmp_root()/console/<scope_id>/`). Shared by Console
-/// turn start and Console turn steer so both stage the same way. Returns the directory (None
-/// without attachments) and the staged files; a failure removes the directory.
-pub(super) async fn stage_console_attachments(
-    config: &ShipperConfig,
-    session_id: &str,
-    cwd: &Path,
-    scope_id: &str,
-    attachments: &[crate::codex_attachments::AttachmentRef],
-) -> std::result::Result<
-    (
-        Option<PathBuf>,
-        Vec<crate::input_attachments::StagedAttachment>,
-    ),
-    CommandError,
-> {
-    if attachments.is_empty() {
-        return Ok((None, Vec::new()));
-    }
-    let dir = crate::input_attachments::console_staging_dir(cwd, scope_id)
-        .map_err(|error| attachment_stage_command_error(error.to_string()))?;
-    let api_token = config.api_token.as_deref().ok_or_else(|| {
-        attachment_stage_command_error(
-            "cannot fetch attachments without the Machine Agent token".to_string(),
-        )
-    })?;
-    let http =
-        attachment_http_client().map_err(|error| attachment_stage_command_error(error.message))?;
-    let staged = tokio::time::timeout(
-        Duration::from_secs(REPORT_STAGE_DEADLINE_SECS),
-        crate::input_attachments::stage(
-            &http,
-            &config.api_url,
-            api_token,
-            session_id,
-            attachments,
-            &dir,
-        ),
-    )
-    .await
-    .map_err(|_| {
-        crate::input_attachments::cleanup_dir(&dir);
-        attachment_stage_command_error(format!(
-            "attachment staging exceeded {REPORT_STAGE_DEADLINE_SECS}s"
-        ))
-    })?
-    .map_err(|error| attachment_stage_command_error(error.to_string()))?;
-    Ok((Some(dir), staged))
 }

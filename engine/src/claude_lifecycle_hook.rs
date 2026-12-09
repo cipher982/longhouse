@@ -904,10 +904,6 @@ fn read_agent_meta(input: &Value, task_id: &str) -> Option<AgentMeta> {
     })
 }
 
-fn parent_tool_call_id(input: &Value, task_id: &str) -> Option<String> {
-    read_agent_meta(input, task_id).and_then(|meta| meta.parent_tool_call_id)
-}
-
 fn apply_agent_meta(item: &mut Value, meta: &AgentMeta) {
     if item.get("parent_tool_call_id").is_none() {
         if let Some(parent_tool_call_id) = meta.parent_tool_call_id.as_deref() {
@@ -971,9 +967,8 @@ fn remaining_active_subagents(delegation: Option<&Value>, stopping_agent_id: Opt
             .iter()
             .filter(|item| item.get("kind").and_then(Value::as_str) == Some("subagent"))
             .filter(|item| {
-                stopping_agent_id.map_or(true, |stop_id| {
-                    item.get("id").and_then(Value::as_str) != Some(stop_id)
-                })
+                stopping_agent_id
+                    .is_none_or(|stop_id| item.get("id").and_then(Value::as_str) != Some(stop_id))
             })
             .count() as u64;
     }
@@ -1567,6 +1562,7 @@ fn collect_agent_items(
     }
 }
 
+#[cfg(test)]
 fn delegation_snapshot(input: &Value, observed_at: &str) -> Option<Value> {
     delegation_snapshot_with_monitors(input, observed_at, None)
 }
@@ -1602,22 +1598,14 @@ fn delegation_snapshot_with_monitors(
             // A nonempty registry is authoritative only when every entry needed
             // to interpret it is well formed. Do not turn a malformed list into
             // an authoritative empty/partial snapshot.
-            let Some(id) = task_id(task.get("id")) else {
-                return None;
-            };
-            let Some(status) =
-                bounded_required_task_text(task.get("status"), DELEGATION_STATUS_MAX_CHARS)
-            else {
-                return None;
-            };
-            let Some(raw_kind) = task
+            let id = task_id(task.get("id"))?;
+            let status =
+                bounded_required_task_text(task.get("status"), DELEGATION_STATUS_MAX_CHARS)?;
+            let raw_kind = task
                 .get("type")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|value| !value.is_empty())
-            else {
-                return None;
-            };
+                .filter(|value| !value.is_empty())?;
             if raw_kind.chars().count() > DELEGATION_STATUS_MAX_CHARS {
                 return None;
             }
@@ -2256,7 +2244,7 @@ mod tests {
         assert!(session_start_awareness().contains("`peers`"));
     }
 
-    /// Serialized because these mutate process-wide environment.
+    // Serialized because these mutate process-wide environment.
     // Poison-tolerant on purpose: every mutation under this lock is made through an
     // RAII guard whose Drop restores the previous value, and Drop runs while unwinding.
     // So a panicking test leaves the environment clean, and the poison flag carries no
@@ -2719,7 +2707,9 @@ mod tests {
         );
 
         // The entry is spent, so the same result cannot close a later wait.
-        assert!(transcript_resolutions_for_events(session, &[result.clone()]).is_empty());
+        assert!(
+            transcript_resolutions_for_events(session, std::slice::from_ref(&result)).is_empty()
+        );
     }
 
     #[test]

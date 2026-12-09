@@ -3971,7 +3971,9 @@ mod tests {
         assert!(certificate_needs_refresh(Some(stale), now));
         // Inside the host's own bound, so the refreshed claim is still true on
         // arrival.
-        assert!(MANAGED_CERTIFICATE_KEEPALIVE_SECS < 90);
+        const {
+            assert!(MANAGED_CERTIFICATE_KEEPALIVE_SECS < 90);
+        }
     }
 
     #[test]

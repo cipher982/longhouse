@@ -396,6 +396,8 @@ pub(crate) async fn assert_group_gone(pgid: i32, what: &str) {
 }
 
 #[cfg(all(test, unix))]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use std::process::Stdio;

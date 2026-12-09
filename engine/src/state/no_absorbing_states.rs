@@ -70,7 +70,7 @@ mod tests {
             false,
         );
         pending_source_envelope::persist_or_load(&mut conn, &candidate).unwrap();
-        pending_source_envelope::quarantine(&mut conn, epoch, "fixture", "blocked").unwrap();
+        pending_source_envelope::quarantine(&conn, epoch, "fixture", "blocked").unwrap();
 
         // The invariant is *reachable*, not *immediately due*. Quarantine now
         // postpones by setting a future `wake_at`, so asserting the row appears

@@ -263,7 +263,7 @@ pub fn confirm_identity(
         cwd: existing
             .as_ref()
             .map(|claim| claim.cwd.clone())
-            .unwrap_or_else(|| String::new()),
+            .unwrap_or_else(String::new),
         provider_pid: provider_pid
             .or_else(|| existing.as_ref().and_then(|claim| claim.provider_pid)),
         provider_start_time: provider_start_time.or_else(|| {

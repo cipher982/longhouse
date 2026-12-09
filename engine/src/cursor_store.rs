@@ -77,6 +77,7 @@ pub struct CursorStoreRawSnapshot {
     pub store_incarnation: String,
     pub created_at_ms: Option<i64>,
     pub root_message_blob_ids: RootMessageBlobIds,
+    #[allow(dead_code)]
     pub source_revision: String,
     pub records: Vec<Vec<u8>>,
 }
@@ -529,9 +530,7 @@ pub(crate) fn cursor_transcript_timestamps(path: &Path) -> Option<(DateTime<Utc>
     {
         return None;
     }
-    let Some(conversation_id) = path.file_stem().and_then(|value| value.to_str()) else {
-        return None;
-    };
+    let conversation_id = path.file_stem().and_then(|value| value.to_str())?;
     if Uuid::parse_str(conversation_id).is_err() {
         return None;
     }
@@ -868,11 +867,13 @@ fn optional_string(value: &Value, key: &str) -> Option<String> {
 }
 
 fn decode_hex(value: &[u8]) -> Result<Vec<u8>> {
-    if value.len() % 2 != 0 {
+    if !value.len().is_multiple_of(2) {
         bail!("hex payload has odd length");
     }
     value
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|chunk| {
             let high = hex_nibble(chunk[0])?;
             let low = hex_nibble(chunk[1])?;

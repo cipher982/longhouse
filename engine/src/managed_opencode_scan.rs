@@ -138,10 +138,7 @@ pub(crate) fn collect_observations_from_paths(
             Some((path.clone(), state))
         })
         .collect();
-    collect_observations_from_entries(
-        parsed.into_iter().map(|(path, state)| (path, state)),
-        process_facts,
-    )
+    collect_observations_from_entries(parsed, process_facts)
 }
 
 fn collect_observations_from_entries<P: AsRef<Path>>(

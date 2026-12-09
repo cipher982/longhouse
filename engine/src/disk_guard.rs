@@ -504,7 +504,7 @@ impl DiskGuard {
                     top_command: s.top_command.clone(),
                 })
                 .collect();
-            writers.sort_by(|a, b| b.bytes_written_recently.cmp(&a.bytes_written_recently));
+            writers.sort_by_key(|w| std::cmp::Reverse(w.bytes_written_recently));
             write_state(
                 path,
                 &GuardState {

@@ -120,15 +120,13 @@ fn snapshot_files(dir: &Path, include: impl Fn(&std::fs::DirEntry) -> bool) -> V
         }
     };
 
-    let mut entries_seen = 0_u64;
-    for entry in entries.flatten() {
+    for (entries_seen, entry) in entries.flatten().enumerate() {
         // Cap what is inspected, not what matches: a directory of skipped
         // names costs exactly as much to walk as a directory of ready ones.
-        if entries_seen >= SNAPSHOT_FILE_CAP {
+        if (entries_seen as u64) >= SNAPSHOT_FILE_CAP {
             capped = true;
             break;
         }
-        entries_seen += 1;
         let Ok(metadata) = entry.metadata() else {
             continue;
         };
@@ -312,7 +310,7 @@ fn disk_free_bytes(path: &Path) -> Option<u64> {
         return None;
     }
     let stat = unsafe { stat.assume_init() };
-    Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
 #[cfg(not(unix))]

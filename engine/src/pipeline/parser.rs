@@ -75,6 +75,7 @@ pub struct ParsedEvent {
     /// - Codex function_output:  payload.call_id
     /// - Gemini tool_call:       tc.id
     /// - Antigravity tool_call:  synthetic step/name id when no provider id is available
+    ///
     /// None for all non-tool events and where provider doesn't emit an ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
@@ -514,6 +515,7 @@ enum NativeFlavor {
 }
 
 #[derive(Debug, Default)]
+#[allow(dead_code)]
 struct CodexPayloadParentage {
     forked_from_session_id: Option<String>,
     is_sidechain: bool,
@@ -606,7 +608,7 @@ fn extract_gemini_text(v: &serde_json::Value) -> Option<String> {
             // Try common text field names
             obj.get("text")
                 .or_else(|| obj.get("parts"))
-                .and_then(|v| extract_gemini_text(v))
+                .and_then(extract_gemini_text)
         }
         _ => None,
     }
@@ -1792,7 +1794,7 @@ fn capture_text_source_lines(content: &str) -> (Vec<ParsedSourceLine>, Vec<Parse
             source_offset: offset,
             raw_line: redacted.raw_line,
         });
-        offset += chunk.as_bytes().len() as u64;
+        offset += chunk.len() as u64;
     }
     (source_lines, media_objects)
 }
@@ -2021,8 +2023,7 @@ fn parse_gemini_json(source: &dyn SourceBytes, session_id: &str) -> Result<Parse
 
                     let tool_input = tc
                         .args
-                        .map(|v| RawValue::from_string(v.to_string()).ok())
-                        .flatten();
+                        .and_then(|v| RawValue::from_string(v.to_string()).ok());
 
                     let tc_timestamp = tc
                         .timestamp
@@ -4710,21 +4711,21 @@ fn extract_claude_provider_facts(
 }
 
 fn is_pi_line(obj: &RawLine) -> bool {
-    match obj.r#type.as_deref() {
+    matches!(
+        obj.r#type.as_deref(),
         Some(
             "session"
-            | "message"
-            | "model_change"
-            | "thinking_level_change"
-            | "compaction"
-            | "branch_summary"
-            | "custom"
-            | "custom_message"
-            | "label"
-            | "session_info",
-        ) => true,
-        _ => false,
-    }
+                | "message"
+                | "model_change"
+                | "thinking_level_change"
+                | "compaction"
+                | "branch_summary"
+                | "custom"
+                | "custom_message"
+                | "label"
+                | "session_info",
+        )
+    )
 }
 
 fn is_omp_line(obj: &RawLine) -> bool {
@@ -7068,10 +7069,7 @@ fn antigravity_error_attempt(message: &str) -> Option<u64> {
 /// as is so the row still exists.
 fn antigravity_strip_result_header(text: &str) -> &str {
     let mut rest = text;
-    loop {
-        let Some((line, tail)) = rest.split_once('\n') else {
-            break;
-        };
+    while let Some((line, tail)) = rest.split_once('\n') {
         let line = line.trim();
         if line.starts_with("Created At: ") || line.starts_with("Completed At: ") {
             rest = tail;
@@ -7155,6 +7153,7 @@ struct AntigravityTaskNotice<'a> {
     /// The message the runtime addressed to the model, envelope removed.
     body: &'a str,
     /// What the task printed, for a finished or cancelled task.
+    #[allow(dead_code)]
     result: Option<&'a str>,
 }
 
@@ -9265,11 +9264,7 @@ fn extract_codex_events(
                 pending.suppress_next_turn_aborted_marker = false;
             }
 
-            let content_items: &[CodexContentItem] = payload
-                .content
-                .as_ref()
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
+            let content_items: &[CodexContentItem] = payload.content.as_deref().unwrap_or(&[]);
 
             // Filter Codex context-injection user messages.
             // Codex prepends AGENTS.md, environment context, and permission instructions
@@ -10125,8 +10120,8 @@ fn parse_timestamp(ts: &str) -> Option<DateTime<Utc>> {
     }
 
     // Handle "Z" suffix → "+00:00"
-    let normalized = if ts.ends_with('Z') {
-        format!("{}+00:00", &ts[..ts.len() - 1])
+    let normalized = if let Some(stripped) = ts.strip_suffix('Z') {
+        format!("{stripped}+00:00")
     } else {
         ts.to_string()
     };
@@ -12075,9 +12070,8 @@ mod tests {
             // Complete line + partial line (no trailing newline)
             write!(
                 f,
-                "{}\n{}",
-                complete,
-                r#"{"type":"user","uuid":"u2","timestamp":"2026-01-01T00:00:01Z","message":{"con"#
+                "{}\n{{\"type\":\"user\",\"uuid\":\"u2\",\"timestamp\":\"2026-01-01T00:00:01Z\",\"message\":{{\"con",
+                complete
             )
             .unwrap();
         }
@@ -15404,7 +15398,10 @@ please research the steering shaft options"#;
     fn parse_both_ways(name: &str, provider: &str, body: &[u8]) -> Vec<(ParseResult, u64)> {
         let dir = tempfile::tempdir().unwrap();
         let mut padded = body.to_vec();
-        padded.extend(std::iter::repeat(b'\n').take(LARGE_FILE_THRESHOLD as usize + 1));
+        padded.extend(std::iter::repeat_n(
+            b'\n',
+            LARGE_FILE_THRESHOLD as usize + 1,
+        ));
         [body.to_vec(), padded]
             .into_iter()
             .map(|bytes| {

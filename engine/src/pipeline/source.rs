@@ -20,6 +20,7 @@
 //! See `docs/specs/host-normalized-transcripts.md` (control-plane), Phase 1.
 
 use std::cell::RefCell;
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -187,6 +188,7 @@ pub struct MemorySource<'a> {
     bytes: std::borrow::Cow<'a, [u8]>,
 }
 
+#[cfg(test)]
 impl MemorySource<'static> {
     pub fn new(identity: SourceIdentity, bytes: Vec<u8>) -> Self {
         Self::at(identity, 0, bytes)
@@ -340,8 +342,10 @@ impl Witness for FileWitness<'_> {
 }
 
 /// Answers nothing: what a host holding only the transcript bytes knows.
+#[cfg(test)]
 pub struct NoWitness;
 
+#[cfg(test)]
 impl Witness for NoWitness {
     fn subagent_meta(&self) -> Option<String> {
         None
@@ -364,11 +368,13 @@ impl Witness for NoWitness {
 }
 
 /// Wraps a witness and records which questions returned something.
+#[cfg(test)]
 pub struct RecordingWitness<W> {
     inner: W,
     answered: RefCell<BTreeSet<&'static str>>,
 }
 
+#[cfg(test)]
 impl<W: Witness> RecordingWitness<W> {
     pub fn new(inner: W) -> Self {
         Self {
@@ -389,6 +395,7 @@ impl<W: Witness> RecordingWitness<W> {
     }
 }
 
+#[cfg(test)]
 impl<W: Witness> Witness for RecordingWitness<W> {
     fn subagent_meta(&self) -> Option<String> {
         let value = self.inner.subagent_meta();

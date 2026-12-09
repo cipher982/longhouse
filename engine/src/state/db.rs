@@ -826,6 +826,7 @@ fn restrict_db_files(path: &Path) -> Result<()> {
 }
 
 /// Resolve the default DB path: `~/.longhouse/agent/longhouse-shipper.db`.
+#[cfg(not(test))]
 fn default_db_path() -> Result<PathBuf> {
     let path = config::get_agent_db_path()?;
     debug_assert_eq!(

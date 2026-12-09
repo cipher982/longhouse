@@ -358,6 +358,8 @@ enum RegistrationRetryOutcome {
     Recovered,
     Exhausted,
     Stopped,
+    // Used by the `longhouse` launcher binary.
+    #[allow(dead_code)]
     Abandoned,
 }
 
@@ -2149,6 +2151,8 @@ impl ManagedRegistrationRetry {
     /// Give up on recovery from the launcher side. A detached launch returns
     /// immediately and takes the retry thread with it, so the receipt must be
     /// settled here rather than left reporting a recovery that is not running.
+    // Used by the `longhouse` launcher binary.
+    #[allow(dead_code)]
     pub fn abandon(&self) {
         self.stop_recovery_as(RegistrationRetryOutcome::Abandoned);
     }

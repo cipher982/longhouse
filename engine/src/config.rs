@@ -379,8 +379,10 @@ mod tests {
 
     #[test]
     fn test_with_overrides_none_machine_name_keeps_existing() {
-        let mut config = ShipperConfig::default();
-        config.machine_name = "my-machine".to_string();
+        let config = ShipperConfig {
+            machine_name: "my-machine".to_string(),
+            ..ShipperConfig::default()
+        };
         let config = config.with_overrides(None, None, None, None, None, None);
         assert_eq!(config.machine_name, "my-machine");
     }

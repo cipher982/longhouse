@@ -2551,7 +2551,7 @@ fn codex_exec_process_identity(
     if !crate::process_identity::command_contains_basename(&fact.command, "codex") {
         return CodexExecProcessIdentity::Gone("pid now names a non-Codex process");
     }
-    if !crate::process_identity::started_before_or_near_recorded(&fact, Some(recorded_start)) {
+    if !crate::process_identity::started_before_or_near_recorded(fact, Some(recorded_start)) {
         return CodexExecProcessIdentity::Gone("process start time is newer than the claim");
     }
     if fact.lstart.trim() != recorded_start_raw.trim() {
@@ -4769,6 +4769,8 @@ fn find_codex_rollout_path(
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     #[test]
     fn a_codex_auth_refusal_fixture_carries_a_typed_turn_reason() {

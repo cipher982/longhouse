@@ -25,7 +25,7 @@ const SESSION_EXTENSIONS: &[&str] = &["jsonl", "json", "db", "db-wal", "db-shm"]
 fn has_session_extension(path: &std::path::Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map_or(false, |e| SESSION_EXTENSIONS.contains(&e))
+        .is_some_and(|e| SESSION_EXTENSIONS.contains(&e))
 }
 
 /// Temporary/swap file patterns and self-written status pulse files to ignore.
@@ -140,7 +140,7 @@ impl SessionWatcher {
                         // supposed to cover for it does not run while Live work
                         // is pending, which is exactly the backlog state that
                         // causes the flood.
-                        if n % 1000 == 0 {
+                        if n.is_multiple_of(1000) {
                             tracing::warn!(
                                 dropped_total = n,
                                 path = %display_path,

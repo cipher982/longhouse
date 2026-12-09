@@ -446,7 +446,7 @@ mod tests {
             fs::create_dir_all(parent).unwrap();
         }
         let listener = tokio::net::UnixListener::bind(socket_path).unwrap();
-        let reply_bytes = format!("{}\n", reply.to_string());
+        let reply_bytes = format!("{}\n", reply);
         tokio::spawn(async move {
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut buf = vec![0u8; 8192];

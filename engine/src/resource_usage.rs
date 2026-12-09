@@ -169,7 +169,9 @@ fn push_sample(
     sample.sampled_at = now;
     samples.push_back(sample);
     while samples.len() > 1
-        && now.saturating_duration_since(samples.front().unwrap().sampled_at) > HISTORY_WINDOW
+        && samples
+            .front()
+            .is_some_and(|front| now.saturating_duration_since(front.sampled_at) > HISTORY_WINDOW)
     {
         samples.pop_front();
     }

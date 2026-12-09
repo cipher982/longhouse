@@ -138,7 +138,6 @@ fn inspect_database_corruption(db_path: &Path) -> Result<bool> {
 /// Exclude SQLite readers and writers in either journal mode until publication.
 /// Keep one source fd: closing any other fd for this inode would release this
 /// process's traditional POSIX lock.
-
 struct RecoverySource {
     file: std::fs::File,
 }
@@ -846,7 +845,7 @@ pub fn recover_state_database(db_path: &Path, dry_run: bool) -> Result<RecoveryR
     );
     drop(complete);
 
-    let mut rebuilt = Connection::open(&rebuilt_path).context("opening the rebuilt database")?;
+    let rebuilt = Connection::open(&rebuilt_path).context("opening the rebuilt database")?;
     let cursor_epochs: i64 = rebuilt.query_row(
         "SELECT COUNT(*) FROM source_epoch_registry WHERE lower(provider) = 'cursor'",
         [],
@@ -2027,10 +2026,10 @@ mod tests {
 
         let now = std::time::SystemTime::now();
         let old_time = now - Duration::from_secs(10 * 86400); // 10 days old
-        let recent_time = now - Duration::from_secs(1 * 86400); // 1 day old
+        let recent_time = now - Duration::from_secs(86400); // 1 day old
 
         let old_1 = dir.path().join("state.db.corrupt-old1");
-        std::fs::write(&old_1, &[1u8; 1000]).unwrap();
+        std::fs::write(&old_1, [1u8; 1000]).unwrap();
         let times = std::fs::FileTimes::new().set_modified(old_time);
         std::fs::File::options()
             .write(true)
@@ -2040,7 +2039,7 @@ mod tests {
             .unwrap();
 
         let old_2 = dir.path().join("state.db.corrupt-old2");
-        std::fs::write(&old_2, &[2u8; 2000]).unwrap();
+        std::fs::write(&old_2, [2u8; 2000]).unwrap();
         let times = std::fs::FileTimes::new().set_modified(old_time);
         std::fs::File::options()
             .write(true)
@@ -2050,7 +2049,7 @@ mod tests {
             .unwrap();
 
         let old_3 = dir.path().join("state.db.corrupt-old3");
-        std::fs::write(&old_3, &[3u8; 3000]).unwrap();
+        std::fs::write(&old_3, [3u8; 3000]).unwrap();
         let times = std::fs::FileTimes::new().set_modified(old_time);
         std::fs::File::options()
             .write(true)
@@ -2060,7 +2059,7 @@ mod tests {
             .unwrap();
 
         let recent = dir.path().join("state.db.corrupt-recent");
-        std::fs::write(&recent, &[4u8; 4000]).unwrap();
+        std::fs::write(&recent, [4u8; 4000]).unwrap();
         let times = std::fs::FileTimes::new().set_modified(recent_time);
         std::fs::File::options()
             .write(true)

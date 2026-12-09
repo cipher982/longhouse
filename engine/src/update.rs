@@ -83,6 +83,7 @@ const MAX_ASSET_BYTES: u64 = 256 * 1024 * 1024;
 /// What the machine is permitted to do about an available update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum UpdatePolicy {
     /// Do not check and do not report.
     Off,
@@ -90,18 +91,8 @@ pub enum UpdatePolicy {
     Notify,
     /// Check, report, and apply when the running build is a release build.
     /// The default.
+    #[default]
     Apply,
-}
-
-impl Default for UpdatePolicy {
-    fn default() -> Self {
-        // Apply is the default: a fix that ships and never reaches the machine
-        // that needs it is the failure this module exists to remove. Dev builds
-        // never self-apply (`apply_blocked_reason`), `off` and `notify` stay
-        // one explicit control record away, and a restart never lands inside a
-        // running turn (`restart_decision`).
-        Self::Apply
-    }
 }
 
 impl UpdatePolicy {

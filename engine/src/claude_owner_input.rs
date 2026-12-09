@@ -1408,14 +1408,20 @@ mod tests {
         let managed = root.path().join("managed-settings.json");
         let user = root.path().join("settings.json");
 
-        assert_eq!(mod_blocking_setting(&[managed.clone()], Some(&user)), None);
+        assert_eq!(
+            mod_blocking_setting(std::slice::from_ref(&managed), Some(&user)),
+            None
+        );
 
         fs::write(
             &managed,
             r#"{"permissions": {}, "disableSideloadFlags": false}"#,
         )
         .unwrap();
-        assert_eq!(mod_blocking_setting(&[managed.clone()], Some(&user)), None);
+        assert_eq!(
+            mod_blocking_setting(std::slice::from_ref(&managed), Some(&user)),
+            None
+        );
 
         fs::write(
             &managed,
@@ -1423,7 +1429,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            mod_blocking_setting(&[managed.clone()], Some(&user)).as_deref(),
+            mod_blocking_setting(std::slice::from_ref(&managed), Some(&user)).as_deref(),
             Some("allowManagedModsOnly")
         );
 

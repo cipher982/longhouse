@@ -776,6 +776,25 @@ fn hex_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+/// Where an epoch holds a record with these exact bytes, if it holds one.
+pub fn record_position(
+    conn: &Connection,
+    source_epoch: Uuid,
+    record_hash: &str,
+) -> Result<Option<u64>> {
+    let position: Option<i64> = conn
+        .query_row(
+            "SELECT source_position FROM cursor_store_raw_record
+             WHERE source_epoch = ?1 AND record_hash = ?2",
+            params![source_epoch.to_string(), record_hash],
+            |row| row.get(0),
+        )
+        .optional()?;
+    position
+        .map(|value| u64::try_from(value).context("Cursor source position is negative"))
+        .transpose()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1273,8 +1292,8 @@ mod tests {
         seed_epoch(&conn, first);
         seed_epoch(&conn, second);
         let bytes = b"identical-cross-epoch-record".to_vec();
-        append_unseen_cursor_records(&mut conn, first, &[bytes.clone()]).unwrap();
-        append_unseen_cursor_records(&mut conn, second, &[bytes.clone()]).unwrap();
+        append_unseen_cursor_records(&mut conn, first, std::slice::from_ref(&bytes)).unwrap();
+        append_unseen_cursor_records(&mut conn, second, std::slice::from_ref(&bytes)).unwrap();
 
         // Only the first epoch is currently fully receipted. Both rows point
         // at the same content-addressed file, so draining it must not unlink
@@ -1402,23 +1421,4 @@ mod tests {
             Some(second)
         );
     }
-}
-
-/// Where an epoch holds a record with these exact bytes, if it holds one.
-pub fn record_position(
-    conn: &Connection,
-    source_epoch: Uuid,
-    record_hash: &str,
-) -> Result<Option<u64>> {
-    let position: Option<i64> = conn
-        .query_row(
-            "SELECT source_position FROM cursor_store_raw_record
-             WHERE source_epoch = ?1 AND record_hash = ?2",
-            params![source_epoch.to_string(), record_hash],
-            |row| row.get(0),
-        )
-        .optional()?;
-    position
-        .map(|value| u64::try_from(value).context("Cursor source position is negative"))
-        .transpose()
 }

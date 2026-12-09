@@ -25,6 +25,7 @@ pub enum Mechanism {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub struct ConsolePosture {
     pub provider: &'static str,
     pub mechanism: Mechanism,

@@ -224,7 +224,7 @@ pub fn working_children(
             .and_then(|meta| meta.modified())
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
-            .map_or(true, |age| age <= window);
+            .is_none_or(|age| age <= window);
         if fresh && ends_in_answer(&transcript) == Some(false) {
             working.push(WorkingChild {
                 conversation_id: child.to_string(),

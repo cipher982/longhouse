@@ -128,8 +128,8 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
             continue;
         }
 
-        if remaining.starts_with("```") {
-            if let Some(close) = remaining[3..].find("```") {
+        if let Some(after_fence) = remaining.strip_prefix("```") {
+            if let Some(close) = after_fence.find("```") {
                 index += 3 + close + 3;
             } else {
                 index += 3;
@@ -144,8 +144,8 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
             continue;
         }
 
-        if remaining.starts_with("![") {
-            if let Some(label_end) = remaining[2..].find(']') {
+        if let Some(after_bang) = remaining.strip_prefix("![") {
+            if let Some(label_end) = after_bang.find(']') {
                 let target_start = label_end + 3;
                 if remaining
                     .get(target_start..)
@@ -171,8 +171,8 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
             }
         }
 
-        if remaining.starts_with('[') {
-            if let Some(label_end) = remaining[1..].find(']') {
+        if let Some(after_bracket) = remaining.strip_prefix('[') {
+            if let Some(label_end) = after_bracket.find(']') {
                 let target_start = label_end + 2;
                 if remaining
                     .get(target_start..)
@@ -198,8 +198,8 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
             continue;
         }
 
-        if remaining.starts_with('`') {
-            if let Some(end) = remaining[1..].find('`') {
+        if let Some(after_tick) = remaining.strip_prefix('`') {
+            if let Some(end) = after_tick.find('`') {
                 index += end + 2;
                 cleaned.push(' ');
                 continue;
@@ -214,9 +214,9 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
             }
         }
 
-        if remaining.starts_with("<|") {
-            if let Some(end) = remaining[2..].find("|>") {
-                let token = &remaining[2..end + 2];
+        if let Some(after_special) = remaining.strip_prefix("<|") {
+            if let Some(end) = after_special.find("|>") {
+                let token = &after_special[..end];
                 if !token.contains('<') && !token.contains('>') {
                     index += end + 4;
                     cleaned.push(' ');
@@ -276,12 +276,10 @@ fn append_sanitized_title_text(text: &str, cleaned: &mut String) {
 
 fn strip_heading_prefix(line: &str) -> &str {
     let mut prefix_end = 0;
-    let mut whitespace_count = 0;
-    for (index, character) in line.char_indices() {
+    for (whitespace_count, (index, character)) in line.char_indices().enumerate() {
         if !character.is_whitespace() || whitespace_count == 3 {
             break;
         }
-        whitespace_count += 1;
         prefix_end = index + character.len_utf8();
     }
     let rest = &line[prefix_end..];

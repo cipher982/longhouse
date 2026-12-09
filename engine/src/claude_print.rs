@@ -1277,7 +1277,7 @@ async fn monitor_recovered_claude_claim(
     claim: crate::turn_claims::TurnClaim,
     stdout_path: PathBuf,
     stderr_path: PathBuf,
-    mut sink: ClaudePrintSink,
+    sink: ClaudePrintSink,
     invocation: Arc<ConsoleInvocation>,
     mut stream: StreamProgress,
 ) {
@@ -2958,6 +2958,7 @@ fn acquire_conversation_lock(root: &Path, provider_thread_id: &str) -> Result<Fi
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(locks.join(format!("{provider_thread_id}.lock")))?;
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
@@ -2996,6 +2997,8 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 
@@ -4811,7 +4814,6 @@ for _ in sys.stdin:
             "the steer waited for UserPromptSubmit, not for the grace to run out"
         );
         let queue = crate::claude_channel_control::default_state_root()
-            .map(PathBuf::from)
             .unwrap()
             .join("sessions")
             .join(format!("{session_id}.steers"));

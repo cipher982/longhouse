@@ -910,7 +910,7 @@ fn bind_discovered_source_with_state(
         };
         let native_id = claim
             .provider_identity_confirmed
-            .then(|| claim.provider_thread_id.as_deref())
+            .then_some(claim.provider_thread_id.as_deref())
             .flatten()
             .map(str::trim)
             .filter(|value| !value.is_empty());

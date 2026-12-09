@@ -359,7 +359,7 @@ const MAX_PENDING_COMMANDS: usize = 64;
 /// database that stays unavailable cannot hold the activity channel.
 const IDENTITY_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 /// How long a repair waits for the provider to materialize its session header.
-
+///
 /// The claim itself is a local file write, so the only shared resource left on
 /// this path is the provider's own session file: a repair runs on the session's
 /// activity reader thread and must not hold it while a provider is slow to
@@ -2736,6 +2736,7 @@ fn launch_lock_in(state_root: &Path, session_id: &str) -> Result<File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .open(path)?;
     #[cfg(unix)]
     {

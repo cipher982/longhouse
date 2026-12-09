@@ -1,3 +1,5 @@
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
+
 mod antigravity_acp;
 mod antigravity_channel_control;
 mod antigravity_failure_watch;

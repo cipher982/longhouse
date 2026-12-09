@@ -828,9 +828,9 @@ fn opencode_ascending_id(prefix: &str) -> String {
         clock.0 = ms;
         ms.wrapping_mul(0x1000).wrapping_add(clock.1)
     };
-    let mut rng = rand::thread_rng();
+    let mut rng = rand::rng();
     let random: String = (0..14)
-        .map(|_| BASE62[rng.gen_range(0..BASE62.len())] as char)
+        .map(|_| BASE62[rng.random_range(0..BASE62.len())] as char)
         .collect();
     format!("{prefix}_{:012x}{random}", value & 0xffff_ffff_ffff)
 }
@@ -1010,8 +1010,9 @@ mod tests {
             path,
             mime_type: "image/png".to_string(),
         };
-        let (body, text_part) =
-            super::identified_prompt(super::prompt_parts("same words", &[staged.clone()]).unwrap());
+        let (body, text_part) = super::identified_prompt(
+            super::prompt_parts("same words", std::slice::from_ref(&staged)).unwrap(),
+        );
         let message = body["messageID"].as_str().unwrap();
         let ids: Vec<&str> = body["parts"]
             .as_array()
@@ -1056,7 +1057,7 @@ mod tests {
             path: path.clone(),
             mime_type: "image/png".to_string(),
         };
-        let parts = super::prompt_parts("what color", &[staged.clone()]).unwrap();
+        let parts = super::prompt_parts("what color", std::slice::from_ref(&staged)).unwrap();
         assert_eq!(
             parts[0],
             serde_json::json!({"type": "text", "text": "what color"})

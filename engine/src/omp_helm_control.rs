@@ -281,7 +281,7 @@ pub async fn dispatch_with_attachments(
 ) -> std::result::Result<OmpHelmCommandSummary, OmpHelmControlError> {
     let state = match load_state(session_id, state_root) {
         Ok(state) => state,
-        Err(error) if matches!(kind, CommandKind::Terminate) => {
+        Err(_error) if matches!(kind, CommandKind::Terminate) => {
             return terminate_owned(session_id, state_root, expected_grant).await;
         }
         Err(error) => return Err(error),
@@ -328,6 +328,8 @@ pub async fn dispatch_with_attachments(
 }
 
 #[cfg(all(test, unix))]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
     use std::os::unix::process::CommandExt;

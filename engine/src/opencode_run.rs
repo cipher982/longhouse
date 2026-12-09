@@ -1266,7 +1266,7 @@ async fn begin_turn(
     // Subscribe before submitting, so the first step's progress is not missed.
     *pump = Some(tokio::spawn(pump_events(server.clone(), frames.clone())));
 
-    submit_console_prompt(&server, &provider_session_id, config).await?;
+    submit_console_prompt(server, &provider_session_id, config).await?;
     let posted_at = Instant::now();
     // OpenCode assigns the user message id; the session has one execution owner,
     // so the first user message that was not there before is this turn's.
@@ -2547,6 +2547,7 @@ fn acquire_turn_lock(root: &Path, key: &str) -> Result<File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(locks.join(format!("{safe_key}.lock")))?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -2809,6 +2810,8 @@ impl OpenCodeRunSink {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

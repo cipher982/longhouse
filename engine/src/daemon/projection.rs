@@ -383,7 +383,7 @@ pub(super) fn build_local_status_projection_with_omp(
     if let Some(evidence) = payload.machine_evidence.as_mut() {
         // The scope says *when* it was enumerated; the envelope only says when
         // it was sent.
-        heartbeat::stamp_scope_capture_time(evidence, &managed_captured_at);
+        heartbeat::stamp_scope_capture_time(evidence, managed_captured_at);
     }
     payload.sessions = heartbeat::resolved_sessions_from_observations_with_omp(
         &payload.managed_sessions,

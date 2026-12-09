@@ -379,7 +379,7 @@ fn is_standalone_json_string_value(text: &str, start: usize, end: usize) -> bool
         backslashes += 1;
         i -= 1;
     }
-    backslashes % 2 == 0
+    backslashes.is_multiple_of(2)
 }
 
 fn sniff_raster_mime(bytes: &[u8]) -> Option<&'static str> {

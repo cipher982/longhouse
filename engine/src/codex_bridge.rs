@@ -873,7 +873,7 @@ async fn handle_ipc_connection(
             }
         }
     };
-    if let Err(_) = tx.send(command) {
+    if tx.send(command).is_err() {
         if request.get("kind").and_then(Value::as_str) == Some("stop") {
             write_ipc_result(&mut stream, Ok(json!({}))).await?;
             if let Some(ack_tx) = command_ack_tx {
@@ -1616,7 +1616,7 @@ async fn cleanup_failed_bridge_start(
     }
     if let Some(state) = current_state.as_ref() {
         let state_group_pgid = state.app_server_pgid;
-        if state_group_pgid.map_or(true, |pgid| !app_server_groups.contains_key(&pgid)) {
+        if state_group_pgid.is_none_or(|pgid| !app_server_groups.contains_key(&pgid)) {
             match app_server_group_from_state(state, &config.codex_bin) {
                 Ok(Some(group)) => {
                     app_server_groups.entry(group.pgid).or_insert(group);
@@ -2639,15 +2639,14 @@ pub async fn cmd_codex_bridge_send(config: BridgeSendConfig) -> Result<BridgeSen
                 // Only fall back on connection failures. If the daemon accepted the
                 // request but the reply was lost, retrying via direct WebSocket would
                 // duplicate the turn.
-                let is_connect_failure =
-                    e.downcast_ref::<std::io::Error>().map_or(false, |io_err| {
-                        matches!(
-                            io_err.kind(),
-                            std::io::ErrorKind::ConnectionRefused
-                                | std::io::ErrorKind::NotFound
-                                | std::io::ErrorKind::BrokenPipe
-                        )
-                    });
+                let is_connect_failure = e.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
+                    matches!(
+                        io_err.kind(),
+                        std::io::ErrorKind::ConnectionRefused
+                            | std::io::ErrorKind::NotFound
+                            | std::io::ErrorKind::BrokenPipe
+                    )
+                });
                 if !is_connect_failure {
                     return Err(e.context(
                         "IPC dispatch may have succeeded; not retrying to avoid duplicate turn",
@@ -3210,15 +3209,14 @@ pub async fn cmd_codex_bridge_steer(
                 // daemon itself; otherwise we'd risk a double-dispatch if
                 // the daemon accepted the steer but the reply was lost.
                 let is_connect_failure =
-                    err.downcast_ref::<std::io::Error>()
-                        .map_or(false, |io_err| {
-                            matches!(
-                                io_err.kind(),
-                                std::io::ErrorKind::ConnectionRefused
-                                    | std::io::ErrorKind::NotFound
-                                    | std::io::ErrorKind::BrokenPipe
-                            )
-                        });
+                    err.downcast_ref::<std::io::Error>().is_some_and(|io_err| {
+                        matches!(
+                            io_err.kind(),
+                            std::io::ErrorKind::ConnectionRefused
+                                | std::io::ErrorKind::NotFound
+                                | std::io::ErrorKind::BrokenPipe
+                        )
+                    });
                 if !is_connect_failure {
                     return Err(BridgeSteerError::Protocol(err.context(
                         "IPC steer may have been accepted by daemon; not retrying direct WS to avoid duplicate steer",
@@ -3438,7 +3436,7 @@ pub fn cmd_codex_bridge_attach(config: BridgeAttachConfig) -> Result<i32> {
     {
         use std::os::unix::process::CommandExt;
         let err = command.exec();
-        return Err(anyhow!("failed to exec {codex_bin}: {err}"));
+        Err(anyhow!("failed to exec {codex_bin}: {err}"))
     }
 
     #[cfg(not(unix))]
@@ -3602,8 +3600,7 @@ pub(crate) fn try_acquire_bridge_lock(lock_path: &Path) -> Result<Option<BridgeL
         ) {
             return Ok(None);
         }
-        return Err(error)
-            .with_context(|| format!("acquiring exclusive lock on {}", lock_path.display()));
+        Err(error).with_context(|| format!("acquiring exclusive lock on {}", lock_path.display()))
     }
 
     #[cfg(not(unix))]
@@ -4733,9 +4730,7 @@ fn build_request_user_input_answers_from_response(
     let mut answers = serde_json::Map::new();
     let raw = raw_answers.and_then(Value::as_object);
     let Some(questions) = params.get("questions").and_then(Value::as_array) else {
-        return raw_answers
-            .cloned()
-            .unwrap_or_else(|| Value::Object(answers));
+        return raw_answers.cloned().unwrap_or(Value::Object(answers));
     };
     for question in questions {
         let Some(id) = question.get("id").and_then(Value::as_str) else {
@@ -5021,10 +5016,10 @@ async fn process_notification(
                     }
                 }
             }
-            if matches!(method, "item/started" | "item/completed") {
-                if !crate::qa_fault::mutant("codex-helm-tool-forward") {
-                    post_live_tool_item(context, method, &params);
-                }
+            if matches!(method, "item/started" | "item/completed")
+                && !crate::qa_fault::mutant("codex-helm-tool-forward")
+            {
+                post_live_tool_item(context, method, &params);
             }
             let updates = context.runtime_tracker.handle_notification(method, &params);
             emit_runtime_updates(config, context, updates).await;
@@ -5303,12 +5298,8 @@ fn notification_thread_is_ephemeral(params: &Value) -> bool {
 }
 
 fn different_notification_thread_id(params: &Value, context: &BridgeContext) -> Option<String> {
-    let Some(current_id) = context.state.thread_id.as_deref() else {
-        return None;
-    };
-    let Some(next_id) = extract_notification_thread_id(params) else {
-        return None;
-    };
+    let current_id = context.state.thread_id.as_deref()?;
+    let next_id = extract_notification_thread_id(params)?;
     if next_id == current_id {
         return None;
     }
@@ -5870,9 +5861,7 @@ impl CodexRuntimeTracker {
         let item_id = item.get("id").and_then(Value::as_str)?;
         self.begin_turn_epoch();
         self.note_active_turn_activity();
-        if self.active_items.remove(item_id).is_none() {
-            return None;
-        }
+        self.active_items.remove(item_id)?;
         Some(self.current_phase_update())
     }
 
@@ -7710,6 +7699,8 @@ fn extract_in_progress_turn(thread: &Value) -> Option<&Value> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
 
     #[test]
@@ -10808,12 +10799,12 @@ mod tests {
         // Backend PHASE_FRESHNESS["thinking"] = 90s is the shortest TTL.
         // Keepalive must fire before it expires so the phase stays live.
         const BACKEND_THINKING_FRESHNESS_MS: u64 = 90_000;
-        assert!(
-            ACTIVE_PHASE_KEEPALIVE_MS < BACKEND_THINKING_FRESHNESS_MS,
-            "keepalive interval {}ms must be shorter than backend thinking freshness {}ms",
-            ACTIVE_PHASE_KEEPALIVE_MS,
-            BACKEND_THINKING_FRESHNESS_MS,
-        );
+        const {
+            assert!(
+                ACTIVE_PHASE_KEEPALIVE_MS < BACKEND_THINKING_FRESHNESS_MS,
+                "keepalive interval must be shorter than backend thinking freshness",
+            );
+        }
     }
 
     #[test]
@@ -11777,7 +11768,14 @@ mod tests {
             let first: Value = serde_json::from_str(&outbound_rx.recv().await.unwrap()).unwrap();
             assert_eq!(first["method"], "thread/read");
             assert_eq!(first["params"]["includeTurns"], false);
-            if expected_root.is_none() {
+            if let Some(root) = expected_root {
+                let resumed: Value =
+                    serde_json::from_str(&outbound_rx.recv().await.unwrap()).unwrap();
+                assert_eq!(resumed["method"], "thread/resume");
+                assert_eq!(resumed["params"]["threadId"], root);
+                assert_eq!(context.state.thread_id.as_deref(), Some(root));
+                assert_eq!(context.state.status, "ready");
+            } else {
                 assert_eq!(context.state.thread_id.as_deref(), Some("thr-parent"));
                 assert_eq!(context.state.active_turn_id.as_deref(), Some("turn-parent"));
                 assert_eq!(context.state.status, "ready");
@@ -11803,13 +11801,6 @@ mod tests {
                     ).await.unwrap();
                     assert_eq!(context.state.thread_id.as_deref(), Some("thr-candidate"));
                 }
-            } else {
-                let resumed: Value =
-                    serde_json::from_str(&outbound_rx.recv().await.unwrap()).unwrap();
-                assert_eq!(resumed["method"], "thread/resume");
-                assert_eq!(resumed["params"]["threadId"], expected_root.unwrap());
-                assert_eq!(context.state.thread_id.as_deref(), expected_root);
-                assert_eq!(context.state.status, "ready");
             }
         }
     }

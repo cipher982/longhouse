@@ -1642,11 +1642,8 @@ fn stop_pid(pid: u32) -> Result<()> {
             return Ok(());
         }
     }
-    if unsafe { libc::kill(pid as i32, libc::SIGTERM) } == 0 {
-        Ok(())
-    } else {
-        Ok(())
-    }
+    let _ = unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+    Ok(())
 }
 
 fn pid_alive(pid: u32) -> bool {

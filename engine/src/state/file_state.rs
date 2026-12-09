@@ -20,6 +20,7 @@ use super::file_identity::strongest_matching_file_identity;
 /// A tracked session file.
 #[derive(Debug, Clone)]
 #[cfg(test)]
+#[allow(dead_code)]
 pub struct TrackedFile {
     pub path: String,
     pub provider: String,

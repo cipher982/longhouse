@@ -540,6 +540,7 @@ mod tests {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&warp_path)
             .unwrap();
         std::fs::write(&warp_path, "warp=1\n").unwrap();
@@ -555,6 +556,7 @@ mod tests {
             .create(true)
             .read(true)
             .write(true)
+            .truncate(false)
             .open(&plain_path)
             .unwrap();
         std::fs::write(&plain_path, "warp=0\n").unwrap();

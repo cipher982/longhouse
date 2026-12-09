@@ -34,10 +34,10 @@ pub fn identity_from_metadata(metadata: &Metadata) -> Option<String> {
             .ok()
             .and_then(|created| created.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_nanos());
-        return Some(match birth_nanos {
+        Some(match birth_nanos {
             Some(birth_nanos) => format!("file-v1:{}:{birth_nanos}", metadata.ino()),
             None => format!("inode-v1:{}", metadata.ino()),
-        });
+        })
     }
 
     #[cfg(not(unix))]

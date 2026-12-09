@@ -263,7 +263,7 @@ pub fn sweep(root: &Path, referenced: &[String]) -> Result<PayloadSweep> {
         referenced.iter().map(String::as_str).collect();
 
     if root.exists() {
-        walk_payloads(root, root, "", &referenced, &mut report)?;
+        walk_payloads(root, "", &referenced, &mut report)?;
     }
 
     for reference in referenced {
@@ -280,7 +280,6 @@ pub fn sweep(root: &Path, referenced: &[String]) -> Result<PayloadSweep> {
 /// media) adds a level. A two-level walk silently stopped seeing the deeper
 /// files, which is how a live record's payload first looked like an orphan.
 fn walk_payloads(
-    root: &Path,
     dir: &Path,
     prefix: &str,
     referenced: &std::collections::HashSet<&str>,
@@ -298,7 +297,7 @@ fn walk_payloads(
         };
         let path = entry.path();
         if path.is_dir() {
-            walk_payloads(root, &path, &relative, referenced, report)?;
+            walk_payloads(&path, &relative, referenced, report)?;
             continue;
         }
         if referenced.contains(relative.as_str()) {
@@ -381,7 +380,7 @@ mod tests {
         let kept = seal(root, b"referenced").expect("seal");
         let orphan = seal(root, b"orphaned").expect("seal");
 
-        let report = sweep(root, &[kept.relative_path.clone()]).expect("sweep");
+        let report = sweep(root, std::slice::from_ref(&kept.relative_path)).expect("sweep");
 
         assert_eq!(report.orphans_removed, 1);
         assert!(report.missing_payloads.is_empty());
@@ -396,7 +395,7 @@ mod tests {
         let sealed = seal(root, b"payload").expect("seal");
         remove(root, &sealed.relative_path).expect("remove");
 
-        let report = sweep(root, &[sealed.relative_path.clone()]).expect("sweep");
+        let report = sweep(root, std::slice::from_ref(&sealed.relative_path)).expect("sweep");
 
         assert_eq!(report.missing_payloads, vec![sealed.relative_path]);
     }

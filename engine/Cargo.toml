@@ -143,3 +143,12 @@ incremental = false
 
 [profile.ci-test.package."*"]
 opt-level = 3
+
+[lints.clippy]
+# Internal engine functions, state queries, and stack-only CLI/control enums
+# routinely carry explicit parameter lists, compound return types, and
+# single-use variants; refactoring them for style alone adds boilerplate
+# without preventing bugs.
+too_many_arguments = "allow"
+type_complexity = "allow"
+large_enum_variant = "allow"

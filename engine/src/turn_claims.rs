@@ -888,6 +888,7 @@ impl TurnClaimRegistry {
         self.write(&claim)?;
         Ok(claim)
     }
+    #[allow(dead_code)]
     pub fn record_provider_turn_id(
         &self,
         run_id: &str,
@@ -1245,6 +1246,7 @@ pub fn process_start_time_for_pid(pid: Option<u32>) -> Option<String> {
     crate::process_identity::try_collect_process_fact(pid).map(|fact| fact.lstart)
 }
 
+#[allow(dead_code)]
 pub fn mark_terminal(run_id: &str, terminal_state: &str, error: Option<String>) {
     if let Ok(registry) = default_registry() {
         let _ = registry.mark_terminal(run_id, terminal_state, error);

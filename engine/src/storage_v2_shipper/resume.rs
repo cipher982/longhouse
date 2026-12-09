@@ -398,7 +398,7 @@ mod tests {
                     .iter()
                     .map(|record| record.bytes().unwrap())
                     .collect();
-                let (status, reply) = loop {
+                let (status, reply) = {
                     let mut host = state.lock().unwrap();
                     let admitted = match host.epoch.as_ref() {
                         None => {
@@ -419,34 +419,35 @@ mod tests {
                     };
                     if !admitted {
                         host.conflicts += 1;
-                        break (
+                        (
                             "409 Conflict",
                             serde_json::json!({"detail": {
                                 "code": "source_epoch_conflict", "message": "conflict",
                                 "details": {"reason": "another_epoch_is_already_open_for_this_source"},
                             }}),
-                        );
+                        )
+                    } else {
+                        host.accepted_through = envelope.range_end;
+                        host.bytes_received += records
+                            .iter()
+                            .map(|record| record.len() as u64)
+                            .sum::<u64>();
+                        host.envelope_starts.push(envelope.range_start);
+                        host.objects.push((
+                            envelope.range_start,
+                            envelope.range_end,
+                            records.len() as u64,
+                            record_digest(&records),
+                        ));
+                        (
+                            "200 OK",
+                            serde_json::json!({
+                                "v": 2, "envelope_id": envelope.expected_envelope_id, "object_hash": "b".repeat(64),
+                                "commit_seq": "42", "raw_state": "durable", "render_state": "ready",
+                                "media_state": "complete", "missing_media_hashes": [],
+                            }),
+                        )
                     }
-                    host.accepted_through = envelope.range_end;
-                    host.bytes_received += records
-                        .iter()
-                        .map(|record| record.len() as u64)
-                        .sum::<u64>();
-                    host.envelope_starts.push(envelope.range_start);
-                    host.objects.push((
-                        envelope.range_start,
-                        envelope.range_end,
-                        records.len() as u64,
-                        record_digest(&records),
-                    ));
-                    break (
-                        "200 OK",
-                        serde_json::json!({
-                            "v": 2, "envelope_id": envelope.expected_envelope_id, "object_hash": "b".repeat(64),
-                            "commit_seq": "42", "raw_state": "durable", "render_state": "ready",
-                            "media_state": "complete", "missing_media_hashes": [],
-                        }),
-                    );
                 };
                 respond(&mut socket, status, reply.to_string()).await;
             }

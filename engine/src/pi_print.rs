@@ -1615,6 +1615,8 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 }
 
 #[cfg(test)]
+// Tests serialize process-wide env mutations with std::sync::Mutex guards across .await.
+#[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
 

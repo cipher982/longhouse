@@ -120,6 +120,7 @@ impl Default for HistoryImportSnapshot {
 }
 
 impl HistoryImportSnapshot {
+    #[cfg(test)]
     pub fn load(conn: &Connection, outbox: &StorageV2OutboxSnapshot) -> Self {
         Self::load_with(conn, outbox, EpochProgressRead::Fresh)
     }
@@ -216,6 +217,7 @@ struct EpochProgress {
 
 #[derive(Clone, Copy)]
 enum EpochProgressRead {
+    #[cfg(test)]
     Fresh,
     Recent,
 }

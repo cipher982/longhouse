@@ -914,13 +914,7 @@ fn antigravity_task_log_parent_transcript(path: &Path) -> Option<PathBuf> {
         return None;
     }
     let conversation = system_generated.parent()?;
-    if conversation
-        .file_name()
-        .and_then(|value| value.to_str())
-        .is_none()
-    {
-        return None;
-    }
+    conversation.file_name().and_then(|value| value.to_str())?;
     let brain = conversation.parent()?;
     if brain.file_name().and_then(|value| value.to_str()) != Some("brain") {
         return None;
@@ -1096,7 +1090,7 @@ fn is_provider_session_file(provider: &ProviderConfig, path: &Path) -> bool {
     }
     let extension_matches = path
         .extension()
-        .map_or(false, |ext| ext == provider.extension);
+        .is_some_and(|ext| ext == provider.extension);
     if !extension_matches {
         return false;
     }
@@ -1447,7 +1441,7 @@ mod tests {
     fn non_workflow_journal_jsonl_is_still_a_session() {
         // A file literally named journal.jsonl that is NOT under
         // subagents/workflows/<run>/ is a normal session and stays discoverable.
-        let providers = vec![claude_provider_for(&workflow_fixture_root())];
+        let providers = [claude_provider_for(&workflow_fixture_root())];
         let path = workflow_fixture_root().join("journal.jsonl");
         assert!(is_provider_session_file(&providers[0], &path));
     }
@@ -1581,7 +1575,7 @@ mod tests {
         std::fs::create_dir_all(xdg_data.join("omp/sessions")).unwrap();
         std::fs::create_dir_all(xdg_data.join("omp/profiles/work/sessions")).unwrap();
         std::fs::create_dir_all(xdg_data.join("omp/profiles/other/sessions")).unwrap();
-        let _home = temp_env::with_var("HOME", Some(home.path().to_str().unwrap()), || {
+        temp_env::with_var("HOME", Some(home.path().to_str().unwrap()), || {
             temp_env::with_var("XDG_DATA_HOME", Some(xdg_data.to_str().unwrap()), || {
                 temp_env::with_var("LONGHOUSE_OMP_CONFIG_DIR", Some("/omp/config"), || {
                     temp_env::with_var("PI_CONFIG_DIR", Some("/pi/config"), || {
@@ -1631,7 +1625,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let cwd = home.path().join("workspace");
         std::fs::create_dir_all(&cwd).unwrap();
-        let _home = temp_env::with_var("HOME", Some(home.path().to_str().unwrap()), || {
+        temp_env::with_var("HOME", Some(home.path().to_str().unwrap()), || {
             temp_env::with_var("XDG_DATA_HOME", None::<&str>, || {
                 temp_env::with_var("OMP_PROFILE", Some("work"), || {
                     temp_env::with_var("LONGHOUSE_OMP_SESSION_DIR", Some("omp-sessions"), || {

@@ -162,7 +162,7 @@ mod tests {
         let path = session_dir.join("run-1.jsonl");
         let before = b"{\"jsonrpc\":\"2.0\",\"method\":\"session/update\"}\n".to_vec();
         let mut big = b"{\"jsonrpc\":\"2.0\",\"result\":\"".to_vec();
-        big.extend(std::iter::repeat(b'q').take(5 * 1024 * 1024));
+        big.extend(std::iter::repeat_n(b'q', 5 * 1024 * 1024));
         big.extend_from_slice(b"\"}\n");
         let after = b"{\"jsonrpc\":\"2.0\",\"method\":\"after\"}\n".to_vec();
         let body = [before.clone(), big.clone(), after.clone()].concat();

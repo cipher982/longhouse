@@ -1584,7 +1584,10 @@ fn handle_http_request(
             if !channel_token_matches(&request, state) {
                 return HttpResponse::empty(403);
             }
-            HttpResponse::json(200, serde_json::to_value(state.health_payload()).unwrap())
+            match serde_json::to_value(state.health_payload()) {
+                Ok(payload) => HttpResponse::json(200, payload),
+                Err(_) => HttpResponse::empty(500),
+            }
         }
         ("POST", "/inject") => handle_inject_request(request, state, outbound),
         _ => HttpResponse::empty(404),

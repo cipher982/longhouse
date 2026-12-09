@@ -756,10 +756,7 @@ pub(super) fn claude_process_owner_state(
         if fact.start_time.is_none() {
             unknown = true;
         } else if command_matches
-            && crate::process_identity::started_before_or_near_recorded(
-                fact,
-                Some(recorded_start.clone()),
-            )
+            && crate::process_identity::started_before_or_near_recorded(fact, Some(*recorded_start))
         {
             return ProcessOwnerState::Live;
         }

@@ -4572,14 +4572,14 @@ mod tests {
             assert_eq!(
                 managed_longhouse_session_id_for_opencode_from_roots(
                     &format!("ses_other_{index}"),
-                    &[state_root.clone()]
+                    std::slice::from_ref(&state_root)
                 ),
                 None
             );
         }
         assert!(managed_longhouse_session_id_for_opencode_from_roots(
             "ses_native",
-            &[state_root.clone()]
+            std::slice::from_ref(&state_root)
         )
         .is_some());
         assert_eq!(
@@ -4592,7 +4592,7 @@ mod tests {
         write_state("ses_renamed");
         assert!(managed_longhouse_session_id_for_opencode_from_roots(
             "ses_native",
-            &[state_root.clone()]
+            std::slice::from_ref(&state_root)
         )
         .is_none());
         assert!(

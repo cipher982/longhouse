@@ -609,6 +609,7 @@ impl ConsoleInvocation {
             .unwrap_or_else(|error| error.into_inner())
     }
 
+    #[allow(dead_code)]
     pub fn replace_process(&self, pid: u32, process_group_id: i32) {
         *self
             .process
@@ -705,6 +706,7 @@ impl ConsoleInvocation {
         input.send_turn_input(text, images, client_request_id).await
     }
 
+    #[cfg(test)]
     pub fn replace_input(&self, input: Arc<dyn ConsoleInput>) {
         *self.input.lock().unwrap_or_else(|error| error.into_inner()) = input;
     }
@@ -831,7 +833,7 @@ impl ConsoleInvocation {
             return Err(WakeTargetGone.into());
         }
         persist(state.phase)?;
-        let response = retained.remove(wake_id).unwrap();
+        let response = retained.remove(wake_id).ok_or(WakeTargetGone)?;
         state.latest_turn = binding.clone();
         state.input_pending = false;
         state.deferred_idle = None;
@@ -1104,20 +1106,21 @@ impl ConsoleInvocation {
             // would close the invocation with the input still queued.
             return None;
         }
-        if state.queued_turn.is_some() && state.current_turn.is_some() {
-            let binding = state.current_turn.take().unwrap();
-            state.latest_turn = binding.clone();
-            state.phase = InvocationState::Responding;
-            state.pending_wake_id = None;
-            state.buffered_events.clear();
-            state.deferred_idle = None;
-            return Some(IdleOutcome {
-                binding,
-                signal,
-                invocation_state: InvocationState::Responding,
-                pending_count: state.pending.len(),
-                has_active_turn: true,
-            });
+        if state.queued_turn.is_some() {
+            if let Some(binding) = state.current_turn.take() {
+                state.latest_turn = binding.clone();
+                state.phase = InvocationState::Responding;
+                state.pending_wake_id = None;
+                state.buffered_events.clear();
+                state.deferred_idle = None;
+                return Some(IdleOutcome {
+                    binding,
+                    signal,
+                    invocation_state: InvocationState::Responding,
+                    pending_count: state.pending.len(),
+                    has_active_turn: true,
+                });
+            }
         }
         let retained = if state.current_turn.is_none() {
             state.pending_wake_id.take().map(|wake_id| RetainedWake {

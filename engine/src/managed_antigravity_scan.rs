@@ -87,6 +87,7 @@ pub fn default_antigravity_state_dir() -> Option<PathBuf> {
     })
 }
 
+#[cfg(test)]
 pub fn collect_observations_from(state_dir: &Path) -> Vec<AntigravityHookObservation> {
     let mut raw = collect_observations_from_processes(state_dir, &HashMap::new());
     hydrate_provider_liveness(&mut raw);

@@ -102,7 +102,7 @@ impl SkippedRecord {
     fn is_line_start(&self, position: u64) -> bool {
         position >= self.start
             && position < self.end
-            && (position - self.start) % SKIPPED_FILL_LINE_BYTES == 0
+            && (position - self.start).is_multiple_of(SKIPPED_FILL_LINE_BYTES)
     }
 
     /// Stand-in lines from `from` (a line start), up to `budget` bytes and at
@@ -229,16 +229,6 @@ pub(crate) fn read_next_raw_batch(
         MAX_RAW_BATCH_BYTES,
         MAX_RAW_RECORD_BYTES,
     )
-}
-
-#[cfg(test)]
-pub(crate) fn read_next_raw_batch_bounded(
-    path: &Path,
-    framing: RawSourceFraming,
-    start_offset: u64,
-    maximum_bytes: usize,
-) -> Result<Option<RawRecordBatch>, RawRecordError> {
-    read_next_raw_batch_with_limits(path, framing, start_offset, maximum_bytes, maximum_bytes)
 }
 
 pub(crate) fn read_next_raw_batch_with_limits(
@@ -445,7 +435,7 @@ fn enclosing_skipped_record(
         }
         chunk_end = chunk_start;
     }
-    if (start - line_start) % SKIPPED_FILL_LINE_BYTES != 0 {
+    if !(start - line_start).is_multiple_of(SKIPPED_FILL_LINE_BYTES) {
         return Ok(None);
     }
     file.seek(SeekFrom::Start(start))
@@ -532,9 +522,17 @@ fn read_whole_document(
 
 fn finish_batch(records: Vec<RawRecord>) -> RawRecordBatch {
     debug_assert!(!records.is_empty());
+    let range_start = records
+        .first()
+        .expect("finish_batch called with non-empty records")
+        .range_start;
+    let range_end = records
+        .last()
+        .expect("finish_batch called with non-empty records")
+        .range_end;
     RawRecordBatch {
-        range_start: records.first().unwrap().range_start,
-        range_end: records.last().unwrap().range_end,
+        range_start,
+        range_end,
         records,
         skipped: None,
     }
@@ -591,7 +589,7 @@ mod tests {
     #[test]
     fn large_source_is_consumed_one_batch_at_a_time() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        let mut bytes = vec![b'x', b'\n'].repeat(MAX_RAW_BATCH_RECORDS * 2);
+        let mut bytes = b"x\n".repeat(MAX_RAW_BATCH_RECORDS * 2);
         bytes.extend_from_slice(b"tail\n");
         fs::write(tmp.path(), &bytes).unwrap();
 
@@ -681,7 +679,7 @@ mod tests {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         let length = 3 * SKIPPED_FILL_LINE_BYTES + 5;
         let mut bytes = b"a\n".to_vec();
-        bytes.extend(std::iter::repeat(b'x').take(length as usize - 1));
+        bytes.extend(std::iter::repeat_n(b'x', length as usize - 1));
         bytes.push(b'\n');
         bytes.extend_from_slice(b"b\n");
         fs::write(tmp.path(), &bytes).unwrap();

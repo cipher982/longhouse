@@ -281,7 +281,7 @@ pub fn run_benchmark_parallel_with(
         bytes_done.fetch_add(file_size, Ordering::Relaxed);
         events_done.fetch_add(event_count, Ordering::Relaxed);
 
-        if done % 1000 == 0 || done == total_files {
+        if done.is_multiple_of(1000) || done == total_files {
             let elapsed = overall_start.elapsed().as_secs_f64();
             let mb = bytes_done.load(Ordering::Relaxed) as f64 / 1_048_576.0;
             let evts = events_done.load(Ordering::Relaxed);
@@ -592,11 +592,8 @@ impl ShipBenchResult {
             }
             _ => eprintln!("Server queue:   (not provided by storage-v2 receipts)"),
         }
-        match (self.server_exec_p50_ms, self.server_exec_p95_ms) {
-            (Some(p50), Some(p95)) => {
-                eprintln!("Server exec:    p50 {:.1}ms / p95 {:.1}ms", p50, p95)
-            }
-            _ => {}
+        if let (Some(p50), Some(p95)) = (self.server_exec_p50_ms, self.server_exec_p95_ms) {
+            eprintln!("Server exec:    p50 {:.1}ms / p95 {:.1}ms", p50, p95)
         }
         if self.failures > 0 {
             eprintln!("Failures:       {}", self.failures);
@@ -660,10 +657,12 @@ pub fn run_benchmark_ship(
         anyhow::bail!("--ship-machine-id is required when --ship-url is set");
     }
 
-    let mut config = ShipperConfig::default();
-    config.api_url = api_url.to_string();
-    config.api_token = Some(token.to_string());
-    config.machine_name = machine_id.to_string();
+    let config = ShipperConfig {
+        api_url: api_url.to_string(),
+        api_token: Some(token.to_string()),
+        machine_name: machine_id.to_string(),
+        ..ShipperConfig::default()
+    };
 
     let client = ShipperClient::with_compression(&config, algo)?;
     let state_dir = SyntheticTempDir::create()?;
@@ -806,7 +805,10 @@ pub fn run_benchmark_ship(
             handles.push((
                 "repair",
                 tokio::spawn(async move {
-                    let _permit = sem.acquire_owned().await.unwrap();
+                    let _permit = sem
+                        .acquire_owned()
+                        .await
+                        .expect("bench concurrency semaphore is never closed");
                     let started = Instant::now();
                     let mut sample = ShipSample::default();
                     let result = loop {
@@ -1023,7 +1025,7 @@ fn walk_directory(dir: PathBuf) -> std::io::Result<Vec<PathBuf>> {
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if path.extension().map_or(false, |ext| ext == "jsonl") {
+        if path.extension().is_some_and(|ext| ext == "jsonl") {
             if let Ok(meta) = path.metadata() {
                 if meta.len() > 0 {
                     results.push(path.to_path_buf());

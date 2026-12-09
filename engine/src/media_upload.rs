@@ -46,6 +46,7 @@ fn upload_timeout(base: Option<Duration>, byte_size: usize) -> Option<Duration> 
 /// A preview plus the source's pixel size, which the timeline needs to reserve
 /// layout before the bytes arrive.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct DerivedPreview {
     pub bytes: Vec<u8>,
     pub width: u32,

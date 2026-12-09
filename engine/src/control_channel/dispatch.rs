@@ -756,7 +756,7 @@ pub(super) async fn execute_command(
                 attachments,
             })
             .await
-            .map_err(|err| CommandError::command_failed(err))?;
+            .map_err(CommandError::command_failed)?;
             let mut result = json!({
                 "exit_code": 0,
                 "stdout": "",
@@ -894,7 +894,7 @@ pub(super) async fn execute_command(
                 state_root: None,
             })
             .await
-            .map_err(|err| CommandError::command_failed(err))?;
+            .map_err(CommandError::command_failed)?;
             Ok(json!({
                 "exit_code": 0,
                 "stdout": "",

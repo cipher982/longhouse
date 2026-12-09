@@ -12,6 +12,7 @@
 //! the build here needs one of those, move the code the normalizer uses into `normalize/` or `pipeline/` instead.
 //! `state` is declared inline so the binary compiles `state/file_identity.rs` and not the Machine Agent's database.
 #![allow(dead_code, unused_imports)]
+#![cfg_attr(not(test), deny(clippy::unwrap_used))]
 
 #[cfg(not(test))]
 mod antigravity_subagents;

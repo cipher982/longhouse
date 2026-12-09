@@ -487,19 +487,10 @@ struct NativeEngineExecutable {
     path: PathBuf,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct NativeServiceRepairOptions {
     allow_scratch_home: bool,
     engine_executable_override: Option<PathBuf>,
-}
-
-impl Default for NativeServiceRepairOptions {
-    fn default() -> Self {
-        Self {
-            allow_scratch_home: false,
-            engine_executable_override: None,
-        }
-    }
 }
 
 pub fn cmd_device_plan(json: bool) -> anyhow::Result<()> {
@@ -2861,7 +2852,7 @@ fn native_desktop_suggested_action_ids(reasons: &[String]) -> Vec<String> {
             | "service_state_hash_mismatch" => "repair_machine",
             _ => continue,
         };
-        if !action_ids.iter().any(|existing| existing == &action_id) {
+        if !action_ids.iter().any(|existing| existing == action_id) {
             action_ids.push(action_id.to_string());
         }
     }
@@ -4402,10 +4393,9 @@ fn is_executable_file(path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        return path
-            .metadata()
+        path.metadata()
             .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false);
+            .unwrap_or(false)
     }
     #[cfg(not(unix))]
     {
@@ -7216,7 +7206,7 @@ On the Runtime Host, run: uv tool upgrade longhouse",
             .collect();
         let native_actions: BTreeSet<String> = mapping
             .keys()
-            .flat_map(|reason| native_desktop_suggested_action_ids(&[reason.clone()]))
+            .flat_map(|reason| native_desktop_suggested_action_ids(std::slice::from_ref(reason)))
             .collect();
         assert_eq!(
             native_actions, canonical_actions,
@@ -7224,7 +7214,7 @@ On the Runtime Host, run: uv tool upgrade longhouse",
         );
         for (reason, action) in mapping {
             assert_eq!(
-                native_desktop_suggested_action_ids(&[reason.clone()]),
+                native_desktop_suggested_action_ids(std::slice::from_ref(reason)),
                 vec![action.as_str().unwrap().to_string()],
                 "native action mapping drifted for {reason}"
             );
@@ -8010,7 +8000,7 @@ On the Runtime Host, run: uv tool upgrade longhouse",
         let health = native_health_from_parts(&path, false, None, None, None);
 
         assert_eq!(health.health_state, "broken");
-        assert_eq!(health.engine_status.exists, false);
+        assert!(!health.engine_status.exists);
         assert!(health
             .reasons
             .contains(&"engine_status_missing".to_string()));
@@ -9666,7 +9656,7 @@ Environment="CLAUDE_CONFIG_DIR=/tmp/claude" "LONGHOUSE_HOME={}" "PATH=/bin"
         .unwrap();
 
         assert_eq!(execution.state, "rejected_no_service");
-        assert_eq!(execution.service.unwrap().exists, false);
+        assert!(!execution.service.unwrap().exists);
         assert!(execution.actions.is_empty());
     }
 

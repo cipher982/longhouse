@@ -341,7 +341,7 @@ pub(super) async fn examine_blocked_source(
             .ship_storage_v2_body(
                 &capabilities.ingest_path,
                 lane,
-                wire_body(&pending, capabilities)?,
+                wire_body(pending, capabilities)?,
                 capabilities.envelope_body_encoding(),
                 &pending.envelope_id,
                 Some(request_timeout),
@@ -414,7 +414,7 @@ pub(super) async fn examine_blocked_source(
             .ship_storage_v2_body(
                 &capabilities.ingest_path,
                 lane,
-                wire_body(&pending, capabilities)?,
+                wire_body(pending, capabilities)?,
                 capabilities.envelope_body_encoding(),
                 &pending.envelope_id,
                 Some(request_timeout),
