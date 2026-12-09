@@ -13,7 +13,6 @@ from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import update
 from sqlalchemy.orm import Session
@@ -33,6 +32,7 @@ from zerg.catalogd.store import _console_turns_with_reporting_run
 from zerg.catalogd.store import _create_console_turn_rows
 from zerg.catalogd.store import _decode_json_object
 from zerg.catalogd.store import _json_launch_result
+from zerg.catalogd.store import _launch_attempt_is_unexpired
 from zerg.catalogd.store import _live_console_turn_dto
 from zerg.catalogd.store import _live_control_grant_payload
 from zerg.catalogd.store import _live_thread_source_path
@@ -60,6 +60,8 @@ from zerg.services.codex_launch_visibility_repair import CodexLaunchVisibilityRe
 from zerg.services.codex_launch_visibility_repair import codex_launch_visibility_repair_fingerprint
 from zerg.services.codex_launch_visibility_repair import codex_launch_visibility_repair_refusals
 from zerg.services.codex_launch_visibility_repair import plan_codex_launch_visibility_repair
+from zerg.services.live_control_catalog import latest_run_order_by
+from zerg.services.live_control_catalog import thread_has_active_helm_ownership
 
 
 class LaunchMixin:
@@ -1424,15 +1426,7 @@ class LaunchMixin:
                     orm.rollback()
                     return {"found": True, "unavailable": "execution_target_missing"}
                 latest_run = (
-                    orm.query(LiveSessionRun)
-                    .filter(LiveSessionRun.thread_id == thread.id)
-                    .order_by(
-                        LiveSessionRun.ended_at.is_(None).desc(),
-                        LiveSessionRun.started_at.desc(),
-                        LiveSessionRun.ended_at.desc(),
-                        LiveSessionRun.id.desc(),
-                    )
-                    .first()
+                    orm.query(LiveSessionRun).filter(LiveSessionRun.thread_id == thread.id).order_by(*latest_run_order_by()).first()
                 )
                 if not is_console_origin:
                     # Only managed conversations (prior Helm or Console run) can continue via Console.
@@ -1444,55 +1438,6 @@ class LaunchMixin:
                     if not is_managed:
                         orm.rollback()
                         return {"found": True, "unavailable": "not_console_session"}
-                # Never collide with a live or unknown-liveness Helm run (e.g. sleeping laptop)
-                # or a pending/dispatched Helm launch, even on a Console-originated conversation.
-                active_helm_run = (
-                    orm.query(LiveSessionRun.id)
-                    .filter(
-                        LiveSessionRun.thread_id == thread.id,
-                        LiveSessionRun.ended_at.is_(None),
-                        LiveSessionRun.launch_origin != "console_turn",
-                    )
-                    .first()
-                )
-                if active_helm_run is not None:
-                    orm.rollback()
-                    return {"found": True, "unavailable": "execution_owner_conflict"}
-                pending_helm_launch = (
-                    orm.query(LiveSessionLaunchAttempt.id)
-                    .filter(
-                        LiveSessionLaunchAttempt.session_id == session.session_id,
-                        LiveSessionLaunchAttempt.execution_lifetime == "live_control",
-                        LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
-                        or_(
-                            LiveSessionLaunchAttempt.expires_at.is_(None),
-                            LiveSessionLaunchAttempt.expires_at > now,
-                        ),
-                    )
-                    .first()
-                )
-                if pending_helm_launch is not None:
-                    orm.rollback()
-                    return {"found": True, "unavailable": "execution_owner_conflict"}
-                if not is_console_origin:
-                    # Never silently start a blank thread when continuing a Helm conversation.
-                    native_alias = (
-                        orm.query(LiveSessionThreadAlias.alias_value)
-                        .filter(
-                            LiveSessionThreadAlias.thread_id == thread.id,
-                            LiveSessionThreadAlias.provider == session.provider,
-                            LiveSessionThreadAlias.alias_kind == "provider_session_id",
-                        )
-                        .first()
-                    )
-                    if native_alias is None or not str(native_alias[0] or "").strip():
-                        orm.rollback()
-                        return {"found": True, "unavailable": "native_thread_missing"}
-                    if str(session.provider or "").strip().lower() in {"pi", "omp"} and not _live_thread_source_path(
-                        orm, thread_id=thread.id, provider=session.provider
-                    ):
-                        orm.rollback()
-                        return {"found": True, "unavailable": "native_thread_missing"}
                 # Console always runs in bypass posture (engine/src/console_permission.rs)
                 # and strips permission_mode when projecting the turn payload. Do not
                 # overwrite session.permission_mode, permission_mode_source, or
@@ -1578,20 +1523,45 @@ class LaunchMixin:
                             "report_conflict": True,
                             "turn": existing_dto,
                         }
-                execution_owner = (
-                    orm.query(LiveSessionRun.id)
-                    .join(LiveSessionConnection, LiveSessionConnection.run_id == LiveSessionRun.id)
+                # Never collide with a live or unknown-liveness Helm run (e.g. sleeping laptop),
+                # an active Helm control connection, or a pending/dispatched Helm launch, even on
+                # a Console-originated conversation. Checked after idempotent replay so retries of
+                # an already-accepted turn still replay cleanly.
+                if thread_has_active_helm_ownership(orm, thread_id=str(thread.id)):
+                    orm.rollback()
+                    return {"found": True, "unavailable": "execution_owner_conflict"}
+                pending_helm_launch = (
+                    orm.query(LiveSessionLaunchAttempt.id)
                     .filter(
-                        LiveSessionRun.thread_id == thread.id,
-                        LiveSessionRun.ended_at.is_(None),
-                        LiveSessionConnection.acquisition_kind.in_(("spawned_control", "adopted_control")),
-                        LiveSessionConnection.released_at.is_(None),
+                        LiveSessionLaunchAttempt.session_id == session.session_id,
+                        LiveSessionLaunchAttempt.execution_lifetime == "live_control",
+                        LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
+                        _launch_attempt_is_unexpired(now),
                     )
                     .first()
                 )
-                if execution_owner is not None:
+                if pending_helm_launch is not None:
                     orm.rollback()
                     return {"found": True, "unavailable": "execution_owner_conflict"}
+                if not is_console_origin:
+                    # Never silently start a blank thread when continuing a Helm conversation.
+                    native_alias = (
+                        orm.query(LiveSessionThreadAlias.alias_value)
+                        .filter(
+                            LiveSessionThreadAlias.thread_id == thread.id,
+                            LiveSessionThreadAlias.provider == session.provider,
+                            LiveSessionThreadAlias.alias_kind == "provider_session_id",
+                        )
+                        .first()
+                    )
+                    if native_alias is None or not str(native_alias[0] or "").strip():
+                        orm.rollback()
+                        return {"found": True, "unavailable": "native_thread_missing"}
+                    if str(session.provider or "").strip().lower() in {"pi", "omp"} and not _live_thread_source_path(
+                        orm, thread_id=str(thread.id), provider=str(session.provider)
+                    ):
+                        orm.rollback()
+                        return {"found": True, "unavailable": "native_thread_missing"}
                 # Cancel any leftover queued Helm inputs on this session so they cannot
                 # deliver out of order if the user later resumes the session in Helm.
                 if not is_console_origin:
@@ -2318,15 +2288,7 @@ class LaunchMixin:
                 # 2. Refuse Helm resume while a parked Console invocation still owns
                 #    pending background work (monitors/subagents) on the same conversation.
                 latest_thread_run = (
-                    orm.query(LiveSessionRun)
-                    .filter(LiveSessionRun.thread_id == thread_id)
-                    .order_by(
-                        LiveSessionRun.ended_at.is_(None).desc(),
-                        LiveSessionRun.started_at.desc(),
-                        LiveSessionRun.ended_at.desc(),
-                        LiveSessionRun.id.desc(),
-                    )
-                    .first()
+                    orm.query(LiveSessionRun).filter(LiveSessionRun.thread_id == thread_id).order_by(*latest_run_order_by()).first()
                 )
                 if (
                     latest_thread_run is not None
@@ -2531,12 +2493,7 @@ class LaunchMixin:
                 latest_run_id = (
                     orm.query(LiveSessionRun.id)
                     .filter(LiveSessionRun.thread_id == run.thread_id)
-                    .order_by(
-                        LiveSessionRun.ended_at.is_(None).desc(),
-                        LiveSessionRun.started_at.desc(),
-                        LiveSessionRun.ended_at.desc(),
-                        LiveSessionRun.id.desc(),
-                    )
+                    .order_by(*latest_run_order_by())
                     .limit(1)
                     .scalar()
                 )

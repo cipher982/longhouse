@@ -880,7 +880,7 @@ def _project_mode(catalog_facts: Mapping[str, Any]) -> SessionMode:
         if launch_origin == "longhouse_continued":
             return "helm"
         if launch_origin == "longhouse_spawned":
-            return "console" if origin_kind == "console" else "helm"
+            return "helm" if _text(run.get("ended_at")) is None or origin_kind != "console" else "console"
     if execution_lifetime == "live_control" or owns_control:
         return "helm"
     if origin_kind == "console" or execution_lifetime == "one_shot" or launch_surface in {"web", "ios", "api"}:

@@ -35,6 +35,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, avoids a runtime import cyc
 
 logger = logging.getLogger(__name__)
 _CONTROL_ACQUISITION_KINDS = ("spawned_control", "adopted_control")
+_INACTIVE_CONNECTION_STATES = frozenset({"released", "ended"})
+CONSOLE_RUN_LAUNCH_ORIGIN = "console_turn"
 _CANONICAL_AUTH_PROVIDERS = frozenset({"codex", "claude", "opencode", "cursor", "antigravity", "pi", "omp"})
 # The live-control capabilities this module can authorize, and the reducer
 # operation each one requires. Anything else is refused as ``unsupported``.
@@ -96,6 +98,114 @@ class LiveControlGrant:
     last_health_at: datetime | None = None
 
 
+def latest_run_order_by(run_columns: Any = LiveSessionRun) -> tuple[Any, ...]:
+    """Canonical ordering for selecting the latest run on a thread.
+
+    Newest ``started_at`` always wins so an ancient orphaned open run on a dead
+    machine cannot outrank a newer run that started and ended after it. Within
+    the same ``started_at`` timestamp tick, an open run (``ended_at IS NULL``)
+    outranks already-ended runs so fast same-tick retries/continuations are not
+    hidden by random UUID4 lexicographic order.
+    """
+
+    return (
+        run_columns.started_at.desc(),
+        run_columns.ended_at.is_(None).desc(),
+        run_columns.ended_at.desc(),
+        run_columns.id.desc(),
+    )
+
+
+def is_helm_run_origin(launch_origin: str | None) -> bool:
+    """Whether a run's ``launch_origin`` represents Helm (non-Console) ownership.
+
+    Every non-empty origin other than ``console_turn`` (``longhouse_spawned``,
+    ``longhouse_continued``, ``external_adopted``) is Helm-owned. Empty or
+    ``None`` returns False so a missing run never reads as Helm-owned.
+    """
+
+    normalized = str(launch_origin or "").strip()
+    return bool(normalized) and normalized != CONSOLE_RUN_LAUNCH_ORIGIN
+
+
+def is_active_helm_connection(
+    *,
+    released_at: object | None,
+    acquisition_kind: str | None,
+    state: str | None = None,
+) -> bool:
+    """Whether one connection row still represents active Helm control."""
+
+    return (
+        released_at is None
+        and str(acquisition_kind or "") in _CONTROL_ACQUISITION_KINDS
+        and str(state or "").lower() not in _INACTIVE_CONNECTION_STATES
+    )
+
+
+def session_has_active_helm_ownership(
+    *,
+    latest_run_launch_origin: str | None,
+    latest_run_ended_at: object | None,
+    has_active_helm_connection: bool,
+) -> bool:
+    """Canonical predicate: does Helm currently own execution on this session?"""
+
+    if has_active_helm_connection:
+        return True
+    return latest_run_ended_at is None and is_helm_run_origin(latest_run_launch_origin)
+
+
+def thread_has_active_helm_ownership(db: Session, *, thread_id: str) -> bool:
+    """Canonical DB check: does Helm hold an open run or live control connection on ``thread_id``?"""
+
+    open_runs = (
+        db.query(LiveSessionRun.id, LiveSessionRun.launch_origin)
+        .filter(
+            LiveSessionRun.thread_id == thread_id,
+            LiveSessionRun.ended_at.is_(None),
+        )
+        .all()
+    )
+    if not open_runs:
+        return False
+    if any(
+        session_has_active_helm_ownership(
+            latest_run_launch_origin=row.launch_origin,
+            latest_run_ended_at=None,
+            has_active_helm_connection=False,
+        )
+        for row in open_runs
+    ):
+        return True
+    open_run_ids = [str(row.id) for row in open_runs]
+    open_connections = (
+        db.query(
+            LiveSessionConnection.released_at,
+            LiveSessionConnection.acquisition_kind,
+            LiveSessionConnection.state,
+        )
+        .filter(
+            LiveSessionConnection.run_id.in_(open_run_ids),
+            LiveSessionConnection.released_at.is_(None),
+        )
+        .all()
+    )
+    has_active_connection = any(
+        is_active_helm_connection(
+            released_at=conn.released_at,
+            acquisition_kind=conn.acquisition_kind,
+            state=conn.state,
+        )
+        for conn in open_connections
+    )
+    return session_has_active_helm_ownership(
+        latest_run_launch_origin=None,
+        latest_run_ended_at=None,
+        has_active_helm_connection=has_active_connection,
+    )
+
+
 def _resolve_command_family(
     *,
     origin_kind: str | None,
@@ -108,15 +218,17 @@ def _resolve_command_family(
 
     normalized_origin = str(origin_kind or "").strip().lower()
     normalized_launch_origin = str(latest_run_launch_origin or "").strip()
-    # An active Helm connection or an open Helm run (resume/adopted) owns live control
-    # even when the conversation originally started in Console.
-    if has_active_helm_connection:
-        return "live_control"
-    if latest_run_ended_at is None and normalized_launch_origin in {"longhouse_continued", "external_adopted"}:
+    # An active Helm connection or an open Helm run owns live control even when
+    # the conversation originally started in Console.
+    if session_has_active_helm_ownership(
+        latest_run_launch_origin=latest_run_launch_origin,
+        latest_run_ended_at=latest_run_ended_at,
+        has_active_helm_connection=has_active_helm_connection,
+    ):
         return "live_control"
     if normalized_origin == "console":
         return "console_turn"
-    if normalized_launch_origin == "console_turn":
+    if normalized_launch_origin == CONSOLE_RUN_LAUNCH_ORIGIN:
         return "console_turn"
     if closed_at is None and latest_run_ended_at is not None and normalized_launch_origin in {"longhouse_spawned", "longhouse_continued"}:
         return "console_turn"
@@ -142,26 +254,28 @@ def load_live_control_session(db: Session, session_id: UUID | str) -> LiveContro
     has_active_helm_connection = False
     if row.primary_thread_id:
         latest_run = (
-            db.query(LiveSessionRun)
-            .filter(LiveSessionRun.thread_id == str(row.primary_thread_id))
-            .order_by(
-                LiveSessionRun.ended_at.is_(None).desc(),
-                LiveSessionRun.started_at.desc(),
-                LiveSessionRun.ended_at.desc(),
-                LiveSessionRun.id.desc(),
-            )
-            .first()
+            db.query(LiveSessionRun).filter(LiveSessionRun.thread_id == str(row.primary_thread_id)).order_by(*latest_run_order_by()).first()
         )
         if latest_run is not None and latest_run.ended_at is None:
-            has_active_helm_connection = (
-                db.query(LiveSessionConnection.id)
+            connections = (
+                db.query(
+                    LiveSessionConnection.released_at,
+                    LiveSessionConnection.acquisition_kind,
+                    LiveSessionConnection.state,
+                )
                 .filter(
                     LiveSessionConnection.run_id == str(latest_run.id),
-                    LiveSessionConnection.acquisition_kind.in_(_CONTROL_ACQUISITION_KINDS),
                     LiveSessionConnection.released_at.is_(None),
                 )
-                .first()
-                is not None
+                .all()
+            )
+            has_active_helm_connection = any(
+                is_active_helm_connection(
+                    released_at=conn.released_at,
+                    acquisition_kind=conn.acquisition_kind,
+                    state=conn.state,
+                )
+                for conn in connections
             )
     command_family = _resolve_command_family(
         origin_kind=row.origin_kind,
@@ -219,9 +333,11 @@ def load_live_control_session_snapshot(session_id: UUID | str, *, owner_id: int)
     connections = facts.get("connections") if isinstance(facts.get("connections"), list) else []
     has_active_helm_connection = any(
         isinstance(conn, dict)
-        and conn.get("released_at") is None
-        and str(conn.get("acquisition_kind") or "") in _CONTROL_ACQUISITION_KINDS
-        and str(conn.get("state") or "").lower() not in {"released", "ended"}
+        and is_active_helm_connection(
+            released_at=conn.get("released_at"),
+            acquisition_kind=conn.get("acquisition_kind"),
+            state=conn.get("state"),
+        )
         for conn in connections
     )
     command_family = _resolve_command_family(
@@ -416,12 +532,7 @@ def live_control_command_block_reason(db: Session, *, session_id: UUID | str) ->
             LiveSessionThread.session_id == str(session_id),
             LiveSessionThread.is_primary == 1,
         )
-        .order_by(
-            LiveSessionRun.ended_at.is_(None).desc(),
-            LiveSessionRun.started_at.desc(),
-            LiveSessionRun.ended_at.desc(),
-            LiveSessionRun.id.desc(),
-        )
+        .order_by(*latest_run_order_by())
         .first()
     )
     if latest_run is not None and normalize_utc(latest_run.ended_at) is not None:

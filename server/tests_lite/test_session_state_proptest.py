@@ -1729,3 +1729,115 @@ def test_same_timestamp_open_run_outranks_ended_run_with_larger_uuid(tmp_path: P
         assert finished["idempotency_conflict"] is False
     finally:
         engine.dispose()
+
+
+def test_newer_ended_run_outranks_older_orphaned_open_run(tmp_path: Path) -> None:
+    """An older orphaned open run must never outrank a newer run that started and ended later."""
+    from zerg.services.live_control_catalog import load_live_control_session
+
+    engine = create_catalog_engine(tmp_path / "catalog-orphaned-open.db")
+    try:
+        initialize_catalog_schema(engine)
+        owner_id = 7
+        with Session(engine) as db:
+            db.add(LiveUser(id=owner_id, email="owner@example.com", is_active=True))
+            db.commit()
+
+        store = CatalogStore(engine)
+        t_old = datetime(2026, 7, 18, 10, 0, tzinfo=UTC)
+        t_new = datetime(2026, 7, 18, 12, 0, tzinfo=UTC)
+        session_id = str(uuid4())
+        provider_thread_id = f"claude-native-{uuid4().hex[:12]}"
+
+        created = store.create_local_launch(
+            launch={
+                "owner_id": owner_id,
+                "git_repo": "cipher982/longhouse",
+                "git_branch": "main",
+                "started_at": t_old,
+                "expires_at": t_old + timedelta(minutes=5),
+                "plan": {
+                    "session_id": session_id,
+                    "provider": "claude",
+                    "provider_session_id": provider_thread_id,
+                    "device_id": "cinder",
+                    "cwd": "/workspace/longhouse",
+                    "project": "longhouse",
+                    "display_name": "Helm session",
+                    "managed_session_name": "claude-helm-1",
+                    "permission_mode": "provider_local",
+                    "launch_actor": "human_ui",
+                    "launch_surface": "cli",
+                    "managed_transport": "claude_channel",
+                    "attach_command": f"longhouse claude --resume {provider_thread_id}",
+                    "provider_config": {"permission_mode": "provider_local"},
+                },
+            }
+        )
+        assert created["created"] is True
+        old_run_id = str(created["run_id"])
+        newer_ended_run_id = "00000000-0000-4000-8000-000000000001"
+        orphan_large_uuid_run_id = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+
+        with Session(engine) as db:
+            old_run = db.get(LiveSessionRun, old_run_id)
+            assert old_run is not None
+            thread_id = str(old_run.thread_id)
+            # Mark the initial run ended and insert an ancient orphaned open run with a larger UUID
+            # plus a newer ended run with a smaller UUID.
+            old_run.ended_at = t_old + timedelta(seconds=1)
+            old_run.exit_status = "user_closed"
+            db.add(
+                LiveSessionRun(
+                    id=orphan_large_uuid_run_id,
+                    thread_id=thread_id,
+                    provider="claude",
+                    host_id="cinder",
+                    cwd="/workspace/longhouse",
+                    launch_origin="longhouse_spawned",
+                    started_at=t_old + timedelta(seconds=5),
+                    ended_at=None,
+                )
+            )
+            db.add(
+                LiveSessionRun(
+                    id=newer_ended_run_id,
+                    thread_id=thread_id,
+                    provider="claude",
+                    host_id="cinder",
+                    cwd="/workspace/longhouse",
+                    launch_origin="longhouse_continued",
+                    started_at=t_new,
+                    ended_at=t_new + timedelta(seconds=30),
+                    exit_status="user_closed",
+                )
+            )
+            db.commit()
+
+        # 1. Snapshot + served state must pick the newer ended run, never the older orphaned open run.
+        shadow = store.read_shadow_session_state(session_id=session_id, owner_id=owner_id)
+        assert shadow["found"] is True
+        assert shadow["legacy_facts"]["latest_run"]["id"] == newer_ended_run_id
+        served = project_served_session_state_facts(
+            session_id=session_id,
+            commit_seq=int(shadow["commit_seq"]),
+            catalog_facts=shadow["legacy_facts"],
+            heads=shadow["heads"],
+            supported_operations={"send_input", "interrupt", "terminate", "reattach", "resume"},
+            pending_interaction=None,
+            transcript=SessionTranscriptFacts(convergence="current", searchable=True, live_observation=True),
+            host=SessionHostFacts(state="online", observed_at=t_new + timedelta(minutes=1)),
+            now=t_new + timedelta(minutes=1),
+        )
+        assert served.run is not None
+        assert served.run.id == newer_ended_run_id
+        assert served.run.lifecycle == "ended"
+
+        # 2. Control routing and command block check must both observe the newer ended run.
+        with Session(engine) as db:
+            live_ctrl = load_live_control_session(db, session_id)
+            assert live_ctrl is not None
+            assert live_ctrl.command_family == "console_turn"
+            assert live_control_command_block_reason(db, session_id=session_id) == "run_ended"
+    finally:
+        engine.dispose()

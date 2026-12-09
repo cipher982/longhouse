@@ -38,6 +38,9 @@ from zerg.services.catalog_read_gateway import canonical_timeline_snapshot
 from zerg.services.catalog_read_gateway import shadow_session_state_snapshot
 from zerg.services.catalog_read_gateway import shadow_session_states_snapshot
 from zerg.services.console_control_projection import project_console_control
+from zerg.services.live_control_catalog import CONSOLE_RUN_LAUNCH_ORIGIN
+from zerg.services.live_control_catalog import is_active_helm_connection
+from zerg.services.live_control_catalog import session_has_active_helm_ownership
 from zerg.services.live_launch_readiness import LiveLaunchReadinessView
 from zerg.services.live_launch_readiness import project_live_launch_readiness
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
@@ -329,15 +332,21 @@ def project_catalog_session_facts(
             resume_facts=resume_facts if isinstance(resume_facts, dict) else None,
         )
         facts = {**facts, "console_control": console_control}
-        has_active_helm = any(
-            conn.released_at is None
-            and str(conn.acquisition_kind or "") in {"spawned_control", "adopted_control"}
-            and str(conn.state or "").lower() not in {"released", "ended"}
-            for conn in connections
-        ) or (run is not None and run.ended_at is None and str(run.launch_origin or "") in {"longhouse_continued", "external_adopted"})
+        has_active_helm = session_has_active_helm_ownership(
+            latest_run_launch_origin=str(run.launch_origin or "") if run is not None else None,
+            latest_run_ended_at=run.ended_at if run is not None else None,
+            has_active_helm_connection=any(
+                is_active_helm_connection(
+                    released_at=conn.released_at,
+                    acquisition_kind=str(conn.acquisition_kind or ""),
+                    state=str(conn.state or ""),
+                )
+                for conn in connections
+            ),
+        )
         is_console_now = not has_active_helm and (
             str(session.origin_kind or "").strip() == "console"
-            or (run is not None and str(run.launch_origin or "") == "console_turn")
+            or (run is not None and str(run.launch_origin or "") == CONSOLE_RUN_LAUNCH_ORIGIN)
             or (run is not None and run.ended_at is not None and session.closed_at is None)
         )
         if is_console_now:

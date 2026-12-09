@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import Engine
+from sqlalchemy import and_
 from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
@@ -196,6 +197,25 @@ def _delegation_payload(fact: Mapping[str, Any]) -> dict[str, Any] | None:
     return decoded if isinstance(decoded, dict) else None
 
 
+def _launch_attempt_is_unexpired(observed_at: datetime) -> Any:
+    """SQL predicate: launch attempt is still within its expiry horizon.
+
+    Rows with an explicit ``expires_at`` expire at that timestamp. Legacy or
+    malformed rows with ``expires_at IS NULL`` are bounded by
+    ``_CONTROL_LEASE_TTL`` from ``created_at`` so they can never block Console
+    admission or hold live ownership forever.
+    """
+
+    fallback_floor = observed_at - _CONTROL_LEASE_TTL
+    return or_(
+        LiveSessionLaunchAttempt.expires_at > observed_at,
+        and_(
+            LiveSessionLaunchAttempt.expires_at.is_(None),
+            LiveSessionLaunchAttempt.created_at > fallback_floor,
+        ),
+    )
+
+
 def _open_run_holds_live_ownership(orm: Session, *, run: LiveSessionRun, observed_at: datetime) -> bool:
     """Whether an unended run still owns its provider thread right now.
 
@@ -252,10 +272,7 @@ def _open_run_holds_live_ownership(orm: Session, *, run: LiveSessionRun, observe
         .filter(
             LiveSessionLaunchAttempt.run_id == str(run.id),
             LiveSessionLaunchAttempt.state == "pending",
-            or_(
-                LiveSessionLaunchAttempt.expires_at.is_(None),
-                LiveSessionLaunchAttempt.expires_at > observed_at,
-            ),
+            _launch_attempt_is_unexpired(observed_at),
         )
         .first()
     )

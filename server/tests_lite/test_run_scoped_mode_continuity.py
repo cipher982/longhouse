@@ -928,3 +928,226 @@ def test_console_origin_session_respects_active_helm_run_and_connection(tmp_path
     )
     assert ok_after["found"] is True
     assert ok_after["created"] is True
+
+
+def test_console_origin_open_longhouse_spawned_run_agrees_across_all_surfaces(tmp_path, monkeypatch):
+    """An open longhouse_spawned run on a Console-origin session is Helm-owned across all 4 surfaces."""
+    from types import SimpleNamespace
+
+    from zerg.catalogd.store import _enqueue_console_wake_turn
+    from zerg.services.live_control_catalog import _resolve_command_family
+    from zerg.services.live_control_catalog import is_helm_run_origin
+    from zerg.services.live_control_catalog import session_has_active_helm_ownership
+
+    assert is_helm_run_origin("longhouse_spawned") is True
+    assert is_helm_run_origin("longhouse_continued") is True
+    assert is_helm_run_origin("external_adopted") is True
+    assert is_helm_run_origin("console_turn") is False
+    assert is_helm_run_origin(None) is False
+    assert (
+        session_has_active_helm_ownership(
+            latest_run_launch_origin="longhouse_spawned",
+            latest_run_ended_at=None,
+            has_active_helm_connection=False,
+        )
+        is True
+    )
+    assert (
+        _resolve_command_family(
+            origin_kind="console",
+            closed_at=None,
+            latest_run_launch_origin="longhouse_spawned",
+            latest_run_ended_at=None,
+            has_active_helm_connection=False,
+        )
+        == "live_control"
+    )
+
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_console_origin_session(store, provider="claude", device_id="cinder", now=now)
+    _register_online_machine(
+        monkeypatch,
+        owner_id=1,
+        device_id="cinder",
+        capabilities=["claude.turn_start", "claude.turn_interrupt"],
+    )
+
+    # Seed an open longhouse_spawned run with NO active connection (detached / sleeping laptop).
+    t_open = now + timedelta(seconds=10)
+    with Session(bind=engine) as orm:
+        orm.add(
+            LiveSessionRun(
+                id=str(uuid4()),
+                thread_id=ids["thread_id"],
+                provider="claude",
+                host_id="cinder",
+                cwd="/Users/davidrose/git/zerg",
+                launch_origin="longhouse_spawned",
+                started_at=t_open,
+            )
+        )
+        orm.commit()
+
+    # 1. Command routing (`load_live_control_session` / `_resolve_command_family`)
+    with Session(bind=engine) as db:
+        live_ctrl = load_live_control_session(db, ids["session_id"])
+        assert live_ctrl is not None
+        assert live_ctrl.command_family == "live_control"
+
+    # 2. Timeline projection (`live_catalog_timeline.py`)
+    snapshot = store.read_session(session_id=ids["session_id"], owner_id=1)
+    assert snapshot["found"] is True
+    response = project_catalog_session_facts(
+        snapshot["facts"],
+        observed_at=t_open + timedelta(seconds=1),
+        canonical_heads=snapshot.get("heads") or [],
+        commit_seq=int(snapshot.get("commit_seq") or 0),
+    )
+    assert response.session_state.mode == "helm"
+    assert response.capabilities.input_mode != "console"
+    assert response.capabilities.can_start_turn is False
+
+    # 3. Console turn admission (`enqueue_console_turn`)
+    blocked = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "should conflict with open longhouse_spawned run",
+            "client_request_id": str(uuid4()),
+            "created_at": t_open + timedelta(seconds=2),
+        }
+    )
+    assert blocked == {"found": True, "unavailable": "execution_owner_conflict"}
+
+    # 4. Console wake admission (`_enqueue_console_wake_turn`)
+    with Session(bind=engine) as orm:
+        wake_result = _enqueue_console_wake_turn(
+            orm,
+            SimpleNamespace(
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                provider="claude",
+                device_id="cinder",
+                occurred_at=t_open + timedelta(seconds=3),
+                payload={
+                    "wake_id": "wake-spawned-conflict-1",
+                    "invocation_id": "inv-spawned-1",
+                    "provider_thread_id": ids["provider_session_id"],
+                    "trigger": {"kind": "task_completed", "summary": "done"},
+                },
+            ),
+            observed_at=t_open + timedelta(seconds=3),
+        )
+        assert wake_result is None
+        orm.rollback()
+
+
+def test_null_expires_at_pending_launch_attempt_is_bounded_by_ttl(tmp_path):
+    """A malformed/legacy pending live_control attempt with expires_at=None must expire after TTL."""
+    from types import SimpleNamespace
+
+    from zerg.catalogd.store import _CONTROL_LEASE_TTL
+    from zerg.catalogd.store import _enqueue_console_wake_turn
+    from zerg.models.live_store import LiveSessionLaunchAttempt
+
+    store, engine = _make_store(tmp_path)
+    now = datetime.now(UTC)
+    ids = _seed_console_origin_session(store, provider="claude", device_id="cinder", now=now)
+
+    # 1. Fresh expires_at=None attempt within TTL still blocks both Console enqueue and Console wake.
+    attempt_id = None
+    with Session(bind=engine) as orm:
+        attempt = LiveSessionLaunchAttempt(
+            session_id=ids["session_id"],
+            thread_id=ids["thread_id"],
+            run_id=str(uuid4()),
+            provider="claude",
+            host_id="cinder",
+            owner_id=1,
+            execution_lifetime="live_control",
+            client_request_id=str(uuid4()),
+            command_id=str(uuid4()),
+            state="pending",
+            expires_at=None,
+            created_at=now - timedelta(minutes=2),
+            updated_at=now - timedelta(minutes=2),
+        )
+        orm.add(attempt)
+        orm.commit()
+        attempt_id = attempt.id
+
+    blocked = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "blocked while fresh null-expiry attempt is within TTL",
+            "client_request_id": str(uuid4()),
+            "created_at": now,
+        }
+    )
+    assert blocked == {"found": True, "unavailable": "execution_owner_conflict"}
+
+    with Session(bind=engine) as orm:
+        wake_blocked = _enqueue_console_wake_turn(
+            orm,
+            SimpleNamespace(
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                provider="claude",
+                device_id="cinder",
+                occurred_at=now,
+                payload={
+                    "wake_id": "wake-null-expiry-fresh",
+                    "invocation_id": "inv-null-expiry-1",
+                    "provider_thread_id": ids["provider_session_id"],
+                    "trigger": {"kind": "task_completed", "summary": "done"},
+                },
+            ),
+            observed_at=now,
+        )
+        assert wake_blocked is None
+        orm.rollback()
+
+    # 2. Age the same expires_at=None row past _CONTROL_LEASE_TTL -> no longer blocks wake or Console turns.
+    stale_created_at = now - _CONTROL_LEASE_TTL - timedelta(seconds=1)
+    with Session(bind=engine) as orm:
+        row = orm.get(LiveSessionLaunchAttempt, attempt_id)
+        assert row is not None
+        row.created_at = stale_created_at
+        row.updated_at = stale_created_at
+        orm.commit()
+
+    with Session(bind=engine) as orm:
+        wake_allowed = _enqueue_console_wake_turn(
+            orm,
+            SimpleNamespace(
+                session_id=ids["session_id"],
+                thread_id=ids["thread_id"],
+                provider="claude",
+                device_id="cinder",
+                occurred_at=now,
+                payload={
+                    "wake_id": "wake-null-expiry-stale",
+                    "invocation_id": "inv-null-expiry-2",
+                    "provider_thread_id": ids["provider_session_id"],
+                    "trigger": {"kind": "task_completed", "summary": "done"},
+                },
+            ),
+            observed_at=now,
+        )
+        assert wake_allowed is not None
+        assert wake_allowed["turn"]["state"] == "starting"
+        orm.rollback()
+
+    allowed = store.enqueue_console_turn(
+        data={
+            "session_id": ids["session_id"],
+            "owner_id": 1,
+            "message": "allowed once null-expiry attempt passes TTL",
+            "client_request_id": str(uuid4()),
+            "created_at": now,
+        }
+    )
+    assert allowed["found"] is True
+    assert allowed["created"] is True

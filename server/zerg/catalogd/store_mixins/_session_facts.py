@@ -63,6 +63,7 @@ from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.session_title import sanitize_timeline_title
+from zerg.services.live_control_catalog import latest_run_order_by
 
 
 def _storage_catalog_compat_row(row) -> dict[str, Any]:
@@ -445,18 +446,11 @@ def _session_fact_statements() -> SimpleNamespace:
         threads=select(thread_table)
         .where(thread_table.c.session_id.in_(session_ids))
         .order_by(thread_table.c.created_at.asc(), thread_table.c.id.asc()),
-        # An active open run (ended_at IS NULL) always outranks already-ended
-        # runs on the same thread; otherwise a fast retry/continuation sharing
-        # the same started_at tick would let random UUID4 id ordering hide the
-        # active run behind the ended one.
-        runs=select(run_table)
-        .where(run_table.c.thread_id.in_(thread_ids))
-        .order_by(
-            run_table.c.ended_at.is_(None).desc(),
-            run_table.c.started_at.desc(),
-            run_table.c.ended_at.desc(),
-            run_table.c.id.desc(),
-        ),
+        # Newest started_at always wins so an ancient orphaned open run cannot
+        # outrank a newer ended run; within the same started_at tick, an open
+        # run (ended_at IS NULL) outranks already-ended runs so fast retries are
+        # not hidden by random UUID4 lexicographic order.
+        runs=select(run_table).where(run_table.c.thread_id.in_(thread_ids)).order_by(*latest_run_order_by(run_table.c)),
         connections=select(connection_table)
         .where(connection_table.c.run_id.in_(bindparam("run_ids", expanding=True)))
         .order_by(connection_table.c.acquired_at.asc(), connection_table.c.id.asc()),

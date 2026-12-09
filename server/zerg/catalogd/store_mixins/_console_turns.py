@@ -15,7 +15,6 @@ from uuid import UUID
 from uuid import uuid4
 from uuid import uuid5
 
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from zerg.catalogd.store_mixins._common import _CONSOLE_TURN_FRESHNESS
@@ -23,6 +22,7 @@ from zerg.catalogd.store_mixins._common import _as_aware_utc
 from zerg.catalogd.store_mixins._common import _bounded_pause_projection
 from zerg.catalogd.store_mixins._common import _decode_json_object
 from zerg.catalogd.store_mixins._common import _encode_datetime
+from zerg.catalogd.store_mixins._common import _launch_attempt_is_unexpired
 from zerg.catalogd.store_mixins._common import _open_run_holds_live_ownership
 from zerg.catalogd.store_mixins._common import _resolve_session_owner_id
 from zerg.catalogd.store_mixins._common import _session_explicitly_belongs_to_owner
@@ -37,6 +37,8 @@ from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
+from zerg.services.live_control_catalog import latest_run_order_by
+from zerg.services.live_control_catalog import thread_has_active_helm_ownership
 
 
 def _json_launch_result(result: dict[str, Any]) -> dict[str, Any]:
@@ -354,17 +356,9 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         or str(thread.id) != str(session.primary_thread_id)
     ):
         reason = "console_thread_missing_or_mismatched"
-    if reason is None and str(session.origin_kind or "").strip().lower() != "console":
+    if reason is None and session is not None and thread is not None and str(session.origin_kind or "").strip().lower() != "console":
         latest_run_for_wake = (
-            orm.query(LiveSessionRun)
-            .filter(LiveSessionRun.thread_id == str(thread.id))
-            .order_by(
-                LiveSessionRun.ended_at.is_(None).desc(),
-                LiveSessionRun.started_at.desc(),
-                LiveSessionRun.ended_at.desc(),
-                LiveSessionRun.id.desc(),
-            )
-            .first()
+            orm.query(LiveSessionRun).filter(LiveSessionRun.thread_id == str(thread.id)).order_by(*latest_run_order_by()).first()
         )
         if latest_run_for_wake is None or str(latest_run_for_wake.launch_origin or "") != "console_turn":
             reason = "session_not_console"
@@ -435,40 +429,18 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         )
         .first()
     )
-    active_helm_run = (
-        orm.query(LiveSessionRun.id)
-        .filter(
-            LiveSessionRun.thread_id == thread.id,
-            LiveSessionRun.ended_at.is_(None),
-            LiveSessionRun.launch_origin != "console_turn",
-        )
-        .first()
-    )
+    has_active_helm = thread_has_active_helm_ownership(orm, thread_id=str(thread.id))
     pending_helm_launch = (
         orm.query(LiveSessionLaunchAttempt.id)
         .filter(
             LiveSessionLaunchAttempt.session_id == session_id,
             LiveSessionLaunchAttempt.execution_lifetime == "live_control",
             LiveSessionLaunchAttempt.state.in_(("pending", "dispatched")),
-            or_(
-                LiveSessionLaunchAttempt.expires_at.is_(None),
-                LiveSessionLaunchAttempt.expires_at > observed_at,
-            ),
+            _launch_attempt_is_unexpired(observed_at),
         )
         .first()
     )
-    execution_owner = (
-        orm.query(LiveSessionRun.id)
-        .join(LiveSessionConnection, LiveSessionConnection.run_id == LiveSessionRun.id)
-        .filter(
-            LiveSessionRun.thread_id == thread.id,
-            LiveSessionRun.ended_at.is_(None),
-            LiveSessionConnection.acquisition_kind.in_(("spawned_control", "adopted_control")),
-            LiveSessionConnection.released_at.is_(None),
-        )
-        .first()
-    )
-    if (active_helm_run is not None or pending_helm_launch is not None or execution_owner is not None) and active_turn is None:
+    if (has_active_helm or pending_helm_launch is not None) and active_turn is None:
         logging.getLogger(__name__).warning(
             "Ignoring Console wake signal reason=execution_owner_conflict session=%s wake_id=%s",
             session_id,
@@ -602,17 +574,7 @@ def _record_console_invocation_closed_notice(orm: Session, event: Any, *, observ
         return
 
     run_id = str(event.run_id)
-    latest_run = (
-        orm.query(LiveSessionRun)
-        .filter(LiveSessionRun.thread_id == str(event.thread_id))
-        .order_by(
-            LiveSessionRun.ended_at.is_(None).desc(),
-            LiveSessionRun.started_at.desc(),
-            LiveSessionRun.ended_at.desc(),
-            LiveSessionRun.id.desc(),
-        )
-        .first()
-    )
+    latest_run = orm.query(LiveSessionRun).filter(LiveSessionRun.thread_id == str(event.thread_id)).order_by(*latest_run_order_by()).first()
     if latest_run is None or str(latest_run.id) != run_id or latest_run.ended_at is None:
         return
     turn = (
