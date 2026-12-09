@@ -2729,7 +2729,7 @@ export interface paths {
         };
         /**
          * Get Session State Diagnostics
-         * @description Compare canonical reducer axes without changing served or authorized state.
+         * @description Inspect canonical session-state projection and explainability without mutating state.
          */
         get: operations["get_session_state_diagnostics_agents_sessions__session_id__state_diagnostics_get"];
         put?: never;
@@ -7233,31 +7233,6 @@ export interface components {
             valid_until?: string | null;
             actions: components["schemas"]["SessionControlActions"];
         };
-        /** SessionControlIdentityComparison */
-        SessionControlIdentityComparison: {
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "legacy_only" | "unbound" | "bound_matched" | "identity_diverged" | "binding_unknown";
-            /** Evidence */
-            evidence?: {
-                [key: string]: string | null;
-            } | null;
-            /** Catalog */
-            catalog?: {
-                [key: string]: string | null;
-            } | null;
-            /** Legacy Grant */
-            legacy_grant?: {
-                [key: string]: string | number | null;
-            } | null;
-            /**
-             * Catalog Bound Count
-             * @default 0
-             */
-            catalog_bound_count: number;
-        };
         /** SessionControlResponse */
         SessionControlResponse: {
             /**
@@ -8692,47 +8667,6 @@ export interface components {
             /** @description Active structured provider question, when the runtime is waiting for an answer. */
             pause_request?: components["schemas"]["SessionPauseRequestProjectionResponse"] | null;
         };
-        /** SessionStateAxisComparison */
-        SessionStateAxisComparison: {
-            /** Matches */
-            matches: boolean;
-            /** Legacy */
-            legacy: {
-                [key: string]: unknown;
-            } | null;
-            /** Shadow */
-            shadow: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /** SessionStateComparison */
-        SessionStateComparison: {
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "matched" | "different" | "not_comparable";
-            /** Same Commit */
-            same_commit: boolean;
-            mode?: components["schemas"]["SessionStateAxisComparison"] | null;
-            disposition?: components["schemas"]["SessionStateAxisComparison"] | null;
-            launch?: components["schemas"]["SessionStateAxisComparison"] | null;
-            run?: components["schemas"]["SessionStateAxisComparison"] | null;
-            activity?: components["schemas"]["SessionStateAxisComparison"] | null;
-            control?: components["schemas"]["SessionStateAxisComparison"] | null;
-            control_identity?: components["schemas"]["SessionControlIdentityComparison"] | null;
-            /**
-             * Deltas
-             * @default []
-             */
-            deltas: components["schemas"]["SessionStateDeltaClassification"][];
-            /**
-             * Gate Status
-             * @default clear
-             * @enum {string}
-             */
-            gate_status: "clear" | "targeted_proof_required" | "blocked";
-        };
         /** SessionStateContractHealthResponse */
         SessionStateContractHealthResponse: {
             /** State Contract Version */
@@ -8745,36 +8679,6 @@ export interface components {
             };
             /** Fingerprint */
             fingerprint: string;
-        };
-        /** SessionStateDeltaClassification */
-        SessionStateDeltaClassification: {
-            /**
-             * Family
-             * @enum {string}
-             */
-            family: "mode" | "disposition" | "launch" | "run" | "activity" | "control" | "control_identity";
-            /**
-             * Legacy Source
-             * @enum {string}
-             */
-            legacy_source: "legacy_runtime" | "legacy_semantic" | "legacy_capability" | "none";
-            /**
-             * Canonical Source
-             * @enum {string}
-             */
-            canonical_source: "durable_catalog" | "activity_head" | "control_head" | "catalog_binding" | "none";
-            /**
-             * Relation
-             * @enum {string}
-             */
-            relation: "same_coordinate" | "expired" | "historical_only" | "missing_typed_evidence" | "rejected_typed_evidence" | "identity_mismatch" | "semantic_divergence";
-            /**
-             * Resolution
-             * @enum {string}
-             */
-            resolution: "accept_canonical" | "require_targeted_proof" | "block_deletion";
-            /** Reason */
-            reason: string;
         };
         /** SessionStateDiagnosticsResponse */
         SessionStateDiagnosticsResponse: {
@@ -8807,7 +8711,6 @@ export interface components {
             /** Canonical Authorization Providers */
             canonical_authorization_providers?: string[];
             shadow: components["schemas"]["ShadowSessionStateProjection"];
-            comparison: components["schemas"]["SessionStateComparison"];
             explain: components["schemas"]["SessionStateExplainResponse"];
         };
         /** SessionStateExplainResponse */

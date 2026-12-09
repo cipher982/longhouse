@@ -27,9 +27,7 @@ from zerg.services.live_catalog_timeline import project_machine_session_delta
 from zerg.services.live_control_catalog import canonical_command_authorization_providers
 from zerg.services.session_state_contract import SessionActionAvailability
 from zerg.services.session_state_contract import session_state_contract_manifest
-from zerg.services.session_state_diagnostics import SessionStateComparison
 from zerg.services.session_state_diagnostics import SessionStateProjectionParity
-from zerg.services.session_state_diagnostics import compare_session_state_axes
 from zerg.services.session_state_diagnostics import compare_session_state_projections
 from zerg.services.session_state_facts_projector import SHADOW_SUPPORTED_FAMILIES
 from zerg.services.session_state_facts_projector import SHADOW_UNSUPPORTED_FAMILIES
@@ -89,7 +87,6 @@ class SessionStateDiagnosticsResponse(UTCBaseModel):
     authorization_path: Literal["provider_scoped_canonical_control"] = Field(default_factory=_authorization_path)
     canonical_authorization_providers: tuple[str, ...] = Field(default_factory=canonical_command_authorization_providers)
     shadow: ShadowSessionStateProjection
-    comparison: SessionStateComparison
     explain: SessionStateExplainResponse
 
 
@@ -212,7 +209,7 @@ def get_session_state_diagnostics(
     auth: object | None = Depends(verify_agents_caller),
     _single: None = Depends(require_single_tenant),
 ) -> SessionStateDiagnosticsResponse:
-    """Compare canonical reducer axes without changing served or authorized state."""
+    """Inspect canonical session-state projection and explainability without mutating state."""
 
     try:
         snapshot = shadow_session_state_snapshot(str(session_id), owner_id=owner_id_from_caller(auth))
@@ -238,8 +235,6 @@ def get_session_state_diagnostics(
         heads = snapshot["heads"]
         if not isinstance(heads, list):
             raise ValueError("catalog diagnostic fact heads are incomplete")
-        legacy_response = project_catalog_session_facts(legacy_facts, observed_at=observed_at)
-        legacy = legacy_response.session_state
         served_response = project_catalog_session_facts(
             legacy_facts,
             observed_at=observed_at,
@@ -258,13 +253,6 @@ def get_session_state_diagnostics(
             supported_operations=_supported_operations(snapshot.get("provider")),
             now=observed_at,
         )
-        comparison = compare_session_state_axes(
-            legacy=legacy,
-            shadow=shadow,
-            legacy_commit_seq=commit_seq,
-            shadow_commit_seq=shadow.commit_seq,
-            catalog_facts=legacy_facts,
-        )
         return SessionStateDiagnosticsResponse(
             session_id=session_id,
             provider=snapshot.get("provider"),
@@ -272,7 +260,6 @@ def get_session_state_diagnostics(
             observed_at=observed_at,
             head_count=int(snapshot.get("head_count") or 0),
             shadow=shadow,
-            comparison=comparison,
             explain=SessionStateExplainResponse(
                 commit_seq=commit_seq,
                 state_contract_version=served.state_contract_version,

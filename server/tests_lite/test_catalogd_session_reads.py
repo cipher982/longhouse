@@ -57,7 +57,6 @@ from zerg.routers import agents_sessions
 from zerg.routers import timeline
 from zerg.services import catalog_read_gateway
 from zerg.services.live_catalog_timeline import project_catalog_session_facts
-from zerg.services.session_state_diagnostics import compare_session_state_axes
 from zerg.services.session_state_facts_projector import project_shadow_session_state_facts
 from zerg.services.workspace_suggestion_projection import WORKSPACE_CANDIDATE_PAGE_SIZE
 
@@ -1686,7 +1685,6 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
         assert activity["value"]["tool_name"] == "Shell"
         assert activity["updated_commit_seq"] == expected_commit_seq
         observed_at = datetime.fromisoformat(result["observed_at"])
-        legacy = project_catalog_session_facts(result["legacy_facts"], observed_at=observed_at).session_state
         canonical = project_catalog_session_facts(
             result["legacy_facts"],
             observed_at=observed_at,
@@ -1701,12 +1699,6 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
             supported_operations={"send_input", "interrupt", "terminate", "resume"},
             now=observed_at,
         )
-        comparison = compare_session_state_axes(
-            legacy=legacy,
-            shadow=shadow,
-            legacy_commit_seq=int(result["commit_seq"]),
-            shadow_commit_seq=shadow.commit_seq,
-        )
         assert shadow.activity.state == "executing"
         assert shadow.control is not None and shadow.control.actions.send_input.state == "available"
         assert canonical.session_state.commit_seq == expected_commit_seq
@@ -1714,8 +1706,6 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
         assert canonical.session_state.presentation.primary is not None
         assert canonical.display_phase == canonical.session_state.presentation.primary.label
         assert canonical.runtime_version == expected_commit_seq
-        assert comparison.status == "different"
-        assert comparison.same_commit is True
 
         hidden = await client.call(
             "session.shadow_state.read.v2",
