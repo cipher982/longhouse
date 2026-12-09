@@ -201,6 +201,49 @@ jobs:
           echo "::error::could not fetch base commit $base; the only-shrinks comparison cannot run"
           exit 1
 
+      - name: Backend boundaries allowlist only shrinks
+        # `make validate` proves `scripts/ci/backend-boundaries.allow` matches the tree, in a guest
+        # with no git history. This proves it did not grow against the base commit
+        # (scripts/ci/check_backend_boundaries.py).
+        timeout-minutes: 3
+        run: |
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            echo "::notice::no base commit; the only-shrinks comparison was skipped"
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if git fetch --quiet --no-tags --depth=1 origin "$base"; then
+              python3 scripts/ci/check_backend_boundaries.py check --base FETCH_HEAD
+              exit $?
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not fetch base commit $base; the only-shrinks comparison cannot run"
+          exit 1
+
+      - name: Pyright baseline only shrinks
+        # `make validate-python-types` proves `basedpyright --baselinemode=discard` passes against
+        # `server/.basedpyright/baseline.json` inside an isolated guest with no git history. This
+        # proves the baseline's total diagnostic count did not grow against the base commit
+        # (scripts/ci/check_pyright_baseline.py).
+        timeout-minutes: 3
+        run: |
+          base="${{ github.event.pull_request.base.sha || github.event.before }}"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            echo "::notice::no base commit; the only-shrinks comparison was skipped"
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            if git fetch --quiet --no-tags --depth=1 origin "$base"; then
+              python3 scripts/ci/check_pyright_baseline.py --base FETCH_HEAD
+              exit $?
+            fi
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not fetch base commit $base; the only-shrinks comparison cannot run"
+          exit 1
+
       - name: Separation of duties (no commit changes verifier and subject)
         # A commit that edits the verifier (server/zerg/qa/**) and the code it judges can weaken a check to turn
         # it green. Every non-merge commit of the push must stay in one class (scripts/ci/separation_of_duties.py;
@@ -393,8 +436,8 @@ jobs:
         run: cargo fmt --manifest-path engine/Cargo.toml -- --check
 
       - name: Engine clippy gate
-        # Runs in the isolated test image via `make lint-engine` so it reuses
-        # the prebuilt `ci-test` Cargo dependencies offline instead of
+        # Runs offline inside the isolated test image via `make lint-engine`,
+        # reusing prebuilt `ci-test` Cargo dependency metadata (~60s) instead of
         # recompiling ~240 crates from scratch on the runner host.
         if: ${{ needs.changes.outputs.engine == 'true' || github.event_name == 'workflow_dispatch' }}
         timeout-minutes: 15

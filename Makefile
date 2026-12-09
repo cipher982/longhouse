@@ -449,7 +449,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# second invocation for the harnesses waited on the first (44 s, then 72 s,
 	@# on a 4-CPU CI guest). The integration tests need the binaries, so this
 	@# leaves longhouse-engine in place for the projection-failure proof below.
-	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --no-run
+	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests --no-run
 	$(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests --no-run
 	@# The hosted normalizer bin compiles no tests (its module list cannot hold them); this fails when a
 	@# module the render path needs is missing from engine/src/normalizer.rs, before the image build does.
@@ -473,7 +473,7 @@ test-engine: test-engine-omp-helm ## Rust engine tests (~20s; TEST=filter runs o
 	@# a backslash-continued recipe hands sh a command with newlines in it, and
 	@# process_identity's procfs-versus-ps test, running meanwhile, finds ps
 	@# printing that shell's command differently from /proc.
-	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib && $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
+	@uv run --no-project python scripts/tests/daemon-projection-failure.test.py --engine "$$( $(CARGO_ARTIFACT) --profile $(ENGINE_TEST_PROFILE) --bin longhouse-engine )" & proof=$$!; status=0; $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests && $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --doc && $(CARGO_ENGINE) nextest run --manifest-path engine/Cargo.toml --cargo-profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bins --tests || status=$$?; wait $$proof || { proof_status=$$?; echo "daemon projection-failure proof failed ($$proof_status)" >&2; status=$$proof_status; }; exit $$status
 else
 test-engine: test-engine-single ## Rust engine tests (~20s; TEST=filter runs one)
 endif
@@ -491,7 +491,7 @@ test-engine-single: ## @internal Filtered Rust engine unit tests (TEST="module::
 	@python3 scripts/build/generate_build_identity.py
 	@out=$$(mktemp); trap 'rm -f "$$out"' EXIT; \
 	status=0; \
-	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib -- $(strip $(TEST)) --nocapture --test-threads=1 >"$$out" || status=$$?; \
+	$(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) -p longhouse-core --lib --tests -- $(strip $(TEST)) --nocapture --test-threads=1 >"$$out" || status=$$?; \
 	if [ "$$status" -eq 0 ]; then $(CARGO_ENGINE) test --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES) -p longhouse-engine --bin longhouse-engine --tests -- $(strip $(TEST)) --nocapture --test-threads=1 >>"$$out" || status=$$?; fi; \
 	cat "$$out"; \
 	if [ "$$status" -ne 0 ]; then exit "$$status"; fi; \
@@ -834,6 +834,7 @@ validate-web-layout: ## @internal web/src stays in app/, features/, shared/ (no 
 	@bun web/scripts/check-layout.mjs
 
 validate-web-dead-code: ## @internal Guard against unused web files, exports, and dependencies (knip)
+	@$(MAKE) --no-print-directory ensure-js-deps
 	@cd web && bun run validate:dead-code
 
 validate-dockerignore-copies: ## @internal Every COPY source in docker/runtime.dockerfile survives .dockerignore
@@ -861,7 +862,9 @@ validate-format: ## @internal Backend formatting and lint are uniform tree-wide
 	@cd server && uv run --extra dev ruff check zerg
 
 validate-python-types: ## @internal Backend static type check (basedpyright baseline ratchet)
-	@cd server && uv run --extra dev basedpyright --threads $(VALIDATE_JOBS)
+	@python3 scripts/tests/pyright-baseline.test.py
+	@python3 scripts/ci/check_pyright_baseline.py
+	@cd server && uv run --extra dev basedpyright --threads 1 --baselinemode=discard
 
 validate-engine-format: ## @internal Engine Rust formatting, when a rustfmt is installed
 	@# The same command as CI's "Engine rustfmt gate" step, run here so a

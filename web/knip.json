@@ -6,6 +6,9 @@
     "src/dev/hearth-reel/App.tsx",
     "src/dev/live-status/App.tsx",
     "src/embeds/ios-transcript/main.ts",
+    "../scripts/ui-fixtures/hostLink.ts",
+    "../scripts/ui-fixtures/servedCallText.ts",
+    "../scripts/qa/session-replay/tape.ts",
     "vite.transcript.config.ts"
   ],
   "project": ["src/**/*.{ts,tsx}"],

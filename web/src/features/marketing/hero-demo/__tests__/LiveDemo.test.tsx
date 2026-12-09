@@ -55,7 +55,6 @@ function makeFakeSession(): LiveSession {
 
 vi.mock("../liveSession", () => ({
   prewarmLiveSession: vi.fn(() => makeFakeSession()),
-  releaseLiveSession: vi.fn(),
 }));
 
 class MockIntersectionObserver {

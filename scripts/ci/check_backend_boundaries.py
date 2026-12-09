@@ -161,13 +161,18 @@ def check_layer_imports(
 ) -> list[Finding]:
     def resolve(dotted: str) -> str | None:
         parts = dotted.split(".")
-        while parts:
+        min_parts = 2 if dotted in ("zerg.services", "zerg.routers") or dotted.startswith(("zerg.services.", "zerg.routers.")) else 1
+        while len(parts) >= min_parts:
             if (path := modules.get(".".join(parts))) is not None:
                 return path
             parts.pop()
-        if dotted == "zerg.services" or dotted.startswith("zerg.services."):
+        if dotted == "zerg.services":
+            return "server/zerg/services/__init__.py"
+        if dotted.startswith("zerg.services."):
             return "server/" + dotted.replace(".", "/") + ".py"
-        if dotted == "zerg.routers" or dotted.startswith("zerg.routers."):
+        if dotted == "zerg.routers":
+            return "server/zerg/routers/__init__.py"
+        if dotted.startswith("zerg.routers."):
             return "server/" + dotted.replace(".", "/") + ".py"
         return None
 

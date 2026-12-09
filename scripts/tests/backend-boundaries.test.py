@@ -81,6 +81,37 @@ class LayerImportsTests(unittest.TestCase):
             },
         )
 
+    def test_models_bare_package_imports_caught_with_or_without_package_init(self) -> None:
+        base_files = {
+            "server/zerg/models/bad_import_pkg.py": "import zerg.services\nimport zerg.routers\n",
+            "server/zerg/models/bad_from_pkg.py": "from zerg import services, routers\n",
+        }
+        expected = {
+            (bb.RULE_LAYER_IMPORT, "server/zerg/models/bad_import_pkg.py -> server/zerg/services/__init__.py", False),
+            (bb.RULE_LAYER_IMPORT, "server/zerg/models/bad_import_pkg.py -> server/zerg/routers/__init__.py", False),
+            (bb.RULE_LAYER_IMPORT, "server/zerg/models/bad_from_pkg.py -> server/zerg/services/__init__.py", False),
+            (bb.RULE_LAYER_IMPORT, "server/zerg/models/bad_from_pkg.py -> server/zerg/routers/__init__.py", False),
+        }
+
+        # Without any __init__.py (exercises resolve() fallback directly)
+        findings_no_init = bb.collect_findings(dict(base_files))
+        self.assertEqual({(f.rule, f.key, f.allowlistable) for f in findings_no_init}, expected)
+
+        # With server/zerg/__init__.py only (namespace subpackages must not collapse to zerg/__init__.py)
+        findings_root_init_only = bb.collect_findings({"server/zerg/__init__.py": "", **base_files})
+        self.assertEqual({(f.rule, f.key, f.allowlistable) for f in findings_root_init_only}, expected)
+
+        # With full package __init__.py files
+        findings_with_init = bb.collect_findings(
+            {
+                "server/zerg/__init__.py": "",
+                "server/zerg/services/__init__.py": "",
+                "server/zerg/routers/__init__.py": "",
+                **base_files,
+            }
+        )
+        self.assertEqual({(f.rule, f.key, f.allowlistable) for f in findings_with_init}, expected)
+
     def test_catalogd_and_searchd_importing_routers_fails_without_allowlist(self) -> None:
         sources = {
             "server/zerg/__init__.py": "",
