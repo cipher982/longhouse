@@ -57,10 +57,15 @@ function upsertTimelineSession(
   // so dropping whichever row has the oldest anchor would drop quiet open work.
   const pinned = sessions.filter((session) => isOnShelf(session));
   const rest = sessions.filter((session) => !isOnShelf(session));
+  const next = [...pinned, ...(typeof limit === "number" ? rest.slice(0, Math.max(0, limit - pinned.length)) : rest)];
+  // A frame from a targeted read carries no total. A row this list did not
+  // hold is one more session; keeping the old total showed "Showing 5 of 4
+  // sessions" (2026-12-09).
+  const total = event.total ?? current.total + (existing ? 0 : 1);
 
   return {
-    sessions: [...pinned, ...(typeof limit === "number" ? rest.slice(0, Math.max(0, limit - pinned.length)) : rest)],
-    total: event.total ?? current.total,
+    sessions: next,
+    total: Math.max(total, next.length),
     has_real_sessions: event.has_real_sessions ?? current.has_real_sessions,
   };
 }
@@ -69,10 +74,13 @@ function removeTimelineSession(
   current: TimelineSessionsListResponse,
   event: TimelineSessionRemoveEvent,
 ): TimelineSessionsListResponse {
+  const sessions = current.sessions.filter((session) => session.thread_id !== event.thread_id);
+  const removed = sessions.length < current.sessions.length;
+  const total = event.total ?? Math.max(0, current.total - (removed ? 1 : 0));
   return {
-    total: event.total ?? current.total,
+    total: Math.max(total, sessions.length),
     has_real_sessions: event.has_real_sessions ?? current.has_real_sessions,
-    sessions: current.sessions.filter((session) => session.thread_id !== event.thread_id),
+    sessions,
   };
 }
 

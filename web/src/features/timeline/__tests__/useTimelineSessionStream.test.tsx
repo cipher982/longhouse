@@ -182,4 +182,41 @@ describe("useTimelineSessionStream", () => {
     const held = queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters]);
     expect(held?.sessions[0].head.session_state?.commit_seq).toBe(50);
   });
+
+  it("never shows fewer sessions in the total than rows: a frame without a total counts a row it adds or removes", () => {
+    // A frame from a targeted read carries no total; the list kept its old one
+    // and read "Showing 5 of 4 sessions" (2026-12-09).
+    const filters = { limit: 50 };
+    const { queryClient } = renderStream(filters, { enabled: true });
+    const card = (id: string, anchor: string) =>
+      ({
+        thread_id: id,
+        head: { id, started_at: anchor, last_activity_at: anchor, session_state: { working_set: "history", unread: false, disposition: { state: "open", reason: null } } },
+      }) as unknown as TimelineSessionCard;
+    queryClient.setQueryData<TimelineSessionsListResponse>(["agent-sessions", filters], {
+      sessions: ["a", "b", "c", "d"].map((id, index) => card(id, `2026-12-09T10:0${index}:00Z`)),
+      total: 4,
+      has_real_sessions: true,
+    });
+    const listener = (name: string) =>
+      MockEventSource.instances[0].addEventListener.mock.calls.find(([event]) => event === name)![1] as (event: MessageEvent) => void;
+    const read = () => queryClient.getQueryData<TimelineSessionsListResponse>(["agent-sessions", filters])!;
+
+    listener("session_upsert")(new MessageEvent("session_upsert", { data: JSON.stringify({ session: card("e", "2026-12-09T11:00:00Z") }) }));
+    expect(read().sessions).toHaveLength(5);
+    expect(read().total).toBe(5);
+
+    // An update to a row the list already holds is not a new session.
+    listener("session_upsert")(new MessageEvent("session_upsert", { data: JSON.stringify({ session: card("e", "2026-12-09T11:05:00Z") }) }));
+    expect(read().total).toBe(5);
+
+    listener("session_remove")(new MessageEvent("session_remove", { data: JSON.stringify({ thread_id: "a" }) }));
+    expect(read().sessions).toHaveLength(4);
+    expect(read().total).toBe(4);
+
+    // A stale total from the server still never reads below the rows shown.
+    listener("session_upsert")(new MessageEvent("session_upsert", { data: JSON.stringify({ session: card("f", "2026-12-09T12:00:00Z"), total: 4 }) }));
+    expect(read().sessions).toHaveLength(5);
+    expect(read().total).toBe(5);
+  });
 });

@@ -213,8 +213,10 @@ def test_n_subscribers_share_one_catalog_read_per_burst_per_filter_set(live_cata
 
     # One targeted read for the default filter set (three timeline and two
     # machine subscribers), one for the wisp filter set. No shadow-state
-    # batch reads: machine deltas come from the same cards.
-    assert burst_calls == Counter({"session.timeline.list.v2": 2})
+    # batch reads: machine deltas come from the same cards. A session left
+    # every timeline, so each timeline page (default, limit=50, wisp) is read
+    # once more, shared, to send the change with the page total.
+    assert burst_calls == Counter({"session.timeline.list.v2": 5})
 
     event_id = f"{bus.stream_epoch}:{seq}"
     both = sorted([first_id, second_id])
@@ -224,9 +226,17 @@ def test_n_subscribers_share_one_catalog_read_per_burst_per_filter_set(live_cata
     old_wisp = _old_timeline_frames(timeline_wisp, owner_id=owner, session_ids=both, event_id=event_id, sent_threads={second_id: second_id})
     assert sorted(frame["event"] for frame in old_default) == ["session_remove", "session_upsert"]
     assert [frame["event"] for frame in old_wisp] == ["session_remove"]
+
+    def without_total(frame: dict, total: int) -> dict:
+        frame = _without_server_clock(frame)
+        assert frame["data"].pop("total") == total
+        assert frame["data"].pop("has_real_sessions") is True
+        return frame
+
+    # The same frames, now carrying the page total: one session left.
     for frames in burst_frames[:3]:
-        assert [_without_server_clock(frame) for frame in frames] == old_default
-    assert [_without_server_clock(frame) for frame in burst_frames[3]] == old_wisp
+        assert [without_total(frame, 1) for frame in frames] == old_default
+    assert [without_total(frame, 0) for frame in burst_frames[3]] == old_wisp
 
     old_machine = _old_machine_frames(owner_id=owner, session_ids=[first_id, second_id], fanout=fanout)
     for frames in burst_frames[4:]:

@@ -3048,7 +3048,9 @@ def test_live_catalog_timeline_reads_only_the_woken_session(monkeypatch):
     def list_snapshot(*, params, owner_id, session_ids=None):
         reads.append(session_ids)
         if session_ids is None:
-            return SimpleNamespace(sessions=[_card(open_id, "idle"), _card(closed_id, "idle")], total=2, has_real_sessions=True)
+            if len(reads) == 1:
+                return SimpleNamespace(sessions=[_card(open_id, "idle"), _card(closed_id, "idle")], total=2, has_real_sessions=True)
+            return SimpleNamespace(sessions=[_card(open_id, "thinking")], total=1, has_real_sessions=True)
         # The first session started working; the second left the page.
         return SimpleNamespace(sessions=[_card(open_id, "thinking")] if open_id in session_ids else [], total=1, has_real_sessions=True)
 
@@ -3061,12 +3063,56 @@ def test_live_catalog_timeline_reads_only_the_woken_session(monkeypatch):
     events = asyncio.run(collect())
     changes = [(event["event"], event.get("id")) for event in events if event["event"].startswith("session_")]
 
-    assert reads == [None, [open_id], [closed_id]]
+    # A change inside the list is one targeted read; a session leaving it is
+    # answered by a page read, so the remove carries the page total.
+    assert reads == [None, [open_id], [closed_id], None]
     assert changes == [("session_upsert", "epoch-1:7"), ("session_remove", "epoch-1:8")]
     upsert = json.loads(next(event for event in events if event["event"] == "session_upsert")["data"])
     assert upsert["session"]["head"]["session_state"]["state"] == "thinking"
     # A targeted read does not know the page total, so it does not claim one.
     assert "total" not in upsert
+    remove = json.loads(next(event for event in events if event["event"] == "session_remove")["data"])
+    assert remove["total"] == 1
+
+
+def test_live_catalog_timeline_sends_the_page_total_when_a_session_joins_the_list(monkeypatch):
+    """A new session (a Console session's first turn) arrives with the real total.
+
+    The targeted read counts only the sessions it read, so an upsert built from
+    it has no total, and the web list kept its old one: "Showing 5 of 4
+    sessions" (2026-12-09). The stream answers a session joining the list with
+    a page read instead.
+    """
+
+    old_ids = [str(uuid4()) for _ in range(4)]
+    new_id = str(uuid4())
+    messages = [SimpleNamespace(seq=9, payload={"session_id": new_id})]
+    request, _subscribed = _stream_fakes(monkeypatch, messages=messages)
+    reads: list[list[str] | None] = []
+
+    def list_snapshot(*, params, owner_id, session_ids=None):
+        reads.append(session_ids)
+        if session_ids is not None:
+            return SimpleNamespace(
+                sessions=[_card(sid, "thinking") for sid in session_ids if sid == new_id], total=1, has_real_sessions=True
+            )
+        ids = old_ids if len(reads) == 1 else [new_id, *old_ids]
+        return SimpleNamespace(
+            sessions=[_card(sid, "thinking" if sid == new_id else "idle") for sid in ids], total=len(ids), has_real_sessions=True
+        )
+
+    monkeypatch.setattr(live_catalog_timeline, "list_live_catalog_timeline", list_snapshot)
+
+    async def collect():
+        stream = live_catalog_timeline.stream_live_catalog_timeline(request, params=_params(), skip_initial_replay=True, owner_id=1)
+        return [event async for event in stream]
+
+    events = asyncio.run(collect())
+    upserts = [json.loads(event["data"]) for event in events if event["event"] == "session_upsert"]
+
+    assert reads == [None, [new_id], None]
+    assert [frame["session"]["thread_id"] for frame in upserts] == [new_id]
+    assert upserts[0]["total"] == 5
 
 
 def test_live_catalog_timeline_resumes_from_last_event_id(monkeypatch):

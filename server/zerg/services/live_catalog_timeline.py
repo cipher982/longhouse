@@ -1825,57 +1825,60 @@ async def stream_live_catalog_timeline(
             if not full_read and not pending_ids:
                 continue
 
-            if full_read:
+            if not full_read:
+                # catalogd reads at most 200 ids at once; the rest wait one wake.
+                pending_ids = {value for value in pending_ids if _is_uuid(value)}
+                batch = sorted(pending_ids)[:TIMELINE_TARGETED_READ_LIMIT]
+                if not batch:
+                    continue
                 try:
-                    shared = await _shared_timeline_read(params, owner_id=owner_id)
+                    shared = await _shared_timeline_read(params, owner_id=owner_id, session_ids=batch)
                 except CatalogReadError:
-                    # The next wake retries this authoritative snapshot.
+                    # Keep the ids: the next wake retries them along with its own.
                     continue
-                full_read = False
-                pending_ids.clear()
-                published, pending_since = pending_since, None
-                response = shared.response
-                current = {card.card.thread_id for card in shared.cards}
-                for thread_id in sorted(previous.keys() - current):
-                    previous.pop(thread_id, None)
-                    removed_session = session_of_thread(thread_id)
-                    yield remove(thread_id, response, removed_session)
-                    observe_push("timeline", published, session_id=removed_session, subscribed_at=subscribed_at)
-                for card in shared.cards:
-                    if remember(card):
-                        yield upsert(card, response)
-                        observe_push("timeline", published, session_id=card.session_id, subscribed_at=subscribed_at)
-                continue
+                pending_ids.difference_update(batch)
+                published = pending_since
+                if not pending_ids:
+                    pending_since = None
+                # The shared read may name sessions other subscribers asked for;
+                # this stream answers only its own, in the read's order.
+                wanted = set(batch)
+                cards = [card for card in shared.cards if card.session_id in wanted]
+                admitted = {card.session_id for card in cards}
+                joined = any(card.card.thread_id not in previous for card in cards)
+                left = any(session_id not in admitted and thread_by_session.get(session_id) in previous for session_id in batch)
+                if not (joined or left):
+                    for card in cards:
+                        if remember(card):
+                            yield upsert(card, None)
+                            observe_push("timeline", published, session_id=card.session_id, subscribed_at=subscribed_at)
+                    continue
+                # A session joined or left the list. A targeted read counts only
+                # the sessions it read, so its frames carry no page total, and a
+                # client that kept the old total showed "Showing 5 of 4
+                # sessions" (2026-12-09). The page read below sends the change
+                # with the real total.
+                full_read = True
+                pending_since = published or pending_since
 
-            # catalogd reads at most 200 ids at once; the rest wait one wake.
-            pending_ids = {value for value in pending_ids if _is_uuid(value)}
-            batch = sorted(pending_ids)[:TIMELINE_TARGETED_READ_LIMIT]
-            if not batch:
-                continue
             try:
-                shared = await _shared_timeline_read(params, owner_id=owner_id, session_ids=batch)
+                shared = await _shared_timeline_read(params, owner_id=owner_id)
             except CatalogReadError:
-                # Keep the ids: the next wake retries them along with its own.
+                # The next wake retries this authoritative snapshot.
                 continue
-            pending_ids.difference_update(batch)
-            published = pending_since
-            if not pending_ids:
-                pending_since = None
-            # The shared read may name sessions other subscribers asked for;
-            # this stream answers only its own, in the read's order.
-            wanted = set(batch)
-            cards = [card for card in shared.cards if card.session_id in wanted]
-            admitted = {card.session_id for card in cards}
-            for session_id in batch:
-                if session_id in admitted:
-                    continue
-                thread_id = thread_by_session.pop(session_id, None)
-                if thread_id is not None and previous.pop(thread_id, None) is not None:
-                    yield remove(thread_id, None, session_id)
-                    observe_push("timeline", published, session_id=session_id, subscribed_at=subscribed_at)
-            for card in cards:
+            full_read = False
+            pending_ids.clear()
+            published, pending_since = pending_since, None
+            response = shared.response
+            current = {card.card.thread_id for card in shared.cards}
+            for thread_id in sorted(previous.keys() - current):
+                previous.pop(thread_id, None)
+                removed_session = session_of_thread(thread_id)
+                yield remove(thread_id, response, removed_session)
+                observe_push("timeline", published, session_id=removed_session, subscribed_at=subscribed_at)
+            for card in shared.cards:
                 if remember(card):
-                    yield upsert(card, None)
+                    yield upsert(card, response)
                     observe_push("timeline", published, session_id=card.session_id, subscribed_at=subscribed_at)
 
 
