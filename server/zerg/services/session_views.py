@@ -2014,8 +2014,8 @@ class IngestHealthResponse(UTCBaseModel):
     media_repair_bytes: int = 0
     # "unavailable" means this install cannot classify shapes, so an empty list proves nothing.
     shape_canary: str = "unavailable"
-    unrecognized_shapes: List[UnrecognizedShape] = []
-    fidelity_anomalies: List[FidelityAnomaly] = []
+    unrecognized_shapes: List[UnrecognizedShape] = Field(default_factory=list)
+    fidelity_anomalies: List[FidelityAnomaly] = Field(default_factory=list)
     fidelity_canary_observed: int = 0
     fidelity_canary_overflowed: int = 0
 

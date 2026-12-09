@@ -56,7 +56,7 @@ def _emit_version(json_output: bool) -> None:
             typer.echo(json.dumps({"error": "build identity missing — rebuild", "detail": str(exc)}, indent=2))
         else:
             typer.echo(f"longhouse: build identity missing — rebuild. ({exc})", err=True)
-        raise typer.Exit(code=2)
+        raise typer.Exit(code=2) from None
     if json_output:
         typer.echo(json.dumps({"installed_version": identity.qualified_version, "build": identity.as_dict()}, indent=2))
     else:

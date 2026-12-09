@@ -808,7 +808,7 @@ async def search_storage_v2_sessions(
             projected.extend([exc] * len(page))
         if len(projected) >= limit:
             break
-    for projection, (_session_id, row) in zip(projected, candidates):
+    for projection, (_session_id, row) in zip(projected, candidates, strict=False):
         if isinstance(projection, BaseException):
             if not isinstance(projection, (CatalogReadError, CatalogRemoteError, CatalogUnavailable)):
                 raise projection

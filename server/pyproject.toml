@@ -73,6 +73,7 @@ Changelog = "https://github.com/cipher982/longhouse/releases"
 # Dev/test tools — not shipped in production images
 dev = [
     "ruff",
+    "basedpyright",
     # pytest 9 forces pytest-asyncio 1.x, whose per-test asyncio.Runner joins
     # the default executor on teardown; tests that leave an executor thread
     # parked then hang an xdist worker until the CI job times out. Held until
@@ -173,13 +174,30 @@ exclude-dependencies = ["huggingface-hub"]
 [tool.ruff]
 line-length = 140
 
-# Generated code is regenerated, never hand-edited. Without this a bare
+# Generated and vendored code is never hand-edited. Without this a bare
 # `ruff check zerg` fails on output nobody is allowed to fix.
-exclude = ["zerg/generated"]
+exclude = ["**/zerg/generated", "**/zerg/vendor"]
 
 [tool.ruff.lint]
-select = ["I", "E", "F", "Q000"]
-ignore = ["E501"]  # Line length - not a safety issue, and prompt templates are intentionally long
+select = ["I", "E", "F", "Q000", "B", "ASYNC", "DTZ", "UP", "RUF"]
+ignore = [
+    "E501",      # Line length - not a safety issue, and prompt templates are intentionally long
+    "B008",      # Function calls in defaults - standard FastAPI Depends()/Query() and Typer Option() pattern
+    "ASYNC109",  # Async functions with `timeout` parameter - intentional timeout-returning APIs (e.g. next_message)
+    # Pyupgrade stylistic/churn rules deferred to avoid mass annotation rewrites across hundreds of files:
+    "UP006",     # typing.List/Dict -> list/dict
+    "UP007",     # Optional[X]/Union[X, Y] -> X | None / X | Y
+    "UP017",     # timezone.utc -> datetime.UTC
+    "UP035",     # deprecated typing imports
+    "UP037",     # quoted type annotations
+    "UP038",     # isinstance(x, (A, B)) -> isinstance(x, A | B) (slower at runtime)
+    # Ruff cosmetic/noisy rules excluded to keep signal focused on real bugs:
+    "RUF001",    # ambiguous unicode in strings (intentional prose/UI punctuation)
+    "RUF002",    # ambiguous unicode in docstrings
+    "RUF003",    # ambiguous unicode in comments
+    "RUF022",    # unsorted __all__
+    "RUF100",    # unused noqa (legacy E501/BLE001/C901 annotations)
+]
 
 [tool.ruff.lint.per-file-ignores]
 # Test modules put an os.environ preamble between their imports so each one can
@@ -189,6 +207,7 @@ ignore = ["E501"]  # Line length - not a safety issue, and prompt templates are 
 
 [tool.ruff.lint.isort]
 force-single-line = true
+known-first-party = ["zerg"]
 
 [tool.ruff.lint.flake8-quotes]
 docstring-quotes = "double"
@@ -199,6 +218,13 @@ multiline-quotes = "double"
 quote-style = "double"
 indent-style = "space"
 line-ending = "lf"
+
+[tool.basedpyright]
+include = ["zerg"]
+exclude = ["zerg/generated", "zerg/vendor"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+baselineFile = ".basedpyright/baseline.json"
 
 [dependency-groups]
 dev = [

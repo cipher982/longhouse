@@ -268,7 +268,7 @@ class CatalogdSupervisor:
                     poll_timeout = self._reader_ping_interval() if last_ping_usable else SUPERVISOR_UNHEALTHY_PING_INTERVAL_SECONDS
                     try:
                         await asyncio.wait_for(process.wait(), timeout=poll_timeout)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         ping = await self._reader_ping()
                         now = loop.time()
                         usable = ping is not None and catalog_reader_ping_is_compatible(ping)
@@ -327,7 +327,7 @@ class CatalogdSupervisor:
         process.terminate()
         try:
             await asyncio.wait_for(process.wait(), timeout=CATALOG_READER_TERMINATE_GRACE_SECONDS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
         self._reader_process = None
@@ -544,7 +544,7 @@ class CatalogdSupervisor:
             if not self._may_ping():
                 try:
                     return await asyncio.wait_for(process.wait(), timeout=0.5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
             healthy = False
             try:
@@ -569,7 +569,7 @@ class CatalogdSupervisor:
             wait_timeout = SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS if healthy else SUPERVISOR_UNHEALTHY_PING_INTERVAL_SECONDS
             try:
                 return await asyncio.wait_for(process.wait(), timeout=wait_timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
         return await process.wait()
 
@@ -580,7 +580,7 @@ class CatalogdSupervisor:
         process.terminate()
         try:
             await asyncio.wait_for(process.wait(), timeout=5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
         self._process = None

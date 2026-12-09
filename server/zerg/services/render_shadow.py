@@ -164,7 +164,7 @@ class NormalizerWorker:
                 process.stdin.write(line_out)
                 await process.stdin.drain()
                 line = await asyncio.wait_for(process.stdout.readline(), self.timeout_seconds)
-            except (asyncio.TimeoutError, BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError):
+            except (TimeoutError, BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError):
                 await self._kill()
                 raise
             except asyncio.CancelledError:
@@ -207,7 +207,7 @@ class NormalizerWorker:
                 process.stdin.close()
                 try:
                     await asyncio.wait_for(process.wait(), 5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     process.kill()
                     await process.wait()
 

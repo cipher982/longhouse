@@ -741,8 +741,8 @@ async def generate_summary_impl(session_id: str) -> None:
             else:
                 stmt = stmt.where(AgentSession.summary_event_count == expected_summary_event_count)
 
-            def _do_update(write_db: Session) -> int:
-                result = write_db.execute(stmt.values(**values))
+            def _do_update(write_db: Session, _stmt=stmt, _values=values) -> int:
+                result = write_db.execute(_stmt.values(**_values))
                 return int(result.rowcount or 0)
 
             if ws.is_configured:

@@ -466,7 +466,7 @@ class CatalogClient:
                             transport_attempts += 1
                             if not safe_to_retry or transport_attempts >= 2:
                                 raise CatalogUnavailable(f"catalogd unavailable for {method}") from exc
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             # The request may have been processed and only its answer lost.
             raise CatalogUnavailable(
                 f"catalogd deadline exceeded for {method}",

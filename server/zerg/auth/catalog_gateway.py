@@ -9,6 +9,7 @@ from typing import Any
 
 from fastapi import HTTPException
 from fastapi import status
+
 from zerg.auth.cp_jwks import CPTokenClaims
 from zerg.auth.device_token_policy import DEVICE_TOKEN_TOUCH_INTERVAL_SECONDS
 from zerg.auth.principal import AuthenticatedUser

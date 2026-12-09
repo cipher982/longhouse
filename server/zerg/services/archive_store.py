@@ -19,6 +19,7 @@ import time
 from abc import ABC
 from abc import abstractmethod
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from typing import Collection
@@ -389,7 +390,7 @@ class FilesystemArchiveStore(ArchiveStore):
         if records:
             tenant_id = records[0].tenant_id
             session_id = records[0].session_id
-            for previous, current in zip(records, records[1:], strict=False):
+            for previous, current in pairwise(records):
                 if current.source_seq <= previous.source_seq:
                     errors.append("source_seq values must be strictly increasing")
                     break

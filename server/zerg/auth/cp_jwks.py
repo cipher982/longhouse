@@ -13,6 +13,7 @@ import httpx
 import jwt
 from jwt import PyJWTError
 from jwt.algorithms import RSAAlgorithm
+
 from zerg.config import get_settings
 
 JWKS_CACHE_TTL_SECONDS = 300

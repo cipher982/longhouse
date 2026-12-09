@@ -204,7 +204,7 @@ class RuntimeAdmission:
             return False
         try:
             await asyncio.wait_for(event.wait(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
         async with self._lock:
             return self._admission_unlocked() == "open"

@@ -519,8 +519,8 @@ def _payload_from_rows(
         staleness_reason=reason,
         adapter_connection_id=(str(value) if (value := getattr(best, "adapter_connection_id", None)) else None),
         lease_generation=(
-            str(getattr(best, "lease_generation"))
-            if getattr(best, "adapter_connection_id", None) and getattr(best, "lease_generation", None)
+            str(lease_gen)
+            if getattr(best, "adapter_connection_id", None) and (lease_gen := getattr(best, "lease_generation", None))
             else f"{best.id}:{normalize_utc(best.acquired_at).isoformat()}"
             if best.id is not None and normalize_utc(best.acquired_at) is not None
             else str(best.id)

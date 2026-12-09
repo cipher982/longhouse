@@ -11,7 +11,6 @@ from asyncio import StreamWriter
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
-from typing import TypeAlias
 
 MAGIC = b"LHR2"
 VERSION = 2
@@ -125,7 +124,7 @@ class CatalogRpcResponse:
         return wire
 
 
-CatalogRpcMessage: TypeAlias = CatalogRpcRequest | CatalogRpcResponse
+type CatalogRpcMessage = CatalogRpcRequest | CatalogRpcResponse
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

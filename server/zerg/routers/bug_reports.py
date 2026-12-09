@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -43,9 +44,9 @@ class BugReportResponse(BaseModel):
     files: list[dict]
 
 
-def _owner_id(identity: object) -> int:
+def _owner_id(identity: Any) -> int:
     try:
-        return int(getattr(identity, "owner_id"))
+        return int(identity.owner_id)
     except (AttributeError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=404, detail="report not found") from exc
 

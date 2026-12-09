@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -1818,9 +1819,7 @@ class SearchStore:
         and no write; only objects that join or leave write a row.
         """
 
-        if any(not isinstance(object_id, str) for object_id in object_ids) or any(
-            left >= right for left, right in zip(object_ids, object_ids[1:])
-        ):
+        if any(not isinstance(object_id, str) for object_id in object_ids) or any(left >= right for left, right in pairwise(object_ids)):
             raise ValueError("reuse object ids must be strictly ascending")
         if after_object_id is not None and object_ids and object_ids[0] <= after_object_id:
             raise ValueError("reuse object ids must follow after_object_id")
@@ -2338,7 +2337,7 @@ class SearchStore:
                 walk_stop = "deadline"
                 break
             chunk_started_ns = time.monotonic_ns()
-            chunk = self.connection.execute(sql, filter_params + (cursor, take, limit)).fetchall()
+            chunk = self.connection.execute(sql, (*filter_params, cursor, take, limit)).fetchall()
             ns_per_candidate = (time.monotonic_ns() - chunk_started_ns) / take
             chunk_size = min(chunk_size * 2, _WALK_CHUNK)
             if not chunk:

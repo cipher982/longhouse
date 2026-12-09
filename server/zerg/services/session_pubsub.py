@@ -73,7 +73,7 @@ class ReplayGap:
 
 
 class _Subscriber:
-    __slots__ = ("queue", "drops", "overflowed")
+    __slots__ = ("drops", "overflowed", "queue")
 
     def __init__(self, maxsize: int) -> None:
         self.queue: asyncio.Queue[PubsubMessage] = asyncio.Queue(maxsize=maxsize)
@@ -358,7 +358,7 @@ class _Subscription:
             if timeout is None:
                 return await self._sub.queue.get()
             return await asyncio.wait_for(self._sub.queue.get(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return None
 
     def drain_nowait_messages(self) -> list[PubsubMessage]:

@@ -72,13 +72,13 @@ class DeviceTokenUser(AuthenticatedUser):
     device_token_id: str = ""
 
     @classmethod
-    def for_owner(cls, owner: object, *, device_id: object, device_token_id: object) -> DeviceTokenUser:
+    def for_owner(cls, owner: Any, *, device_id: object, device_token_id: object) -> DeviceTokenUser:
         """Copy an owner identity (catalog principal or ORM row) and bind the presenting device."""
 
         role = getattr(owner, "role", None) or "USER"
         return cls(
-            id=int(getattr(owner, "id")),
-            email=str(getattr(owner, "email")),
+            id=int(owner.id),
+            email=str(owner.email),
             provider=getattr(owner, "provider", None),
             provider_user_id=getattr(owner, "provider_user_id", None),
             cp_user_id=getattr(owner, "cp_user_id", None),

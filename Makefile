@@ -79,7 +79,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: validate-native-device-entrypoints
 .PHONY: validate-host-link-contract
 .PHONY: perf-proof validate-perf-proof cohort-journey validate-cohort-journey
-.PHONY: validate-format validate-legacy-nouns validate-engine-format validate-session-mode-definitions
+.PHONY: validate-format validate-python-types validate-legacy-nouns validate-engine-format validate-session-mode-definitions
 .PHONY: validate-dogfood-sensitive-paths validate-precommit-autofix
 .PHONY: validate-verifier-boundary
 .PHONY: validate-backend-boundaries
@@ -753,6 +753,7 @@ dogfood-autorefresh: ## Refresh this machine by itself: a LaunchAgent (macOS) or
 # members anywhere. -O keeps each member's output together, -k reports every
 # failing member instead of stopping at the first.
 VALIDATE_MEMBERS := \
+	validate-python-types \
 	validate-codemap \
 	validate-web-api-routes \
 	validate-dogfood-sensitive-paths \
@@ -844,11 +845,15 @@ validate-playwright-install: ## @internal Playwright installer wrapper and priva
 validate-public-surface: ## @internal Guard public docs against private/local leakage
 	@python3 scripts/tests/public-surface-scan.test.py
 
-validate-format: ## @internal Backend formatting is uniform tree-wide
-	@# Tree-wide on purpose. The pre-commit hook only formats files you staged,
+validate-format: ## @internal Backend formatting and lint are uniform tree-wide
+	@# Tree-wide on purpose. The pre-commit hook only checks files you staged,
 	@# so anything nobody happens to touch drifts forever -- which is how 154
 	@# files ended up unformatted. Fix drift with: cd server && uv run --extra dev ruff format zerg tests_lite
 	@cd server && uv run --extra dev ruff format --check zerg tests_lite
+	@cd server && uv run --extra dev ruff check zerg
+
+validate-python-types: ## @internal Backend static type check (basedpyright baseline ratchet)
+	@cd server && uv run --extra dev basedpyright --threads $(VALIDATE_JOBS)
 
 validate-engine-format: ## @internal Engine Rust formatting, when a rustfmt is installed
 	@# The same command as CI's "Engine rustfmt gate" step, run here so a

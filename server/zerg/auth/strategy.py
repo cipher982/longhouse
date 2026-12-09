@@ -27,6 +27,7 @@ from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
 from sqlalchemy.orm import Session
+
 from zerg.auth.cp_jwks import CPAuthorityUnavailable
 from zerg.auth.cp_jwks import CPTokenClaims
 from zerg.auth.cp_jwks import CPTokenError
@@ -296,13 +297,13 @@ class JWTAuthStrategy(AuthStrategy):
 
         try:
             payload = self._decode(token)
-        except Exception:  # noqa: BLE001
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
 
         try:
             user_id_int = int(payload.get("sub"))
-        except Exception:  # noqa: BLE001
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject")
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token subject") from exc
 
         # Only a token minted by a login carries auth_time; see auth/recent_login.py.
         auth_time = payload.get("auth_time")
@@ -479,10 +480,10 @@ class HostedCPAuthStrategy(AuthStrategy):
                 token_id=exc.claims.token_id,
                 cp_user_id=exc.claims.cp_user_id,
             ):
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
             claims = exc.claims
-        except CPTokenError:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
+        except CPTokenError as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
         if request is not None:
             # Only a token minted at sign-in carries auth_time; see auth/recent_login.py.
             request.state.auth_time = claims.auth_time

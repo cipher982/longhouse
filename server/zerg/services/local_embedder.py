@@ -514,7 +514,7 @@ class RemoteEmbedder:
             items = data.get("items")
             if not isinstance(items, list) or len(items) != len(batch):
                 raise LocalEmbedderUnavailable("remote embedder returned invalid truncate batch", retryable=False)
-            for item, (_, clipped) in zip(items, batch):
+            for item, (_, clipped) in zip(items, batch, strict=True):
                 if not isinstance(item, dict) or not isinstance(item.get("text"), str) or not isinstance(item.get("truncated"), bool):
                     raise LocalEmbedderUnavailable("remote embedder returned invalid truncate payload", retryable=False)
                 result.append((item["text"], clipped or item["truncated"]))

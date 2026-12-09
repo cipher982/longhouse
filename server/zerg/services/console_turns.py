@@ -28,6 +28,7 @@ CONSOLE_TURN_INTERRUPT_COMMAND = "session.turn.interrupt"
 CONSOLE_INVOCATION_CLOSE_COMMAND = "session.invocation.close"
 CONSOLE_TURN_STEER_COMMAND = "session.turn.steer"
 CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS = 10
+_BACKGROUND_DISPATCH_TASKS: set[asyncio.Task[None]] = set()
 # `session.turn.start` replies only after the provider process is up. OMP's
 # engine adapter waits for the process's `ready` frame (RPC_READY_DEADLINE, 20 s
 # in engine/src/console_rpc.rs), then for its identity (8 s, omp_print.rs), then
@@ -752,7 +753,9 @@ async def enqueue_catalog_console_turn(
             except Exception:  # noqa: BLE001 - durable turn is recovered by reconciler
                 logger.exception("Background Console turn dispatch failed session=%s run=%s", session_id, run_id)
 
-        asyncio.create_task(_background_dispatch(), name=f"console-turn-dispatch-{run_id}")
+        task = asyncio.create_task(_background_dispatch(), name=f"console-turn-dispatch-{run_id}")
+        _BACKGROUND_DISPATCH_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_DISPATCH_TASKS.discard)
         return CatalogConsoleTurn(
             turn_id=turn_id,
             run_id=run_id,

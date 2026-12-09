@@ -1477,14 +1477,14 @@ async def launch_managed_local_this_device(
         if db is not None:
             db.rollback()
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
-    except Exception:
+    except Exception as exc:
         if db is not None:
             db.rollback()
         logger.exception("Managed local launch for this device failed unexpectedly")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Managed local launch failed",
-        )
+        ) from exc
 
     if result is not None:
         from zerg.services.session_pubsub import publish_session_runtime_update
@@ -2247,7 +2247,7 @@ async def _retry_runtime_draining_catalog_input(
             session_id=source_session.id,
             client_request_id=body.client_request_id,
         )
-    except LiveInputReceiptUnavailable:
+    except LiveInputReceiptUnavailable as exc:
         await session_lock_manager.release(lock_scope_id, delivery_request_id)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2257,7 +2257,7 @@ async def _retry_runtime_draining_catalog_input(
                 disposition="unknown",
                 client_request_id=body.client_request_id,
             ),
-        )
+        ) from exc
     if current is None:
         await session_lock_manager.release(lock_scope_id, delivery_request_id)
         raise HTTPException(
@@ -4010,7 +4010,7 @@ def _create_session_input_or_existing(
             client_request_id=client_request_id,
             delivery_request_id=delivery_request_id,
         )
-    except IntegrityError:
+    except IntegrityError as exc:
         db.rollback()
         existing = _find_existing_input(
             source_session=source_session,
@@ -4020,7 +4020,7 @@ def _create_session_input_or_existing(
         )
         if existing is not None:
             if existing.body != body.text:
-                raise _input_conflict(existing, reason="different_text")
+                raise _input_conflict(existing, reason="different_text") from exc
             if existing.status == INPUT_STATUS_FAILED:
                 row = retry_failed_input(
                     db,
@@ -4030,7 +4030,7 @@ def _create_session_input_or_existing(
                     delivery_request_id=delivery_request_id,
                 )
                 if row is None:
-                    raise _conflict_for_existing_input(existing)
+                    raise _conflict_for_existing_input(existing) from exc
                 return row
         if existing_response := _existing_input_response(
             source_session=source_session,

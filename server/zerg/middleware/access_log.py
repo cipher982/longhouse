@@ -20,6 +20,7 @@ from starlette.types import Message
 from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
+
 from zerg.services.funnel_facts import observe_request as observe_funnel_request
 
 logger = logging.getLogger(__name__)

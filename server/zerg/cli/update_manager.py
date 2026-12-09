@@ -469,7 +469,7 @@ def version_command(
             typer.echo(json.dumps(payload, indent=2))
         else:
             typer.secho(f"longhouse: {payload['error']} ({exc})", fg=typer.colors.RED)
-        raise typer.Exit(code=2)
+        raise typer.Exit(code=2) from None
 
     qualified = identity.qualified_version
     build_block = identity.as_dict()
@@ -493,7 +493,7 @@ def version_command(
             typer.echo(json.dumps(payload, indent=2))
         else:
             typer.secho(f"Update check failed: {exc}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     payload = {
         "installed_version": qualified,
@@ -548,7 +548,7 @@ def upgrade_command(
             )
         except FileNotFoundError:
             typer.secho("uv is not installed or not on PATH.", fg=typer.colors.RED)
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from None
         install_source = "custom"
         package_ref = normalized_source
     else:
@@ -557,7 +557,7 @@ def upgrade_command(
             completed = subprocess.run(["uv", "tool", "upgrade", package_name], check=False)
         except FileNotFoundError:
             typer.secho("uv is not installed or not on PATH.", fg=typer.colors.RED)
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from None
         refreshed_install_metadata = detect_install_metadata()
         install_source = refreshed_install_metadata.install_source
         package_ref = refreshed_install_metadata.package_ref

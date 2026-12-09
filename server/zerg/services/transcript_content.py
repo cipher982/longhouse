@@ -45,8 +45,8 @@ def strip_noise(text: str) -> str:
     for pattern in _NOISE_PATTERNS:
         quoted_spans = _quoted_content_spans(result)
 
-        def replace(match: re.Match[str]) -> str:
-            if any(start <= match.start() < end for start, end in quoted_spans):
+        def replace(match: re.Match[str], spans: list[tuple[int, int]] = quoted_spans) -> str:
+            if any(start <= match.start() < end for start, end in spans):
                 return match.group(0)
             return ""
 

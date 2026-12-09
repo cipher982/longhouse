@@ -250,7 +250,7 @@ class RequestTimeoutMiddleware:
                 )
             if route_class is not None:
                 _observe_product_read(route_class, response_status or 0, elapsed)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             elapsed = time.perf_counter() - started_at
             method = scope.get("method", "?")
             logger.warning(

@@ -36,7 +36,7 @@ def load_token(config_dir: Path | None = None) -> str | None:
             token = token_path.read_text().strip()
             if token:
                 return token
-        except (OSError, IOError):
+        except OSError:
             pass
 
     return None
@@ -107,7 +107,7 @@ def clear_token(config_dir: Path | None = None) -> bool:
     try:
         token_path.unlink()
         return True
-    except (OSError, IOError):
+    except OSError:
         return False
 
 

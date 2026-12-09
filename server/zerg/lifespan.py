@@ -488,7 +488,7 @@ async def _start_runtime_services(
                 try:
                     from zerg.services.live_control_catalog import run_live_catalog_input_recovery_loop
 
-                    asyncio.create_task(run_live_catalog_input_recovery_loop())
+                    app.state.live_catalog_input_recovery_task = asyncio.create_task(run_live_catalog_input_recovery_loop())
                     logger.info("Live catalog input recovery loop started")
                 except Exception:
                     logger.exception("Failed to start live catalog input recovery loop")

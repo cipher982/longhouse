@@ -29,6 +29,7 @@ from typing import Final
 from fastapi import HTTPException
 from fastapi import Request
 from fastapi import status
+
 from zerg.config import get_settings
 
 RECENT_LOGIN_MAX_AGE_SECONDS: Final = 600

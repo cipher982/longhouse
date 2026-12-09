@@ -64,9 +64,15 @@ class TopicConnectionManager:
         # don't accumulate zombie client IDs when a browser tab crashes but
         # no further messages are broadcast on the subscribed topic.
         self._cleanup_task: asyncio.Task | None = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
         # Register for relevant events
         self._setup_event_handlers()
+
+    def _schedule_disconnect(self, client_id: str) -> None:
+        task = asyncio.create_task(self.disconnect(client_id))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
 
     def _get_lock(self) -> asyncio.Lock:
         """Get lock for current event loop, creating new one if needed."""
@@ -289,7 +295,7 @@ class TopicConnectionManager:
                 try:
                     # Send with timeout to prevent hanging on slow clients
                     await asyncio.wait_for(websocket.send_json(payload), timeout=self.SEND_TIMEOUT)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Send timeout for client %s, disconnecting", client_id)
                     await self.disconnect(client_id)
                     return
@@ -342,7 +348,7 @@ class TopicConnectionManager:
                     except asyncio.QueueFull:
                         # Client queue is full - disconnect due to back-pressure
                         logger.warning("Ping queue full for client %s, disconnecting", client_id)
-                        asyncio.create_task(self.disconnect(client_id))
+                        self._schedule_disconnect(client_id)
                     except Exception:
                         # Queue might be closed if client disconnected
                         pass
@@ -465,7 +471,7 @@ class TopicConnectionManager:
                     await ws.send_json(final_message)
                 except Exception as exc:  # pragma: no cover – defensive
                     logger.warning("Send error (direct) for client %s: %s", client_id, exc)
-                    asyncio.create_task(self.disconnect(client_id))
+                    self._schedule_disconnect(client_id)
                 continue
 
             # ----------------------------------------------------------
@@ -477,13 +483,13 @@ class TopicConnectionManager:
                 # Stale queue from a closed event loop (common in tests); drop it.
                 if "Event loop is closed" in str(exc):
                     logger.warning("Queue loop closed for client %s, disconnecting", client_id)
-                    asyncio.create_task(self.disconnect(client_id))
+                    self._schedule_disconnect(client_id)
                     continue
                 raise
             except asyncio.QueueFull:
                 # Back-pressure: drop client to protect server memory
                 logger.warning("Queue full for client %s, disconnecting due to back-pressure", client_id)
-                asyncio.create_task(self.disconnect(client_id))
+                self._schedule_disconnect(client_id)
 
         # ------------------------------------------------------------------
         # Unit-test helper – block until writer tasks have flushed the queue

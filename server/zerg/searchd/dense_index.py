@@ -473,7 +473,7 @@ class ResidentEpisodeIndex:
                     snapshot = self._grow(snapshot, snapshot.count + len(valid_rows))
                     free_indices = np.flatnonzero(~snapshot.active)
                 new_slot_list: list[tuple[int, object]] = []
-                for slot_idx, row in zip(free_indices[: len(valid_rows)].tolist(), valid_rows):
+                for slot_idx, row in zip(free_indices[: len(valid_rows)].tolist(), valid_rows, strict=True):
                     self._write_slot(snapshot, slot_idx, row)
                     new_slot_list.append((slot_idx, row))
                 for slot in old_slots:

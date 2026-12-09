@@ -16,32 +16,34 @@ class StructuredFormatter(logging.Formatter):
         2025-12-15T03:19:33.123Z INFO [LONGHOUSE] Starting session session_id=abc123
     """
 
-    BUILTIN_ATTRS = {
-        "name",
-        "msg",
-        "args",
-        "created",
-        "filename",
-        "funcName",
-        "levelname",
-        "levelno",
-        "lineno",
-        "module",
-        "msecs",
-        "message",
-        "pathname",
-        "process",
-        "processName",
-        "relativeCreated",
-        "thread",
-        "threadName",
-        "exc_info",
-        "exc_text",
-        "stack_info",
-        "taskName",
-        "event",
-        "tag",
-    }
+    BUILTIN_ATTRS = frozenset(
+        {
+            "name",
+            "msg",
+            "args",
+            "created",
+            "filename",
+            "funcName",
+            "levelname",
+            "levelno",
+            "lineno",
+            "module",
+            "msecs",
+            "message",
+            "pathname",
+            "process",
+            "processName",
+            "relativeCreated",
+            "thread",
+            "threadName",
+            "exc_info",
+            "exc_text",
+            "stack_info",
+            "taskName",
+            "event",
+            "tag",
+        }
+    )
 
     def format(self, record):
         timestamp = datetime.fromtimestamp(record.created, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")

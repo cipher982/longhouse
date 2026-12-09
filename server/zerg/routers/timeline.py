@@ -1936,7 +1936,8 @@ async def _live_catalog_workspace_stream(
                 # lower bound for all of them, so the frames behind the first
                 # no longer each wait for a catalog read of their own.
                 burst_lookup: tuple[int | None, int | None] | None = None
-                for message in [message, *subscription.drain_nowait_messages()]:
+                burst_messages = [message, *subscription.drain_nowait_messages()]
+                for message in burst_messages:
                     preview = _workspace_transcript_preview_from_payload(message.payload)
                     if isinstance(preview, dict) and preview.get("kind") not in (None, "reply", "tool", "subagent"):
                         if preview.get("kind") not in accepted_preview_kinds:

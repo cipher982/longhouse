@@ -309,7 +309,7 @@ class EmbeddingsV2Projector:
                 lambda: list(iter_turn_chunks(records, provider=provider, truncate_to_budget=lambda text: (text, False)))
             )
             budgeted = await asyncio.to_thread(embedder.truncate_documents, [chunk.text for chunk in chunks])
-            chunks = [replace(chunk, text=text, content_hash=content_hash(text)) for chunk, (text, _) in zip(chunks, budgeted)]
+            chunks = [replace(chunk, text=text, content_hash=content_hash(text)) for chunk, (text, _) in zip(chunks, budgeted, strict=True)]
             truncated_count = sum(truncated for _, truncated in budgeted)
             if truncated_count:
                 logger.info("Embedding chunker truncated %d of %d episodes", truncated_count, len(chunks))

@@ -130,7 +130,7 @@ def ship(
     except RuntimeError as e:
         if not quiet:
             typer.secho(str(e), fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     env = os.environ.copy()
     if verbose:
@@ -258,10 +258,10 @@ def recall(
             )
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         typer.secho(f"Request timed out connecting to {url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if response.status_code == 401:
         typer.secho(f"{url} needs a device token. Run 'longhouse auth --url {url}' to connect this machine.", fg=typer.colors.RED)
@@ -371,7 +371,7 @@ def recall_context(
             )
     except (httpx.ConnectError, httpx.TimeoutException) as exc:
         typer.secho(f"Could not read recall context from {url}: {exc}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     if response.status_code != 200:
         typer.secho(f"API error: {response.status_code} {response.text[:200]}", fg=typer.colors.RED)
         raise typer.Exit(code=1)

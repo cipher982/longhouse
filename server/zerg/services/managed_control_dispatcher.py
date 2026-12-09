@@ -155,7 +155,7 @@ def _engine_command_id(
         seed = uuid4().hex
     if not command:
         return None
-    return managed_control_command_id(str(getattr(session, "id")), command, seed)
+    return managed_control_command_id(str(session.id), command, seed)
 
 
 async def _read_catalog_managed_control_grant(
@@ -176,7 +176,7 @@ async def _read_catalog_managed_control_grant(
         result = await catalogd.call(
             "control.grant.read.v2",
             {
-                "session_id": str(getattr(session, "id")),
+                "session_id": str(session.id),
                 "device_id": device_id,
                 "provider": str(getattr(session, "provider", "") or "").strip().lower() or "unknown",
                 "capability": capability,
@@ -223,14 +223,14 @@ async def _prepare_catalog_managed_control_operation(
             {
                 "operation_id": operation_id,
                 "owner_id": owner_id,
-                "session_id": str(getattr(session, "id")),
+                "session_id": str(session.id),
                 "device_id": device_id,
                 "provider": str(getattr(session, "provider", "") or "").strip().lower() or "unknown",
                 "command_type": command_type,
                 "command_id": command_id,
                 "capability": capability,
                 "request_payload": {
-                    "session_id": str(getattr(session, "id")),
+                    "session_id": str(session.id),
                     "payload": dict(payload or {}),
                 },
                 "timeout_secs": timeout_secs,
@@ -514,7 +514,7 @@ async def _dispatch_engine_channel(
     response = await control.send_command(
         owner_id=owner_id,
         device_id=device_id,
-        session_id=str(getattr(session, "id")),
+        session_id=str(session.id),
         command_type=command_type,
         payload=payload_with_provider,
         timeout_secs=timeout_secs,
@@ -528,7 +528,7 @@ async def _dispatch_engine_channel(
         response = await control.send_command(
             owner_id=owner_id,
             device_id=device_id,
-            session_id=str(getattr(session, "id")),
+            session_id=str(session.id),
             command_type=command_type,
             payload=payload_with_provider,
             timeout_secs=timeout_secs,

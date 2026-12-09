@@ -334,7 +334,7 @@ def post_write_fallback_db(ws: object, fallback_db: Session) -> Session | None:
 
 
 async def execute_post_write(
-    ws: object,
+    ws: Any,
     fn: Callable[[Session], T],
     fallback_db: Session | None,
     *,
@@ -346,7 +346,7 @@ async def execute_post_write(
 ) -> T:
     """Execute a follow-up write after a request-session-releasing write."""
 
-    execute_or_direct = getattr(ws, "execute_or_direct")
+    execute_or_direct = ws.execute_or_direct
     kwargs: dict[str, object] = {
         "label": label,
         "auto_commit": auto_commit,
@@ -826,7 +826,7 @@ class WriteSerializer:
                 await queued.ready
             else:
                 await asyncio.wait_for(queued.ready, timeout=queue_timeout_seconds)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             async with self._wait_cond:
                 if any(item.seq == queued.seq for item in self._queue):
                     self._queue = [item for item in self._queue if item.seq != queued.seq]
@@ -945,7 +945,7 @@ class WriteSerializer:
                 timed_out = False
                 try:
                     await asyncio.wait_for(asyncio.shield(done_task), timeout=max(0.0, deadline_seconds))
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     timed_out = True
                 except BaseException:
                     pass
@@ -977,7 +977,7 @@ class WriteSerializer:
                 result = await asyncio.shield(worker_task)
             else:
                 result = await asyncio.wait_for(asyncio.shield(worker_task), timeout=timeout_seconds)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(
                 "WriteSerializer: %s timed out after %.1fs, continuing in background",
                 label or "unlabeled",
@@ -1017,7 +1017,7 @@ class WriteSerializer:
         try:
             await asyncio.wait_for(evt.wait(), timeout=timeout)
             return True
-        except asyncio.TimeoutError:
+        except TimeoutError:
             return False
 
     async def execute_or_direct(

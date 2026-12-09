@@ -28,6 +28,7 @@ from datetime import timezone
 
 from sqlalchemy import update
 from sqlalchemy.orm import Session
+
 from zerg.config import get_settings
 from zerg.models.refresh_session import RefreshSession
 

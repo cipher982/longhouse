@@ -534,7 +534,7 @@ class MachineControlChannelRegistry:
 
         try:
             message = await asyncio.wait_for(asyncio.shield(future), timeout=max(1, int(timeout_secs)))
-        except asyncio.TimeoutError:
+        except TimeoutError:
             async with self._lock:
                 pending = self._pending.pop(command_id, None)
             if pending is not None and not pending.future.done():

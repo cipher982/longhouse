@@ -17,6 +17,7 @@ from starlette.types import Message
 from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
+
 from zerg.auth.hosted import cookie_secure_for_scheme
 
 # Third-party origins the SPA really loads. Each one is here because the page

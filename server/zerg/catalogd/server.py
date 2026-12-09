@@ -23,6 +23,7 @@ from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from typing import ClassVar
 
 from sqlalchemy import exc as sqlalchemy_exc
 
@@ -806,7 +807,7 @@ class CatalogDaemon:
     # RPC method -> handler. A route that declares ``params`` has its exact
     # key set checked here, before the handler runs, with the handler's
     # historical message; ``None`` means the handler validates its own keys.
-    _METHODS: dict[str, _Route] = {
+    _METHODS: ClassVar[dict[str, _Route]] = {
         "auth.device.validate.v2": _Route("_authenticate_device", frozenset({"token_hash"}), "auth.device.validate.v2 requires token_hash"),
         "auth.device.resolve.v2": _Route(
             "_resolve_device",

@@ -133,9 +133,9 @@ class CatalogHandoff:
                 _reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), timeout=0.2)
                 writer.close()
                 break
-            except (OSError, TimeoutError):
+            except (OSError, TimeoutError) as exc:
                 if time.monotonic() >= deadline:
-                    raise CatalogHandoffAborted("runtime HTTP did not bind after the handoff permit")
+                    raise CatalogHandoffAborted("runtime HTTP did not bind after the handoff permit") from exc
                 await asyncio.sleep(_BIND_POLL_SECONDS)
         self._mark("bound")
         self._write_marker("bound", {"state": "bound"})

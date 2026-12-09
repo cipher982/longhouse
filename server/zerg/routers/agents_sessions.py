@@ -474,7 +474,7 @@ async def list_sessions(
                         device_id=device_id,
                     )
                 except Exception:
-                    raise exc
+                    raise exc from None
                 degraded.append(
                     MachineSearchLaneFailure(
                         lane="lexical",
@@ -523,12 +523,12 @@ async def list_sessions(
         raise catalog_read_unavailable(exc) from exc
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to list sessions")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list sessions",
-        )
+        ) from exc
 
 
 @router.get("/sessions/archive-manifest", response_model=SessionArchiveManifestResponse)
@@ -574,12 +574,12 @@ def list_archive_manifest(
         raise
     except CatalogReadError as exc:
         raise catalog_read_unavailable(exc) from exc
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to list archive manifest")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to list archive manifest",
-        )
+        ) from exc
 
 
 @router.get("/sessions/startup-context", response_model=StartupContextResponse)
@@ -640,12 +640,12 @@ def get_startup_context(
         )
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to build startup context")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to build startup context",
-        )
+        ) from exc
 
 
 @router.get("/sessions/wall", response_model=WallResponse)
@@ -1065,7 +1065,7 @@ class SessionChildReferenceResponse(UTCBaseModel):
     session_id: str | None = None
     provider_session_id: str
     parent_tool_call_id: str | None = None
-    metadata: dict[str, object] = {}
+    metadata: dict[str, object] = Field(default_factory=dict)
     kind: str
     source_epoch: str
     source_position: int
@@ -1104,7 +1104,7 @@ class SessionSubagentResponse(UTCBaseModel):
     title: str | None = None
     first_user_message_preview: str | None = None
     last_visible_text_preview: str | None = None
-    metadata: dict[str, object] = {}
+    metadata: dict[str, object] = Field(default_factory=dict)
 
 
 class SessionSubagentsResponse(UTCBaseModel):
@@ -1112,7 +1112,7 @@ class SessionSubagentsResponse(UTCBaseModel):
 
     session_id: str
     children: list[SessionSubagentResponse]
-    child_references: list[SessionChildReferenceResponse] = []
+    child_references: list[SessionChildReferenceResponse] = Field(default_factory=list)
 
 
 @router.get("/sessions/{session_id}/subagents", response_model=SessionSubagentsResponse)
@@ -1711,7 +1711,7 @@ async def export_session_archive_bundle(
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=f"Transcript raw bytes unavailable for session {session_id}: {exc}",
-        )
+        ) from exc
     except (CatalogRemoteError, CatalogUnavailable, RuntimeError) as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

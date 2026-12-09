@@ -17,6 +17,7 @@ from starlette.types import Message
 from starlette.types import Receive
 from starlette.types import Scope
 from starlette.types import Send
+
 from zerg.metrics import http_request_seconds
 from zerg.speed.ledger import observe
 

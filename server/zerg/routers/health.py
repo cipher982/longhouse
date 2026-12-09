@@ -593,7 +593,7 @@ def health_check(request: Request):
 
     if migration_log_file.exists() and trusted:
         try:
-            with open(migration_log_file, "r") as f:
+            with open(migration_log_file) as f:
                 migration_status["log_content"] = f.read()
         except Exception as e:
             migration_status["log_error"] = str(e)

@@ -10,6 +10,7 @@ from typing import Optional
 
 import jwt
 from fastapi import Response
+
 from zerg.auth.hosted import refresh_cookie_name
 from zerg.auth.hosted import refresh_cookie_path
 from zerg.auth.hosted import session_cookie_name

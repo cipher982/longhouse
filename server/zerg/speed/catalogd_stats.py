@@ -87,7 +87,7 @@ def _cumulative_buckets(bounds: list, counts: list) -> list[tuple[str, int]] | N
         return None
     cumulative = 0
     buckets = []
-    for bound, count in zip([*bounds, float("inf")], counts):
+    for bound, count in zip([*bounds, float("inf")], counts, strict=True):
         cumulative += int(count)
         buckets.append(("+Inf" if bound == float("inf") else repr(float(bound)), cumulative))
     return buckets

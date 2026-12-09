@@ -12,6 +12,7 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException
 from fastapi import status
+
 from zerg.config import get_settings
 from zerg.config import normalize_instance_id
 

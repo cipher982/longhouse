@@ -658,7 +658,7 @@ def _uninstall_launchd() -> dict:
     try:
         plist_path.unlink()
     except OSError as e:
-        raise RuntimeError(f"Failed to remove plist file: {e}")
+        raise RuntimeError(f"Failed to remove plist file: {e}") from e
 
     return {"success": True, "platform": "macos", "message": "Service stopped and removed"}
 
@@ -675,7 +675,7 @@ def _uninstall_systemd() -> dict:
     try:
         unit_path.unlink()
     except OSError as e:
-        raise RuntimeError(f"Failed to remove unit file: {e}")
+        raise RuntimeError(f"Failed to remove unit file: {e}") from e
 
     subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True, check=False)
 

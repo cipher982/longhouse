@@ -193,7 +193,7 @@ async def execute_session_turn_write(
     task.add_done_callback(lambda done: _log_background_session_turn_write_failure(done, label=label))
     try:
         return await asyncio.wait_for(asyncio.shield(task), timeout=timeout_seconds)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning(
             "Session turn write timed out for %s after %.1fs; continuing in background",
             label,

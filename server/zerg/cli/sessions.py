@@ -245,10 +245,10 @@ def list_sessions(
             )
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         typer.secho(f"Request timed out connecting to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if response.status_code == 401:
         typer.secho("Authentication failed. Run 'longhouse auth' to re-authenticate.", fg=typer.colors.RED)
@@ -324,10 +324,10 @@ def get(
             )
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         typer.secho(f"Request timed out connecting to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if response.status_code == 401:
         typer.secho("Authentication failed. Run 'longhouse auth' to re-authenticate.", fg=typer.colors.RED)
@@ -479,10 +479,10 @@ def events(
             )
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         typer.secho(f"Request timed out connecting to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if response.status_code == 401:
         typer.secho("Authentication failed. Run 'longhouse auth' to re-authenticate.", fg=typer.colors.RED)
@@ -666,14 +666,14 @@ def continue_session(
             body = response.json()
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         # The server may have committed the input before the answer was lost.
         # Printing the key is what makes a re-run a resolution, not a resend.
         typer.secho(f"Request to {base_url} timed out.", fg=typer.colors.YELLOW, bold=True)
         typer.echo(f"client_request_id: {resolved_client_request_id}")
         typer.echo("It may already have been delivered. Re-run with --client-request-id set to that value.")
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if output_json:
         typer.echo(json.dumps(body, indent=2))
@@ -805,10 +805,10 @@ def interrupt(
                 break
     except httpx.ConnectError:
         typer.secho(f"Could not connect to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except httpx.TimeoutException:
         typer.secho(f"Request timed out connecting to {base_url}", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     if response.status_code == 401:
         typer.secho("Authentication failed. Run 'longhouse auth' to re-authenticate.", fg=typer.colors.RED)

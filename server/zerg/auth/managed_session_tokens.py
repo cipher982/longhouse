@@ -17,6 +17,7 @@ from typing import Any
 from uuid import UUID
 
 import jwt
+
 from zerg.auth.session_tokens import JWT_SECRET
 from zerg.auth.session_tokens import _encode_jwt
 from zerg.auth.strategy import _hosted_audience

@@ -203,7 +203,7 @@ async def websocket_endpoint(
     except WebSocketDisconnect:
         logger.info(f"WebSocket connection closed for client {client_id}")
     except Exception as e:
-        logger.error(f"WebSocket error for client {client_id}: {str(e)}")
+        logger.error(f"WebSocket error for client {client_id}: {e!s}")
         try:
             error_envelope = Envelope.create(
                 message_type="error", topic="system", data=ErrorData(error="Internal server error").model_dump()

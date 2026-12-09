@@ -245,7 +245,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
 
         try:
             hello = await asyncio.wait_for(websocket.receive_json(), timeout=CONTROL_HELLO_TIMEOUT_SECS)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             await _close_control_ws(websocket, reason="Timed out waiting for hello message")
             return
         except WebSocketDisconnect:
@@ -307,7 +307,7 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                     websocket.receive_json(),
                     timeout=CONTROL_HEARTBEAT_TIMEOUT_SECS,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.info(
                     "Machine control websocket timed out waiting for heartbeat owner=%s device=%s",
                     owner_id,

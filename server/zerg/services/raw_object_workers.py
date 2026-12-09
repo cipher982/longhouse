@@ -642,7 +642,7 @@ class RawObjectWorkerPool:
                     )
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         lane,
@@ -653,7 +653,7 @@ class RawObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RawObjectWorkerError(f"media {lane} worker pool crashed twice")
+                        raise RawObjectWorkerError(f"media {lane} worker pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)
@@ -719,7 +719,7 @@ class RawObjectWorkerPool:
                         # A timeout or caller cancellation must not free queue
                         # capacity while the process is still working.
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         lane,
@@ -730,7 +730,7 @@ class RawObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RawObjectWorkerError(f"raw {lane} worker pool crashed twice")
+                        raise RawObjectWorkerError(f"raw {lane} worker pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)
@@ -860,7 +860,7 @@ class RawObjectWorkerPool:
                     )
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         lane,
@@ -871,7 +871,7 @@ class RawObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RawObjectWorkerError("raw user reader pool crashed twice")
+                        raise RawObjectWorkerError("raw user reader pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)
@@ -923,7 +923,7 @@ class RawObjectWorkerPool:
                     )
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         lane,
@@ -934,7 +934,7 @@ class RawObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RawObjectWorkerError("media user reader pool crashed twice")
+                        raise RawObjectWorkerError("media user reader pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)
@@ -995,7 +995,7 @@ class RawObjectWorkerPool:
                     )
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         "repair" if background else "user",
@@ -1006,7 +1006,7 @@ class RawObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RawObjectWorkerError("raw object reader pool crashed twice")
+                        raise RawObjectWorkerError("raw object reader pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)

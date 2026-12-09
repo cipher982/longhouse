@@ -92,7 +92,7 @@ def parse_uuid_or_exit(
         return str(UUID(value))
     except ValueError:
         typer.secho(f"{label} must be a valid UUID.", fg=typer.colors.RED)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
 
 def git_output(cwd: Path, *args: str) -> str | None:

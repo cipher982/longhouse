@@ -457,7 +457,7 @@ def _daemonize(*, host: str, port: int) -> None:
                     typer.echo(f"    {line}")
             sys.exit(1)
     except OSError as e:
-        raise RuntimeError(f"First fork failed: {e}")
+        raise RuntimeError(f"First fork failed: {e}") from e
 
     # Decouple from parent environment
     os.chdir("/")
@@ -472,14 +472,14 @@ def _daemonize(*, host: str, port: int) -> None:
             # Parent exits
             sys.exit(0)
     except OSError as e:
-        raise RuntimeError(f"Second fork failed: {e}")
+        raise RuntimeError(f"Second fork failed: {e}") from e
 
     # Redirect standard file descriptors
     sys.stdout.flush()
     sys.stderr.flush()
 
     log_file = _get_log_file()
-    with open("/dev/null", "r") as devnull:
+    with open("/dev/null") as devnull:
         os.dup2(devnull.fileno(), sys.stdin.fileno())
 
     # Open log file with secure permissions (0600)
@@ -637,7 +637,7 @@ def serve(
             _get_pid_file().unlink(missing_ok=True)
         except OSError as e:
             typer.secho(f"Failed to stop server: {e}", fg=typer.colors.RED)
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from None
         return
 
     # Check if already running when starting daemon

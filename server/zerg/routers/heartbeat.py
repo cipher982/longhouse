@@ -924,7 +924,7 @@ def _accepted_machine_evidence(
         agents_machine_evidence_dropped_total.labels(reason="invalid").inc()
         logger.warning("Dropping invalid machine evidence device=%s reason=%s", device_id, exc)
         return _EvidenceAdmission("rejected", None, [_EvidenceRefusal("envelope", None, None, _bounded_reason(str(exc)))])
-    for refusal in refusals:
+    for _refusal in refusals:
         agents_machine_evidence_dropped_total.labels(reason="invalid_fact").inc()
     if refusals:
         # One line per heartbeat, naming the largest group, so the log stays

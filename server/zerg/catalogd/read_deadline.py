@@ -35,7 +35,7 @@ class ReadDeadline:
     read of its own (``extend`` returns False).
     """
 
-    __slots__ = ("deadline_ns", "tripped", "_lock")
+    __slots__ = ("_lock", "deadline_ns", "tripped")
 
     def __init__(self, deadline_ns: int | None) -> None:
         self.deadline_ns = deadline_ns

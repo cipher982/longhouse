@@ -304,7 +304,7 @@ class RenderObjectWorkerPool:
                     future = owner.submit(executor, _seal_in_worker, str(self.root), spec)
                     async with asyncio.timeout(timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         lane,
@@ -315,7 +315,7 @@ class RenderObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RenderObjectWorkerError(f"render {lane} worker pool crashed twice")
+                        raise RenderObjectWorkerError(f"render {lane} worker pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)
@@ -430,7 +430,7 @@ class RenderObjectWorkerPool:
                     future = owner.submit(executor, fn, *args)
                     async with asyncio.timeout(operation_timeout_seconds):
                         return await asyncio.shield(future)
-                except BrokenProcessPool:
+                except BrokenProcessPool as exc:
                     release_slot = False
                     await self._retire_broken_executor(
                         "user" if lane == "user" else "repair",
@@ -441,7 +441,7 @@ class RenderObjectWorkerPool:
                     )
                     release_slot = True
                     if attempt:
-                        raise RenderObjectWorkerError(f"render {lane} reader pool crashed twice")
+                        raise RenderObjectWorkerError(f"render {lane} reader pool crashed twice") from exc
                 except TimeoutError as exc:
                     release_slot = False
                     self._schedule_abandoned(future, owner, executor, slots)

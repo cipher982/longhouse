@@ -385,7 +385,7 @@ class SearchdSupervisor:
             wait_timeout = SEARCHD_HEALTHY_PING_INTERVAL_SECONDS if healthy else SEARCHD_UNHEALTHY_PING_INTERVAL_SECONDS
             try:
                 return await asyncio.wait_for(process.wait(), timeout=wait_timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
         return await process.wait()
 
@@ -396,7 +396,7 @@ class SearchdSupervisor:
         process.terminate()
         try:
             await asyncio.wait_for(process.wait(), timeout=5.0)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             process.kill()
             await process.wait()
         self._process = None

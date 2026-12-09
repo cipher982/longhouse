@@ -4369,13 +4369,13 @@ def _decode_json_object(value: object) -> dict[str, Any]:
     return decoded
 
 
-def _live_control_grant_payload(grant: object) -> dict[str, Any]:
+def _live_control_grant_payload(grant: Any) -> dict[str, Any]:
     return {
-        "connection_id": getattr(grant, "connection_id"),
-        "catalog_connection_id": int(getattr(grant, "catalog_connection_id")),
-        "run_id": str(getattr(grant, "run_id")),
-        "lease_generation": str(getattr(grant, "lease_generation")),
-        "identity_source": str(getattr(grant, "identity_source")),
+        "connection_id": grant.connection_id,
+        "catalog_connection_id": int(grant.catalog_connection_id),
+        "run_id": str(grant.run_id),
+        "lease_generation": str(grant.lease_generation),
+        "identity_source": str(grant.identity_source),
     }
 
 
@@ -8346,7 +8346,7 @@ class _StageTimer:
     this one.
     """
 
-    __slots__ = ("_label", "_stages", "_started", "_last", "_dimensions")
+    __slots__ = ("_dimensions", "_label", "_last", "_stages", "_started")
 
     def __init__(self, label: str) -> None:
         self._label = label
