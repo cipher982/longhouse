@@ -37,6 +37,7 @@ from zerg.catalogd.store_mixins._storage_render import _opaque_source_ids_for_pa
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import canonical_value_json
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 
@@ -279,41 +280,43 @@ def _enrich_subagent_child_stats(
                 entry["has_duration"] = True
                 entry["duration_ms_sum"] += int(dur)
 
-    head_table = FactHead.__table__
-    head_rows = (
+    state_table = LiveSessionState.__table__
+    state_rows = (
         connection.execute(
             select(
-                head_table.c.session_id,
-                head_table.c.family,
-                head_table.c.valid_until,
-                head_table.c.observed_at,
-                head_table.c.value_json,
+                state_table.c.session_id,
+                state_table.c.activity_kind,
+                state_table.c.activity_raw_kind,
+                state_table.c.activity_tool,
+                state_table.c.activity_observed_at,
+                state_table.c.activity_valid_until,
+            ).where(
+                state_table.c.session_id.in_(child_ids),
+                state_table.c.activity_kind.is_not(None),
             )
-            .where(
-                head_table.c.session_id.in_(child_ids),
-                head_table.c.family == "activity",
-            )
-            .order_by(head_table.c.updated_commit_seq.asc())
         )
         .mappings()
         .all()
     )
-    for head in head_rows:
-        sid = str(head["session_id"] or "")
+    for state_row in state_rows:
+        sid = str(state_row["session_id"] or "")
         entry = stats.get(sid)
         if entry is None:
             continue
-        valid_until = _as_aware_utc(head["valid_until"]) if head["valid_until"] is not None else None
+        valid_until = _as_aware_utc(state_row["activity_valid_until"]) if state_row["activity_valid_until"] is not None else None
         if valid_until is not None and valid_until <= now:
             continue
-        value = _decode_json_object(head["value_json"])
-        if not isinstance(value, dict):
-            continue
-        live_status, tool_name, step_label = _extract_activity_head_state(value)
+        live_status, tool_name, step_label = _extract_activity_head_state(
+            {
+                "kind": state_row["activity_kind"],
+                "raw_kind": state_row["activity_raw_kind"],
+                "tool_name": state_row["activity_tool"],
+            }
+        )
         if live_status is not None:
             entry["live_status"] = live_status
-            if head["observed_at"] is not None:
-                entry["live_observed_at"] = _encode_datetime(head["observed_at"])
+            if state_row["activity_observed_at"] is not None:
+                entry["live_observed_at"] = _encode_datetime(state_row["activity_observed_at"])
             if valid_until is not None:
                 entry["live_valid_until"] = _encode_datetime(valid_until)
             if tool_name is not None:

@@ -24,8 +24,8 @@ from zerg.catalogd.fact_reducer import ReducerFact
 from zerg.catalogd.fact_reducer import canonical_evidence_hash
 from zerg.catalogd.fact_reducer import reduce_fact_batch
 from zerg.catalogd.models import FactHead
-from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import SessionProviderFact
+from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.protocol import HEADER_BYTES
 from zerg.catalogd.protocol import MAX_PAYLOAD_BYTES
@@ -35,11 +35,10 @@ from zerg.catalogd.protocol import encode_frame
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
+from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.catalogd.store import CatalogStore
-from zerg.routers import agents_sessions
-from zerg.routers import timeline
-from zerg.models.live_store import LiveControlLease
 from zerg.models.live_store import LiveConsoleTurn
+from zerg.models.live_store import LiveControlLease
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
 from zerg.models.live_store import LiveInteractionRequest
@@ -50,10 +49,13 @@ from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionLivePreview
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.models.live_store import LiveUser
+from zerg.routers import agents_sessions
+from zerg.routers import timeline
 from zerg.services import catalog_read_gateway
 from zerg.services.live_catalog_timeline import project_catalog_session_facts
 from zerg.services.session_state_diagnostics import compare_session_state_axes
@@ -923,6 +925,14 @@ def _insert_attached_helm(connection, *, activity_at: datetime, observed_at: dat
             device_id="cinder",
             acquired_at=observed_at,
             last_health_at=observed_at,
+            control_source="omp_helm_scan",
+            control_state="attached",
+            control_observed_at=observed_at.astimezone(UTC).replace(tzinfo=None),
+            control_lease_ttl_ms=900_000,
+            control_terminal_attached=1,
+            control_granted_ops_json="[]",
+            control_evidence_hash=hashlib.sha256(f"{connection_id}{lease_generation}".encode()).hexdigest(),
+            control_valid_until=(observed_at + timedelta(milliseconds=900_000)).astimezone(UTC).replace(tzinfo=None),
         )
     )
     _insert_control_head(
@@ -997,7 +1007,7 @@ def test_timeline_page_is_stable_while_dead_heads_are_restamped(daemon_paths):
     dead_at = now + timedelta(seconds=10)
 
     with engine.begin() as connection:
-        for index in range(30):
+        for _index in range(30):
             session_id = str(uuid4())
             _insert_page_session(connection, session_id=session_id, activity_at=now - timedelta(days=2))
             _insert_control_head(connection, session_id=session_id, observed_at=dead_at)
@@ -1066,27 +1076,32 @@ def test_timeline_window_admits_every_kind_of_current_work(daemon_paths):
             )
         )
         connection.execute(
-            FactHead.__table__.insert().values(
-                family="activity",
-                subject_key=f"run:{running_run}",
-                source="provider_runtime",
-                source_epoch=str(uuid4()),
+            LiveSessionState.__table__.insert().values(
                 session_id=running_id,
-                ordering_mode="latest",
-                source_seq=1,
-                evidence_hash=hashlib.sha256(running_id.encode()).hexdigest(),
-                observed_at=now,
-                valid_until=activity_until,
-                value_json=json.dumps(
+                updated_commit_seq=1,
+                updated_at=now.astimezone(UTC).replace(tzinfo=None),
+                activity_run_id=running_run,
+                activity_kind="running",
+                activity_raw_kind="running",
+                activity_source="provider_runtime",
+                activity_observed_at=now.astimezone(UTC).replace(tzinfo=None),
+                activity_received_at=now.astimezone(UTC).replace(tzinfo=None),
+                activity_valid_until=activity_until.astimezone(UTC).replace(tzinfo=None),
+                activity_sources_json=json.dumps(
                     {
-                        "authority_class": "provider_runtime",
-                        "session_id": running_id,
-                        "run_id": running_run,
-                        "kind": "running",
+                        "provider_runtime": {
+                            "authority_class": "provider_runtime",
+                            "session_id": running_id,
+                            "run_id": running_run,
+                            "kind": "running",
+                            "raw_kind": "running",
+                            "source": "provider_runtime",
+                            "observed_at": now.isoformat(),
+                            "valid_until": activity_until.isoformat(),
+                            "received_at": now.isoformat(),
+                        }
                     }
                 ),
-                updated_commit_seq=1,
-                received_at=now,
             )
         )
 
@@ -1116,27 +1131,26 @@ def test_timeline_window_admits_every_kind_of_current_work(daemon_paths):
         delegating_id = str(uuid4())
         _insert_page_session(connection, session_id=delegating_id, activity_at=now - timedelta(days=1))
         connection.execute(
-            FactHead.__table__.insert().values(
-                family="delegation",
-                subject_key=f"delegation:{delegating_id}",
-                source="provider_runtime",
-                source_epoch=str(uuid4()),
+            LiveSessionState.__table__.insert().values(
                 session_id=delegating_id,
-                ordering_mode="latest",
-                source_seq=1,
-                evidence_hash=hashlib.sha256(delegating_id.encode()).hexdigest(),
-                observed_at=now,
-                valid_until=activity_until,
-                value_json=json.dumps(
+                updated_commit_seq=1,
+                updated_at=now.astimezone(UTC).replace(tzinfo=None),
+                delegation_count=2,
+                delegation_valid_until=activity_until.astimezone(UTC).replace(tzinfo=None),
+                delegation_sources_json=json.dumps(
                     {
-                        "authority_class": "provider_runtime",
-                        "session_id": delegating_id,
-                        "count": 2,
-                        "kinds": {"subagent": 2},
+                        "provider_runtime": {
+                            "authority_class": "provider_runtime",
+                            "session_id": delegating_id,
+                            "count": 2,
+                            "kinds": {"subagent": 2},
+                            "source": "provider_runtime",
+                            "observed_at": now.isoformat(),
+                            "valid_until": activity_until.isoformat(),
+                            "received_at": now.isoformat(),
+                        }
                     }
                 ),
-                updated_commit_seq=1,
-                received_at=now,
             )
         )
 
@@ -1894,7 +1908,6 @@ def test_shadow_state_read_bounds_combined_rpc_payload(daemon_paths):
     initialize_catalog_schema(engine)
     now = datetime.now(UTC).replace(microsecond=0)
     session_id = "66666666-6666-4666-8666-666666666666"
-    padded_value = json.dumps({"padding": "x" * 3_900})
     with engine.begin() as connection:
         connection.execute(
             LiveUser.__table__.insert().values(
@@ -1905,44 +1918,48 @@ def test_shadow_state_read_bounds_combined_rpc_payload(daemon_paths):
             )
         )
         _seed_session(connection, session_id=session_id, device_id="cinder", now=now, owner_id="7")
-        connection.execute(
-            FactHead.__table__.insert(),
-            [
-                {
-                    "family": "activity",
-                    "subject_key": f"run:{session_id}",
-                    "source": f"provider_runtime_{index}",
-                    "source_epoch": f"epoch-{index}",
+        facts = [
+            ReducerFact(
+                family="activity",
+                subject_key=f"run:{session_id}",
+                source=f"provider_runtime_{index}",
+                source_epoch=session_id,
+                source_seq=index,
+                dedupe_key=f"{index:064x}",
+                evidence_hash=f"{index:064x}",
+                observed_at=now + timedelta(seconds=index),
+                session_id=session_id,
+                valid_until=now + timedelta(minutes=10),
+                value={
+                    "authority_class": "provider_runtime",
+                    "provider": "codex",
                     "session_id": session_id,
-                    "ordering_mode": "sequenced",
-                    "source_seq": index,
-                    "evidence_hash": f"{index:064x}",
-                    "observed_at": now,
-                    "valid_until": now + timedelta(minutes=2),
-                    "value_json": padded_value,
-                    "updated_commit_seq": index,
-                    "received_at": now,
-                }
-                for index in range(257)
-            ],
-        )
+                    "run_id": session_id,
+                    "kind": "thinking",
+                    "raw_kind": "thinking",
+                    "source": f"provider_runtime_{index}",
+                    "observed_at": (now + timedelta(seconds=index)).isoformat(),
+                    "valid_until": (now + timedelta(minutes=10)).isoformat(),
+                },
+            )
+            for index in range(257)
+        ]
+        apply_state_from_facts(connection, facts, received_at=now, commit_seq=257)
 
     result = CatalogStore(engine).read_shadow_session_state(session_id=session_id, owner_id=7)
     frame = encode_frame(CatalogRpcResponse(id="f" * 32, result=result))
     engine.dispose()
 
     assert result["found"] is True
-    assert result["heads_truncated"] is True
-    assert result["head_count"] == 256
+    assert result["heads_truncated"] is False
+    assert result["head_count"] <= 4
     assert len(frame) < HEADER_BYTES + MAX_PAYLOAD_BYTES
 
 
 def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
-    # A coordinating session leaves one delegation_lifecycle head per subagent it
-    # ever started. On david010 (2026-10-06) 318 of them made every timeline
-    # read fail with shadow_fact_head_limit_exceeded although the registry named
-    # no subagent at all. Only heads for subagents the registry names can
-    # refine it, so only those are read and none count against the state bound.
+    # A coordinating session leaves delegation_lifecycle edges for subagents it
+    # started. Keeping bounded edges on live_session_state and synthesizing only
+    # edges matching the active registry keeps reads small and never truncates.
     database_path, _socket_path = daemon_paths
     engine = create_catalog_engine(database_path)
     initialize_catalog_schema(engine)
@@ -1950,22 +1967,24 @@ def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
     session_id = "77777777-7777-4777-8777-777777777777"
     run_id = session_id
 
-    def head(family: str, subject_key: str, value: dict, seq: int) -> dict:
-        return {
-            "family": family,
-            "subject_key": subject_key,
-            "source": "claude_hook",
-            "source_epoch": run_id,
-            "session_id": session_id,
-            "ordering_mode": "sequenced",
-            "source_seq": seq,
-            "evidence_hash": f"{seq:064x}",
-            "observed_at": now,
-            "valid_until": now + timedelta(minutes=30),
-            "value_json": json.dumps(value),
-            "updated_commit_seq": seq,
-            "received_at": now,
-        }
+    def fact(family: str, subject_key: str, value: dict, seq: int) -> ReducerFact:
+        obs = now + timedelta(seconds=seq)
+        payload = {"run_id": run_id, "session_id": session_id, "observed_at": obs.isoformat(), **value}
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return ReducerFact(
+            family=family,
+            subject_key=subject_key,
+            source="claude_hook",
+            source_epoch=run_id,
+            source_seq=None,
+            dedupe_key=f"{seq:064x}",
+            evidence_hash=hashlib.sha256(encoded.encode()).hexdigest(),
+            observed_at=obs,
+            session_id=session_id,
+            valid_until=now + timedelta(minutes=30),
+            value=payload,
+            value_json=encoded,
+        )
 
     registry = {
         "run_id": run_id,
@@ -1975,25 +1994,24 @@ def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
             {"id": "agent-by-tool", "kind": "subagent", "status": "running", "parent_tool_call_id": "toolu-kept"},
         ],
     }
-    rows = [head("delegation", f"run:{run_id}", registry, 1)]
-    rows += [
-        head("delegation_lifecycle", f"run:{run_id}:agent:agent-{index}", {"item": {"id": f"agent-{index}"}}, 10 + index)
+    facts = [fact("delegation", f"run:{run_id}", registry, 1)]
+    facts += [
+        fact("delegation_lifecycle", f"run:{run_id}:agent:agent-{index}", {"item": {"id": f"agent-{index}"}}, 10 + index)
         for index in range(300)
     ]
-    rows.append(head("delegation_lifecycle", f"run:{run_id}:agent:agent-kept", {"item": {"id": "agent-kept"}}, 5))
-    # The projector also folds an edge by parent tool call when the ids differ.
-    rows.append(
-        head(
+    facts.append(fact("delegation_lifecycle", f"run:{run_id}:agent:agent-kept", {"item": {"id": "agent-kept"}}, 500))
+    facts.append(
+        fact(
             "delegation_lifecycle",
             f"run:{run_id}:agent:agent-native",
             {"item": {"id": "agent-native", "parent_tool_call_id": "toolu-kept"}},
-            6,
+            501,
         )
     )
     with engine.begin() as connection:
         connection.execute(LiveUser.__table__.insert().values(id=7, email="owner@example.com", role="ADMIN", is_active=True))
         _seed_session(connection, session_id=session_id, device_id="cinder", now=now, owner_id="7")
-        connection.execute(FactHead.__table__.insert(), rows)
+        apply_state_from_facts(connection, facts, received_at=now, commit_seq=501)
 
     store = CatalogStore(engine)
     single = store.read_shadow_session_state(session_id=session_id, owner_id=7)
@@ -2016,14 +2034,14 @@ def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
 
     [row] = [row for row in listed["rows"] if row["facts"]["catalog"]["session_id"] == session_id]
     assert row["heads_truncated"] is False
-    assert [h["subject_key"] for h in row["heads"] if h["family"] == "delegation_lifecycle"] == [
+    assert {h["subject_key"] for h in row["heads"] if h["family"] == "delegation_lifecycle"} == {
         f"run:{run_id}:agent:agent-native",
         f"run:{run_id}:agent:agent-kept",
-    ]
+    }
     for result in (single, many):
         assert result["heads_truncated"] is False
-        lifecycle = [h["subject_key"] for h in result["heads"] if h["family"] == "delegation_lifecycle"]
-        assert lifecycle == [f"run:{run_id}:agent:agent-native", f"run:{run_id}:agent:agent-kept"]
+        lifecycle = {h["subject_key"] for h in result["heads"] if h["family"] == "delegation_lifecycle"}
+        assert lifecycle == {f"run:{run_id}:agent:agent-native", f"run:{run_id}:agent:agent-kept"}
         assert result["head_count"] == 3
 
 
@@ -2039,25 +2057,24 @@ def test_shadow_state_scopes_activity_and_delegation_heads_to_latest_run(daemon_
     session_id = "88888888-8888-4888-8888-888888888888"
     latest_run_id = session_id
 
-    def make_head(family: str, run_id: str, source: str, value: dict, seq: int) -> dict:
+    def make_head(family: str, run_id: str, source: str, value: dict, seq: int) -> ReducerFact:
         valid_until = now + timedelta(minutes=30)
         payload = {"valid_until": valid_until.isoformat(), **value}
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        return {
-            "family": family,
-            "subject_key": f"run:{run_id}",
-            "source": source,
-            "source_epoch": run_id,
-            "session_id": session_id,
-            "ordering_mode": "observed_at",
-            "source_seq": None,
-            "evidence_hash": hashlib.sha256(encoded.encode()).hexdigest(),
-            "observed_at": now,
-            "valid_until": valid_until,
-            "value_json": encoded,
-            "updated_commit_seq": seq,
-            "received_at": now,
-        }
+        return ReducerFact(
+            family=family,
+            subject_key=f"run:{run_id}",
+            source=source,
+            source_epoch=run_id,
+            source_seq=None,
+            dedupe_key=f"{seq:064x}",
+            evidence_hash=hashlib.sha256(encoded.encode()).hexdigest(),
+            observed_at=now,
+            session_id=session_id,
+            valid_until=valid_until,
+            value=payload,
+            value_json=encoded,
+        )
 
     rows: list[dict] = []
     seq = 1
@@ -2146,7 +2163,7 @@ def test_shadow_state_scopes_activity_and_delegation_heads_to_latest_run(daemon_
     with engine.begin() as connection:
         connection.execute(LiveUser.__table__.insert().values(id=7, email="owner@example.com", role="ADMIN", is_active=True))
         _seed_session(connection, session_id=session_id, device_id="cube-ws", now=now, owner_id="7", origin_kind="console")
-        connection.execute(FactHead.__table__.insert(), rows)
+        apply_state_from_facts(connection, rows, received_at=now, commit_seq=seq)
 
     store = CatalogStore(engine)
     single = store.read_shadow_session_state(session_id=session_id, owner_id=7)

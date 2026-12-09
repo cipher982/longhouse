@@ -1152,7 +1152,7 @@ def test_catalog_delegation_reaches_canonical_timeline_and_detail(tmp_path, monk
                 LiveUser(id=2, email="other@example.com", is_active=True),
             ]
         )
-        for name, delegation in cases.items():
+        for name, _delegation in cases.items():
             session_id = session_ids[name]
             thread_id = str(uuid4())
             db.add(
@@ -1739,22 +1739,20 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
                 started_at=now,
             )
         )
-        db.add(
-            LiveSessionConnection(
-                run_id=run_id,
-                adapter_connection_id=connection_id,
-                lease_generation=lease_generation,
-                control_plane="codex_app_server",
-                acquisition_kind="spawned_control",
-                state=connection_state or ("attached" if attached else "detached"),
-                can_send_input=1,
-                can_interrupt=1,
-                can_terminate=1,
-                can_tail_output=1,
-                can_resume=1,
-                acquired_at=now,
-                last_health_at=now,
-            )
+        conn_row = LiveSessionConnection(
+            run_id=run_id,
+            adapter_connection_id=connection_id,
+            lease_generation=lease_generation,
+            control_plane="codex_app_server",
+            acquisition_kind="spawned_control",
+            state=connection_state or ("attached" if attached else "detached"),
+            can_send_input=1,
+            can_interrupt=1,
+            can_terminate=1,
+            can_tail_output=1,
+            can_resume=1,
+            acquired_at=now,
+            last_health_at=now,
         )
         if attached:
             value = {
@@ -1771,6 +1769,14 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
                 "source": "provider_control",
                 "observed_at": now.isoformat(),
             }
+            conn_row.control_source = "provider_control"
+            conn_row.control_state = "attached"
+            conn_row.control_observed_at = now.replace(tzinfo=None)
+            conn_row.control_lease_ttl_ms = 60_000
+            conn_row.control_terminal_attached = 1
+            conn_row.control_granted_ops_json = json.dumps(["interrupt", "send_input", "terminate"])
+            conn_row.control_evidence_hash = canonical_evidence_hash(value)
+            conn_row.control_valid_until = (now + timedelta(milliseconds=60_000)).replace(tzinfo=None)
             db.add(
                 FactHead(
                     family="control",
@@ -1786,6 +1792,7 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
                     received_at=now,
                 )
             )
+        db.add(conn_row)
         return session_id
 
     with LiveSession() as db:
@@ -1841,6 +1848,14 @@ def test_empty_human_helm_enters_open_only_with_fresh_exact_attachment(tmp_path)
             value["observed_at"] = head.observed_at.isoformat()
             head.value_json = json.dumps(value)
             head.evidence_hash = canonical_evidence_hash(value)
+        for conn_row in (
+            db.query(LiveSessionConnection)
+            .join(LiveSessionRun, LiveSessionRun.id == LiveSessionConnection.run_id)
+            .join(LiveSessionThread, LiveSessionThread.id == LiveSessionRun.thread_id)
+            .filter(LiveSessionThread.session_id.in_((attached_human_id, stale_connection_id)))
+        ):
+            conn_row.control_observed_at = (now - timedelta(minutes=2)).replace(tzinfo=None)
+            conn_row.control_valid_until = (now - timedelta(minutes=1)).replace(tzinfo=None)
         db.commit()
         expired = _snapshot(db, _params(include_test=True, include_automation=True))
         assert expired["total"] == 0

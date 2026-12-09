@@ -30,8 +30,6 @@ from sqlalchemy.orm import Session
 from zerg.catalogd.fact_reducer import MAX_HEADS_PER_FAMILY
 from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.fact_reducer import _current_commit_seq
-from zerg.catalogd.fact_reducer import read_bounded_session_fact_heads
-from zerg.catalogd.fact_reducer import read_bounded_sessions_fact_heads
 from zerg.catalogd.models import FactConflict
 from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import FactParityDelta
@@ -39,13 +37,13 @@ from zerg.catalogd.models import FactReceipt
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.state_writer import read_typed_session_heads
+from zerg.catalogd.state_writer import read_typed_sessions_heads
 from zerg.catalogd.store import _CONSOLE_TURN_FRESHNESS
 from zerg.catalogd.store import _SESSION_READ_DELEGATION_FACT_LIMIT
 from zerg.catalogd.store import _SHADOW_PARITY_ENV
-from zerg.catalogd.store import _STATE_HEAD_FAMILIES
 from zerg.catalogd.store import _TRUTHY_ENV
 from zerg.catalogd.store import MACHINE_ENROLLMENT_LIMIT
-from zerg.catalogd.store import SHADOW_STATE_FACT_HEAD_LIMIT
 from zerg.catalogd.store import SHADOW_STATE_HEALTH_SAMPLE_LIMIT
 from zerg.catalogd.store import SHADOW_STATE_HEALTH_WINDOW
 from zerg.catalogd.store import _active_session_ids
@@ -63,7 +61,6 @@ from zerg.catalogd.store import _encode_datetime
 from zerg.catalogd.store import _enrich_subagent_child_stats
 from zerg.catalogd.store import _has_durable_timeline_content
 from zerg.catalogd.store import _insert_provider_facts
-from zerg.catalogd.store import _merge_registry_lifecycle_heads
 from zerg.catalogd.store import _non_negative_int
 from zerg.catalogd.store import _parse_iso_utc
 from zerg.catalogd.store import _provider_fact_rows
@@ -91,17 +88,6 @@ from zerg.provider_contract.session_visibility_policy import effective_system_hi
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.provider_contract.session_visibility_policy import visible_in_test_scope
-
-
-def _latest_run_id_for_facts(item: Mapping[str, Any] | None) -> str | None:
-    if not isinstance(item, Mapping):
-        return None
-    latest_run = item.get("latest_run")
-    if not isinstance(latest_run, Mapping):
-        return None
-    run_id = str(latest_run.get("id") or "").strip()
-    return run_id or None
-
 
 # ---------------------------------------------------------------------------
 # Timeline list statements, built once per shape
@@ -560,7 +546,6 @@ class SessionsMixin:
         deriving it. Returns `None` when the session has no projectable facts.
         """
 
-        from zerg.catalogd.fact_reducer import read_session_fact_heads
         from zerg.provider_contract.managed_provider_contracts import contract_for_provider
         from zerg.services.session_state_contract import SessionHostFacts
         from zerg.services.session_state_contract import SessionTranscriptFacts
@@ -575,7 +560,7 @@ class SessionsMixin:
         )
         if not session_facts:
             return None
-        fact_commit_seq, heads = read_session_fact_heads(connection, session_id=session_id)
+        fact_commit_seq, heads = read_typed_session_heads(connection, session_id=session_id)
         contract = contract_for_provider(session.provider)
         supported_operations = {
             operation
@@ -814,20 +799,11 @@ class SessionsMixin:
             )
             heads_by_session: dict[str, tuple[list[dict[str, Any]], bool]] = {}
             if include_state_heads:
-                latest_run_by_session = {
-                    str(item["catalog"]["session_id"]): _latest_run_id_for_facts(item)
-                    for item in facts
-                    if isinstance(item, Mapping) and isinstance(item.get("catalog"), Mapping) and item["catalog"].get("session_id")
-                }
-                _head_commit_seq, grouped_heads, truncated_sessions = read_bounded_sessions_fact_heads(
+                _head_commit_seq, grouped_heads = read_typed_sessions_heads(
                     connection,
                     session_ids=session_ids,
-                    families=_STATE_HEAD_FAMILIES,
-                    limit_per_session=SHADOW_STATE_FACT_HEAD_LIMIT,
-                    latest_run_by_session=latest_run_by_session,
                 )
-                _merge_registry_lifecycle_heads(connection, grouped_heads)
-                heads_by_session = {session_id: (heads, session_id in truncated_sessions) for session_id, heads in grouped_heads.items()}
+                heads_by_session = {session_id: (heads, False) for session_id, heads in grouped_heads.items()}
                 _attach_delegation_children(
                     connection, facts=facts, heads_by_session={key: value[0] for key, value in heads_by_session.items()}
                 )
@@ -851,11 +827,19 @@ class SessionsMixin:
                                         "source_epoch": head["source_epoch"],
                                         "evidence_hash": head["evidence_hash"],
                                         "value_json": head["value_json"],
-                                        "valid_until": (head["valid_until"].isoformat() if head["valid_until"] is not None else None),
+                                        "valid_until": (
+                                            head["valid_until"].isoformat()
+                                            if isinstance(head["valid_until"], datetime)
+                                            else head["valid_until"]
+                                        ),
                                         "updated_commit_seq": head["updated_commit_seq"],
                                         # What the activity lease anchors to. Omitted, every
                                         # head this path serializes reads as expired.
-                                        "received_at": (head["received_at"].isoformat() if head["received_at"] is not None else None),
+                                        "received_at": (
+                                            head["received_at"].isoformat()
+                                            if isinstance(head["received_at"], datetime)
+                                            else head["received_at"]
+                                        ),
                                     }
                                     for head in heads_by_session[str(item["catalog"]["session_id"])][0]
                                 ],
@@ -935,14 +919,11 @@ class SessionsMixin:
                     "heads": [],
                 }
             provider = str(session_facts[0]["catalog"].get("provider") or "").strip().lower()
-            commit_seq, heads, heads_truncated = read_bounded_session_fact_heads(
+            commit_seq, heads = read_typed_session_heads(
                 connection,
                 session_id=session_id,
-                families=_STATE_HEAD_FAMILIES,
-                limit=SHADOW_STATE_FACT_HEAD_LIMIT,
-                latest_run_id=_latest_run_id_for_facts(session_facts[0]),
             )
-            heads = _merge_registry_lifecycle_heads(connection, {session_id: heads})[session_id]
+            heads_truncated = False
             _attach_delegation_children(connection, facts=session_facts, heads_by_session={session_id: heads})
             return {
                 "commit_seq": str(commit_seq),
@@ -961,11 +942,15 @@ class SessionsMixin:
                         "source_epoch": head["source_epoch"],
                         "evidence_hash": head["evidence_hash"],
                         "value_json": head["value_json"],
-                        "valid_until": head["valid_until"].isoformat() if head["valid_until"] is not None else None,
+                        "valid_until": (
+                            head["valid_until"].isoformat() if isinstance(head["valid_until"], datetime) else head["valid_until"]
+                        ),
                         "updated_commit_seq": head["updated_commit_seq"],
                         # What the activity lease anchors to. Omitted, every
                         # head this path serializes reads as expired.
-                        "received_at": head["received_at"].isoformat() if head["received_at"] is not None else None,
+                        "received_at": (
+                            head["received_at"].isoformat() if isinstance(head["received_at"], datetime) else head["received_at"]
+                        ),
                     }
                     for head in heads
                 ],
@@ -999,15 +984,10 @@ class SessionsMixin:
                 for item in facts
                 if isinstance(item, dict) and isinstance((catalog := item.get("catalog")), dict) and catalog.get("session_id")
             }
-            latest_run_by_session = {sid: _latest_run_id_for_facts(item) for sid, item in facts_by_id.items()}
-            commit_seq, heads_by_session, truncated = read_bounded_sessions_fact_heads(
+            commit_seq, heads_by_session = read_typed_sessions_heads(
                 connection,
                 session_ids=owned_ids,
-                families=_STATE_HEAD_FAMILIES,
-                limit_per_session=SHADOW_STATE_FACT_HEAD_LIMIT,
-                latest_run_by_session=latest_run_by_session,
             )
-            _merge_registry_lifecycle_heads(connection, heads_by_session)
             _attach_delegation_children(connection, facts=facts, heads_by_session=heads_by_session)
             sessions = []
             for session_id in session_ids:
@@ -1020,7 +1000,7 @@ class SessionsMixin:
                         "found": session_facts is not None,
                         "provider": provider or None,
                         "head_count": len(heads),
-                        "heads_truncated": session_id in truncated,
+                        "heads_truncated": False,
                         "legacy_facts": session_facts,
                         "heads": [
                             {
@@ -1031,11 +1011,15 @@ class SessionsMixin:
                                 "source_epoch": head["source_epoch"],
                                 "evidence_hash": head["evidence_hash"],
                                 "value_json": head["value_json"],
-                                "valid_until": head["valid_until"].isoformat() if head["valid_until"] is not None else None,
+                                "valid_until": (
+                                    head["valid_until"].isoformat() if isinstance(head["valid_until"], datetime) else head["valid_until"]
+                                ),
                                 "updated_commit_seq": head["updated_commit_seq"],
                                 # What the activity lease anchors to. Omitted, every
                                 # head this path serializes reads as expired.
-                                "received_at": head["received_at"].isoformat() if head["received_at"] is not None else None,
+                                "received_at": (
+                                    head["received_at"].isoformat() if isinstance(head["received_at"], datetime) else head["received_at"]
+                                ),
                             }
                             for head in heads
                         ],

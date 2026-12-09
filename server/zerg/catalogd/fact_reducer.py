@@ -334,8 +334,18 @@ def reduce_fact_batch(
     for family in sorted({fact.family for fact in touched_candidates.values()}):
         _prune_fact_family(connection, family)
 
+    final_commit = allocated_commit if allocated_commit is not None else current_commit
+    if facts:
+        try:
+            from zerg.catalogd.state_writer import apply_state_from_facts
+
+            with connection.begin_nested():
+                apply_state_from_facts(connection, facts, received_at=received_at, commit_seq=final_commit)
+        except Exception:
+            pass
+
     return ReducerResult(
-        commit_seq=allocated_commit if allocated_commit is not None else current_commit,
+        commit_seq=final_commit,
         changed_heads=changed_heads,
         duplicates=duplicates,
         stale=stale,

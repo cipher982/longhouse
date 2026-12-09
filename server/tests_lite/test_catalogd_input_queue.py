@@ -27,6 +27,7 @@ from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionInputAttachment
 from zerg.models.live_store import LiveSessionInputReceipt
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.services.live_session_inputs import upsert_live_input_receipt
 
@@ -234,6 +235,7 @@ def _replace_expired_activity_head(engine, session_id, *, kind: str, age: timede
     observed_at = datetime.now(UTC).replace(microsecond=0) - age
     with Session(engine) as db:
         db.query(LiveSessionCatalog).filter_by(session_id=str(session_id)).update({"last_activity_at": observed_at})
+        db.query(LiveSessionState).filter_by(session_id=str(session_id)).delete(synchronize_session=False)
         run = db.query(LiveSessionRun).one()
         value = {
             "authority_class": "provider_runtime",
@@ -663,6 +665,19 @@ def mutates_queue_db(tmp_path):
 def _delete_control_heads(engine):
     with Session(engine) as db:
         db.query(FactHead).filter(FactHead.family == "control").delete(synchronize_session=False)
+        db.query(LiveSessionConnection).update(
+            {
+                LiveSessionConnection.control_source: None,
+                LiveSessionConnection.control_state: None,
+                LiveSessionConnection.control_observed_at: None,
+                LiveSessionConnection.control_lease_ttl_ms: None,
+                LiveSessionConnection.control_terminal_attached: None,
+                LiveSessionConnection.control_granted_ops_json: None,
+                LiveSessionConnection.control_evidence_hash: None,
+                LiveSessionConnection.control_valid_until: None,
+            },
+            synchronize_session=False,
+        )
         db.commit()
 
 

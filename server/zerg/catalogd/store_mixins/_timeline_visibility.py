@@ -8,23 +8,20 @@ from datetime import datetime
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import Float
 from sqlalchemy import and_
-from sqlalchemy import cast
-from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import true
 from sqlalchemy import union
 from sqlalchemy.sql.elements import BindParameter
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.store_mixins._common import _CONSOLE_TURN_FRESHNESS
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveInteractionRequest
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.provider_contract.session_title import sanitize_timeline_title
 
@@ -45,12 +42,11 @@ def _has_durable_timeline_content(row) -> Any:
 
 
 def _run_bound_activity_is_live(*, session_id, thread_id, observed_at: datetime, prefix: str) -> Any:
-    """A run-bound activity head saying the provider loop is thinking or running."""
+    """A run-bound activity observation saying the provider loop is thinking or running."""
 
     run = LiveSessionRun.__table__.alias(f"{prefix}_run")
     thread = LiveSessionThread.__table__.alias(f"{prefix}_thread")
-    head = FactHead.__table__.alias(f"{prefix}_activity_head")
-    value = head.c.value_json
+    state = LiveSessionState.__table__.alias(f"{prefix}_activity_state")
 
     active_activity = (
         select(1)
@@ -63,17 +59,14 @@ def _run_bound_activity_is_live(*, session_id, thread_id, observed_at: datetime,
                     thread.c.branch_kind == "root",
                     thread.c.is_primary == 1,
                 ),
-            ).join(head, head.c.session_id == session_id)
+            ).join(state, state.c.session_id == session_id)
         )
         .where(
             or_(thread_id.is_(None), run.c.thread_id == thread_id),
             run.c.ended_at.is_(None),
-            head.c.family == "activity",
-            head.c.valid_until > observed_at,
-            func.json_extract(value, "$.authority_class") == "provider_runtime",
-            func.json_extract(value, "$.session_id") == session_id,
-            func.json_extract(value, "$.run_id") == run.c.id,
-            func.json_extract(value, "$.kind").in_(("thinking", "running")),
+            state.c.activity_run_id == run.c.id,
+            state.c.activity_valid_until > observed_at,
+            state.c.activity_kind.in_(("thinking", "running")),
         )
         .exists()
     )
@@ -81,15 +74,12 @@ def _run_bound_activity_is_live(*, session_id, thread_id, observed_at: datetime,
 
 
 def _attached_terminal_is_live(*, session_id, thread_id, observed_at: datetime, prefix: str) -> Any:
-    """An exact, fresh control head saying a human terminal is attached."""
+    """An exact, fresh control observation saying a human terminal is attached."""
 
     run = LiveSessionRun.__table__.alias(f"{prefix}_run")
     thread = LiveSessionThread.__table__.alias(f"{prefix}_thread")
     control = LiveSessionConnection.__table__.alias(f"{prefix}_control")
-    head = FactHead.__table__.alias(f"{prefix}_control_head")
-    value = head.c.value_json
 
-    control_valid_until = func.julianday(head.c.observed_at) + (cast(func.json_extract(value, "$.lease_ttl_ms"), Float) / 86_400_000.0)
     attached_terminal = (
         select(1)
         .select_from(
@@ -101,9 +91,7 @@ def _attached_terminal_is_live(*, session_id, thread_id, observed_at: datetime, 
                     thread.c.branch_kind == "root",
                     thread.c.is_primary == 1,
                 ),
-            )
-            .join(control, control.c.run_id == run.c.id)
-            .join(head, head.c.session_id == session_id)
+            ).join(control, control.c.run_id == run.c.id)
         )
         .where(
             or_(thread_id.is_(None), run.c.thread_id == thread_id),
@@ -112,15 +100,9 @@ def _attached_terminal_is_live(*, session_id, thread_id, observed_at: datetime, 
             control.c.state.notin_(("released", "ended")),
             control.c.adapter_connection_id.is_not(None),
             control.c.lease_generation.is_not(None),
-            head.c.family == "control",
-            head.c.observed_at.is_not(None),
-            control_valid_until > func.julianday(observed_at),
-            func.json_extract(value, "$.authority_class") == "provider_control",
-            func.json_extract(value, "$.session_id") == session_id,
-            func.json_extract(value, "$.run_id") == run.c.id,
-            func.json_extract(value, "$.connection_id") == control.c.adapter_connection_id,
-            func.json_extract(value, "$.lease_generation") == control.c.lease_generation,
-            func.json_extract(value, "$.terminal_attached") == 1,
+            control.c.control_observed_at.is_not(None),
+            control.c.control_valid_until > observed_at,
+            control.c.control_terminal_attached == 1,
         )
         .exists()
     )
@@ -149,17 +131,16 @@ def _pending_interaction_is_open(*, session_id, observed_at: datetime, prefix: s
 
 
 def _delegated_work_is_pending(*, session_id, observed_at: datetime, prefix: str) -> Any:
-    """A fresh delegation head reporting background work still in flight."""
+    """A fresh delegation observation reporting background work still in flight."""
 
-    head = FactHead.__table__.alias(f"{prefix}_delegation_head")
+    state = LiveSessionState.__table__.alias(f"{prefix}_delegation_state")
     return (
         select(1)
-        .select_from(head)
+        .select_from(state)
         .where(
-            head.c.session_id == session_id,
-            head.c.family == "delegation",
-            head.c.valid_until > observed_at,
-            cast(func.json_extract(head.c.value_json, "$.count"), Float) > 0,
+            state.c.session_id == session_id,
+            state.c.delegation_valid_until > observed_at,
+            state.c.delegation_count > 0,
         )
         .exists()
     )
@@ -426,16 +407,15 @@ def _timeline_possibly_open_session_ids(
     if console_fresh_after is None:
         console_fresh_after = observed_at - _CONSOLE_TURN_FRESHNESS
 
-    activity = FactHead.__table__.alias("timeline_possibly_open_activity")
-    control = FactHead.__table__.alias("timeline_possibly_open_control")
-    delegation = FactHead.__table__.alias("timeline_possibly_open_delegation")
+    activity = LiveSessionState.__table__.alias("timeline_possibly_open_activity")
+    control = LiveSessionConnection.__table__.alias("timeline_possibly_open_control")
+    control_run = LiveSessionRun.__table__.alias("timeline_possibly_open_control_run")
+    control_thread = LiveSessionThread.__table__.alias("timeline_possibly_open_control_thread")
+    delegation = LiveSessionState.__table__.alias("timeline_possibly_open_delegation")
     interaction = LiveInteractionRequest.__table__.alias("timeline_possibly_open_interaction")
     turn = LiveConsoleTurn.__table__.alias("timeline_possibly_open_turn")
     console_desk = LiveSessionCatalog.__table__.alias("timeline_possibly_open_console_desk")
     console_result_desk = LiveSessionCatalog.__table__.alias("timeline_possibly_open_console_result")
-    control_valid_until = func.julianday(control.c.observed_at) + (
-        cast(func.json_extract(control.c.value_json, "$.lease_ttl_ms"), Float) / 86_400_000.0
-    )
 
     def only(table: Any) -> Any:
         if session_ids is None:
@@ -445,18 +425,21 @@ def _timeline_possibly_open_session_ids(
     return union(
         select(activity.c.session_id).where(
             only(activity),
-            activity.c.family == "activity",
-            activity.c.valid_until > observed_at,
-            func.json_extract(activity.c.value_json, "$.authority_class") == "provider_runtime",
-            func.json_extract(activity.c.value_json, "$.kind").in_(("thinking", "running")),
+            activity.c.activity_valid_until > observed_at,
+            activity.c.activity_kind.in_(("thinking", "running")),
         ),
-        select(control.c.session_id).where(
-            only(control),
-            control.c.family == "control",
-            control.c.observed_at.is_not(None),
-            control_valid_until > func.julianday(observed_at),
-            func.json_extract(control.c.value_json, "$.authority_class") == "provider_control",
-            func.json_extract(control.c.value_json, "$.terminal_attached") == 1,
+        select(control_thread.c.session_id)
+        .select_from(
+            control.join(control_run, control_run.c.id == control.c.run_id).join(
+                control_thread, control_thread.c.id == control_run.c.thread_id
+            )
+        )
+        .where(
+            only(control_thread),
+            control.c.released_at.is_(None),
+            control.c.control_observed_at.is_not(None),
+            control.c.control_valid_until > observed_at,
+            control.c.control_terminal_attached == 1,
         ),
         select(interaction.c.session_id).where(
             only(interaction),
@@ -465,9 +448,8 @@ def _timeline_possibly_open_session_ids(
         ),
         select(delegation.c.session_id).where(
             only(delegation),
-            delegation.c.family == "delegation",
-            delegation.c.valid_until > observed_at,
-            cast(func.json_extract(delegation.c.value_json, "$.count"), Float) > 0,
+            delegation.c.delegation_valid_until > observed_at,
+            delegation.c.delegation_count > 0,
         ),
         select(turn.c.session_id).where(
             only(turn),

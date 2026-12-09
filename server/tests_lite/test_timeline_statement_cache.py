@@ -38,6 +38,7 @@ from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveTimelineCard
 
@@ -172,6 +173,81 @@ def _head(
             received_at=observed_at,
         )
     )
+    obs_naive = observed_at.astimezone(UTC).replace(tzinfo=None)
+    val_naive = valid_until.astimezone(UTC).replace(tzinfo=None) if valid_until is not None else None
+    if family == "activity":
+        run_id = str(value.get("run_id") or "")
+        clip = {
+            "authority_class": "provider_runtime",
+            "session_id": session_id,
+            "run_id": run_id,
+            "kind": value.get("kind"),
+            "raw_kind": value.get("kind"),
+            "source": "provider_runtime",
+            "observed_at": observed_at.isoformat(),
+            "valid_until": valid_until.isoformat() if valid_until else None,
+            "received_at": observed_at.isoformat(),
+        }
+        connection.execute(
+            LiveSessionState.__table__.insert().values(
+                session_id=session_id,
+                updated_commit_seq=1,
+                updated_at=obs_naive,
+                activity_run_id=run_id,
+                activity_kind=value.get("kind"),
+                activity_raw_kind=value.get("kind"),
+                activity_source="provider_runtime",
+                activity_observed_at=obs_naive,
+                activity_received_at=obs_naive,
+                activity_valid_until=val_naive,
+                activity_sources_json=json.dumps({"provider_runtime": clip}),
+            )
+        )
+    elif family == "delegation":
+        count = int(value.get("count") or 0)
+        clip = {
+            "authority_class": "provider_runtime",
+            "session_id": session_id,
+            "count": count,
+            "kinds": value.get("kinds") or {},
+            "source": "provider_runtime",
+            "observed_at": observed_at.isoformat(),
+            "valid_until": valid_until.isoformat() if valid_until else None,
+            "received_at": observed_at.isoformat(),
+        }
+        connection.execute(
+            LiveSessionState.__table__.insert().values(
+                session_id=session_id,
+                updated_commit_seq=1,
+                updated_at=obs_naive,
+                delegation_count=count,
+                delegation_valid_until=val_naive,
+                delegation_sources_json=json.dumps({"provider_runtime": clip}),
+            )
+        )
+    elif family == "control":
+        ttl_ms = int(value.get("lease_ttl_ms") or 900_000)
+        conn_id = value.get("connection_id")
+        gen = value.get("lease_generation")
+        ctrl_valid = (observed_at + timedelta(milliseconds=ttl_ms)).astimezone(UTC).replace(tzinfo=None)
+        if conn_id and gen:
+            connection.execute(
+                LiveSessionConnection.__table__.update()
+                .where(
+                    LiveSessionConnection.__table__.c.adapter_connection_id == conn_id,
+                    LiveSessionConnection.__table__.c.lease_generation == gen,
+                )
+                .values(
+                    control_source="provider_runtime",
+                    control_state=str(value.get("state") or "attached"),
+                    control_observed_at=obs_naive,
+                    control_lease_ttl_ms=ttl_ms,
+                    control_terminal_attached=int(bool(value.get("terminal_attached"))),
+                    control_granted_ops_json=json.dumps(value.get("granted_operations") or []),
+                    control_evidence_hash=hashlib.sha256(subject_key.encode()).hexdigest(),
+                    control_valid_until=ctrl_valid,
+                )
+            )
 
 
 def _thread_and_run(connection, session_id: str, *, branch_kind: str = "root") -> tuple[str, str]:

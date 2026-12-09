@@ -15,7 +15,6 @@ from sqlalchemy import text
 from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import MediaObject
 from zerg.catalogd.models import SessionMediaRef
 from zerg.catalogd.models import SessionProviderFact
@@ -33,6 +32,7 @@ from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionInputAttachment
 from zerg.models.live_store import LiveSessionInputReceipt
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
@@ -230,11 +230,10 @@ def _session_read_provider_facts(connection: Connection, *, session_id: str, pag
         .all()
     )
     runtime_meta = connection.execute(
-        select(FactHead.__table__.c.value_json)
+        select(LiveSessionState.__table__.c.runtime_meta_json)
         .where(
-            FactHead.__table__.c.family == "runtime_meta",
-            FactHead.__table__.c.session_id == session_id,
-            FactHead.__table__.c.source == "runtime_meta",
+            LiveSessionState.__table__.c.session_id == session_id,
+            LiveSessionState.__table__.c.runtime_meta_json.is_not(None),
         )
         .limit(1)
     ).scalar()

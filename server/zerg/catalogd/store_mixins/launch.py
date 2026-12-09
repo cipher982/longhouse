@@ -19,8 +19,8 @@ from sqlalchemy.orm import Session
 
 from zerg.catalogd.fact_reducer import _advance_commit_seq
 from zerg.catalogd.fact_reducer import _current_commit_seq
-from zerg.catalogd.fact_reducer import read_session_fact_heads
 from zerg.catalogd.models import StorageSession
+from zerg.catalogd.state_writer import read_typed_session_heads
 
 # store.py imports this module after defining these, at its end.
 from zerg.catalogd.store import CONSOLE_TURN_TERMINAL_STATES
@@ -125,7 +125,7 @@ class LaunchMixin:
                 and latest_run.get("launch_origin") in {"longhouse_spawned", "longhouse_continued"}
                 and owned_connection
             )
-            fact_commit_seq, heads = read_session_fact_heads(connection, session_id=session_id)
+            fact_commit_seq, heads = read_typed_session_heads(connection, session_id=session_id)
             projected = project_shadow_session_state_facts(
                 session_id=session_id,
                 commit_seq=fact_commit_seq,
@@ -1823,7 +1823,7 @@ class LaunchMixin:
                     )
                     if snapshots:
                         snapshot = snapshots[0]
-                        commit_seq, heads = read_session_fact_heads(connection, session_id=session_id)
+                        commit_seq, heads = read_typed_session_heads(connection, session_id=session_id)
                         from zerg.services.session_state_facts_projector import project_shadow_session_state_facts
 
                         projected = project_shadow_session_state_facts(
@@ -2300,7 +2300,7 @@ class LaunchMixin:
                 ):
                     snapshots = _assemble_session_facts(connection, session_ids=[session_id], observed_at=observed_at, compact=False)
                     if snapshots:
-                        commit_seq_now, heads_now = read_session_fact_heads(connection, session_id=session_id)
+                        commit_seq_now, heads_now = read_typed_session_heads(connection, session_id=session_id)
                         from zerg.services.session_state_facts_projector import project_shadow_session_state_facts
 
                         projected_now = project_shadow_session_state_facts(

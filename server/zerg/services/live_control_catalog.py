@@ -15,10 +15,9 @@ from typing import Mapping
 from uuid import UUID
 from uuid import uuid4
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.models import FactHead
+from zerg.catalogd.state_writer import read_typed_control_heads
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
@@ -468,15 +467,11 @@ def get_canonical_live_control_grant(
     if grant is None:
         return None, "identity_unbound"
     connection_id = str(grant.connection_id)
-    subject_key = f"connection:{connection_id}:{grant.lease_generation}"
-    heads = [
-        dict(row)
-        for row in db.execute(
-            select(FactHead.__table__)
-            .where(FactHead.family == "control", FactHead.subject_key == subject_key)
-            .order_by(FactHead.source, FactHead.source_epoch)
-        ).mappings()
-    ]
+    heads = read_typed_control_heads(
+        db,
+        connection_id=connection_id,
+        lease_generation=grant.lease_generation,
+    )
     supported_operations = {
         name
         for name in ("send_input", "interrupt", "terminate", "tail_output", "resume")

@@ -36,6 +36,7 @@ from sqlalchemy import update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from zerg.catalogd.fact_reducer import ReducerFact
+from zerg.catalogd.fact_reducer import _current_commit_seq
 from zerg.catalogd.models import FactHead
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import canonical_value_json
@@ -314,6 +315,7 @@ def _apply_control_facts(
     *,
     commit_seq: int,
     result: StateWriteResult,
+    prefetched_connections: Mapping[tuple[str, str, str], Mapping[str, Any]] | None = None,
 ) -> None:
     if not facts:
         return
@@ -336,32 +338,38 @@ def _apply_control_facts(
     if not parsed:
         return
 
-    rows_by_coord: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for row in connection.execute(
-        select(
-            conn_table.c.id,
-            conn_table.c.run_id,
-            conn_table.c.adapter_connection_id,
-            conn_table.c.lease_generation,
-            conn_table.c.state,
-            conn_table.c.released_at,
-            conn_table.c.last_health_at,
-            conn_table.c.control_observed_at,
-            conn_table.c.control_evidence_hash,
-            run_table.c.provider,
-            run_table.c.ended_at,
-            thread_table.c.session_id.label("thread_session_id"),
-        )
-        .select_from(
-            conn_table.join(run_table, run_table.c.id == conn_table.c.run_id).join(thread_table, thread_table.c.id == run_table.c.thread_id)
-        )
-        .where(
-            conn_table.c.adapter_connection_id.in_(sorted(adapter_ids)),
-            conn_table.c.released_at.is_(None),
-        )
-    ).mappings():
-        coord = (str(row["run_id"]), str(row["adapter_connection_id"] or ""), str(row["lease_generation"] or ""))
-        rows_by_coord[coord] = dict(row)
+    if prefetched_connections is not None:
+        rows_by_coord: dict[tuple[str, str, str], dict[str, Any]] = {coord: dict(row) for coord, row in prefetched_connections.items()}
+    else:
+        rows_by_coord = {}
+        for row in connection.execute(
+            select(
+                conn_table.c.id,
+                conn_table.c.run_id,
+                conn_table.c.adapter_connection_id,
+                conn_table.c.lease_generation,
+                conn_table.c.state,
+                conn_table.c.released_at,
+                conn_table.c.last_health_at,
+                conn_table.c.control_observed_at,
+                conn_table.c.control_valid_until,
+                conn_table.c.control_evidence_hash,
+                run_table.c.provider,
+                run_table.c.ended_at,
+                thread_table.c.session_id.label("thread_session_id"),
+            )
+            .select_from(
+                conn_table.join(run_table, run_table.c.id == conn_table.c.run_id).join(
+                    thread_table, thread_table.c.id == run_table.c.thread_id
+                )
+            )
+            .where(
+                conn_table.c.adapter_connection_id.in_(sorted(adapter_ids)),
+                conn_table.c.released_at.is_(None),
+            )
+        ).mappings():
+            coord = (str(row["run_id"]), str(row["adapter_connection_id"] or ""), str(row["lease_generation"] or ""))
+            rows_by_coord[coord] = dict(row)
 
     for fact, session_id, run_id, connection_id, generation in parsed:
         row = rows_by_coord.get((run_id, connection_id, generation))
@@ -374,12 +382,26 @@ def _apply_control_facts(
         ttl_ms = value.get("lease_ttl_ms")
         if obs_aware is None or type(ttl_ms) is not int or ttl_ms <= 0:
             continue
+        state_str = str(value.get("state") or "").strip().lower()
+        row_state = str(row["state"] or "").strip().lower()
+        last_health = _as_aware_utc(row["last_health_at"])
+        anchor = obs_aware
+        if last_health is not None and row_state == state_str and state_str in {"attached", "degraded"} and last_health > anchor:
+            anchor = last_health
+        valid_until_aware = anchor + timedelta(milliseconds=ttl_ms)
         stored_obs = _as_aware_utc(row["control_observed_at"])
         if stored_obs is not None:
             if obs_aware < stored_obs:
                 continue
             if obs_aware == stored_obs:
                 if row["control_evidence_hash"] == fact.evidence_hash:
+                    stored_valid = _as_aware_utc(row["control_valid_until"])
+                    if stored_valid is None or valid_until_aware > stored_valid:
+                        connection.execute(
+                            update(conn_table)
+                            .where(conn_table.c.id == row["id"])
+                            .values(control_valid_until=_to_naive_utc(valid_until_aware))
+                        )
                     continue
                 result.conflicts += 1
                 logger.warning(
@@ -389,13 +411,6 @@ def _apply_control_facts(
                     obs_aware.isoformat(),
                 )
                 continue
-        state_str = str(value.get("state") or "").strip().lower()
-        row_state = str(row["state"] or "").strip().lower()
-        last_health = _as_aware_utc(row["last_health_at"])
-        anchor = obs_aware
-        if last_health is not None and row_state == state_str and state_str in {"attached", "degraded"} and last_health > anchor:
-            anchor = last_health
-        valid_until_aware = anchor + timedelta(milliseconds=ttl_ms)
         terminal_attached = value.get("terminal_attached")
         granted_ops = value.get("granted_operations")
         granted_ops_json = _encode_json(granted_ops) if isinstance(granted_ops, list) else "[]"
@@ -427,6 +442,7 @@ def apply_state_from_facts(
     commit_seq: int,
     runtime_asserted_by_session: Mapping[str, datetime] | None = None,
     received_at_by_fact_key: Mapping[tuple[str, str, str, str], datetime] | None = None,
+    prefetched_connections: Mapping[tuple[str, str, str], Mapping[str, Any]] | None = None,
 ) -> StateWriteResult:
     """Apply validated reducer facts onto the 3 natural-grain live state tables."""
     result = StateWriteResult()
@@ -448,7 +464,13 @@ def apply_state_from_facts(
                 session_facts.setdefault(str(fact.session_id), []).append(fact)
 
     _apply_continuation_facts(connection, continuation_facts, received_at=received_aware, commit_seq=commit_seq, result=result)
-    _apply_control_facts(connection, control_facts, commit_seq=commit_seq, result=result)
+    _apply_control_facts(
+        connection,
+        control_facts,
+        commit_seq=commit_seq,
+        result=result,
+        prefetched_connections=prefetched_connections,
+    )
 
     touched_sessions = sorted(set(session_facts) | (set(runtime_asserted_by_session) if runtime_asserted_by_session else set()))
     if not touched_sessions:
@@ -783,9 +805,27 @@ def heads_from_typed_state(
             )
 
         delegation_edges = _decode_json_map(state_row.get("delegation_edges_json"))
+        registry_ids: set[str] = set()
+        registry_tool_ids: set[str] = set()
+        for clip in delegation_clips.values():
+            if not isinstance(clip, Mapping):
+                continue
+            for item in [*(clip.get("items") or []), *(clip.get("recent_items") or [])]:
+                if not isinstance(item, Mapping):
+                    continue
+                if isinstance(item.get("id"), str) and item["id"]:
+                    registry_ids.add(item["id"])
+                if isinstance(item.get("parent_tool_call_id"), str) and item["parent_tool_call_id"]:
+                    registry_tool_ids.add(item["parent_tool_call_id"])
         for _agent_id, edge in delegation_edges.items():
             if not isinstance(edge, Mapping):
                 continue
+            edge_item = edge.get("item") if isinstance(edge.get("item"), Mapping) else {}
+            if delegation_clips:
+                item_id = edge_item.get("id")
+                tool_id = edge_item.get("parent_tool_call_id")
+                if item_id not in registry_ids and not (tool_id and tool_id in registry_tool_ids):
+                    continue
             run_id = str(edge.get("run_id") or state_row.get("delegation_run_id") or "")
             source = str(edge.get("source") or "claude_hook")
             subject_key = str(edge.get("subject_key") or f"run:{run_id}:agent:{_agent_id}")
@@ -961,9 +1001,112 @@ def backfill_live_session_state_from_fact_heads(connection: Connection) -> int:
     )
 
 
+def read_typed_session_heads(
+    connection: Connection,
+    *,
+    session_id: str,
+) -> tuple[int, list[dict[str, Any]]]:
+    """Read one session's typed state from the 3 natural-grain tables."""
+    commit_seq, grouped = read_typed_sessions_heads(connection, session_ids=[session_id])
+    return commit_seq, grouped.get(session_id, [])
+
+
+def read_typed_sessions_heads(
+    connection: Connection,
+    *,
+    session_ids: Sequence[str],
+) -> tuple[int, dict[str, list[dict[str, Any]]]]:
+    """Read a batch of sessions' typed state in three indexed queries (zero N+1)."""
+    commit_seq = _current_commit_seq(connection)
+    unique_ids = sorted({str(sid) for sid in session_ids if sid})
+    grouped: dict[str, list[dict[str, Any]]] = {str(sid): [] for sid in session_ids}
+    if not unique_ids:
+        return commit_seq, grouped
+
+    state_table = LiveSessionState.__table__
+    resume_table = LiveResumeContract.__table__
+    conn_table = LiveSessionConnection.__table__
+    run_table = LiveSessionRun.__table__
+    thread_table = LiveSessionThread.__table__
+
+    states_by_session = {
+        str(row["session_id"]): dict(row)
+        for row in connection.execute(select(state_table).where(state_table.c.session_id.in_(unique_ids))).mappings()
+    }
+    resumes_by_session = {
+        str(row["session_id"]): dict(row)
+        for row in connection.execute(select(resume_table).where(resume_table.c.session_id.in_(unique_ids))).mappings()
+    }
+    conns_by_session: dict[str, list[dict[str, Any]]] = {}
+    for row in connection.execute(
+        select(
+            conn_table,
+            run_table.c.provider.label("provider"),
+            thread_table.c.session_id.label("thread_session_id"),
+        )
+        .select_from(
+            conn_table.join(run_table, run_table.c.id == conn_table.c.run_id).join(thread_table, thread_table.c.id == run_table.c.thread_id)
+        )
+        .where(
+            thread_table.c.session_id.in_(unique_ids),
+            conn_table.c.released_at.is_(None),
+            conn_table.c.control_observed_at.is_not(None),
+        )
+    ).mappings():
+        conns_by_session.setdefault(str(row["thread_session_id"]), []).append(dict(row))
+
+    for sid in unique_ids:
+        grouped[sid] = heads_from_typed_state(
+            session_id=sid,
+            state_row=states_by_session.get(sid),
+            connection_rows=conns_by_session.get(sid, ()),
+            resume_row=resumes_by_session.get(sid),
+        )
+    return commit_seq, grouped
+
+
+def read_typed_control_heads(
+    connection: Any,
+    *,
+    connection_id: str,
+    lease_generation: str,
+) -> list[dict[str, Any]]:
+    """Read exact control observation from live_session_connections for authorization."""
+    conn_table = LiveSessionConnection.__table__
+    run_table = LiveSessionRun.__table__
+    thread_table = LiveSessionThread.__table__
+    rows = list(
+        connection.execute(
+            select(
+                conn_table,
+                run_table.c.provider.label("provider"),
+                thread_table.c.session_id.label("thread_session_id"),
+            )
+            .select_from(
+                conn_table.join(run_table, run_table.c.id == conn_table.c.run_id).join(
+                    thread_table, thread_table.c.id == run_table.c.thread_id
+                )
+            )
+            .where(
+                conn_table.c.adapter_connection_id == connection_id,
+                conn_table.c.lease_generation == lease_generation,
+                conn_table.c.released_at.is_(None),
+                conn_table.c.control_observed_at.is_not(None),
+            )
+        ).mappings()
+    )
+    if not rows:
+        return []
+    session_id = str(rows[0]["thread_session_id"])
+    return heads_from_typed_state(session_id=session_id, state_row=None, connection_rows=rows, resume_row=None)
+
+
 __all__ = [
     "StateWriteResult",
     "apply_state_from_facts",
     "backfill_live_session_state_from_fact_heads",
     "heads_from_typed_state",
+    "read_typed_control_heads",
+    "read_typed_session_heads",
+    "read_typed_sessions_heads",
 ]

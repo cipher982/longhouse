@@ -110,20 +110,22 @@ def _apply_shadow_reducer(
             # The reducer was one of three per-fact loops in this transaction.
             # Timing the other two separately answers whether they matter at
             # production fact mixes, rather than assuming they do.
-            identity_binding = _bind_control_evidence_identities(connection, facts, device_id=str(heartbeat["device_id"]))
+            identity_binding, prefetched_connections = _bind_control_evidence_identities(
+                connection,
+                facts,
+                device_id=str(heartbeat["device_id"]),
+                return_connections=True,
+            )
             timer.mark("bind_identities")
             run_terminal = _apply_exact_run_terminal_evidence(connection, facts)
             timer.mark("run_terminal")
-            try:
-                with connection.begin_nested():
-                    apply_state_from_facts(
-                        connection,
-                        served_facts,
-                        received_at=received_at,
-                        commit_seq=commit_seq,
-                    )
-            except Exception:
-                logging.getLogger(__name__).warning("state_writer shadow mirror failed during heartbeat", exc_info=True)
+            apply_state_from_facts(
+                connection,
+                served_facts,
+                received_at=received_at,
+                commit_seq=commit_seq,
+                prefetched_connections=prefetched_connections,
+            )
             timer.mark("state_writer")
             timer.log_if_slow()
             return {
@@ -225,7 +227,13 @@ def _apply_exact_run_terminal_evidence(connection, facts) -> dict[str, int]:
     return counts
 
 
-def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> dict[str, int]:
+def _bind_control_evidence_identities(
+    connection,
+    facts,
+    *,
+    device_id: str,
+    return_connections: bool = False,
+) -> dict[str, int] | tuple[dict[str, int], dict[tuple[str, str, str], dict[str, Any]]]:
     """Bind adapter UUIDs to an exact live catalog connection and generation.
 
     A control coordinate is usable only while its exact durable run is open and
@@ -269,10 +277,14 @@ def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> d
                     thread_table.c.session_id.label("thread_session_id"),
                     run_table.c.provider,
                     connection_table.c.released_at,
+                    connection_table.c.last_health_at,
                     connection_table.c.state,
                     run_table.c.ended_at,
                     connection_table.c.adapter_connection_id,
                     connection_table.c.lease_generation,
+                    connection_table.c.control_observed_at,
+                    connection_table.c.control_valid_until,
+                    connection_table.c.control_evidence_hash,
                 )
                 .select_from(
                     connection_table.join(run_table, run_table.c.id == connection_table.c.run_id).join(
@@ -408,6 +420,13 @@ def _bind_control_evidence_identities(connection, facts, *, device_id: str) -> d
             counts["bound"] += 1
         else:
             counts["mismatched"] += 1
+    if return_connections:
+        by_coord = {
+            (str(row["run_id"]), str(row["adapter_connection_id"] or ""), str(row["lease_generation"] or "")): row
+            for row in coordinates.values()
+            if row.get("released_at") is None and row.get("adapter_connection_id") and row.get("lease_generation")
+        }
+        return counts, by_coord
     return counts
 
 

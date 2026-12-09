@@ -21,7 +21,6 @@ from sqlalchemy import func
 from sqlalchemy import or_
 from sqlalchemy import select
 
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.models import LegacyMigrationSession
 from zerg.catalogd.models import RawObject as LiveRawObject
 from zerg.catalogd.models import RenderGeneration
@@ -59,6 +58,7 @@ from zerg.models.live_store import LiveSessionInputReceipt
 from zerg.models.live_store import LiveSessionLaunchAttempt
 from zerg.models.live_store import LiveSessionLivePreview
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
@@ -481,9 +481,12 @@ def _session_fact_statements() -> SimpleNamespace:
         .join(connection_table, connection_table.c.run_id == run_table.c.id)
         .where(run_table.c.thread_id.in_(thread_ids))
         .distinct(),
-        runtime_meta=select(FactHead.__table__.c.session_id, FactHead.__table__.c.value_json).where(
-            FactHead.__table__.c.family == "runtime_meta",
-            FactHead.__table__.c.session_id.in_(session_ids),
+        runtime_meta=select(
+            LiveSessionState.__table__.c.session_id,
+            LiveSessionState.__table__.c.runtime_meta_json.label("value_json"),
+        ).where(
+            LiveSessionState.__table__.c.session_id.in_(session_ids),
+            LiveSessionState.__table__.c.runtime_meta_json.is_not(None),
         ),
     )
     for statement in vars(statements).values():
