@@ -212,12 +212,12 @@ _CONTROL_RECONNECT_WINDOW_S = 8.0
 def _refused_before_dispatch(receipt: dict[str, Any]) -> bool:
     """True when the Runtime Host refused a control before sending anything to the Machine Agent.
 
-    Interrupt answers 502 with the managed-control-unavailable message only when
+    Interrupt answers 424 with the managed-control-unavailable message only when
     transport selection or grant preparation refused; a dispatched failure carries
     a different message and is never retried.
     """
 
-    if receipt.get("accepted") or receipt.get("http_status") != 502:
+    if receipt.get("accepted") or receipt.get("http_status") != 424:
         return False
     try:
         body = json.loads(str(receipt.get("detail") or ""))

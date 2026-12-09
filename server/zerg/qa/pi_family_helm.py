@@ -1694,7 +1694,7 @@ def _control_channel_reconnecting(status: int, detail: str) -> bool:
     """True only when the Runtime Host refused before dispatching anything.
 
     Input answers 409 while no live channel exists. Interrupt/terminate answer
-    502 with the managed-control-unavailable message, which the dispatcher
+    424 with the managed-control-unavailable message, which the dispatcher
     returns only when transport selection or grant preparation refused: the
     command never reached the Machine Agent. A dispatched failure carries a
     different message and is never retried.
@@ -1702,7 +1702,7 @@ def _control_channel_reconnecting(status: int, detail: str) -> bool:
 
     if status == 409:
         return "live longhouse control channel" in detail.lower()
-    if status != 502:
+    if status != 424:
         return False
     try:
         body = json.loads(detail)

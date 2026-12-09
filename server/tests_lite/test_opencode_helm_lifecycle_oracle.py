@@ -322,7 +322,7 @@ def _interrupt_with(monkeypatch, receipts: list[dict]) -> tuple[dict, list[str]]
 
 
 def test_an_interrupt_refused_before_dispatch_is_retried_and_the_refusal_kept(monkeypatch) -> None:
-    refused = {"http_status": 502, "detail": _UNAVAILABLE, "accepted": False, "elapsed_s": 0.08}
+    refused = {"http_status": 424, "detail": _UNAVAILABLE, "accepted": False, "elapsed_s": 0.08}
     accepted = {"http_status": 200, "body": {}, "accepted": True, "elapsed_s": 0.1}
     receipt, paths = _interrupt_with(monkeypatch, [refused, refused, accepted])
     assert receipt["accepted"] is True
@@ -332,7 +332,7 @@ def test_an_interrupt_refused_before_dispatch_is_retried_and_the_refusal_kept(mo
 
 def test_an_interrupt_failure_after_dispatch_is_not_retried(monkeypatch) -> None:
     dispatched = {
-        "http_status": 502,
+        "http_status": 424,
         "detail": '{"detail":{"error_code":"interrupt_failed","message":"engine said no"}}',
         "accepted": False,
         "elapsed_s": 0.3,

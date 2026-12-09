@@ -995,7 +995,7 @@ class FakeRuntimeHost:
                     session["queue"].append(body.get("text"))
                 outcome = "queued"
             if outcome is None:
-                return 502, {"detail": {"error_code": "input_failed", "message": json.dumps(answer.get("error"))}}
+                return 424, {"detail": {"error_code": "input_failed", "message": json.dumps(answer.get("error"))}}
             return 200, {"outcome": outcome, "client_request_id": body.get("client_request_id")}
         commands = {
             "send-live": ("send", "accepted"),
@@ -1006,7 +1006,7 @@ class FakeRuntimeHost:
             kind, field = commands[action]
             answer = self._command(session, kind, body.get("message"))
             if answer.get("ok") is not True:
-                return 502, {"detail": {"error_code": f"{kind}_failed", "message": json.dumps(answer.get("error"))}}
+                return 424, {"detail": {"error_code": f"{kind}_failed", "message": json.dumps(answer.get("error"))}}
             return 200, {field: True, "session_id": session_id}
         return 404, {"detail": f"the fake Runtime Host does not serve {method} {path}"}
 

@@ -478,7 +478,7 @@ def test_a_provider_that_dies_mid_run_is_a_typed_failure_with_what_it_reached_ke
     capsys.readouterr()
 
     assert (code, result["status"], result["failure_code"]) == (1, "fail", f"{provider}_helm_lifecycle_failed")
-    assert "Runtime Host HTTP 502" in result["error"]
+    assert "Runtime Host HTTP 424" in result["error"]
     # Every cell it reached had held, so the run reports no verdict: it is a failure of the run, not of a cell.
     assert "observation" not in result and "assertions" not in result
     cleanup = json.loads((root / "cleanup-receipt.json").read_text(encoding="utf-8"))
