@@ -239,9 +239,26 @@ out["interactions"] = rows(
     "SELECT id, kind, status, can_respond, response_text, occurred_at, resolved_at FROM live_interaction_requests WHERE session_id=?",
     (session_id,),
 )
-out["heads"] = rows(
-    "SELECT family, subject_key, source, observed_at, valid_until, updated_commit_seq FROM fact_heads WHERE value_json LIKE ?",
-    (f"%{session_id}%",),
+out["live_state"] = rows(
+    "SELECT activity_run_id, activity_kind, activity_tool, activity_source, activity_observed_at, "
+    "activity_received_at, activity_valid_until, activity_asserted_at, delegation_run_id, delegation_count, "
+    "delegation_valid_until, updated_commit_seq FROM live_session_state WHERE session_id=?",
+    (session_id,),
+)
+out["resume_contract"] = rows(
+    "SELECT contract_state, provider, provider_session_id, source, observed_at, valid_until, updated_commit_seq "
+    "FROM live_resume_contracts WHERE session_id=?",
+    (session_id,),
+)
+out["control_connections"] = rows(
+    "SELECT c.run_id, c.adapter_connection_id, c.lease_generation, c.state, c.control_source, c.control_state, "
+    "c.control_observed_at, c.control_valid_until, c.control_terminal_attached, c.last_health_at "
+    "FROM live_session_connections c "
+    "JOIN live_session_runs r ON r.id = c.run_id "
+    "JOIN live_session_threads t ON t.id = r.thread_id "
+    "WHERE t.session_id=? AND c.released_at IS NULL "
+    "ORDER BY c.last_health_at DESC",
+    (session_id,),
 )
 out["chunks"] = rows(
     "SELECT event_count, tool_calls, first_order_time_us, last_order_time_us, commit_seq, created_at "
@@ -254,26 +271,6 @@ out["chunk_extent"] = rows(
     "FROM render_objects WHERE session_id=?",
     (session_id,),
 )
-run_row = scalar(
-    "SELECT subject_key FROM fact_heads WHERE family='activity' AND value_json LIKE ? ORDER BY updated_commit_seq DESC LIMIT 1",
-    (f"%{session_id}%",),
-)
-run_key = dict(run_row)["subject_key"] if run_row and "subject_key" in run_row.keys() else None
-out["run_key"] = run_key
-if run_key:
-    out["activity_receipts"] = rows(
-        "SELECT position_key, received_at, commit_seq FROM fact_receipts "
-        "WHERE family='activity' AND subject_key=? AND datetime(received_at) >= datetime(?) AND datetime(received_at) <= datetime(?) "
-        "ORDER BY received_at ASC",
-        (run_key, since, until),
-    )
-else:
-    out["activity_receipts"] = []
-out["activity_receipt_extent"] = rows(
-    "SELECT COUNT(*) AS rows_retained, MIN(received_at) AS first_received_at, MAX(received_at) AS last_received_at "
-    "FROM fact_receipts WHERE family='activity' AND subject_key=?",
-    (run_key,),
-) if run_key else []
 print(json.dumps(out, default=str))
 """
 
@@ -451,19 +448,23 @@ def render_text(report: dict[str, object]) -> None:
                 runtime.get("pending_interaction_id"),
             )
         )
-        for row in remote.get("heads", []):
+        for row in remote.get("live_state", []):
             print(
-                f"  head {row['family']:<12} {row['subject_key'][:44]:<44} source={row['source']:<22}"
-                f" observed={row['observed_at']} valid_until={row['valid_until']}"
+                f"  live_session_state: run={row.get('activity_run_id')} kind={row.get('activity_kind')} "
+                f"tool={row.get('activity_tool')} source={row.get('activity_source')} "
+                f"observed={row.get('activity_observed_at')} received={row.get('activity_received_at')} "
+                f"asserted={row.get('activity_asserted_at')} delegation_count={row.get('delegation_count')}"
             )
-        for row in remote.get("activity_receipts", []):
-            print(f"  activity receipt  observed {row['position_key']}  committed {row['received_at']}")
-        if not remote.get("activity_receipts"):
-            extent = (remote.get("activity_receipt_extent") or [{}])[0]
+        for row in remote.get("control_connections", []):
             print(
-                "  activity receipts: none in this window — fact_receipts keeps only this subject's most recent "
-                f"{extent.get('rows_retained')} rows ({extent.get('first_received_at')} .. {extent.get('last_received_at')}); "
-                "use the local phase ledger and engine ships below for older windows"
+                f"  control_connection: run={row.get('run_id')} state={row.get('control_state')} "
+                f"source={row.get('control_source')} observed={row.get('control_observed_at')} "
+                f"valid_until={row.get('control_valid_until')} terminal_attached={row.get('control_terminal_attached')}"
+            )
+        for row in remote.get("resume_contract", []):
+            print(
+                f"  resume_contract: state={row.get('contract_state')} source={row.get('source')} "
+                f"observed={row.get('observed_at')} valid_until={row.get('valid_until')}"
             )
         for row in remote.get("interactions", []):
             print(f"  interaction {row['kind']} status={row['status']} resolved_at={row['resolved_at']}")

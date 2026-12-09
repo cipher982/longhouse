@@ -53,21 +53,19 @@ from sqlalchemy import text  # noqa: E402
 
 from zerg.catalogd import server as catalog_server  # noqa: E402
 from zerg.catalogd import store as catalog_store  # noqa: E402
-from zerg.catalogd.models import FactHead  # noqa: E402
-from zerg.catalogd.models import FactReceipt  # noqa: E402
 from zerg.catalogd.read_deadline import ReadDeadline  # noqa: E402
 from zerg.catalogd.read_deadline import bound_read_deadline  # noqa: E402
 from zerg.catalogd.schema import create_catalog_engine  # noqa: E402
 from zerg.catalogd.schema import initialize_catalog_schema  # noqa: E402
 from zerg.catalogd.store import CatalogStore  # noqa: E402
 from zerg.machine_evidence import canonical_evidence_hash  # noqa: E402
-from zerg.machine_evidence import canonical_value_json  # noqa: E402
+from zerg.models.live_store import LiveResumeContract  # noqa: E402
+from zerg.models.live_store import LiveSessionState  # noqa: E402
 
 DEVICE = "bench-mac"
 BASE = datetime(2026, 11, 29, 20, 0, 0, tzinfo=UTC)
-FAMILIES_AT_CAP = ("activity", "continuation", "control", "delegation_lifecycle", "process", "run", "transcript")
-HEADS_PER_FAMILY = 2048
-RECEIPTS_PER_CANDIDATE = 12
+FILLER_SESSIONS = 2048
+WARM_ROUNDS = 3
 
 
 def _uuid(label: str) -> str:
@@ -240,53 +238,50 @@ def _leases(observed_at: datetime) -> list[dict]:
 
 
 def seed_families(engine) -> None:
-    """Fill every family to its ceiling with ~12 receipts per candidate."""
+    """Seed realistic background session state and resume contracts."""
 
-    heads = FactHead.__table__
-    receipts = FactReceipt.__table__
+    state_table = LiveSessionState.__table__
+    resume_table = LiveResumeContract.__table__
+    at_naive = (BASE - timedelta(hours=2)).replace(tzinfo=None)
+    valid_naive = (BASE + timedelta(hours=10)).replace(tzinfo=None)
     with engine.begin() as connection:
-        for family in FAMILIES_AT_CAP:
-            head_rows = []
-            receipt_rows = []
-            for index in range(HEADS_PER_FAMILY):
-                subject = f"filler:{family}:{index}"
-                value = {"filler": index, "observed_at": _iso(BASE - timedelta(hours=2))}
-                head_rows.append(
-                    {
-                        "family": family,
-                        "subject_key": subject,
-                        "source": "filler",
-                        "source_epoch": "",
-                        "session_id": _uuid(f"filler-session-{family}-{index}"),
-                        "ordering_mode": "observed_at",
-                        "source_seq": None,
-                        "evidence_hash": _sha(f"{family}-{index}"),
-                        "observed_at": BASE - timedelta(hours=2),
-                        "valid_until": None,
-                        "value_json": canonical_value_json(value) + " " * 400,
-                        "raw_locator": None,
-                        "updated_commit_seq": 1,
-                        "received_at": BASE - timedelta(hours=2),
-                    }
-                )
-                for receipt in range(RECEIPTS_PER_CANDIDATE):
-                    at = BASE - timedelta(hours=2, minutes=receipt)
-                    receipt_rows.append(
-                        {
-                            "family": family,
-                            "subject_key": subject,
-                            "source": "filler",
-                            "source_epoch": "",
-                            "position_key": f"time:{at.isoformat(timespec='microseconds')}",
-                            "source_seq": None,
-                            "dedupe_key": _sha(f"{family}-{index}-{receipt}"),
-                            "evidence_hash": _sha(f"{family}-{index}-{receipt}"),
-                            "received_at": at,
-                            "commit_seq": 1,
-                        }
-                    )
-            connection.execute(insert(heads), head_rows)
-            connection.execute(insert(receipts), receipt_rows)
+        state_rows = []
+        resume_rows = []
+        for index in range(FILLER_SESSIONS):
+            sid = _uuid(f"filler-session-{index}")
+            state_rows.append(
+                {
+                    "session_id": sid,
+                    "updated_commit_seq": 1,
+                    "updated_at": at_naive,
+                    "activity_run_id": _uuid(f"filler-run-{index}"),
+                    "activity_kind": "idle",
+                    "activity_raw_kind": "idle",
+                    "activity_source": "filler",
+                    "activity_observed_at": at_naive,
+                    "activity_received_at": at_naive,
+                    "activity_valid_until": at_naive,
+                    "activity_sources_json": json.dumps({"filler": {"kind": "idle", "observed_at": _iso(BASE - timedelta(hours=2))}}),
+                    "delegation_count": 0,
+                }
+            )
+            resume_rows.append(
+                {
+                    "session_id": sid,
+                    "contract_state": "valid",
+                    "provider": "claude",
+                    "provider_session_id": f"prov-{index}",
+                    "cwd": f"/workspace/project-{index}",
+                    "source": "managed_resume_contract_scan",
+                    "observed_at": at_naive,
+                    "valid_until": valid_naive,
+                    "evidence_hash": _sha(f"resume-{index}"),
+                    "updated_commit_seq": 1,
+                    "updated_at": at_naive,
+                }
+            )
+        connection.execute(insert(state_table), state_rows)
+        connection.execute(insert(resume_table), resume_rows)
 
 
 STAGES: dict[str, list[dict[str, float]]] = {}
@@ -332,11 +327,13 @@ def background_readers(engine, count: int):
                 with engine.connect() as connection:
                     rows = connection.execute(
                         text(
-                            "SELECT family, subject_key, value_json, observed_at FROM fact_heads ORDER BY updated_commit_seq DESC LIMIT 600"
+                            "SELECT session_id, activity_sources_json, activity_observed_at "
+                            "FROM live_session_state ORDER BY updated_commit_seq DESC LIMIT 600"
                         )
                     ).all()
                     for row in rows:
-                        json.loads(row[2])
+                        if row[1]:
+                            json.loads(row[1])
 
     threads = [threading.Thread(target=read_loop, daemon=True) for _ in range(count)]
     for thread in threads:
@@ -386,11 +383,10 @@ def run(*, readers: int, rounds: int, root: Path) -> dict[str, dict[str, list[fl
         )
         return (time.perf_counter() - started) * 1000.0, counter.count, result
 
-    # Warm: the first full heartbeat writes every head, then a renewal round
-    # builds receipt history for the control candidates.
+    # Warm the catalog and connection state before timing.
     control_at = BASE
     continuation_at = BASE
-    for _ in range(RECEIPTS_PER_CANDIDATE):
+    for _ in range(WARM_ROUNDS):
         control_at += timedelta(minutes=1)
         apply(cinder_evidence(control_at=control_at, continuation_at=continuation_at))
 
@@ -411,7 +407,7 @@ def run(*, readers: int, rounds: int, root: Path) -> dict[str, dict[str, list[fl
                     elif shape == "renew":
                         control_at += timedelta(minutes=1)
                         elapsed, count, result = apply(cinder_evidence(control_at=control_at, continuation_at=continuation_at))
-                        assert result["shadow_reducer"]["changed_heads"] == 69, result["shadow_reducer"]
+                        assert result["shadow_reducer"]["status"] == "applied", result["shadow_reducer"]
                     else:
                         small_seq += 1
                         elapsed, count, result = apply(small_evidence(seq=small_seq, at=clock))
