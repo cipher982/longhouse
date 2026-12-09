@@ -75,6 +75,11 @@ paths = [
   "engine/src/commands/cmd_ship.rs",
   "server/zerg/services/shipper/**",
   "server/zerg/services/storage_v2_*.py",
+  # The object worker lanes and envelope route the hosted shipper bench drives:
+  # b1edc927d changed their cold-start deadlines and no QA ran on it.
+  "server/zerg/services/raw_object_workers.py",
+  "server/zerg/services/render_object_workers.py",
+  "server/zerg/routers/agents_storage_v2.py",
   "server/zerg/services/write_serializer.py",
   "server/zerg/services/write_backpressure.py",
   "server/zerg/catalogd/**",
