@@ -2074,10 +2074,18 @@ fn turn_is_over(messages: &[MessageView], submitted: &[String], busy: bool) -> b
 /// idle session starts a turn for whatever is posted to it, so a steer is never
 /// posted to one: idle after the turn ended, idle while it stalls, and idle in
 /// the instant before its loop starts are all refused here (the last is the
-/// start race `steer_opencode_console_turn` waits out). What remains is the gap between this look and the
-/// post, which `classify_steer` reports rather than hides.
+/// start race `steer_opencode_console_turn` waits out). Busy is not enough
+/// either: the loop goes busy before it creates its first reply, and a steer
+/// posted then sorts before that reply, so `classify_steer` finds nothing it
+/// came after and can only call it unknown (Terminal Truth `steer_early`,
+/// 2026-12-09), although the loop does take it. So a steer also waits for the
+/// turn's first reply to exist. What remains is the gap between this look and
+/// the post, which `classify_steer` reports rather than hides.
 fn steerable(messages: &[MessageView], submitted: &[String], busy: bool) -> bool {
     busy && !turn_is_over(messages, submitted, busy)
+        && messages
+            .iter()
+            .any(|message| answers_submission(message, submitted))
 }
 
 enum Submission {
@@ -3197,7 +3205,10 @@ mod tests {
         // start a turn for the steer.
         assert!(!steerable(&[user.clone(), tool_step], &submitted, false));
         assert!(!steerable(&[user.clone(), working], &submitted, false));
-        assert!(!steerable(&[user], &submitted, false));
+        assert!(!steerable(&[user.clone()], &submitted, false));
+        // Busy before its first reply exists: the loop has not opened a step,
+        // and a steer posted now would sort before that reply, so it waits.
+        assert!(!steerable(&[user], &submitted, true));
         // Busy but already errored or aborted: over.
         let mut aborted = view("msg_a1", "assistant", Some("msg_u1"), None);
         aborted.error = Some(("MessageAbortedError".to_string(), String::new()));
