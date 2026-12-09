@@ -969,7 +969,7 @@ struct PiStreamProjection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PiAssistantProjection {
     index: u64,
-    live_text: String,
+    live_text: crate::console_rpc::ReplyText,
 }
 
 impl PiStreamProjection {
@@ -1001,25 +1001,13 @@ impl PiStreamProjection {
                     self.assistant_message_index += 1;
                     self.current_assistant = Some(PiAssistantProjection {
                         index,
-                        live_text: message_text(message),
+                        live_text: crate::console_rpc::ReplyText::from_message(message),
                     });
                 }
             }
             Some("message_update") => {
                 if let Some(current) = self.current_assistant.as_mut() {
-                    let update = event.get("assistantMessageEvent");
-                    if update
-                        .and_then(|value| value.get("type"))
-                        .and_then(Value::as_str)
-                        == Some("text_delta")
-                    {
-                        if let Some(delta) = update
-                            .and_then(|value| value.get("delta"))
-                            .and_then(Value::as_str)
-                        {
-                            current.live_text.push_str(delta);
-                        }
-                    }
+                    current.live_text.observe_update(event);
                 }
             }
             Some("message_end") => {
@@ -1032,13 +1020,13 @@ impl PiStreamProjection {
                         self.assistant_message_index += 1;
                         self.current_assistant = Some(PiAssistantProjection {
                             index,
-                            live_text: String::new(),
+                            live_text: Default::default(),
                         });
                     }
                     if let Some(current) = self.current_assistant.as_mut() {
                         // Pi's final message is authoritative after delta-only
                         // message_update events in current JSON mode.
-                        current.live_text = message_text(message);
+                        current.live_text = crate::console_rpc::ReplyText::from_message(message);
                     }
                     self.final_stop_reason = message
                         .get("stopReason")
@@ -1104,18 +1092,6 @@ impl PiStreamProjection {
         self.current_assistant
             .as_ref()
             .map(|assistant| format!("{run_id}:assistant:{}", assistant.index))
-    }
-}
-
-fn message_text(message: &Value) -> String {
-    match message.get("content") {
-        Some(Value::String(text)) => text.to_string(),
-        Some(Value::Array(content)) => content
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .filter_map(|block| block.get("text").and_then(Value::as_str))
-            .collect::<String>(),
-        _ => String::new(),
     }
 }
 
@@ -1672,7 +1648,7 @@ mod tests {
         let projection = PiStreamProjection {
             current_assistant: Some(PiAssistantProjection {
                 index: 2,
-                live_text: "partial answer".to_string(),
+                live_text: "partial answer".into(),
             }),
             ..PiStreamProjection::default()
         };
@@ -1839,6 +1815,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(projection.live_text(), Some("authoritative"));
+    }
+
+    /// Pi builds `message_start` from a partial message the provider may
+    /// already have written its first chunk into, and then sends that chunk
+    /// as the first `text_delta` too (the OMP "PROOFSTARTPROOFSTART" of
+    /// 2026-12-09; OMP and Pi share the agent loop).
+    #[test]
+    fn a_first_chunk_in_message_start_and_its_delta_is_shown_once() {
+        let provider_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let mut projection = PiStreamProjection::default();
+        projection
+            .apply(
+                provider_id,
+                &json!({"type":"message_start","message":{"role":"assistant","content":[{"type":"text","text":"PROOFSTART"}]}}),
+            )
+            .unwrap();
+        for (kind, delta) in [
+            ("text_start", ""),
+            ("text_delta", "PROOFSTART"),
+            ("text_delta", " one two"),
+        ] {
+            projection
+                .apply(
+                    provider_id,
+                    &json!({"type":"message_update","assistantMessageEvent":{"type":kind,"contentIndex":0,"delta":delta}}),
+                )
+                .unwrap();
+        }
+        assert_eq!(projection.live_text(), Some("PROOFSTART one two"));
     }
 
     #[test]

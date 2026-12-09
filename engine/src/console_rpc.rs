@@ -409,6 +409,101 @@ pub fn is_non_text_rpc_message_update(event: &Value) -> bool {
         )
 }
 
+/// The reply text of a Pi-family assistant message in flight, kept per text
+/// block (the `contentIndex` its updates name).
+///
+/// OMP and Pi build each stream event from a partial message the provider
+/// keeps writing to while the event waits in the agent loop's queue. On
+/// 2026-12-09 a real OMP turn's `message_start` already held the first chunk
+/// ("PROOFSTART") that the following `text_delta` then delivered again, and
+/// web and iOS streamed "PROOFSTARTPROOFSTART" while the saved transcript had
+/// it once. So text never comes from a snapshot plus deltas: an update that
+/// restates the message (RPC `message_update` does) replaces the text, and
+/// a delta-only stream restarts a block at its `text_start`, dropping what an
+/// earlier snapshot said that block held.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReplyText {
+    blocks: std::collections::BTreeMap<u64, String>,
+    text: String,
+}
+
+impl ReplyText {
+    /// The text a whole message states (`message_start`, `message_end`).
+    pub fn from_message(message: &Value) -> Self {
+        let mut reply = Self::default();
+        match message.get("content") {
+            Some(Value::String(text)) => {
+                reply.blocks.insert(0, text.clone());
+            }
+            Some(Value::Array(content)) => {
+                for (index, block) in content.iter().enumerate() {
+                    if block.get("type").and_then(Value::as_str) == Some("text") {
+                        let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        reply.blocks.insert(index as u64, text.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+        reply.join();
+        reply
+    }
+
+    /// Take one `message_update`.
+    pub fn observe_update(&mut self, event: &Value) {
+        if let Some(message) = event
+            .get("message")
+            .filter(|message| message.get("content").is_some())
+        {
+            *self = Self::from_message(message);
+            return;
+        }
+        let Some(update) = event.get("assistantMessageEvent") else {
+            return;
+        };
+        let named = update.get("contentIndex").and_then(Value::as_u64);
+        let newest = self.blocks.keys().next_back().copied();
+        match update.get("type").and_then(Value::as_str) {
+            Some("text_start") => {
+                let index = named.unwrap_or_else(|| newest.map_or(0, |last| last + 1));
+                self.blocks.insert(index, String::new());
+            }
+            Some("text_delta") => {
+                let Some(delta) = update.get("delta").and_then(Value::as_str) else {
+                    return;
+                };
+                let index = named.or(newest).unwrap_or(0);
+                self.blocks.entry(index).or_default().push_str(delta);
+            }
+            Some("text_end") => {
+                let (Some(index), Some(content)) = (
+                    named.or(newest),
+                    update.get("content").and_then(Value::as_str),
+                ) else {
+                    return;
+                };
+                self.blocks.insert(index, content.to_string());
+            }
+            _ => return,
+        }
+        self.join();
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn join(&mut self) {
+        self.text = self.blocks.values().map(String::as_str).collect();
+    }
+}
+
+impl From<&str> for ReplyText {
+    fn from(text: &str) -> Self {
+        Self::from_message(&json!({ "content": text }))
+    }
+}
+
 /// The model's thinking for the assistant message in flight, accumulated from
 /// the `thinking_delta` updates that `runtime_stream_event` strips out of the
 /// posted stream event. It is posted on its own, labelled `thinking`, so the
@@ -512,6 +607,33 @@ pub fn compact_retained_stdout_log(path: &Path) {
 mod tests {
     use super::*;
     use std::os::unix::fs::OpenOptionsExt;
+
+    #[test]
+    fn reply_text_keeps_each_block_and_restarts_one_at_its_text_start() {
+        let mut reply = ReplyText::from_message(&json!({"content": [
+            {"type": "thinking", "thinking": "hm"},
+            {"type": "text", "text": "Hel"}
+        ]}));
+        assert_eq!(reply.as_str(), "Hel");
+        let update = |kind: &str, index: u64, delta: &str| json!({"type": "message_update", "assistantMessageEvent": {"type": kind, "contentIndex": index, "delta": delta}});
+        reply.observe_update(&update("text_start", 1, ""));
+        reply.observe_update(&update("text_delta", 1, "Hello"));
+        reply.observe_update(&update("thinking_delta", 0, "ignored"));
+        reply.observe_update(&update("text_start", 3, ""));
+        reply.observe_update(&update("text_delta", 3, " again"));
+        assert_eq!(reply.as_str(), "Hello again");
+        reply.observe_update(&json!({"type": "message_update", "assistantMessageEvent":
+            {"type": "text_end", "contentIndex": 3, "content": " again."}}));
+        assert_eq!(reply.as_str(), "Hello again.");
+        // An update that restates the message is the text.
+        reply.observe_update(&json!({"type": "message_update", "message": {"content": [{"type": "text", "text": "Hi"}]}}));
+        assert_eq!(reply.as_str(), "Hi");
+        // Deltas without a block index extend the newest block.
+        let mut bare = ReplyText::default();
+        bare.observe_update(&json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "a"}}));
+        bare.observe_update(&json!({"type": "message_update", "assistantMessageEvent": {"type": "text_delta", "delta": "b"}}));
+        assert_eq!(bare.as_str(), "ab");
+    }
 
     fn fifo_with_reader(dir: &Path) -> (PathBuf, File) {
         let fifo = dir.join(RPC_STDIN);

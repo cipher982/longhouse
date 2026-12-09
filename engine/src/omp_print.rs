@@ -2891,7 +2891,7 @@ struct OmpStreamProjection {
     assistant_message_index: u64,
     final_assistant_id: Option<String>,
     final_assistant_timestamp: Option<i64>,
-    current_assistant: Option<String>,
+    current_assistant: Option<crate::console_rpc::ReplyText>,
     final_stop_reason: Option<String>,
     turn_settled: bool,
     session_settled: bool,
@@ -2948,8 +2948,9 @@ impl OmpStreamProjection {
                     .and_then(Value::as_str)
                     == Some("assistant")
                 {
-                    self.current_assistant =
-                        Some(message_text(event.get("message").unwrap_or(&Value::Null)));
+                    self.current_assistant = Some(crate::console_rpc::ReplyText::from_message(
+                        event.get("message").unwrap_or(&Value::Null),
+                    ));
                     self.assistant_message_index += 1;
                     self.final_assistant_id = None;
                     self.final_assistant_timestamp = None;
@@ -2961,19 +2962,7 @@ impl OmpStreamProjection {
             }
             Some("message_update") => {
                 if let Some(current) = self.current_assistant.as_mut() {
-                    let update = event.get("assistantMessageEvent");
-                    if update
-                        .and_then(|value| value.get("type"))
-                        .and_then(Value::as_str)
-                        == Some("text_delta")
-                    {
-                        if let Some(delta) = update
-                            .and_then(|value| value.get("delta"))
-                            .and_then(Value::as_str)
-                        {
-                            current.push_str(delta);
-                        }
-                    }
+                    current.observe_update(event);
                 }
             }
             Some("message_end") => {
@@ -2981,7 +2970,8 @@ impl OmpStreamProjection {
                     .get("message")
                     .context("OMP message_end has no message")?;
                 if message.get("role").and_then(Value::as_str) == Some("assistant") {
-                    self.current_assistant = Some(message_text(message));
+                    self.current_assistant =
+                        Some(crate::console_rpc::ReplyText::from_message(message));
                     self.final_assistant_id =
                         message.get("id").and_then(Value::as_str).map(str::to_owned);
                     self.final_assistant_timestamp =
@@ -3092,15 +3082,14 @@ impl OmpStreamProjection {
         self.turn_settled
             && self.native_error.is_none()
             && self.persistence_notice.is_none()
-            && self
-                .current_assistant
-                .as_deref()
-                .is_some_and(|text| !text.trim().is_empty())
+            && self.live_text().is_some_and(|text| !text.trim().is_empty())
             && matches!(self.final_stop_reason.as_deref(), Some("stop" | "length"))
     }
 
     fn live_text(&self) -> Option<&str> {
-        self.current_assistant.as_deref()
+        self.current_assistant
+            .as_ref()
+            .map(crate::console_rpc::ReplyText::as_str)
     }
 }
 
@@ -3344,8 +3333,7 @@ fn terminal_state_for_projection(
         );
     }
     if projection
-        .current_assistant
-        .as_deref()
+        .live_text()
         .map(str::trim)
         .unwrap_or_default()
         .is_empty()
@@ -3678,7 +3666,7 @@ fn matches_projection_assistant(record: &Value, projection: &OmpStreamProjection
         .pointer("/message/stopReason")
         .and_then(Value::as_str);
     !native_text.trim().is_empty()
-        && projection.current_assistant.as_deref() == Some(native_text.as_str())
+        && projection.live_text() == Some(native_text.as_str())
         && matches!(native_stop_reason, Some("stop" | "length"))
 }
 
@@ -3781,8 +3769,7 @@ impl OmpPrintSink {
                         final_assistant_timestamp = ?projection.final_assistant_timestamp,
                         final_stop_reason = ?projection.final_stop_reason,
                         has_assistant_text = projection
-                            .current_assistant
-                            .as_deref()
+                            .live_text()
                             .is_some_and(|text| !text.trim().is_empty()),
                         "OMP native session source did not drain"
                     );
@@ -4288,6 +4275,79 @@ mod tests {
         }
     }
 
+    /// OMP serializes `message_start` from the partial message after the
+    /// provider has already written the first chunk into it, then sends that
+    /// chunk again as the first `text_delta`. Seen on 2026-12-09 with the real
+    /// OMP on the scripted model: the live reply read "PROOFSTARTPROOFSTART".
+    #[test]
+    fn a_first_chunk_in_message_start_and_its_delta_is_shown_once() {
+        let start = json!({"type": "message_start", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "PROOFSTART"}
+        ]}});
+        // RPC mode: every update restates the message.
+        let mut projection = OmpStreamProjection::default();
+        projection.apply(None, &start).unwrap();
+        for (kind, delta, so_far) in [
+            ("text_start", "", "PROOFSTART"),
+            ("text_delta", "PROOFSTART", "PROOFSTART"),
+            ("text_delta", " one two", "PROOFSTART one two"),
+        ] {
+            let update = json!({"type": "message_update",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": so_far}]},
+                "assistantMessageEvent": {"type": kind, "contentIndex": 0, "delta": delta}});
+            projection.apply(None, &update).unwrap();
+        }
+        assert_eq!(projection.live_text(), Some("PROOFSTART one two"));
+
+        // A stream whose updates carry only the delta.
+        let mut projection = OmpStreamProjection::default();
+        projection.apply(None, &start).unwrap();
+        for (kind, delta) in [
+            ("text_start", ""),
+            ("text_delta", "PROOFSTART"),
+            ("text_delta", " one two"),
+        ] {
+            let update = json!({"type": "message_update", "message": {"role": "assistant"},
+                "assistantMessageEvent": {"type": kind, "contentIndex": 0, "delta": delta}});
+            projection.apply(None, &update).unwrap();
+        }
+        assert_eq!(projection.live_text(), Some("PROOFSTART one two"));
+    }
+
+    /// The reply message of a real `omp/19.4.9 --mode rpc` turn on the
+    /// scripted model (cube-proof, 2026-12-09): `message_start` already holds
+    /// the text its first `text_delta` sends again. The live text must only
+    /// ever be a start of the saved reply, with the stream's own updates and
+    /// with the restated message stripped from them.
+    #[test]
+    fn a_real_omp_stream_never_shows_text_twice() {
+        let events: Vec<Value> =
+            include_str!("../tests/fixtures/omp_rpc/first-chunk-in-message-start.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+        let saved = message_text(&events.last().unwrap()["message"]);
+        assert!(saved.starts_with("text\n<system-reminder>"));
+        for strip_message in [false, true] {
+            let mut projection = OmpStreamProjection::default();
+            for event in &events {
+                let mut event = event.clone();
+                if strip_message && event["type"] == "message_update" {
+                    event["message"] = json!({"role": "assistant"});
+                }
+                projection.apply(None, &event).unwrap();
+                let live = projection.live_text().unwrap();
+                assert!(
+                    saved.starts_with(live),
+                    "after {} live text is not a start of the saved reply: {:?}",
+                    event["assistantMessageEvent"]["type"],
+                    &live[..live.len().min(80)]
+                );
+            }
+            assert_eq!(projection.live_text(), Some(saved.as_str()));
+        }
+    }
+
     #[test]
     fn console_sink_golden_omp() {
         use crate::console_sink_golden::*;
@@ -4295,7 +4355,7 @@ mod tests {
         let sink = golden_omp_sink(&home);
         let projection = OmpStreamProjection {
             assistant_message_index: 3,
-            current_assistant: Some("partial answer".to_string()),
+            current_assistant: Some("partial answer".into()),
             ..OmpStreamProjection::default()
         };
         let phases = std::cell::RefCell::new(Vec::new());
@@ -7589,7 +7649,7 @@ for line in sys.stdin:
         std::fs::write(&sink.stdout_path, raw_stdout.as_bytes()).unwrap();
 
         let mut projection = OmpStreamProjection {
-            current_assistant: Some(String::new()),
+            current_assistant: Some(Default::default()),
             ..OmpStreamProjection::default()
         };
         let mut offset = 0_u64;
