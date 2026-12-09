@@ -328,13 +328,8 @@ async def test_handoff_supervisor_never_adopts_the_predecessor_and_opens_only_af
     monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_ATTEMPT_ID", "a-warm")
     monkeypatch.setenv("LONGHOUSE_CLAIM_CUTOFF", (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat())
     handoff_module.reset_catalog_handoff_for_tests(None)
-    supervisor = CatalogdSupervisor(database_path=database_path, socket_path=socket_path, handoff=True)
-
-    async def no_reader():
-        # The handoff is the writer's; the read-only sibling has its own tests.
-        return None
-
-    monkeypatch.setattr(supervisor, "_start_reader", no_reader)
+    # The handoff is the writer's; the read-only sibling's is in test_catalogd_reader.py.
+    supervisor = CatalogdSupervisor(database_path=database_path, socket_path=socket_path, handoff=True, reader_enabled=False)
     try:
         predecessor_pid = (await _eventually_new_ping(client, -1))["pid"]
         start = asyncio.create_task(supervisor.start(readiness_timeout_seconds=30))

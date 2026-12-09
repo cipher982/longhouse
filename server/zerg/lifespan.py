@@ -76,16 +76,54 @@ def _timed_startup_step(name: str):
         logger.info("Startup step complete: %s elapsed_ms=%.1f", name, elapsed_ms)
 
 
+async def _start_object_worker_pools() -> list[BaseException | None]:
+    """Spawn one worker per raw and render lane; returns each pool's error or None.
+
+    Safe to call twice: a lane whose worker is up answers the second ping at
+    once, so a warm candidate that already spawned them before its permit pays
+    only the round trip after reopen.
+    """
+    from zerg.services.raw_object_workers import get_raw_object_worker_pool
+    from zerg.services.render_object_workers import get_render_object_worker_pool
+
+    return await asyncio.gather(
+        get_raw_object_worker_pool().start(),
+        get_render_object_worker_pool().start(),
+        return_exceptions=True,
+    )
+
+
+# A warm candidate spawns its object workers before announcing warm. The spawn
+# is interpreter boot and imports, a few seconds on a loaded host; past this the
+# candidate announces warm anyway and the spawn finishes in the background.
+_WARM_OBJECT_WORKERS_WAIT_SECONDS = 30.0
+
+
+async def _prestart_object_workers_for_handoff(app: FastAPI) -> None:
+    """Warm candidate: spawn the object workers while the predecessor serves.
+
+    The cutover probe's transcript read is the first user-lane render read in
+    the process, and a ``spawn`` worker took 1.5-2 s to come up inside the
+    closed-writes window (david010, every probe 2.0-3.4 s). The workers read
+    and seal immutable objects only when asked, so spawning them early touches
+    no tenant data. Their background loops still start after reopen.
+    """
+    task = asyncio.create_task(_start_object_worker_pools(), name="object-workers-prestart")
+    app.state.object_workers_prestart_task = task
+    with _timed_startup_step("catalog_handoff_object_workers"):
+        done, _pending = await asyncio.wait({task}, timeout=_WARM_OBJECT_WORKERS_WAIT_SECONDS)
+    if not done:
+        logger.warning("Object workers still spawning after %.0fs; announcing warm anyway", _WARM_OBJECT_WORKERS_WAIT_SECONDS)
+        return
+    for error in task.result():
+        if isinstance(error, Exception):
+            # Not fatal: storage lane startup after reopen tries again and reports.
+            logger.warning("Object worker prestart failed: %s", error)
+
+
 async def _start_storage_lanes(app: FastAPI) -> None:
     with _timed_startup_step("storage_v2_workers"):
-        from zerg.services.raw_object_workers import get_raw_object_worker_pool
-        from zerg.services.render_object_workers import get_render_object_worker_pool
-
-        results = await asyncio.gather(
-            get_raw_object_worker_pool().start(),
-            get_render_object_worker_pool().start(),
-            return_exceptions=True,
-        )
+        results = await _start_object_worker_pools()
         worker_errors = [result for result in results if isinstance(result, Exception)]
         if worker_errors:
             app.state.storage_v2_workers_started = False
@@ -310,8 +348,12 @@ async def lifespan(app: FastAPI):
             start_catalogd_supervisor(handoff=True, readiness_timeout_seconds=max(1.0, handoff.remaining_seconds())),
             name="catalogd-handoff-start",
         )
-        # In a thread, so the loop meanwhile runs the supervisor and spawns catalogd.
-        await asyncio.to_thread(_preload_catalog_dependent_modules)
+        # Imports run in a thread while the loop runs the supervisor (which
+        # spawns catalogd and its gated reader) and spawns the object workers.
+        await asyncio.gather(
+            asyncio.to_thread(_preload_catalog_dependent_modules),
+            _prestart_object_workers_for_handoff(app),
+        )
         # Pay for the first full collection of the import-time heap now, and
         # keep those objects out of later ones: every canary cutover showed a
         # 250-460 ms event-loop stall just after the catalog opened, while the
@@ -618,6 +660,7 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
             for name in (
                 "catalog_handoff_task",
                 "catalogd_start_task",
+                "object_workers_prestart_task",
                 "deferred_background_loops_task",
                 "deferred_non_gating_startup_task",
                 "deploy_window_loop_lag_task",

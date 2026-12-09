@@ -309,6 +309,159 @@ async def test_reader_never_creates_a_catalog(root):
     assert not (root / "live.db").exists()
 
 
+async def _ping_or_none(client: CatalogClient) -> dict | None:
+    try:
+        return await client.call("ping.v2", timeout_seconds=1.0)
+    except (CatalogUnavailable, CatalogRemoteError):
+        return None
+
+
+@pytest.mark.asyncio
+async def test_a_gated_reader_opens_the_catalog_only_on_its_start_line(root):
+    """A warm candidate's reader boots before the permit and must not touch the
+    catalog or the socket path until its supervisor lets it; end of input ends it."""
+
+    database = root / "live.db"
+    catalogd = CatalogDaemon(database_path=database, socket_path=root / "catalogd.sock")
+    await catalogd.start()
+    await catalogd.close()
+    reader_socket = root / "reader.sock"
+    command = [
+        sys.executable,
+        "-m",
+        "zerg.catalogd",
+        "--reader",
+        "--wait-for-start",
+        "--database",
+        str(database),
+        "--socket",
+        str(reader_socket),
+    ]
+
+    abandoned = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE)
+    try:
+        abandoned.stdin.close()
+        assert await asyncio.wait_for(abandoned.wait(), timeout=30) == 0
+        assert not reader_socket.exists()
+    finally:
+        if abandoned.returncode is None:
+            abandoned.kill()
+            await abandoned.wait()
+
+    gated = await asyncio.create_subprocess_exec(*command, stdin=asyncio.subprocess.PIPE)
+    client = CatalogClient(reader_socket, default_timeout_seconds=RPC_TIMEOUT_SECONDS)
+    try:
+        await asyncio.sleep(1.0)
+        assert gated.returncode is None
+        assert not reader_socket.exists(), "a gated reader publishes nothing before its start line"
+        gated.stdin.write(b"start\n")
+        await gated.stdin.drain()
+        gated.stdin.close()
+        ping = await _eventually(lambda: _ping_or_none(client))
+        assert ping["role"] == "reader" and ping["pid"] == gated.pid
+    finally:
+        await client.close()
+        if gated.returncode is None:
+            gated.terminate()
+            await gated.wait()
+
+
+def _warm_candidate_env(monkeypatch, handoff_dir: Path) -> None:
+    from datetime import timedelta
+
+    from zerg.services import catalog_handoff as handoff_module
+
+    handoff_dir.mkdir()
+    monkeypatch.setenv("LONGHOUSE_CATALOG_HANDOFF_DIR", str(handoff_dir))
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_ATTEMPT_ID", "a-warm")
+    monkeypatch.setenv("LONGHOUSE_CLAIM_CUTOFF", (datetime.now(UTC) + timedelta(seconds=120)).isoformat())
+    handoff_module.reset_catalog_handoff_for_tests(None)
+
+
+@pytest.mark.asyncio
+async def test_warm_supervisor_boots_its_reader_before_the_permit_and_never_adopts_the_predecessors(root, monkeypatch):
+    """On david010 the reader booted only after catalogd answered: 1.2-2.4 s of
+    every cutover's closed-writes window. A warm candidate now spawns it with
+    catalogd, and that same process opens the catalog once this candidate's
+    catalogd is up, never sharing the socket with the predecessor's reader."""
+
+    from zerg.runtime_boot import RUNTIME_BOOT_ID
+    from zerg.services import catalog_handoff as handoff_module
+
+    database = root / "live.db"
+    reader_socket = root / "reader.sock"
+    predecessor = CatalogDaemon(database_path=database, socket_path=root / "catalogd.sock")
+    await predecessor.start()
+    predecessor_reader = CatalogReaderDaemon(database_path=database, socket_path=reader_socket)
+    await predecessor_reader.start()
+    _warm_candidate_env(monkeypatch, root / "handoff")
+    supervisor = CatalogdSupervisor(database_path=database, socket_path=root / "catalogd.sock", handoff=True)
+    reader_client = CatalogClient(reader_socket, default_timeout_seconds=RPC_TIMEOUT_SECONDS)
+    start = asyncio.create_task(supervisor.start(readiness_timeout_seconds=60))
+    try:
+
+        async def spawned():
+            return supervisor._reader_process
+
+        warm_reader = await _eventually(spawned)
+        await asyncio.sleep(1.0)
+        assert warm_reader.returncode is None and not start.done()
+        assert (await reader_client.call("ping.v2"))["pid"] == os.getpid(), "the predecessor's reader still serves"
+        assert supervisor._reader_process is warm_reader, "the predecessor's reader is never adopted"
+
+        (root / "handoff" / "a-warm.permit").write_text(json.dumps({"attempt_id": "a-warm"}))
+        # A drained predecessor stops its reader, then releases the catalog.
+        await predecessor_reader.close()
+        await predecessor.close()
+        ping = await asyncio.wait_for(start, timeout=60)
+        assert ping["runtime_boot_id"] == RUNTIME_BOOT_ID
+
+        async def ours():
+            current = await _ping_or_none(reader_client)
+            return current if current and current.get("runtime_boot_id") == RUNTIME_BOOT_ID else None
+
+        assert (await _eventually(ours))["pid"] == warm_reader.pid, "the reader spawned before the permit is the one that serves"
+    finally:
+        if not start.done():
+            start.cancel()
+            await asyncio.gather(start, return_exceptions=True)
+        await reader_client.close()
+        await supervisor.stop()
+        await predecessor_reader.close()
+        await predecessor.close()
+        handoff_module.reset_catalog_handoff_for_tests(None)
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_warm_candidate_ends_its_gated_reader_at_once(root, monkeypatch):
+    from zerg.services import catalog_handoff as handoff_module
+
+    database = root / "live.db"
+    catalogd = CatalogDaemon(database_path=database, socket_path=root / "catalogd.sock")
+    await catalogd.start()
+    await catalogd.close()
+    _warm_candidate_env(monkeypatch, root / "handoff")
+    supervisor = CatalogdSupervisor(database_path=database, socket_path=root / "catalogd.sock", handoff=True)
+    start = asyncio.create_task(supervisor.start(readiness_timeout_seconds=60))
+    try:
+
+        async def spawned():
+            return supervisor._reader_process
+
+        warm_reader = await _eventually(spawned)
+        stopping = asyncio.create_task(supervisor.stop())
+        # Inside the SIGKILL grace: the closed stdin, not the kill timer, ends it.
+        await asyncio.wait_for(warm_reader.wait(), timeout=4.0)
+        await stopping
+        assert not (root / "reader.sock").exists()
+    finally:
+        start.cancel()
+        await asyncio.gather(start, return_exceptions=True)
+        await supervisor.stop()
+        handoff_module.reset_catalog_handoff_for_tests(None)
+
+
 async def _eventually(predicate, timeout: float = 15.0):
     deadline = asyncio.get_running_loop().time() + timeout
     while True:

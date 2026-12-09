@@ -1231,6 +1231,35 @@ async def test_activation_receipt_survives_catalogd_restart_and_fences_mismatch(
 
 
 @pytest.mark.asyncio
+async def test_a_pending_deployment_scans_projector_repairs_only_after_writes_reopen(daemon_paths, monkeypatch):
+    """The scan ran in the cutover window and held catalogd's interpreter while the
+    deployer's readiness and served-read probe read the catalog (david010, 2.5 s)."""
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
+    scanned = threading.Event()
+    scan = CatalogStore.scan_projector_repairs
+
+    def recorded_scan(store):
+        scanned.set()
+        return scan(store)
+
+    monkeypatch.setattr(CatalogStore, "scan_projector_repairs", recorded_scan)
+    database_path, socket_path = daemon_paths
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        await asyncio.sleep(0.6)
+        assert not scanned.is_set(), "the repair scan waits while writes are closed"
+        assert not daemon._projector_repair_task.done()
+        await client.call("writer.admission.open.v2")
+        await asyncio.wait_for(daemon._projector_repair_task, timeout=10)
+        assert scanned.is_set()
+    finally:
+        await client.close()
+        await daemon.close()
+
+
+@pytest.mark.asyncio
 async def test_backfill_hatch_run_lineage_binds_parent_session(daemon_paths, tmp_path, monkeypatch):
     import json
     from zerg.catalogd.models import StorageSession

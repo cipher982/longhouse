@@ -43,7 +43,8 @@ CATALOGD_PROJECTOR_RPC_TIMEOUT_SECONDS = 15.0
 # The catalog reader (catalogd/reader.py) opens an already-migrated catalog and
 # binds a socket; it measured well under a second on a temp catalog. Its
 # readiness is soft: start() waits this long, then returns with the reader
-# still supervised, because only background work depends on it.
+# still supervised, because only background work depends on it. A warm
+# candidate does not wait at all (see _start_reader).
 CATALOG_READER_READINESS_TIMEOUT_SECONDS = 10.0
 # An owned reader that answered and then stops answering usably for this long
 # is killed and restarted: a fenced reader should exit on its own, and one that
@@ -153,11 +154,18 @@ class CatalogdSupervisor:
         # may still answer for the predecessor's. Spawn without adopting, and
         # count only a catalogd started by this process as ready.
         self._handoff_pending = handoff
+        # Warm candidate: the reader is spawned with catalogd, before the
+        # permit, and waits on this gate (its stdin) to open the catalog. On
+        # david010 its boot was 1.2-2.4 s of the closed-writes window when it
+        # started only after catalogd answered.
+        self._reader_start_gate: asyncio.Event | None = asyncio.Event() if handoff and reader_enabled else None
 
     async def start(self, *, readiness_timeout_seconds: float = 15.0) -> dict[str, Any]:
         if self._task is None or self._task.done():
             self._stopping = False
             self._task = asyncio.create_task(self._run(), name="catalogd-supervisor")
+        if self._reader_start_gate is not None and not self._reader_start_gate.is_set():
+            self._ensure_reader_task()
         deadline = asyncio.get_running_loop().time() + readiness_timeout_seconds
         last_error: Exception | None = None
         while asyncio.get_running_loop().time() < deadline:
@@ -200,8 +208,14 @@ class CatalogdSupervisor:
         if not self.reader_enabled or self.reader_socket_path is None:
             return None
 
-        if self._reader_task is None or self._reader_task.done():
-            self._reader_task = asyncio.create_task(self._run_reader(), name="catalog-reader-supervisor")
+        self._ensure_reader_task()
+        if self._reader_start_gate is not None:
+            # Warm candidate: the reader booted before the permit and opens the
+            # catalog now. Nothing in the closed-writes window reads through it
+            # (background loops start after reopen), so the cutover does not
+            # wait for it.
+            self._reader_start_gate.set()
+            return None
         deadline = asyncio.get_running_loop().time() + CATALOG_READER_READINESS_TIMEOUT_SECONDS
         while asyncio.get_running_loop().time() < deadline:
             ping = await self._reader_ping()
@@ -212,6 +226,33 @@ class CatalogdSupervisor:
             await asyncio.sleep(0.05)
         logger.warning("catalog reader not ready after %.0fs; background reads wait for it", CATALOG_READER_READINESS_TIMEOUT_SECONDS)
         return None
+
+    def _ensure_reader_task(self) -> None:
+        if self._reader_task is None or self._reader_task.done():
+            self._reader_task = asyncio.create_task(self._run_reader(), name="catalog-reader-supervisor")
+
+    async def _release_gated_reader(self, process: asyncio.subprocess.Process, gate: asyncio.Event) -> None:
+        """Write the start line once the gate opens, unless the reader exits first."""
+
+        gate_wait = asyncio.create_task(gate.wait())
+        exit_wait = asyncio.create_task(process.wait())
+        try:
+            await asyncio.wait({gate_wait, exit_wait}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (gate_wait, exit_wait):
+                task.cancel()
+            await asyncio.gather(gate_wait, exit_wait, return_exceptions=True)
+        stdin = process.stdin
+        if stdin is None or process.returncode is not None:
+            return
+        from zerg.catalogd.reader import READER_START_SIGNAL
+
+        try:
+            stdin.write(READER_START_SIGNAL)
+            await stdin.drain()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # it exited meanwhile; the monitor below sees that
+        stdin.close()
 
     def _note_reader_usable(self, ping: dict[str, Any]) -> None:
         pid = ping.get("pid")
@@ -232,7 +273,11 @@ class CatalogdSupervisor:
     async def _run_reader(self) -> None:
         backoff = 0.1
         while not self._stopping:
-            ping = await self._reader_ping()
+            gate = self._reader_start_gate
+            gated = gate is not None and not gate.is_set()
+            # Before the gate opens the reader socket can only be the
+            # predecessor's: never adopt it, spawn this process's own.
+            ping = None if gated else await self._reader_ping()
             if ping is not None and catalog_reader_ping_is_compatible(ping):
                 backoff = 0.1
                 self._write_reader_status("running", ping=ping, ownership=self.reader_ownership)
@@ -257,9 +302,13 @@ class CatalogdSupervisor:
                     str(self.reader_socket_path),
                     "--runtime-boot-id",
                     RUNTIME_BOOT_ID,
+                    *(["--wait-for-start"] if gated else []),
+                    stdin=asyncio.subprocess.PIPE if gated else None,
                 )
                 self._reader_process = process
                 self._write_reader_status("starting", ownership="owned", pid=process.pid)
+                if gated:
+                    await self._release_gated_reader(process, gate)
                 loop = asyncio.get_running_loop()
                 started_at = loop.time()
                 last_usable_at: float | None = None
@@ -271,7 +320,11 @@ class CatalogdSupervisor:
                     except TimeoutError:
                         ping = await self._reader_ping()
                         now = loop.time()
-                        usable = ping is not None and catalog_reader_ping_is_compatible(ping)
+                        # Only this process's reader counts: until it publishes
+                        # its socket, a predecessor's may still answer there.
+                        usable = (
+                            ping is not None and catalog_reader_ping_is_compatible(ping) and ping.get("runtime_boot_id") == RUNTIME_BOOT_ID
+                        )
                         last_ping_usable = usable
                         if usable:
                             self._note_reader_usable(ping)
@@ -324,6 +377,9 @@ class CatalogdSupervisor:
         process = self._reader_process
         if process is None or process.returncode is not None:
             return
+        if process.stdin is not None and not process.stdin.is_closing():
+            # A gated reader waits on its stdin; end of input releases it.
+            process.stdin.close()
         process.terminate()
         try:
             await asyncio.wait_for(process.wait(), timeout=CATALOG_READER_TERMINATE_GRACE_SECONDS)

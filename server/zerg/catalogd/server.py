@@ -184,6 +184,10 @@ class CatalogDaemon(
         self._read_max_depth = CATALOG_INTERACTIVE_READ_WORKERS + CATALOG_INTERACTIVE_READ_QUEUE
         self._control_read_depth = 0
         self._writer_stats = CatalogWriterStats()
+        # Set whenever writer admission is open; a pending deployment starts closed.
+        self._writer_admission_opened = asyncio.Event()
+        if self._writer_stats.snapshot()["accepting"]:
+            self._writer_admission_opened.set()
         self._writer_derived_max_depth = max(
             1,
             int(os.getenv("CATALOGD_WRITER_DERIVED_MAX_DEPTH", str(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT))),
@@ -546,11 +550,7 @@ class CatalogDaemon(
         if request.method in {"writer.admission.close.v2", "writer.admission.open.v2"}:
             if request.params:
                 return self._error(request, "invalid_request", f"{request.method} accepts no parameters")
-            writer = (
-                self._writer_stats.close_admission()
-                if request.method == "writer.admission.close.v2"
-                else self._writer_stats.open_admission()
-            )
+            writer = self._close_writer_admission() if request.method == "writer.admission.close.v2" else self._open_writer_admission()
             return CatalogRpcResponse(
                 id=request.id,
                 result={
@@ -639,7 +639,7 @@ class CatalogDaemon(
             )
             if result.get("conflict"):
                 return self._error(request, "conflict", str(result["conflict"]))
-            opened = self._writer_stats.open_admission()
+            opened = self._open_writer_admission()
             return CatalogRpcResponse(
                 id=request.id,
                 result={
@@ -980,6 +980,15 @@ class CatalogDaemon(
         if not result.get("busy"):
             logger.info("catalogd reclaimed WAL file from %d bytes", wal_bytes)
 
+    def _open_writer_admission(self) -> dict:
+        snapshot = self._writer_stats.open_admission()
+        self._writer_admission_opened.set()
+        return snapshot
+
+    def _close_writer_admission(self) -> dict:
+        self._writer_admission_opened.clear()
+        return self._writer_stats.close_admission()
+
     async def _run_maintenance(self, operation, *args, **kwargs):
         if self._maintenance_executor is None:
             raise CatalogDaemonError("catalog maintenance executor is not ready")
@@ -1002,11 +1011,18 @@ class CatalogDaemon(
         off the writer thread, and the writer only re-checks and writes the
         rows they found. A failure waits for the next start, as a steady-state
         drift always has.
+
+        On a cutover the scan also waits for writer admission to open. Its
+        writes already had to (see _run_startup_write), and run earlier the
+        scan (2.5 s of Python on a 41,672-session catalog) held this process's
+        GIL while the deployer's readiness and served-read probe waited on
+        catalog reads.
         """
 
         assert self._store is not None
         repair_started = time.perf_counter()
         try:
+            await self._writer_admission_opened.wait()
             stage_started = time.perf_counter()
             plan = await self._run_repair_scan(self._store.scan_projector_repairs)
             scan_ms = (time.perf_counter() - stage_started) * 1000.0

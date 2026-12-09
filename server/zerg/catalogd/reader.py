@@ -19,6 +19,15 @@ re-reads that record every ``fence_interval_seconds``. When a newer catalogd
 migrates the file (or the catalog is replaced), the reader answers
 ``schema_incompatible`` and exits; its supervisor restarts it, and a restart
 against a schema this code does not know fails the same check.
+
+Start gate: a warm candidate (control-plane ``runtime-host-update-continuity.md``
+B2) spawns its reader beside its catalogd, before the predecessor drains, so the
+reader's interpreter boot and imports (1.2-2.4 s on david010) happen while the
+predecessor still serves. Such a reader (``wait_for_start``) touches nothing
+until its supervisor writes ``start`` on its stdin, which it does once its own
+catalogd answers: the catalog is then this process's and already migrated, and
+the socket path is free of the predecessor's reader. End of input means the
+start was abandoned, and the reader exits.
 """
 
 from __future__ import annotations
@@ -26,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -55,6 +65,19 @@ class CatalogReaderFenced(CatalogDaemonError):
     """The catalog's schema or identity changed under the reader; it must exit."""
 
 
+class CatalogReaderStartAbandoned(CatalogDaemonError):
+    """A gated reader's supervisor closed its stdin without letting it start."""
+
+
+READER_START_SIGNAL = b"start\n"
+
+
+def _read_start_signal() -> bool:
+    """Block until the supervisor's start line, or end of input (abandoned)."""
+
+    return sys.stdin.buffer.readline() == READER_START_SIGNAL
+
+
 class CatalogReaderDaemon(CatalogDaemon):
     def __init__(
         self,
@@ -64,6 +87,7 @@ class CatalogReaderDaemon(CatalogDaemon):
         runtime_boot_id: str | None = None,
         schema_generation: str = CATALOG_SCHEMA_GENERATION,
         fence_interval_seconds: float = CATALOG_READER_FENCE_INTERVAL_SECONDS,
+        wait_for_start: bool = False,
     ) -> None:
         super().__init__(
             database_path=database_path,
@@ -75,8 +99,11 @@ class CatalogReaderDaemon(CatalogDaemon):
         self._fence_interval_seconds = fence_interval_seconds
         self._fence_task: asyncio.Task | None = None
         self._fenced: str | None = None
+        self._wait_for_start = wait_for_start
 
     async def start(self) -> CatalogMeta:
+        if self._wait_for_start and not await asyncio.to_thread(_read_start_signal):
+            raise CatalogReaderStartAbandoned("catalog reader start was abandoned before its catalog was ready")
         started = time.perf_counter()
         self._validate_socket_parent()
         if not self.database_path.exists():

@@ -22,11 +22,17 @@ async def _run(
     runtime_boot_id: str | None,
     wait_for_handoff: bool = False,
     reader: bool = False,
+    wait_for_start: bool = False,
 ) -> None:
     if reader:
         from zerg.catalogd.reader import CatalogReaderDaemon
 
-        daemon = CatalogReaderDaemon(database_path=database_path, socket_path=socket_path, runtime_boot_id=runtime_boot_id)
+        daemon = CatalogReaderDaemon(
+            database_path=database_path,
+            socket_path=socket_path,
+            runtime_boot_id=runtime_boot_id,
+            wait_for_start=wait_for_start,
+        )
     else:
         from zerg.catalogd.server import CatalogDaemon
 
@@ -92,6 +98,11 @@ def _serve_parser() -> argparse.ArgumentParser:
         "--reader",
         action="store_true",
         help="serve background reads from a read-only catalog (catalogd/reader.py); never writes or migrates",
+    )
+    parser.add_argument(
+        "--wait-for-start",
+        action="store_true",
+        help="reader only: boot, then wait for 'start' on stdin before touching the catalog (warm candidate)",
     )
     return parser
 
@@ -161,13 +172,17 @@ def main() -> int:
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))
     try:
-        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.wait_for_handoff, args.reader))
+        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.wait_for_handoff, args.reader, args.wait_for_start))
     except KeyboardInterrupt:
         return 0
     except Exception as exc:
         from zerg.catalogd.reader import CatalogReaderFenced
+        from zerg.catalogd.reader import CatalogReaderStartAbandoned
         from zerg.catalogd.schema import CatalogSchemaMismatchError
 
+        if args.reader and isinstance(exc, CatalogReaderStartAbandoned):
+            # The candidate it was warmed for stopped first: nothing to report.
+            return 0
         if args.reader and isinstance(exc, (CatalogReaderFenced, CatalogSchemaMismatchError)):
             _exit_stopped_reader(exc)
         raise

@@ -755,24 +755,40 @@ async def _served_reads(probe_session: Any) -> str:
         mode="lexical",
         context_mode="forensic",
     )
-    page = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+    with _timed_stage("served_timeline"):
+        page = await asyncio.to_thread(list_live_catalog_timeline, params=params, owner_id=owner_id)
+    timeline_ms = round((time.monotonic() - started) * 1000)
     if not page.sessions:
-        elapsed_ms = round((time.monotonic() - started) * 1000)
-        return f"served reads passed in {elapsed_ms} ms: timeline 0 cards, no session to open"
+        return f"served reads passed in {timeline_ms} ms: timeline 0 cards, no session to open"
     # Open what the page shows: the first card. A stored session the timeline does not
     # serve (deleted, hidden, test) is not one a user can open, and the detail read
     # rightly finds nothing for it.
     session_id = UUID(str(page.sessions[0].head.id))
-    session, _alias, _commit_seq = await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
-    if session is None:
+
+    async def read_detail():
+        with _timed_stage("served_detail"):
+            return await asyncio.to_thread(read_live_catalog_session, session_id, owner_id=owner_id)
+
+    async def read_transcript():
+        with _timed_stage("served_transcript"):
+            return await build_storage_v2_workspace(session_id=session_id, owner_id=owner_id, branch_mode="head", limit=20, detail="lite")
+
+    # Neither read depends on the other, and a page issues them together too.
+    # The detail's verdict comes first, as when they ran in series.
+    detail, workspace = await asyncio.gather(read_detail(), read_transcript(), return_exceptions=True)
+    if isinstance(detail, BaseException):
+        raise detail
+    if detail[0] is None:
         raise ServedReadFailed(f"the timeline lists session {session_id} but its detail read found nothing")
-    workspace = await build_storage_v2_workspace(session_id=session_id, owner_id=owner_id, branch_mode="head", limit=20, detail="lite")
+    if isinstance(workspace, BaseException):
+        raise workspace
     if workspace is None:
         raise ServedReadFailed(f"transcript read found no session {session_id}")
     items = (workspace.get("projection") or {}).get("items") or []
     elapsed_ms = round((time.monotonic() - started) * 1000)
     return (
-        f"served reads passed in {elapsed_ms} ms: timeline {len(page.sessions)} cards, detail {session_id}, transcript {len(items)} items"
+        f"served reads passed in {elapsed_ms} ms (timeline {timeline_ms} ms): timeline {len(page.sessions)} cards, "
+        f"detail {session_id}, transcript {len(items)} items"
     )
 
 

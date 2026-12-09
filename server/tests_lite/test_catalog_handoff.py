@@ -375,6 +375,13 @@ async def test_warm_lifespan_binds_only_after_the_permit_and_starts_services_aft
     stopped: list[str] = []
     catalogd_up = asyncio.Event()
     supervisor_calls: list[dict] = []
+    object_worker_starts: list[bool] = []
+
+    async def start_object_workers():
+        object_worker_starts.append(handoff.marker_path("warm").exists())
+        return [None, None]
+
+    monkeypatch.setattr(lifespan_module, "_start_object_worker_pools", start_object_workers)
 
     async def start_catalogd(**kwargs):
         supervisor_calls.append(kwargs)
@@ -403,6 +410,10 @@ async def test_warm_lifespan_binds_only_after_the_permit_and_starts_services_aft
     entered = asyncio.create_task(context.__aenter__())
     await asyncio.sleep(0.05)
     assert supervisor_calls and supervisor_calls[0]["handoff"] is True, "catalogd is spawned before the permit"
+    # The cutover probe's transcript read spawned the first render worker inside
+    # the closed-writes window (1.5-2 s on david010); the workers come up first.
+    assert object_worker_starts == [False], "object workers are spawned before the candidate announces warm"
+    assert handoff.marker_path("warm").exists()
     assert not entered.done(), "HTTP must not bind before the permit"
     _permit(handoff)
     await asyncio.wait_for(entered, timeout=1)
