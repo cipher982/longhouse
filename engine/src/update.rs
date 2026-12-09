@@ -68,6 +68,16 @@ const RELEASES_LIST_URL: &str =
 /// interval would spend requests to learn nothing.
 pub const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
+/// How soon a check that did not complete is tried again, doubling with each
+/// consecutive failure up to [`UPDATE_CHECK_INTERVAL`]. A failed check used to
+/// wait the full interval, so an engine that started before its network was up
+/// (a laptop at login), or behind an address that had spent GitHub's
+/// unauthenticated API allowance (a shared CI runner: the v0.1.99 macOS upgrade
+/// check, 2026-12-09, got a 403 on its first look), stayed on its old release
+/// for six hours. Also the daemon's tick: each tick runs a check only when
+/// [`check_due`] says one is owed.
+pub const UPDATE_RETRY_INTERVAL: Duration = Duration::from_secs(5 * 60);
+
 /// Bound on the redirect lookup. A slow or unreachable GitHub must not stall
 /// the tick that calls this.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -289,6 +299,10 @@ pub struct UpdateStatus {
     pub checked_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// Checks in a row that ended in `last_error`; sets the retry backoff
+    /// ([`next_check_after`]). Zero after a check that completed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_checks: u32,
     /// Why an available update was not applied, when one was available and
     /// policy allowed it. Distinguishes "did not try" from "tried and failed".
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -328,6 +342,7 @@ impl UpdateStatus {
             pinned_version: None,
             checked_at: None,
             last_error: None,
+            failed_checks: 0,
             apply_blocked_reason: None,
             restart_required: false,
             staged_version: None,
@@ -495,6 +510,55 @@ pub async fn check(
     status
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// How long after `status`'s check the next one is owed: the full interval
+/// after a check that completed, a doubling backoff from
+/// [`UPDATE_RETRY_INTERVAL`] after one that did not.
+pub fn next_check_after(status: &UpdateStatus) -> Duration {
+    if status.last_error.is_none() || status.failed_checks == 0 {
+        return UPDATE_CHECK_INTERVAL;
+    }
+    let doublings = (status.failed_checks - 1).min(16);
+    UPDATE_RETRY_INTERVAL
+        .saturating_mul(1u32 << doublings)
+        .min(UPDATE_CHECK_INTERVAL)
+}
+
+/// Whether a check is owed at `now`, judged from the last persisted status.
+/// No status, no check time, or a check time in the future (a clock moved
+/// back) all mean yes: asking GitHub once too often costs one request, missing
+/// a release costs a stale machine.
+pub fn check_due(status: Option<&UpdateStatus>, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Some(status) = status else {
+        return true;
+    };
+    let Some(checked_at) = status
+        .checked_at
+        .as_deref()
+        .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok())
+    else {
+        return true;
+    };
+    now.signed_duration_since(checked_at.with_timezone(&chrono::Utc))
+        .to_std()
+        .map_or(true, |age| age >= next_check_after(status))
+}
+
+/// Count consecutive checks that did not complete, carrying the count from
+/// the previous status.
+fn count_failed_checks(status: &mut UpdateStatus, previous: Option<&UpdateStatus>) {
+    status.failed_checks = if status.last_error.is_some() {
+        previous
+            .map_or(0, |previous| previous.failed_checks)
+            .saturating_add(1)
+    } else {
+        0
+    };
+}
+
 /// Persist the last check result.
 ///
 /// The status lives in a file rather than in daemon memory for the same reason
@@ -591,6 +655,7 @@ async fn check_and_stage(client: &reqwest::Client) -> Option<(String, UpdateStat
     .await
     .with_control_provenance(&control);
     carry_pending_restart(&mut status, previous.as_ref());
+    count_failed_checks(&mut status, previous.as_ref());
 
     // A restart already owed means the new binaries are on disk and this
     // process is simply still running the old ones. Re-applying would
@@ -1953,6 +2018,64 @@ mod tests {
         // beyond the staleness window.
         assert!(UpdateLock::acquire().is_ok());
         std::env::remove_var("LONGHOUSE_HOME");
+    }
+
+    #[test]
+    fn a_failed_check_is_retried_in_minutes_not_hours() {
+        // The v0.1.99 macOS upgrade check: the first look got GitHub's 403
+        // rate-limit answer, and the next look was six hours away.
+        let now = chrono::Utc::now();
+        let mut failed = UpdateStatus::unchecked(UpdatePolicy::Apply);
+        failed.checked_at = Some((now - chrono::Duration::minutes(6)).to_rfc3339());
+        failed.last_error = Some("list Longhouse native releases: 403 rate limit exceeded".into());
+        count_failed_checks(&mut failed, None);
+        assert_eq!(failed.failed_checks, 1);
+        assert_eq!(next_check_after(&failed), UPDATE_RETRY_INTERVAL);
+        assert!(
+            check_due(Some(&failed), now),
+            "a failed check is owed a retry after 5 minutes"
+        );
+
+        failed.checked_at = Some((now - chrono::Duration::minutes(4)).to_rfc3339());
+        assert!(!check_due(Some(&failed), now), "but not before");
+    }
+
+    #[test]
+    fn retries_back_off_to_the_full_interval_and_a_success_resets_them() {
+        let mut status = UpdateStatus::unchecked(UpdatePolicy::Apply);
+        status.last_error = Some("offline".into());
+        let mut delays = Vec::new();
+        for _ in 0..9 {
+            let previous = status.clone();
+            count_failed_checks(&mut status, Some(&previous));
+            delays.push(next_check_after(&status).as_secs() / 60);
+        }
+        assert_eq!(delays, [5, 10, 20, 40, 80, 160, 320, 360, 360]);
+
+        let previous = status.clone();
+        status.last_error = None;
+        count_failed_checks(&mut status, Some(&previous));
+        assert_eq!(status.failed_checks, 0);
+        assert_eq!(next_check_after(&status), UPDATE_CHECK_INTERVAL);
+    }
+
+    #[test]
+    fn a_completed_check_waits_the_full_interval() {
+        let now = chrono::Utc::now();
+        let mut status = UpdateStatus::unchecked(UpdatePolicy::Apply);
+        status.checked_at = Some((now - chrono::Duration::hours(5)).to_rfc3339());
+        assert!(!check_due(Some(&status), now));
+        status.checked_at = Some((now - chrono::Duration::hours(6)).to_rfc3339());
+        assert!(check_due(Some(&status), now));
+        assert!(
+            check_due(None, now),
+            "a machine that never checked is owed one"
+        );
+        status.checked_at = Some((now + chrono::Duration::hours(1)).to_rfc3339());
+        assert!(
+            check_due(Some(&status), now),
+            "a check stamped in the future does not block checks"
+        );
     }
 
     #[test]

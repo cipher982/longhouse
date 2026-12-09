@@ -875,6 +875,9 @@ struct DaemonState {
     last_phase_projection_at: Option<tokio::time::Instant>,
     update_http_client: reqwest::Client,
     update_check_timer: tokio::time::Interval,
+    /// Whether this process has run its startup update check; later ticks
+    /// check only when one is owed (`update::check_due`).
+    update_checked_since_start: bool,
     local_retry_timer: tokio::time::Interval,
     outbox_timer: tokio::time::Interval,
     disk_guard: Option<crate::disk_guard::DiskGuard>,
@@ -1309,7 +1312,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
     outbox_timer.tick().await; // consume first immediate tick
     let mut local_retry_timer = tokio::time::interval(LOCAL_WORK_TICK_INTERVAL);
     local_retry_timer.tick().await; // consume first immediate tick
-    let mut update_check_timer = tokio::time::interval(crate::update::UPDATE_CHECK_INTERVAL);
+    let mut update_check_timer = tokio::time::interval(crate::update::UPDATE_RETRY_INTERVAL);
     update_check_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     // A dedicated client: this talks to GitHub, not the Runtime Host, and must
     // follow redirects without carrying any Longhouse credential.
@@ -1527,6 +1530,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         last_phase_projection_at: None,
         update_http_client,
         update_check_timer,
+        update_checked_since_start: false,
         local_retry_timer,
         outbox_timer,
         disk_guard,

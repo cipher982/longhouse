@@ -48,6 +48,12 @@ FIXTURE = ROOT / "server/tests/integration/fixtures/1dd6c481-7d7b-498a-b492-c33c
 FIXTURE_ID = "1dd6c481-7d7b-498a-b492-c33c917889b9"
 EXITED_FOR_UPDATE = "installed native update; exiting so the supervisor restarts on the new binary"
 UPDATE_DEADLINE = 420.0
+# The candidate channel resolves its target through GitHub's unauthenticated REST API, whose allowance (60 an hour) is
+# per address. Hosted runners share addresses, so a runner can start with none left: the v0.1.99 macOS check got a 403
+# on the engine's first look (2026-12-09), and an installed release older than the retry backoff then waits six hours.
+RATE_LIMIT_URL = "https://api.github.com/rate_limit"  # reading it spends no allowance
+API_ALLOWANCE_NEEDED = 3
+API_ALLOWANCE_MAX_WAIT = 20 * 60.0
 
 
 class Failed(Exception):
@@ -358,6 +364,50 @@ class Machine:
             run(["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"], check=False)
 
 
+def github_api_allowance() -> tuple[int, float] | None:
+    """This runner's unauthenticated GitHub API allowance: (requests left, epoch seconds it resets), or None."""
+    request = urllib.request.Request(RATE_LIMIT_URL, headers={"Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+            core = json.load(response)["resources"]["core"]
+        return int(core["remaining"]), float(core["reset"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def wait_for_api_allowance(
+    *,
+    follow_channel: bool,
+    evidence: dict[str, Any],
+    allowance=github_api_allowance,
+    sleep=time.sleep,
+    now=time.time,
+) -> None:
+    """Start the engine only when it can make the API request that finds the target.
+
+    A pinned target needs no API request, so only --follow-channel waits. An exhausted allowance is a fact about the
+    runner's address, not about the release: wait for its reset when that is near, otherwise fail and say so.
+    """
+    if not follow_channel:
+        return
+    seen = allowance()
+    evidence["github_api_allowance_before"] = None if seen is None else {"remaining": seen[0], "reset": seen[1]}
+    if seen is None or seen[0] >= API_ALLOWANCE_NEEDED:
+        return
+    remaining, reset = seen
+    wait = max(0.0, reset - now()) + 5
+    if wait > API_ALLOWANCE_MAX_WAIT:
+        raise Failed(
+            f"this runner's address has {remaining} unauthenticated GitHub API requests left until "
+            f"{time.strftime('%H:%M:%S', time.gmtime(reset))} UTC, and the engine needs one to find the candidate; "
+            "this is the runner, not the release: rerun the job"
+        )
+    log(f"this runner's address has {remaining} GitHub API requests left; waiting {wait:.0f} s for the reset")
+    sleep(wait)
+    seen = allowance()
+    evidence["github_api_allowance_after_wait"] = None if seen is None else {"remaining": seen[0], "reset": seen[1]}
+
+
 def refuse_unless_disposable() -> None:
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("machine_upgrade_test.py replaces the user's service and binaries; it runs only on a GitHub-hosted runner")
@@ -454,6 +504,7 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
         (machine.lh_home / "agent").mkdir(parents=True, exist_ok=True)
         (machine.lh_home / "agent/update-control.json").write_text(json.dumps(control, indent=2))
 
+        wait_for_api_allowance(follow_channel=bool(args.follow_channel), evidence=evidence)
         log("enrolling the machine and starting the service")
         machine.facade("auth", "--url", host.url, extra_env={"LONGHOUSE_DEVICE_TOKEN": host.token})
         machine.facade("machine", "scope", "--since", "now")
@@ -526,7 +577,12 @@ def run_test(args: argparse.Namespace, evidence: dict[str, Any]) -> None:
                 break
             time.sleep(5)
         else:
-            raise Failed(f"the machine did not come back on {to_version} within {UPDATE_DEADLINE:.0f} s; status {json.dumps(status)[:800]}")
+            rate_limited = "rate limit" in str(status.get("last_error") or "")
+            raise Failed(
+                f"the machine did not come back on {to_version} within {UPDATE_DEADLINE:.0f} s"
+                + ("; GitHub refused the engine's release lookup for this runner's address (rate limit)" if rate_limited else "")
+                + f"; status {json.dumps(status)[:800]}"
+            )
         evidence["update_status_after_restart"] = {
             k: status.get(k)
             for k in (

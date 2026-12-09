@@ -70,9 +70,21 @@ impl DaemonState {
         // `offline` describes the Longhouse transport, which says
         // nothing about whether GitHub is reachable, and gating on it
         // would hide a stale machine whose own Runtime Host is down.
+        //
+        // The timer ticks every `UPDATE_RETRY_INTERVAL`; a check runs at
+        // startup and after that only when the last one says it is owed, so a
+        // failed check retries in minutes and a completed one waits hours.
+        let startup = !std::mem::replace(&mut self.update_checked_since_start, true);
         let client = self.update_http_client.clone();
         tokio::task::spawn(async move {
-            crate::update::run_check_tick(&client).await;
+            if startup
+                || crate::update::check_due(
+                    crate::update::read_status().as_ref(),
+                    chrono::Utc::now(),
+                )
+            {
+                crate::update::run_check_tick(&client).await;
+            }
         });
     }
 

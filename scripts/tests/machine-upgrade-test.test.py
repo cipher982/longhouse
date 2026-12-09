@@ -95,5 +95,49 @@ class PrereleaseChannelSupportTests(unittest.TestCase):
         )
 
 
+class ApiAllowanceTests(unittest.TestCase):
+    """The v0.1.99 macOS run: the runner's address had no unauthenticated API allowance left."""
+
+    def run_wait(self, seen, *, now=1000.0, follow_channel=True):
+        calls = {"allowance": 0, "slept": []}
+
+        def allowance():
+            calls["allowance"] += 1
+            return seen.pop(0) if seen else None
+
+        evidence: dict = {}
+        upgrade_test.wait_for_api_allowance(
+            follow_channel=follow_channel,
+            evidence=evidence,
+            allowance=allowance,
+            sleep=calls["slept"].append,
+            now=lambda: now,
+        )
+        return calls, evidence
+
+    def test_waits_for_a_near_reset_before_starting_the_engine(self):
+        calls, evidence = self.run_wait([(0, 1300.0), (60, 4600.0)])
+        self.assertEqual(calls["slept"], [305.0])
+        self.assertEqual(evidence["github_api_allowance_before"], {"remaining": 0, "reset": 1300.0})
+        self.assertEqual(evidence["github_api_allowance_after_wait"]["remaining"], 60)
+
+    def test_a_far_reset_fails_and_names_the_runner(self):
+        with self.assertRaises(upgrade_test.Failed) as ctx:
+            self.run_wait([(0, 1000.0 + 50 * 60)])
+        self.assertIn("this is the runner, not the release", str(ctx.exception))
+
+    def test_enough_allowance_or_no_answer_starts_at_once(self):
+        calls, _ = self.run_wait([(60, 4600.0)])
+        self.assertEqual(calls["slept"], [])
+        calls, evidence = self.run_wait([])
+        self.assertEqual(calls["slept"], [])
+        self.assertIsNone(evidence["github_api_allowance_before"])
+
+    def test_a_pinned_target_makes_no_api_request_and_does_not_wait(self):
+        calls, evidence = self.run_wait([(0, 1300.0)], follow_channel=False)
+        self.assertEqual(calls["allowance"], 0)
+        self.assertEqual(evidence, {})
+
+
 if __name__ == "__main__":
     unittest.main()
