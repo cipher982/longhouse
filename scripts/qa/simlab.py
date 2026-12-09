@@ -1445,6 +1445,17 @@ def scenario_console_live_reply(state: dict, deploy: bool) -> dict:
     mid_items = (server_projection(state, session_id).get("projection") or {}).get("items") or []
     screenshot(state, scenario, "mid-stream")
     wait_for("turn completed", lambda: receipt().get("turn_state") == "completed", timeout_s=60)
+
+    def settled_roles() -> set[str]:
+        items = (server_projection(state, session_id).get("projection") or {}).get("items") or []
+        return {(item.get("event") or {}).get("role") for item in items}
+
+    # The transcript is written when the turn ends; on macOS its file event can
+    # trail the turn by a scan interval, so the settled frame waits for it.
+    try:
+        wait_for("settled transcript", lambda: {"user", "assistant"} <= settled_roles(), timeout_s=60, interval_s=1)
+    except TimeoutError:
+        pass
     time.sleep(3)
     artifacts, marks, workspace, errors = collect_evidence(state, scenario, "5m")
     events = [item.get("event") or {} for item in (workspace.get("projection") or {}).get("items") or []]
