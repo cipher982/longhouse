@@ -1,6 +1,6 @@
 [project]
 name = "longhouse"
-version = "0.1.98"
+version = "0.1.99"
 description = "Keep Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, and OMP sessions in one searchable timeline."
 authors = [
     {name = "David Rose", email = "david.github@drose.io"}

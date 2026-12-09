@@ -975,7 +975,7 @@ dependencies = [
 
 [[package]]
 name = "longhouse-engine"
-version = "0.1.98"
+version = "0.1.99"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
