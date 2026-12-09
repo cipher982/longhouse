@@ -2674,21 +2674,41 @@
       ]
     },
     {
-      "path": "server/zerg/catalogd/server.py",
+      "path": "server/zerg/catalogd/handlers/validators.py",
       "providers": [
         "claude",
         "cursor"
       ]
     },
     {
-      "path": "server/zerg/catalogd/store.py",
+      "path": "server/zerg/catalogd/store_mixins/_console_turns.py",
       "providers": [
         "claude",
         "codex",
         "cursor",
         "omp",
-        "opencode",
+        "opencode"
+      ]
+    },
+    {
+      "path": "server/zerg/catalogd/store_mixins/_runtime_delegation.py",
+      "providers": [
+        "claude",
+        "omp"
+      ]
+    },
+    {
+      "path": "server/zerg/catalogd/store_mixins/_shadow_reducer.py",
+      "providers": [
+        "omp",
         "pi"
+      ]
+    },
+    {
+      "path": "server/zerg/catalogd/store_mixins/_storage_render.py",
+      "providers": [
+        "claude",
+        "opencode"
       ]
     },
     {
