@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import threading
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import event
@@ -185,8 +187,47 @@ def test_missing_storage_telemetry_trigger_forces_reconciliation(tmp_path):
 def test_initialize_drops_retired_fact_reducer_tables_and_clears_generation_marker(tmp_path):
     engine = create_catalog_engine(tmp_path / "longhouse-live.db")
     initialize_catalog_schema(engine)
+    old_received = datetime(2026, 12, 9, 18, 20, 0, tzinfo=UTC)
+    session_id = "11111111-1111-4111-8111-111111111111"
+    run_id = "22222222-2222-4222-8222-222222222222"
+    act_value = json.dumps(
+        {
+            "authority_class": "provider_runtime",
+            "provider": "claude",
+            "session_id": session_id,
+            "run_id": run_id,
+            "kind": "thinking",
+            "raw_kind": "thinking",
+            "tool_name": None,
+            "source": "claude_print",
+            "observed_at": old_received.isoformat().replace("+00:00", "Z"),
+            "valid_until": (old_received + timedelta(seconds=90)).isoformat().replace("+00:00", "Z"),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     with engine.begin() as connection:
-        connection.exec_driver_sql("CREATE TABLE fact_heads (family TEXT PRIMARY KEY)")
+        connection.exec_driver_sql(
+            "CREATE TABLE fact_heads ("
+            "family TEXT, subject_key TEXT, source TEXT, source_epoch TEXT, session_id TEXT, "
+            "ordering_mode TEXT, source_seq INTEGER, evidence_hash TEXT, observed_at TEXT, "
+            "valid_until TEXT, value_json TEXT, raw_locator TEXT, updated_commit_seq INTEGER, received_at TEXT)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO fact_heads VALUES (?, ?, ?, ?, ?, 'observed_at', NULL, ?, ?, ?, ?, NULL, 7, ?)",
+            (
+                "activity",
+                f"run:{run_id}",
+                "claude_print",
+                run_id,
+                session_id,
+                "a" * 64,
+                old_received.isoformat(),
+                (old_received + timedelta(seconds=90)).isoformat(),
+                act_value,
+                old_received.isoformat(),
+            ),
+        )
         connection.exec_driver_sql("CREATE TABLE fact_receipts (id INTEGER PRIMARY KEY)")
         connection.exec_driver_sql("CREATE TABLE fact_conflicts (id INTEGER PRIMARY KEY)")
         connection.exec_driver_sql("CREATE TABLE fact_parity_deltas (delta_key TEXT PRIMARY KEY)")
@@ -198,8 +239,18 @@ def test_initialize_drops_retired_fact_reducer_tables_and_clears_generation_mark
     with engine.connect() as connection:
         tables = set(connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'").scalars())
         marker = connection.exec_driver_sql("SELECT fact_reducer_generation FROM catalog_meta WHERE singleton = 1").scalar_one()
+        row = (
+            connection.exec_driver_sql(
+                "SELECT activity_kind, activity_received_at FROM live_session_state WHERE session_id = ?",
+                (session_id,),
+            )
+            .mappings()
+            .one()
+        )
     assert not ({"fact_heads", "fact_receipts", "fact_conflicts", "fact_parity_deltas"} & tables)
     assert marker is None
+    assert row["activity_kind"] == "thinking"
+    assert str(row["activity_received_at"]).startswith("2026-12-09 18:20:00")
 
     # Idempotent on restart.
     assert initialize_catalog_schema(engine).schema_version == CATALOG_SCHEMA_VERSION

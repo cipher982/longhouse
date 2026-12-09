@@ -1507,6 +1507,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_catalogd_schema.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_catalogd_server.py",
       "providers": [
         "omp",
