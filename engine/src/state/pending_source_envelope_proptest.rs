@@ -540,8 +540,23 @@ proptest! {
                         continue;
                     };
 
-                    let range_start = model.epochs[&epoch].durable_cursor;
-                    let range_end = range_start.saturating_add(chunk_len.max(1));
+                    let em = &model.epochs[&epoch];
+                    let range_start = em.durable_cursor;
+                    let available = em.max_observed_len.saturating_sub(range_start);
+                    let already_pending = model.pending.contains_key(&epoch);
+                    if !already_pending && available == 0 {
+                        // Nothing unread past durable_cursor in this epoch yet.
+                        continue;
+                    }
+                    // For a fresh envelope, bound `range_end` to the observed source extent
+                    // (`<= max_observed_len`), matching real preparation. When testing
+                    // first-writer-wins on an already-pending epoch, any non-empty candidate
+                    // range exercises duplicate-persist immutability.
+                    let range_end = if already_pending {
+                        range_start.saturating_add(chunk_len.max(1))
+                    } else {
+                        range_start + chunk_len.clamp(1, available)
+                    };
                     let env_id = model.next_envelope_id();
                     let req_bytes = ReferenceModel::payload_bytes(body_template.max(1), "req");
                     let media_bytes = ReferenceModel::payload_bytes(media_template, "media");
@@ -841,4 +856,96 @@ proptest! {
         prop_assert_eq!(report.missing_cleared, 0);
         model.assert_matches_db(&conn)?;
     }
+}
+
+/// Deterministic test covering the shrunk 4-step sequence from
+/// `proptest_shipper_state_machine_durability_ordering_and_restart`:
+/// - Re-observing at `source_len >= durable_cursor` after ack writes zero WAL frames.
+/// - Re-observing at `source_len < durable_cursor` legitimately detects truncation
+///   and rotates the epoch.
+#[test]
+fn regression_zero_wal_after_ack_and_truncation_when_source_shrinks_below_cursor() {
+    let tmp = TempDir::new().unwrap();
+    let db_path = tmp.path().join("shipper.db");
+    let mut conn = open_db(Some(&db_path)).unwrap();
+    let src_path = tmp.path().join("source.jsonl");
+    std::fs::write(&src_path, b"ab").unwrap();
+
+    let init = source_epoch::observe_source(
+        &mut conn,
+        "pi",
+        "src-2",
+        "dev:1:ino:102:gen:1",
+        2,
+        SourceLane::Durable,
+        0,
+        Some("rev-1"),
+        None,
+        SourceChangeHint::None,
+    )
+    .unwrap();
+    assert!(init.created);
+
+    let candidate = PendingSourceEnvelope::new(
+        init.source_epoch,
+        src_path.display().to_string(),
+        0,
+        2,
+        "env-000001".to_string(),
+        b"req-payload".to_vec(),
+        Vec::new(),
+        2,
+        1,
+        false,
+        false,
+    );
+    pending_source_envelope::persist_or_load(&mut conn, &candidate).unwrap();
+    pending_source_envelope::acknowledge_and_delete(
+        &mut conn,
+        init.source_epoch,
+        "env-000001",
+        0,
+        2,
+    )
+    .unwrap();
+
+    // Unchanged observation at the real observed length (2) writes zero WAL frames.
+    let wal = WalWindow::open(&conn);
+    let same = source_epoch::observe_source(
+        &mut conn,
+        "pi",
+        "src-2",
+        "dev:1:ino:102:gen:1",
+        2,
+        SourceLane::Durable,
+        2,
+        Some("rev-1"),
+        None,
+        SourceChangeHint::None,
+    )
+    .unwrap();
+    assert!(
+        wal.cost(&conn).is_zero(),
+        "unchanged post-ack observation must not dirty WAL"
+    );
+    assert!(!same.created);
+    assert_eq!(same.source_epoch, init.source_epoch);
+
+    // Observing a source shorter than the acked cursor legitimately triggers truncation rotation.
+    let truncated = source_epoch::observe_source(
+        &mut conn,
+        "pi",
+        "src-2",
+        "dev:1:ino:102:gen:1",
+        1,
+        SourceLane::Durable,
+        2,
+        Some("rev-1"),
+        None,
+        SourceChangeHint::None,
+    )
+    .unwrap();
+    assert!(truncated.created);
+    assert_eq!(truncated.start_reason, EpochStartReason::Truncation);
+    assert_eq!(truncated.predecessor_epoch, Some(init.source_epoch));
 }
