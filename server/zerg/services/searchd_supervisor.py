@@ -114,6 +114,12 @@ class SearchdSupervisor:
             except Exception as exc:  # search readiness never blocks startup
                 last_error = exc
             await asyncio.sleep(0.05)
+        if self.ownership == "owned":
+            # The child is alive and still starting, for example waiting for the
+            # previous container's searchd to release the database during a
+            # deploy. That is not a failure; a crash logs its own transition.
+            self._write_status("starting", log_transition=False, ownership="owned", restart_count=self._restart_count)
+            return None
         self._write_status(
             "degraded",
             ownership=self.ownership,
@@ -478,7 +484,12 @@ class SearchdSupervisor:
         for key in ("pid", "last_exit_code", "error"):
             if key in details:
                 context[key] = details[key]
-        logger.log(level, "searchd supervisor state changed", extra=context)
+        # The status file is overwritten by the next transition, so the log line
+        # is the only durable record of why a child exited. It goes in the
+        # message because the log formatter truncates extra fields.
+        tail_lines = [line for line in str(details.get("child_output_tail", "")).splitlines() if line.strip()]
+        child_error = f": child said {tail_lines[-1].strip()[:300]}" if tail_lines else ""
+        logger.log(level, "searchd supervisor state changed%s", child_error, extra=context)
 
 
 _supervisor: SearchdSupervisor | None = None

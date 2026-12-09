@@ -208,3 +208,61 @@ async def test_searchd_supervisor_inprocess_mode_runs_without_subprocess(supervi
         await supervisor.stop()
         assert supervisor._inprocess_thread is None
         assert not socket_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_new_searchd_waits_for_a_departing_owner_instead_of_crashing(supervisor_paths):
+    """A deploy starts the new container's searchd while the old one is still
+    shutting down: its socket is already gone but it holds the database lock
+    until it exits (up to its supervisor's 5 s SIGKILL). The new searchd used to
+    exit 1 ("already owned") and be restarted once or twice per deploy.
+    """
+
+    import fcntl
+
+    database_path, socket_path = supervisor_paths
+    lock_path = database_path.with_suffix(f"{database_path.suffix}.searchd.lock")
+    departing_owner = lock_path.open("a+", encoding="utf-8")
+    fcntl.flock(departing_owner.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    supervisor = SearchdSupervisor(database_path=database_path, socket_path=socket_path)
+    try:
+        assert await supervisor.start(readiness_timeout_seconds=1.0) is None
+        spawned = supervisor._process
+        assert spawned is not None and spawned.returncode is None
+        assert json.loads(supervisor.status_path.read_text())["status"] == "starting"
+
+        fcntl.flock(departing_owner.fileno(), fcntl.LOCK_UN)
+        departing_owner.close()
+
+        deadline = asyncio.get_running_loop().time() + 15.0
+        ping = None
+        while ping is None and asyncio.get_running_loop().time() < deadline:
+            try:
+                ping = await supervisor.client.call("search.ping.v2")
+            except CatalogUnavailable:
+                await asyncio.sleep(0.05)
+        assert ping is not None and ping["ready"] is True
+        assert ping["pid"] == spawned.pid
+        assert supervisor._restart_count == 0
+    finally:
+        if not departing_owner.closed:
+            departing_owner.close()
+        await supervisor.stop()
+
+
+def test_degraded_transition_logs_the_child_error_line(supervisor_paths, caplog):
+    database_path, socket_path = supervisor_paths
+    supervisor = SearchdSupervisor(database_path=database_path, socket_path=socket_path)
+
+    with caplog.at_level(logging.INFO, logger="zerg.services.searchd_supervisor"):
+        supervisor._write_status(
+            "degraded",
+            ownership="none",
+            restart_count=1,
+            last_exit_code=1,
+            child_output_tail='Traceback (most recent call last):\n  File "x"\nRuntimeError: searchd database is already owned\n',
+        )
+
+    (record,) = [record for record in caplog.records if getattr(record, "event", None) == "supervisor_state_changed"]
+    assert record.getMessage().endswith(": child said RuntimeError: searchd database is already owned")

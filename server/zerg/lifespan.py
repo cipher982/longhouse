@@ -153,7 +153,7 @@ async def _start_searchd(app: FastAPI) -> None:
 
             app.state.searchd_ping = await start_searchd_supervisor()
             if app.state.searchd_ping is None:
-                logger.warning("searchd is degraded; hot Runtime Host readiness is unaffected")
+                logger.info("searchd is not ready yet and keeps starting in the background; hot Runtime Host readiness is unaffected")
         except Exception:  # search is derived and never gates the launch loop
             app.state.searchd_ping = None
             logger.exception("Failed to start searchd supervisor (non-fatal)")

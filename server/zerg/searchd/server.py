@@ -40,6 +40,14 @@ _ROLES = {"user", "assistant", "tool", "system"}
 logger = logging.getLogger(__name__)
 
 _DENSE_REFRESH_COALESCE_SECONDS = 0.01
+# A deploy starts the new container's searchd while the old container's searchd
+# is still shutting down: it closes its socket first and releases the database
+# lock last, and its supervisor SIGKILLs it 5 s after SIGTERM, which releases the
+# lock at the latest. The new searchd waits that out instead of exiting and being
+# restarted. 15 s is three times the 5 s bound; an owner still holding the lock
+# after that is not leaving, and startup fails as before.
+OWNER_RELEASE_WAIT_SECONDS = 15.0
+_OWNER_RELEASE_POLL_SECONDS = 0.05
 
 
 class _ReadDeadlineExceeded(RuntimeError):
@@ -140,7 +148,7 @@ class SearchDaemon:
         if stat.S_ISLNK(parent.st_mode) or not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid():
             raise RuntimeError("searchd socket parent is unsafe")
         os.chmod(self.socket_path.parent, 0o700)
-        self._acquire_lock()
+        await self._acquire_lock()
         try:
             self._connection = open_search_database(self.database_path)
             self._store = SearchStore(self._connection)
@@ -254,13 +262,24 @@ class SearchDaemon:
             self._lock_handle.close()
             self._lock_handle = None
 
-    def _acquire_lock(self) -> None:
+    async def _acquire_lock(self) -> None:
         handle = self.lock_path.open("a+", encoding="utf-8")
+        started = time.monotonic()
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
+            while True:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError as exc:
+                    if time.monotonic() - started >= OWNER_RELEASE_WAIT_SECONDS:
+                        raise RuntimeError("searchd database is already owned") from exc
+                    await asyncio.sleep(_OWNER_RELEASE_POLL_SECONDS)
+        except BaseException:
             handle.close()
-            raise RuntimeError("searchd database is already owned") from exc
+            raise
+        waited_ms = (time.monotonic() - started) * 1000
+        if waited_ms >= _OWNER_RELEASE_POLL_SECONDS * 1000:
+            logger.info("searchd took over the database after its previous owner exited waited_ms=%.0f", waited_ms)
         self._lock_handle = handle
 
     def _prepare_socket(self) -> None:
