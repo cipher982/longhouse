@@ -377,9 +377,38 @@ struct SessionInputReconciliationTests {
             loaded: LoadedTranscript(events: [userEvent("e1", text: "echoed", at: "2026-10-07T05:18:56Z")]),
             excluding: ["ios-mine"]
         )
-        #expect(placed.map(\.clientRequestId) == ["ios-steer", "ios-lost"])
-        #expect(placed.map(\.phase) == [.sent, .failed])
-        #expect(placed.allSatisfy { $0.placedAtSendTime })
+        // A send whose Console turn still runs waits at the tail, not at its time.
+        #expect(placed.map(\.clientRequestId) == ["ios-steer", "ios-lost", "ios-running"])
+        #expect(placed.map(\.phase) == [.sent, .failed, .working])
+        #expect(placed.map(\.placedAtSendTime) == [true, true, false])
+    }
+
+    /// The real-reply proof of 2026-12-09: another client started an OMP
+    /// Console turn. OMP writes a new session's transcript only when its first
+    /// turn ends, so while the reply streamed the prompt was only a served
+    /// receipt (delivered, turn active, no event), and the phone showed the
+    /// reply under no prompt at all. It stays at the tail, where the overlay
+    /// puts a working send: above the live reply.
+    @Test
+    func anotherClientsPromptStaysVisibleWhileItsConsoleTurnStreams() {
+        let prompt = served("web-send", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z", turnState: "active")
+        let empty = LoadedTranscript(events: [])
+        let running = UnrecordedInputs.placedInputs(receipts: [prompt], loaded: empty, excluding: [], sessionRunning: true)
+        #expect(running.map(\.clientRequestId) == ["web-send"])
+        #expect(running.map(\.text) == ["PROOFSTART please answer at length"])
+        #expect(running.map(\.phase) == [.working])
+        #expect(running.allSatisfy { !$0.placedAtSendTime })
+        let overlay = WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: running)
+        #expect(overlay.map(\.phase) == ["working"])
+        // The phone that sent it draws its own row.
+        #expect(UnrecordedInputs.placedInputs(receipts: [prompt], loaded: empty, excluding: ["web-send"]).isEmpty)
+        // Another sender's queued turn is the queue line's, not a bubble.
+        let queued = served("web-queued", text: "after that", at: "2026-12-09T23:25:50Z", turnState: "queued")
+        #expect(UnrecordedInputs.placedInputs(receipts: [queued], loaded: empty, excluding: []).isEmpty)
+        // When the turn ends OMP writes the prompt; its linked row replaces the receipt.
+        let linked = served("web-send", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z", eventId: "echo", turnState: "completed")
+        let written = LoadedTranscript(events: [userEvent("echo", text: "PROOFSTART please answer at length", at: "2026-12-09T23:25:46Z")])
+        #expect(UnrecordedInputs.placedInputs(receipts: [linked], loaded: written, excluding: []).isEmpty)
     }
 
 

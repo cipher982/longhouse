@@ -213,6 +213,9 @@ struct LoadedTranscript: Sendable {
 enum UnrecordedInputs {
     nonisolated static let lostDetail = "the run ended before the agent read it"
     nonisolated private static let terminalTurnStates: Set<String> = ["completed", "failed", "cancelled"]
+    /// A Console turn that started and has not ended. Another sender's queued
+    /// turn is the queue line's (`QueuedInputIndicator`), not a bubble.
+    nonisolated private static let runningTurnStates: Set<String> = ["starting", "active", "draining"]
 
     /// Delivery is over: delivered, and no Console turn still runs on it.
     nonisolated static func isSettledDelivery(_ receipt: SessionInputReceipt) -> Bool {
@@ -340,7 +343,11 @@ enum UnrecordedInputs {
     /// completions and Longhouse notices. A notice, or a delivered send the
     /// transcript has moved past without recording, stands at its send time
     /// among the transcript rows; a send whose event this page has not read
-    /// yet waits at the tail, where that event will land. `excluding` is this
+    /// yet waits at the tail, where that event will land. So does a send whose
+    /// Console turn is still running with no event yet: OMP writes a new
+    /// session's transcript only when its first turn ends, so another client's
+    /// prompt had no row while the reply streamed (2026-12-09), as on the web
+    /// (`buildOutboxEntries`, NONTERMINAL_CONSOLE_TURN_STATES). `excluding` is this
     /// client's own optimistic rows, which still render themselves.
     /// `loadedFrom` is the first loaded row's time while older rows remain
     /// unloaded: a receipt older than it waits for that page instead of
@@ -358,8 +365,9 @@ enum UnrecordedInputs {
             let origin = receipt.origin ?? "user"
             let isNotice = origin == "wake" || origin == "longhouse"
             let linked = !isNotice && receipt.eventId != nil
+            let turnRunning = !isNotice && !linked && receipt.turnState.map(runningTurnStates.contains) == true
             guard origin == "user" || isNotice,
-                  isNotice || linked || isSettledDelivery(receipt),
+                  isNotice || linked || turnRunning || isSettledDelivery(receipt),
                   let id = receipt.clientRequestId,
                   !transcriptShows(receipt, loaded: loaded),
                   !shownByNotice.contains(id),
@@ -379,7 +387,7 @@ enum UnrecordedInputs {
                 text: text,
                 origin: origin,
                 intent: receipt.intent,
-                phase: lost ? .failed : .sent,
+                phase: lost ? .failed : turnRunning ? .working : .sent,
                 serverInputId: nil,
                 deliveryStatus: receipt.status,
                 linkedEventId: receipt.eventId,
@@ -388,7 +396,7 @@ enum UnrecordedInputs {
             )
             if let createdAt {
                 input.placedAtSendTime = isNotice || lost
-                    || (!linked && sentBeforeNewestRow(createdAt, loaded: loaded)
+                    || (!linked && !turnRunning && sentBeforeNewestRow(createdAt, loaded: loaded)
                         && !steerAwaitingRow(receipt, createdAt: createdAt, loaded: loaded, sessionRunning: sessionRunning))
             }
             return input

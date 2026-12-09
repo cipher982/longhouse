@@ -224,6 +224,16 @@ export function useSessionInputQueries({
     staleTime: 10_000,
   });
 
+  // A turn another client started (the phone, the CLI, another tab) is not in
+  // the receipts this page read before it, and nothing above polls an empty
+  // list: its prompt showed nowhere until the transcript wrote it, which OMP
+  // does for a new session only when the first turn ends (2026-12-09). Read
+  // the receipts again when the session starts running.
+  useEffect(() => {
+    if (!isSessionExecuting || !ownsManagedInputs || !sessionId) return;
+    void queryClient.invalidateQueries({ queryKey: ["session-inputs", sessionId] });
+  }, [isSessionExecuting, ownsManagedInputs, queryClient, sessionId]);
+
   const hasDeliveredLocalInput = pendingManagedLocalInputs.some((pending) =>
     ACCEPTED_INPUT_PHASES.has(pending.phase),
   );
