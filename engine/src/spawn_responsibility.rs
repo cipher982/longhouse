@@ -96,12 +96,10 @@ fn children_charged_to_longhouse() -> bool {
     use std::sync::OnceLock;
     static CHARGED: OnceLock<bool> = OnceLock::new();
     *CHARGED.get_or_init(|| {
-        // SAFETY: plain libSystem lookups on our own pid.
-        let responsible =
-            unsafe { macos::responsibility_get_pid_responsible_for_pid(libc::getpid()) };
-        if responsible <= 0 {
+        // SAFETY: getpid has no preconditions.
+        let Some(responsible) = macos::responsible_pid(unsafe { libc::getpid() }) else {
             return false;
-        }
+        };
         macos::pid_path(responsible)
             .and_then(|path| {
                 path.file_name()
@@ -143,14 +141,39 @@ mod macos {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
-    // Exported by libquarantine, part of libSystem; used by LLDB, Chromium and
-    // terminal emulators for exactly this.
-    unsafe extern "C" {
-        pub fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
-        fn responsibility_spawnattrs_setdisclaim(
-            attrs: *mut libc::posix_spawnattr_t,
-            disclaim: libc::c_int,
-        ) -> libc::c_int;
+    // Exported by libquarantine (part of libSystem) and used by LLDB,
+    // Chromium, iTerm2 and Homebrew, but private: Apple may drop them. Looked
+    // up at run time, never linked, so a macOS without them still starts the
+    // engine and launches providers the old way.
+    type ResponsibleForPid = unsafe extern "C" fn(libc::pid_t) -> libc::pid_t;
+    type SetDisclaim =
+        unsafe extern "C" fn(*mut libc::posix_spawnattr_t, libc::c_int) -> libc::c_int;
+
+    fn lookup(name: &std::ffi::CStr) -> Option<*mut libc::c_void> {
+        // SAFETY: dlsym on RTLD_DEFAULT with a NUL-terminated name.
+        let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+        (!symbol.is_null()).then_some(symbol)
+    }
+
+    /// The process macOS charges `pid`'s privacy decisions to, if the private
+    /// lookup exists.
+    pub fn responsible_pid(pid: libc::pid_t) -> Option<libc::pid_t> {
+        let symbol = lookup(c"responsibility_get_pid_responsible_for_pid")?;
+        // SAFETY: the symbol has this signature on every macOS that ships it.
+        let lookup: ResponsibleForPid = unsafe { std::mem::transmute(symbol) };
+        let responsible = unsafe { lookup(pid) };
+        (responsible > 0).then_some(responsible)
+    }
+
+    /// Mark `attr` to disclaim responsibility. False when the private call is
+    /// missing or refuses; the caller then launches without it.
+    fn set_disclaim(attr: &mut libc::posix_spawnattr_t) -> bool {
+        let Some(symbol) = lookup(c"responsibility_spawnattrs_setdisclaim") else {
+            return false;
+        };
+        // SAFETY: takes the attr by pointer (by value it returns EINVAL).
+        let set: SetDisclaim = unsafe { std::mem::transmute(symbol) };
+        unsafe { set(attr, 1) == 0 }
     }
 
     pub fn pid_path(pid: libc::pid_t) -> Option<PathBuf> {
@@ -195,7 +218,8 @@ mod macos {
                 &mut attr,
                 (libc::POSIX_SPAWN_SETEXEC | libc::POSIX_SPAWN_SETSIGDEF) as libc::c_short,
             );
-            responsibility_spawnattrs_setdisclaim(&mut attr, 1);
+            // Without it the provider still starts, charged as before.
+            let _disclaimed = set_disclaim(&mut attr);
             let rc = libc::posix_spawnp(
                 std::ptr::null_mut(),
                 argv_ptrs[0],
