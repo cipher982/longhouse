@@ -82,6 +82,34 @@ async def test_create_empty_console_session_has_target_but_no_run(live_catalog):
     assert facts["latest_run"] is None
 
 
+def test_an_empty_console_session_reads_as_an_empty_session(live_catalog):
+    """A Console session with no turn yet opens on web and iOS instead of 404.
+
+    It has a catalog session and a thread but no transcript storage row until
+    its first turn, and the turn index the web session page reads answered
+    404 "Session ... not found" for it (2026-12-09).
+    """
+
+    email = "console-empty@test.local"
+    owner_id = live_catalog.create_user(email)
+    created = live_catalog.loop.run(
+        create_empty_console_session(None, owner_id=owner_id, provider="codex", device_id="cinder", cwd="/tmp/longhouse")
+    )
+    session_id = str(created.session_id)
+
+    with live_catalog.http_client() as client:
+        client.cookies.set("longhouse_session", live_catalog.browser_cookie(owner_id=owner_id, email=email))
+        for path in ("", "/workspace", "/mobile-tail", "/events", "/projection", "/thread", "/subagents"):
+            response = client.get(f"/timeline/sessions/{session_id}{path}")
+            assert response.status_code == 200, (path, response.text)
+        turn_index = client.get(f"/timeline/sessions/{session_id}/turn-index")
+        assert turn_index.status_code == 200, turn_index.text
+        assert turn_index.json()["total_turns"] == 0
+        assert turn_index.json()["turns"] == []
+        # A session that does not exist still answers 404.
+        assert client.get(f"/timeline/sessions/{uuid4()}/turn-index").status_code == 404
+
+
 @pytest.mark.asyncio
 async def test_console_steer_without_a_running_turn_is_refused_before_enqueueing(live_catalog):
     """STEER enters the running turn; with none running it is refused.

@@ -231,7 +231,21 @@ async def read_session_turn_index(
         focus_session = None
 
     path_uuids, forked_ids = _continuation_path_info(focus_session, session_id) if focus_session is not None else ([session_id], set())
+    # A Console session exists before its first turn: the catalog has the
+    # session but no transcript storage row yet, so the index is not found.
+    # That is a session with no turns, not a missing one (it answered 404).
+    empty_session = focus_session is not None and index.get("found") is not True and not index.get("retired") and not index.get("deleted")
     if len(path_uuids) <= 1:
+        if empty_session:
+            return {
+                "session_id": str(session_id),
+                "generation_id": None,
+                "branch_mode": branch_mode,
+                "total_turns": 0,
+                "turns": [],
+                "objects_indexed": 0,
+                "objects_decoded": 0,
+            }
         if index.get("found") is not True or index.get("retired") is True:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {requested_id} not found")
         turns, generation_id, indexed, decoded, _found = await _decode_index_turns(index, session_id=session_id, branch_mode=branch_mode)
@@ -256,7 +270,7 @@ async def read_session_turn_index(
         else ([], None, 0, 0, False)
     )
     seg_results = [*ancestor_results, focus_result]
-    if not any(res[4] for res in seg_results):
+    if not any(res[4] for res in seg_results) and not empty_session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Session {requested_id} not found")
     provider = str(getattr(focus_session, "provider", "") or "").strip().lower()
     stitched_turns: list[dict[str, object]] = []
