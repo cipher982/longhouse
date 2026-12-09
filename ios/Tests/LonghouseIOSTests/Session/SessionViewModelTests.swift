@@ -1188,6 +1188,78 @@ struct SessionViewModelTests {
     }
 
     @Test
+    func automaticResendKeepsWaitingAboutThreeMinutesWhenLonghouseSaysWaitAndThirtySecondsForANetworkDrop() {
+        func ladder(serverSaidWait: Bool) -> [Duration] {
+            var delays: [Duration] = []
+            var attempt = 0
+            while let delay = SessionViewModel.automaticResendDelay(attempt: attempt, serverSaidWait: serverSaidWait) {
+                delays.append(delay)
+                attempt += 1
+            }
+            return delays
+        }
+        let firstFive: [Duration] = [.seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15)]
+        // A dropped network: the row stays Sending until a receipt read answers.
+        #expect(ladder(serverSaidWait: false) == firstFive)
+        // Longhouse answered "wait" (a deploy's drain, a busy catalog): about
+        // three minutes, as the web app (inputOutboxStorage.ts autoRetryDelayMs).
+        let waited = ladder(serverSaidWait: true)
+        #expect(Array(waited.prefix(5)) == firstFive)
+        #expect(waited.dropFirst(5).allSatisfy { $0 == .seconds(15) })
+        let total = waited.reduce(Duration.zero, +)
+        #expect(total >= .seconds(150))
+        #expect(total <= .seconds(240))
+    }
+
+    @Test
+    func sendWaitCodesIncludeTheReceiptLonghouseCouldNotConfirm() {
+        for code in ["runtime_draining", "runtime_restarting", "catalog_unavailable", "storage_lane_busy", "input_receipt_unknown"] {
+            #expect(SessionViewModel.isSendWaitCode(code), "\(code)")
+        }
+        for code in ["turn_ended", "provider_launch_failed", "delivery_unknown", nil] as [String?] {
+            #expect(!SessionViewModel.isSendWaitCode(code), "\(code ?? "nil")")
+        }
+    }
+
+    @Test
+    func sendCaughtByADeployDrainIsResentUnderTheSameRequestId() async throws {
+        // A send in flight when a deploy's drain began got 503
+        // input_receipt_unknown ("Send it again; it will not be sent twice").
+        // The app re-sends it under the same request ID instead of leaving it
+        // for a receipt read that finds nothing and shows Not sent.
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        await api.setSendSteps([.inputOperationError(status: 503, code: "input_receipt_unknown", disposition: .unknown)])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            snapshotStore: Self.isolatedSnapshotStore(),
+            pendingInputStore: Self.isolatedPendingInputStore()
+        )
+
+        await model.start(sessionId: "session-1", appState: appState)
+        let sent = await model.sendResult(text: "sent during the drain", sessionId: "session-1", appState: appState)
+        let requestId = try #require(model.submittedInputs.first?.clientRequestId)
+
+        #expect(!sent.isSuccessfulHandoff)
+        #expect(model.submittedInputs.first?.phase == .submitting)
+        #expect(model.submittedInputs.first?.lastError == SessionViewModel.reconnectingDetail)
+        #expect(model.errorMessage == nil)
+
+        await waitForCount("receipt-unknown same-id resend", atLeast: 2, sourceLocation: #_sourceLocation) {
+            await api.sentRequestIds().count
+        }
+        await waitForCondition("receipt-unknown resend accepted", sourceLocation: #_sourceLocation) {
+            model.submittedInputs.first?.phase == .sent
+        }
+
+        #expect(await api.sentRequestIds() == [requestId, requestId])
+        model.stop()
+    }
+
+    @Test
     func rejectedAttachmentSendIsTerminalAndKeepsTheServerReason() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let api = FakeSessionWorkspaceClient(workspaces: [before])
@@ -3512,6 +3584,7 @@ private enum FakeSendStep: Sendable {
     case httpRejected(status: Int, message: String)
     case turnEnded(String)
     case runtimeRestarting(claim: HostLifecycle?, retryAfter: Int)
+    case inputOperationError(status: Int, code: String, disposition: SessionInputDisposition)
 }
 
 private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
@@ -3716,6 +3789,18 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
                 throw LonghouseAPIError.requestFailed
             case .runtimeRestarting(let claim, let retryAfter):
                 throw LonghouseAPIError.runtimeRestarting(claim: claim, retryAfter: retryAfter)
+            case .inputOperationError(let status, let code, let disposition):
+                throw SessionInputOperationError(
+                    statusCode: status,
+                    message: "Longhouse could not confirm this message was saved. Send it again; it will not be sent twice.",
+                    errorCode: code,
+                    disposition: disposition,
+                    deliveryStatus: nil,
+                    clientRequestId: lastClientRequestId,
+                    inputId: nil,
+                    liveInputId: nil,
+                    turn: nil
+                )
             case .httpRejected(let status, let message):
                 throw LonghouseAPIError.httpRejected(status: status, message: message)
             case .turnEnded(let message):

@@ -295,10 +295,55 @@ extension SessionViewModel {
     /// refusals reuse the original request ID so server idempotency bounds
     /// duplicate delivery across restarts. They only get the POST to
     /// Longhouse; receipt polling owns everything after. Web uses the same
-    /// delays (AUTO_RETRY_DELAYS_MS in web/src/features/session/chat/SessionChat.tsx).
-    private static let automaticResendDelays: [Duration] = [
+    /// schedule (AUTO_RETRY_DELAYS_MS and autoRetryDelayMs in
+    /// web/src/features/session/chat/inputOutboxStorage.ts).
+    nonisolated private static let automaticResendDelays: [Duration] = [
         .seconds(1), .seconds(2), .seconds(4), .seconds(8), .seconds(15),
     ]
+    /// Past that ladder (about 30 s) a send Longhouse itself keeps answering
+    /// "wait" (a draining or restarting runtime, a busy catalog, a 503 it
+    /// marked retryable, a receipt it could not confirm) keeps re-sending every
+    /// 15 s, about three minutes in all. A catalog that was busy after a deploy
+    /// took one to five minutes to catch up (david010, 2026-12-08 and 12-09);
+    /// stopping at 30 s left the row for a receipt read that found nothing and
+    /// a Retry button. A dropped network keeps the 30 s ladder: that row stays
+    /// "Sending" until a receipt read can answer.
+    nonisolated private static let automaticResendWaitDelay: Duration = .seconds(15)
+    nonisolated private static let automaticResendWaitAttempts = 10
+
+    /// Delay before automatic re-send number `attempt` (0 first), or nil when
+    /// the app stops re-sending. `serverSaidWait` is true when Longhouse
+    /// answered (as opposed to a dropped network).
+    nonisolated static func automaticResendDelay(attempt: Int, serverSaidWait: Bool) -> Duration? {
+        guard attempt >= 0 else { return nil }
+        if attempt < automaticResendDelays.count { return automaticResendDelays[attempt] }
+        guard serverSaidWait, attempt < automaticResendDelays.count + automaticResendWaitAttempts else { return nil }
+        return automaticResendWaitDelay
+    }
+
+    /// Send-path codes that mean "not now, send it again under the same
+    /// request ID": a deploy's drain or restart, a catalog that is busy or
+    /// still opening (backpressure.py RETRYABLE_CATALOG_CODES), and
+    /// input_receipt_unknown, which tells the sender to re-send and promises it
+    /// will not be sent twice. A send in flight when a deploy's drain began got
+    /// input_receipt_unknown; parking it for a receipt read that found nothing
+    /// turned it into "Not sent" with Retry. Web: isTransientSendFailure.
+    nonisolated static func isSendWaitCode(_ code: String?) -> Bool {
+        switch code?.lowercased() {
+        case "runtime_draining",
+             "runtime_restarting",
+             "catalog_unavailable",
+             "storage_lane_busy",
+             "resource_exhausted",
+             "deadline_exceeded",
+             "admission_closed",
+             "input_receipt_unknown":
+            return true
+        default:
+            return false
+        }
+    }
+
     static let reconnectingDetail = "reconnecting to Longhouse"
 
     private func canRetrySameRequest(_ error: Error) -> Bool {
@@ -306,7 +351,7 @@ extension SessionViewModel {
         case let apiError as LonghouseAPIError:
             switch apiError {
             case .structured(_, _, _):
-                return apiError.isRuntimeDraining
+                return Self.isSendWaitCode(apiError.structuredCode)
             case .runtimeRestarting:
                 return true
             case .upstreamFailed, .serviceUnavailable:
@@ -327,10 +372,13 @@ extension SessionViewModel {
         sessionId: String,
         appState: AppState,
         attempt: Int,
+        serverSaidWait: Bool,
         retryAfter: Int? = nil
     ) -> Bool {
-        guard attempt < Self.automaticResendDelays.count else { return false }
-        let delay = max(Self.automaticResendDelays[attempt], .seconds(Int64(retryAfter ?? 0)))
+        guard let scheduled = Self.automaticResendDelay(attempt: attempt, serverSaidWait: serverSaidWait) else {
+            return false
+        }
+        let delay = max(scheduled, .seconds(Int64(retryAfter ?? 0)))
         updateSubmittedInput(
             pending.clientRequestId,
             phase: .submitting,
@@ -543,9 +591,15 @@ extension SessionViewModel {
                 errorMessage = nil
                 return .rejected
             }
-            if inputError.errorCode?.lowercased() == "runtime_draining",
+            if Self.isSendWaitCode(inputError.errorCode),
                inputError.inputId == nil, inputError.liveInputId == nil,
-               scheduleAutomaticResend(pending, sessionId: sessionId, appState: appState, attempt: automaticResendAttempt) {
+               scheduleAutomaticResend(
+                   pending,
+                   sessionId: sessionId,
+                   appState: appState,
+                   attempt: automaticResendAttempt,
+                   serverSaidWait: true
+               ) {
                 resendScheduled = true
                 errorMessage = nil
                 return .unknown
@@ -593,6 +647,7 @@ extension SessionViewModel {
                    sessionId: sessionId,
                    appState: appState,
                    attempt: automaticResendAttempt,
+                   serverSaidWait: !(error is URLError),
                    retryAfter: runtimeRetryAfter
                ) {
                 resendScheduled = true
