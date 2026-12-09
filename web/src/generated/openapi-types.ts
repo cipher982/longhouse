@@ -4647,16 +4647,10 @@ export interface components {
              * @default unavailable
              */
             shape_canary: string;
-            /**
-             * Unrecognized Shapes
-             * @default []
-             */
-            unrecognized_shapes: components["schemas"]["UnrecognizedShape"][];
-            /**
-             * Fidelity Anomalies
-             * @default []
-             */
-            fidelity_anomalies: components["schemas"]["FidelityAnomaly"][];
+            /** Unrecognized Shapes */
+            unrecognized_shapes?: components["schemas"]["UnrecognizedShape"][];
+            /** Fidelity Anomalies */
+            fidelity_anomalies?: components["schemas"]["FidelityAnomaly"][];
             /**
              * Fidelity Canary Observed
              * @default 0
@@ -7109,11 +7103,8 @@ export interface components {
             provider_session_id: string;
             /** Parent Tool Call Id */
             parent_tool_call_id?: string | null;
-            /**
-             * Metadata
-             * @default {}
-             */
-            metadata: {
+            /** Metadata */
+            metadata?: {
                 [key: string]: unknown;
             };
             /** Kind */
@@ -9117,11 +9108,8 @@ export interface components {
             first_user_message_preview?: string | null;
             /** Last Visible Text Preview */
             last_visible_text_preview?: string | null;
-            /**
-             * Metadata
-             * @default {}
-             */
-            metadata: {
+            /** Metadata */
+            metadata?: {
                 [key: string]: unknown;
             };
         };
@@ -9134,11 +9122,8 @@ export interface components {
             session_id: string;
             /** Children */
             children: components["schemas"]["SessionSubagentResponse"][];
-            /**
-             * Child References
-             * @default []
-             */
-            child_references: components["schemas"]["SessionChildReferenceResponse"][];
+            /** Child References */
+            child_references?: components["schemas"]["SessionChildReferenceResponse"][];
         };
         /**
          * SessionSummaryResponse
