@@ -70,15 +70,6 @@ pub(super) fn capture_text_source_lines(
     }
     (source_lines, media_objects)
 }
-// ---------------------------------------------------------------------------
-// Byte-oriented parser (large files)
-// ---------------------------------------------------------------------------
-
-/// Read line by line from `offset` up to `end_limit` (or the file's length when
-/// opened). This used to memory-map the file, which turned a transcript that
-/// another process truncated mid-parse into a SIGBUS; a short read here just
-/// ends the batch at the last complete line. Lines are bytes, so a line that is
-/// not UTF-8 is still consumed rather than stopping the parse.
 #[cfg(test)]
 pub(crate) fn parse_buffered_and_large_for_test(
     source: &dyn SourceBytes,
@@ -131,6 +122,15 @@ pub(crate) fn parse_buffered_and_large_for_test(
     Ok((buffered, large))
 }
 
+// ---------------------------------------------------------------------------
+// Byte-oriented parser (large files)
+// ---------------------------------------------------------------------------
+
+/// Read line by line from `offset` up to `end_limit` (or the file's length when
+/// opened). This used to memory-map the file, which turned a transcript that
+/// another process truncated mid-parse into a SIGBUS; a short read here just
+/// ends the batch at the last complete line. Lines are bytes, so a line that is
+/// not UTF-8 is still consumed rather than stopping the parse.
 pub(super) fn parse_large_file(
     source: &dyn SourceBytes,
     witness: &dyn Witness,
