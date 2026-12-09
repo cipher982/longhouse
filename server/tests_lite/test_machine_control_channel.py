@@ -593,3 +593,60 @@ def test_the_control_socket_closes_the_older_of_two_agents_for_one_machine(monke
             ctx.__exit__(None, None, None)
         except Exception:  # noqa: BLE001 - already closed by the server
             pass
+
+
+def test_a_machine_closed_for_the_hosts_own_handoff_still_reads_online_here(monkeypatch):
+    """At drain complete this process closes every control socket (1012) for its
+    successor. The machine did not go offline: reads still served here kept
+    showing "The machine running this session is offline" and disabled Send for
+    the seconds before the successor took the channel (rh canary, 2026-12-09)."""
+
+    from zerg.services import machine_control_channel as channel
+
+    published: list[dict[str, object]] = []
+    monkeypatch.setattr(channel, "publish_machines_update", lambda **kwargs: published.append(kwargs))
+
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        websocket = _FakeWebSocket()
+        await registry.register(
+            owner_id=7, device_id="cinder", machine_name="cinder", engine_build="abc", supports=["claude.turn_start"], websocket=websocket
+        )
+        published.clear()
+        await registry.broadcast_host_lifecycle({"type": "host.lifecycle", "state": "updating"}, close_after=True)
+        assert websocket.closed == (1012, "host.lifecycle")
+        assert await registry.unregister(owner_id=7, device_id="cinder", websocket=websocket) is True
+
+        assert registry.is_online(owner_id=7, device_id="cinder")
+        assert registry.supports(owner_id=7, device_id="cinder", capability="claude.turn_start")
+        assert [info.device_id for info in registry.list_for_owner(owner_id=7)] == ["cinder"]
+        assert published == []
+
+        # Bounded: a process that stays up does not vouch for it for ever.
+        monkeypatch.setattr(channel, "HANDOFF_PRESENCE_SECONDS", -1.0)
+        assert not registry.is_online(owner_id=7, device_id="cinder")
+
+    asyncio.run(_run())
+
+
+def test_after_a_rolled_back_handoff_a_real_disconnect_is_offline(monkeypatch):
+    from zerg.services import machine_control_channel as channel
+
+    published: list[dict[str, object]] = []
+    monkeypatch.setattr(channel, "publish_machines_update", lambda **kwargs: published.append(kwargs))
+
+    async def _run():
+        registry = MachineControlChannelRegistry()
+        first = _FakeWebSocket()
+        await registry.register(owner_id=7, device_id="cinder", machine_name="cinder", engine_build="abc", supports=[], websocket=first)
+        await registry.broadcast_host_lifecycle({"type": "host.lifecycle", "state": "updating"}, close_after=True)
+        await registry.unregister(owner_id=7, device_id="cinder", websocket=first)
+        # The handoff rolled back; the machine reconnects here and later really drops.
+        second = _FakeWebSocket()
+        await registry.register(owner_id=7, device_id="cinder", machine_name="cinder", engine_build="abc", supports=[], websocket=second)
+        published.clear()
+        await registry.unregister(owner_id=7, device_id="cinder", websocket=second)
+        assert not registry.is_online(owner_id=7, device_id="cinder")
+        assert published and published[-1]["reason"] == "disconnected"
+
+    asyncio.run(_run())

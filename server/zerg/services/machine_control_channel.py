@@ -26,6 +26,9 @@ logger = logging.getLogger(__name__)
 # between cube-ws reconnecting twice and failed "does not advertise
 # codex.turn_start"). Short enough that an offline machine still fails fast.
 CAPABILITY_RECONNECT_GRACE_SECONDS = 5.0
+# How long a machine this process disconnected for its own handoff still reads
+# as connected here. A warm handoff finishes and this process exits in seconds.
+HANDOFF_PRESENCE_SECONDS = 60.0
 
 
 @dataclass(frozen=True)
@@ -179,6 +182,25 @@ class MachineControlChannelRegistry:
         # device that dropped moments ago waits out its reconnect; one offline
         # for longer than the grace fails at once.
         self._disconnected_at: dict[tuple[int, str], float] = {}
+        # Machines this process itself disconnected to hand the host to its
+        # successor (drain complete). They did not go offline: until this
+        # process exits, its reads keep describing them as they were, so a page
+        # still reading here during the handoff does not show "The machine
+        # running this session is offline" and disable Send for the few
+        # seconds before the successor takes the channel back. Bounded by
+        # HANDOFF_PRESENCE_SECONDS, so a process that stays up (a rolled-back
+        # handoff) does not vouch for a machine that never came back.
+        self._handed_off: dict[tuple[int, str], tuple[MachineControlConnectionInfo, float]] = {}
+
+    def _handed_off_info(self, key: tuple[int, str]) -> MachineControlConnectionInfo | None:
+        entry = self._handed_off.get(key)
+        if entry is None:
+            return None
+        info, handed_at = entry
+        if time.monotonic() - handed_at > HANDOFF_PRESENCE_SECONDS:
+            self._handed_off.pop(key, None)
+            return None
+        return info
 
     def _notify_changed(self) -> None:
         changed, self._changed = self._changed, asyncio.Event()
@@ -242,6 +264,8 @@ class MachineControlChannelRegistry:
             provider_models=_normalized_provider_models(provider_models),
         )
         async with self._lock:
+            # A real channel again: from here a drop is a real disconnect.
+            self._handed_off.pop(key, None)
             replaced = self._connections.get(key)
             if replaced is not None and replaced.websocket is websocket:
                 replaced = None
@@ -341,7 +365,11 @@ class MachineControlChannelRegistry:
             del self._connections[key]
             self._disconnected_at[key] = time.monotonic()
             self._fail_pending_for_key(key, "Machine control channel disconnected")
+            handed_off = self._handed_off_info(key) is not None
         self._notify_changed()
+        if handed_off:
+            logger.info("Machine control channel handed off owner=%s device=%s", owner_id, device_id)
+            return True
         logger.info("Unregistered machine control channel for owner=%s device=%s", owner_id, device_id)
         publish_machines_update(owner_id=owner_id, device_id=device_id, reason="disconnected")
         return True
@@ -357,17 +385,29 @@ class MachineControlChannelRegistry:
             connection.info = replace(connection.info, last_seen_at=_utc_now())
 
     def info(self, *, owner_id: int, device_id: str) -> MachineControlConnectionInfo | None:
-        connection = self._connections.get((owner_id, device_id))
-        return connection.info if connection is not None else None
+        key = (owner_id, device_id)
+        connection = self._connections.get(key)
+        if connection is not None:
+            return connection.info
+        return self._handed_off_info(key)
 
     def list_for_owner(self, *, owner_id: int) -> list[MachineControlConnectionInfo]:
-        """Return infos for every currently-connected machine belonging to owner."""
-        return [connection.info for (conn_owner, _device), connection in self._connections.items() if conn_owner == owner_id]
+        """Return infos for every connected machine belonging to owner, and any handed to a successor."""
+        infos = {device: connection.info for (conn_owner, device), connection in self._connections.items() if conn_owner == owner_id}
+        for handed_owner, device in list(self._handed_off):
+            info = self._handed_off_info((handed_owner, device)) if handed_owner == owner_id else None
+            if info is not None:
+                infos.setdefault(device, info)
+        return list(infos.values())
 
     async def broadcast_host_lifecycle(self, frame: Mapping[str, Any], *, close_after: bool = False) -> int:
         """Send a host.lifecycle text frame to every connected Machine Agent."""
         async with self._lock:
             connections = tuple(self._connections.values())
+            if close_after:
+                handed_at = time.monotonic()
+                for key, connection in self._connections.items():
+                    self._handed_off[key] = (connection.info, handed_at)
 
         async def send(connection: _MachineControlConnection) -> bool:
             acquired = False
@@ -400,7 +440,8 @@ class MachineControlChannelRegistry:
         return sum(results)
 
     def is_online(self, *, owner_id: int, device_id: str) -> bool:
-        return (owner_id, device_id) in self._connections
+        key = (owner_id, device_id)
+        return key in self._connections or self._handed_off_info(key) is not None
 
     def supports(self, *, owner_id: int, device_id: str, capability: str) -> bool:
         info = self.info(owner_id=owner_id, device_id=device_id)
@@ -592,6 +633,7 @@ class MachineControlChannelRegistry:
             self._pending.clear()
             self._connections.clear()
             self._disconnected_at.clear()
+            self._handed_off.clear()
 
     def _fail_pending_for_key(self, key: tuple[int, str], message: str) -> None:
         for command_id, pending in list(self._pending.items()):
