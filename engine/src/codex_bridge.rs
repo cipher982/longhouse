@@ -1,3 +1,4 @@
+use crate::request_id::TagRequest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -7040,6 +7041,7 @@ impl BridgeRuntimeSink {
             .http
             .post(&url)
             .header("X-Agents-Token", &self.api_token)
+            .tag_request("runtime/events/batch")
             .timeout(LIVE_RUNTIME_EVENT_TIMEOUT)
             .json(&json!({ "events": events }))
             .send()
@@ -7104,6 +7106,7 @@ impl BridgeRuntimeSink {
                 .http
                 .post(&url)
                 .header("X-Agents-Token", &self.api_token)
+                .tag_request("runtime/events/batch")
                 .json(&json!({ "events": events.clone() }))
                 .send()
                 .await

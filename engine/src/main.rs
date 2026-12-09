@@ -127,6 +127,7 @@ mod pty_relay;
 mod qa_fault;
 mod raw_records;
 mod report_bundle;
+mod request_id;
 mod resource_usage;
 mod scheduler;
 mod shipping;

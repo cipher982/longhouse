@@ -780,6 +780,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request
             .send()
             .await
@@ -946,6 +947,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request.send().await.context("POST failed")?;
         let status = response.status();
         let headers = response.headers().clone();
@@ -1006,6 +1008,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request.send().await.context("PUT failed")?;
         let status = response.status();
         let response_headers = response.headers().clone();
@@ -1041,6 +1044,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let resp = request.send().await.context("GET failed")?;
         let resp = resp.error_for_status().context("GET returned non-2xx")?;
         resp.json::<T>().await.context("GET returned invalid JSON")
@@ -1064,6 +1068,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request
             .send()
             .await
@@ -1184,6 +1189,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request
             .send()
             .await
@@ -1236,6 +1242,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request
             .send()
             .await
@@ -1278,6 +1285,7 @@ impl ShipperClient {
         if let Some(request_timeout) = request_timeout {
             request = request.timeout(request_timeout);
         }
+        request = crate::request_id::tag(request, &url);
         let response = request
             .send()
             .await
@@ -1562,6 +1570,12 @@ mod tests {
                     .find(|(name, _)| name.trim() == "content-length")
                     .and_then(|(_, value)| value.trim().parse::<usize>().ok())
                     .unwrap_or_default();
+                assert!(
+                    headers.lines().any(|line| line
+                        .strip_prefix("x-longhouse-request-id: ")
+                        .is_some_and(|id| id.len() == 36)),
+                    "every shipped request carries a minted request id: {headers}"
+                );
                 let body_start = header_end + 4;
                 let mut remaining =
                     content_length.saturating_sub(bytes.len().saturating_sub(body_start));

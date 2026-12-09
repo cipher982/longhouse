@@ -82,7 +82,7 @@ libc = "0.2"
 chrono = { version = "0.4", features = ["serde"] }
 
 # UUID
-uuid = { version = "1", features = ["v4", "v5"] }
+uuid = { version = "1", features = ["v4", "v5", "v7"] }
 
 # Canonical storage identity framing
 unicode-normalization = "0.1"

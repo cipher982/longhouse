@@ -5,6 +5,7 @@
 //! with the startup error. A provider exit after confirmation is ordinary Helm
 //! lifecycle, not a launch abort.
 
+use crate::request_id::TagRequest;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -953,6 +954,7 @@ pub fn register_managed_launch_with_timeout(
         let response = runtime_host_client()
             .post(endpoint)
             .header("X-Agents-Token", device_token)
+            .tag_request("launch-lifecycle")
             .json(payload)
             .timeout(timeout)
             .send()
@@ -1051,6 +1053,7 @@ pub async fn report_launch_outcome(
             url.trim_end_matches('/')
         ))
         .header("X-Agents-Token", device_token)
+        .tag_request("launch-outcome")
         .json(&json!({
             "run_id": run_id,
             "outcome": outcome.as_wire(),

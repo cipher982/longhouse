@@ -770,6 +770,8 @@ async fn call_coordination_tool(id: Value, params: Option<&Value>, state: &Bridg
         _ => return rpc_error(id, -32601, &format!("unknown coordination tool: {name}")),
     };
     request = request.header("X-Agents-Token", request_token);
+    // One id for the logical request; its 429/401 retries reuse it.
+    request = crate::request_id::tag(request, name);
     let retry_safe = !matches!(name, "send" | "reply")
         || arguments
             .get("client_request_id")

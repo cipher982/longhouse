@@ -323,6 +323,14 @@ pub(super) async fn run_once(
         );
     }
 
+    // One id per connect attempt; the server logs it beside the handshake.
+    let handshake_request_id = crate::request_id::mint();
+    tracing::info!(request_id = %handshake_request_id, url = %ws_url, "connecting machine control websocket");
+    request.headers_mut().insert(
+        crate::request_id::REQUEST_ID_HEADER,
+        HeaderValue::from_str(&handshake_request_id).context("invalid request id header")?,
+    );
+
     let (mut stream, _) = tokio::time::timeout(
         Duration::from_secs(if host_link.is_updating() {
             CONTROL_UPDATE_CONNECT_TIMEOUT_SECS
