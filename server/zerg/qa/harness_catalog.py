@@ -167,21 +167,6 @@ class HarnessCatalog:
             "observed_at": now.isoformat(timespec="microseconds").replace("+00:00", "Z"),
         }
         evidence_hash = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
-        self._catalog.execute(
-            "INSERT INTO fact_heads (family, subject_key, source, source_epoch, session_id, ordering_mode, source_seq, evidence_hash, "
-            "observed_at, valid_until, value_json, raw_locator, updated_commit_seq, received_at) "
-            "VALUES ('control', ?, ?, ?, ?, 'observed_at', NULL, ?, ?, NULL, ?, NULL, 1, ?)",
-            (
-                f"connection:{connection_id}:{lease_generation}",
-                source,
-                lease_generation,
-                session_id,
-                evidence_hash,
-                stamp,
-                json.dumps(value),
-                stamp,
-            ),
-        )
         valid_until_stamp = (now + timedelta(milliseconds=900_000)).replace(tzinfo=None).isoformat(sep=" ")
         self._catalog.execute(
             "UPDATE live_session_connections SET control_source = ?, control_state = 'attached', "
