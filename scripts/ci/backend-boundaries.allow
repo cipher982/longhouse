@@ -1,0 +1,20 @@
+# Shrink-only allowlist for backend architecture boundaries.
+# Format: `<rule>: <key>  # <reason>`. Checked by scripts/ci/check_backend_boundaries.py (make validate).
+#
+# This list is a ratchet and only shrinks:
+#   * a new violation fails the check, and adding a line here is not a fix (with --base REV
+#     the check also fails on any entry the base did not carry);
+#   * a line whose violation is gone fails the check: delete it in the commit that fixes the violation;
+#   * zero-violation rules (root-api-route, agents-base, models/ -> services|routers,
+#     catalogd|searchd -> routers) cannot be allowlisted.
+
+layer-import: server/zerg/services/host_render.py -> server/zerg/routers/agents_storage_v2.py  # reads storage_v2 media bytes; extract shared reader into services/
+layer-import: server/zerg/services/import_status.py -> server/zerg/routers/agents_search.py  # reads search coverage helper; extract shared helper into services/ or searchd/
+layer-import: server/zerg/services/session_continuation.py -> server/zerg/routers/agents_storage_v2.py  # reads storage_v2 session events page; extract shared reader into services/
+layer-import: server/zerg/services/storage_v2_turn_index.py -> server/zerg/routers/agents_storage_v2.py  # imports worker queue timeout constant; move constant to services/ or config
+layer-import: server/zerg/services/storage_v2_workspace.py -> server/zerg/routers/agents_storage_v2.py  # reads storage_v2 session events page; extract shared reader into services/
+
+router-db-commit: server/zerg/routers/device_tokens.py:validate_device_token  # debounced last_used_at fallback when WriteSerializer is unconfigured; move helper out of routers/
+
+legacy-runtime-state: server/zerg/db_migrations.py:_IDENTITY_CHILD_THREAD_TABLES  # legacy migration backfill inspection of historical session_runtime_state table
+legacy-runtime-state: server/zerg/db_migrations.py:_needs_session_identity_kernel_backfill  # legacy migration backfill check for historical session_runtime_state.run_id

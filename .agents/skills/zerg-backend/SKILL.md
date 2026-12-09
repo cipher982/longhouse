@@ -47,3 +47,11 @@ test noticing at once.
 
 Tests for the backend: `zerg-testing`. Existing systems before you build a new
 one: `longhouse-concepts`.
+
+Deterministic ratchets (`make validate-backend-boundaries`, backed by
+`scripts/ci/check_backend_boundaries.py` and `scripts/ci/backend-boundaries.allow`)
+enforce five of these invariants automatically: layer import boundaries
+(`models/` -> no `services`/`routers`, `catalogd/` and `searchd/` -> no `routers`,
+no new `services/` -> `routers`), no new `.commit()` in `routers/`, no new
+`session_runtime_state` references, no `/api/*` routes on root `app`, and
+`AgentsBase` inheritance for agent infrastructure models.

@@ -221,15 +221,15 @@ repos:
         pass_filenames: false
 
       # -----------------------------------------------------------------------
-      # Warn on new db.commit() in routers (prefer WriteSerializer)
+      # Backend architecture ratchets (layer imports, router db.commit(),
+      # legacy session_runtime_state, root /api routes, AgentsBase)
       # -----------------------------------------------------------------------
-      - id: check-db-commits
-        name: Check db.commit() in routers
-        entry: scripts/ci/check-db-commits.sh
+      - id: backend-boundaries
+        name: Check backend boundaries
+        entry: python3 scripts/ci/check_backend_boundaries.py check
         language: system
-        files: ^server/zerg/routers/.*\.py$
+        files: ^(server/zerg/.*\.py|scripts/ci/backend-boundaries\.allow)$
         pass_filenames: false
-        verbose: true
 
       # -----------------------------------------------------------------------
       # Vulture dead code detection (unused functions/classes/variables)

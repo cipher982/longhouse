@@ -82,6 +82,7 @@ PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 .PHONY: validate-format validate-legacy-nouns validate-engine-format validate-session-mode-definitions
 .PHONY: validate-dogfood-sensitive-paths validate-precommit-autofix
 .PHONY: validate-verifier-boundary
+.PHONY: validate-backend-boundaries
 .PHONY: provider-release-proof-universal-live-smoke provider-capability-coordination-proof
 .PHONY: test-isolation
 .PHONY: affected-check
@@ -754,6 +755,7 @@ VALIDATE_MEMBERS := \
 	validate-dogfood-sensitive-paths \
 	validate-precommit-autofix \
 	validate-verifier-boundary \
+	validate-backend-boundaries \
 	validate-provider-cli-canaries \
 	validate-ops-scripts \
 	validate-deploy-window-probe \
@@ -868,6 +870,10 @@ validate-verifier-boundary: ## @internal Verifier/subject import boundary and it
 	@python3 scripts/tests/verifier-boundary.test.py
 	@python3 scripts/tests/separation-of-duties.test.py
 	@python3 scripts/ci/verifier_boundary.py check
+
+validate-backend-boundaries: ## @internal Backend layer, router commit, legacy runtime state, root /api, and AgentsBase ratchets
+	@python3 scripts/tests/backend-boundaries.test.py
+	@python3 scripts/ci/check_backend_boundaries.py check
 
 validate-affected-check: ## @internal Affected-path glob and dirty-tree contract
 	@cd server && uv run --no-sync python ../scripts/tests/affected.test.py
