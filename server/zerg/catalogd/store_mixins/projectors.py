@@ -28,26 +28,24 @@ from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import _current_commit_seq
-
-# store.py imports this module after defining these, at its end.
-from zerg.catalogd.store import _PROJECTOR_REPAIR_BATCH
-from zerg.catalogd.store import _PROJECTOR_ROWS_BY_CLAIM_TOKEN
-from zerg.catalogd.store import _PROJECTOR_SCAN_CHUNK
-from zerg.catalogd.store import _SEARCH_CLAIM_NEWEST_FIRST_WALK
-from zerg.catalogd.store import ACTIVE_PROJECTORS
-from zerg.catalogd.store import KNOWN_PROJECTORS
-from zerg.catalogd.store import PERMANENT_FAILURE_RETRY_INTERVAL
-from zerg.catalogd.store import SEARCH_CLAIM_WALK_BACKLOG
-from zerg.catalogd.store import SEARCH_CLAIM_WALK_RESTART_SECONDS
-from zerg.catalogd.store import SEARCH_REPROJECT_SETTLE
-from zerg.catalogd.store import SEMANTIC_PROJECTOR_ID
-from zerg.catalogd.store import ProjectorRepairPlan
-from zerg.catalogd.store import _as_aware_utc
-from zerg.catalogd.store import _encode_datetime
-from zerg.catalogd.store import _projector_repair_predicates
-from zerg.catalogd.store import _projector_state_dto
-from zerg.catalogd.store import _read_snapshot
-from zerg.catalogd.store import _write_transaction
+from zerg.catalogd.store_mixins._common import ACTIVE_PROJECTORS
+from zerg.catalogd.store_mixins._common import KNOWN_PROJECTORS
+from zerg.catalogd.store_mixins._common import SEARCH_CLAIM_WALK_BACKLOG
+from zerg.catalogd.store_mixins._common import SEARCH_CLAIM_WALK_RESTART_SECONDS
+from zerg.catalogd.store_mixins._common import SEARCH_REPROJECT_SETTLE
+from zerg.catalogd.store_mixins._common import SEMANTIC_PROJECTOR_ID
+from zerg.catalogd.store_mixins._common import _as_aware_utc
+from zerg.catalogd.store_mixins._common import _encode_datetime
+from zerg.catalogd.store_mixins._common import _read_snapshot
+from zerg.catalogd.store_mixins._common import _write_transaction
+from zerg.catalogd.store_mixins._provider_facts import PERMANENT_FAILURE_RETRY_INTERVAL
+from zerg.catalogd.store_mixins._storage_render import _PROJECTOR_REPAIR_BATCH
+from zerg.catalogd.store_mixins._storage_render import _PROJECTOR_ROWS_BY_CLAIM_TOKEN
+from zerg.catalogd.store_mixins._storage_render import _PROJECTOR_SCAN_CHUNK
+from zerg.catalogd.store_mixins._storage_render import _SEARCH_CLAIM_NEWEST_FIRST_WALK
+from zerg.catalogd.store_mixins._storage_render import ProjectorRepairPlan
+from zerg.catalogd.store_mixins._storage_render import _projector_repair_predicates
+from zerg.catalogd.store_mixins._storage_render import _projector_state_dto
 from zerg.embedding_space import EMBEDDING_PROJECTOR_ID
 
 

@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 import zerg.catalogd.handlers as handlers
+import zerg.catalogd.state_writer as state_writer
 import zerg.catalogd.store as store
 import zerg.catalogd.store_mixins as store_mixins
 
@@ -23,7 +24,7 @@ import zerg.catalogd.store_mixins as store_mixins
 def patch_store_global(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
     original = getattr(store, name)
     modules = (
-        [store, handlers]
+        [store, handlers, state_writer]
         + [importlib.import_module(f"{store_mixins.__name__}.{info.name}") for info in pkgutil.iter_modules(store_mixins.__path__)]
         + [importlib.import_module(f"{handlers.__name__}.{info.name}") for info in pkgutil.iter_modules(handlers.__path__)]
     )

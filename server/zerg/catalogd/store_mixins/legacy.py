@@ -13,11 +13,9 @@ from sqlalchemy import select
 
 from zerg.catalogd.models import LegacyMigrationRun
 from zerg.catalogd.state_writer import _current_commit_seq
-
-# store.py imports this module after defining these, at its end.
-from zerg.catalogd.store import _legacy_migration_run_dto
-from zerg.catalogd.store import _legacy_migration_summary
-from zerg.catalogd.store import _read_snapshot
+from zerg.catalogd.store_mixins._common import _read_snapshot
+from zerg.catalogd.store_mixins._session_facts import _legacy_migration_run_dto
+from zerg.catalogd.store_mixins._session_facts import _legacy_migration_summary
 
 
 class LegacyMigrationMixin:

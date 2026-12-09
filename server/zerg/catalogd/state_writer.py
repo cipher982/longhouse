@@ -42,6 +42,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import SQLAlchemyError
 
 from zerg.catalogd.schema import catalog_meta
+from zerg.catalogd.store_mixins._common import _StageTimer
 from zerg.machine_evidence import MAX_MACHINE_EVIDENCE_BYTES
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import canonical_value_json
@@ -1461,8 +1462,6 @@ def _apply_shadow_reducer(
     commit_seq: int,
 ) -> dict[str, Any]:
     """Apply validated schema-v3 heartbeat evidence directly to typed live state."""
-
-    from zerg.catalogd.store_mixins._common import _StageTimer
 
     timer = _StageTimer("shadow_reducer")
     try:

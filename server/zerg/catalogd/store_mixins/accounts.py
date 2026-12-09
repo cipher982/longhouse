@@ -19,16 +19,14 @@ from zerg.auth.device_token_policy import device_token_expired
 from zerg.catalogd.schema import catalog_meta
 from zerg.catalogd.state_writer import _advance_commit_seq
 from zerg.catalogd.state_writer import _current_commit_seq
-
-# store.py imports this module after defining these, at its end.
-from zerg.catalogd.store import DEVICE_TOKEN_LIMIT_PER_OWNER
-from zerg.catalogd.store import _as_aware_utc
-from zerg.catalogd.store import _decode_json_object
-from zerg.catalogd.store import _encode_datetime
-from zerg.catalogd.store import _is_oss_trial_owner
-from zerg.catalogd.store import _read_snapshot
-from zerg.catalogd.store import _user_dto
-from zerg.catalogd.store import _write_transaction
+from zerg.catalogd.store_mixins._common import DEVICE_TOKEN_LIMIT_PER_OWNER
+from zerg.catalogd.store_mixins._common import _as_aware_utc
+from zerg.catalogd.store_mixins._common import _decode_json_object
+from zerg.catalogd.store_mixins._common import _encode_datetime
+from zerg.catalogd.store_mixins._common import _is_oss_trial_owner
+from zerg.catalogd.store_mixins._common import _read_snapshot
+from zerg.catalogd.store_mixins._common import _user_dto
+from zerg.catalogd.store_mixins._common import _write_transaction
 from zerg.models.live_store import LiveAPNSDeviceRegistration
 from zerg.models.live_store import LiveAPNSLiveActivityRegistration
 from zerg.models.live_store import LiveDeviceToken
