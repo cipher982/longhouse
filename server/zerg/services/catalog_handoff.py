@@ -123,6 +123,10 @@ class CatalogHandoff:
                 raise CatalogHandoffAborted("catalog handoff permit did not arrive before the attempt cutoff")
             await asyncio.sleep(_PERMIT_POLL_SECONDS)
         self._mark("permit")
+        from zerg.services.runtime_admission import runtime_admission
+
+        # Writes closed just before this permit: count "back by" from here.
+        runtime_admission().count_expected_window_from_permit()
         logger.info("catalog handoff permitted attempt_id=%s", self.attempt_id)
 
     async def announce_bound(self, port: int) -> None:

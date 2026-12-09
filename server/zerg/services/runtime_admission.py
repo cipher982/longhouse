@@ -74,6 +74,14 @@ def _parse_claim_time(value: object) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
+def _parse_window_seconds(value: str | None) -> float | None:
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return seconds if 0 < seconds < 3600 else None
+
+
 def _format_claim_time(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") if value is not None else None
 
@@ -129,6 +137,10 @@ class RuntimeAdmission:
         }
         if any(value is not None for value in env_horizons.values()):
             self._set_claim_horizons(env_horizons, DEFAULT_PENDING_HORIZONS_SECONDS)
+        # How long the deployer expects writes to stay closed, counted from the
+        # drain. A warm candidate starts before the drain, so it re-counts this
+        # from its handoff permit (count_expected_window_from_permit).
+        self._claim_expected_window_seconds = _parse_window_seconds(os.getenv("LONGHOUSE_CLAIM_EXPECTED_WINDOW_SECONDS"))
 
     def _set_default_claim_horizons(self, defaults: dict[str, int]) -> None:
         now = datetime.now(timezone.utc)
@@ -143,6 +155,26 @@ class RuntimeAdmission:
         self._claim_cutoff = values.get("cutoff") or now + timedelta(seconds=defaults["cutoff"])
         if self._claim_deadline > self._claim_cutoff:
             self._claim_deadline = self._claim_cutoff
+
+    def count_expected_window_from_permit(self) -> None:
+        """Move "back by" to the handoff permit plus the expected window.
+
+        The control plane starts a warm candidate 6-18 s before it drains the
+        predecessor, so the "back by" in this process's environment was counted
+        from before writes closed: every warm deploy after a tenant's first
+        showed "Update is taking longer than usual" as soon as clients saw it.
+        The permit comes right after the drain, so counting from it is honest
+        and at most the drain's length late. It never moves earlier or past
+        the cutoff.
+        """
+        window = self._claim_expected_window_seconds
+        if window is None:
+            return
+        counted = datetime.now(timezone.utc) + timedelta(seconds=window)
+        if self._claim_cutoff is not None:
+            counted = min(counted, self._claim_cutoff)
+        if self._claim_expected_back_by is None or counted > self._claim_expected_back_by:
+            self._claim_expected_back_by = counted
 
     def _admission_unlocked(self) -> str:
         if self._state in {"open", "reopened"} and not self._startup_closed:

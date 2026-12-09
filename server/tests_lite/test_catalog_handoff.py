@@ -60,6 +60,36 @@ async def test_warm_marker_then_waits_for_its_own_attempts_permit(tmp_path) -> N
 
 
 @pytest.mark.asyncio
+async def test_back_by_counts_from_the_permit_not_from_the_candidates_start(monkeypatch, tmp_path) -> None:
+    """The control plane starts a warm candidate 6-18 s before the drain; its
+    environment's "back by" was already near when clients first saw the update."""
+    import zerg.services.runtime_admission as admission_module
+
+    started = datetime.now(UTC)
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
+    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_ATTEMPT_ID", "a-1")
+    monkeypatch.setenv("LONGHOUSE_CLAIM_EXPECTED_BACK_BY", (started + timedelta(seconds=2)).isoformat())
+    monkeypatch.setenv("LONGHOUSE_CLAIM_CUTOFF", (started + timedelta(minutes=10)).isoformat())
+    monkeypatch.setenv("LONGHOUSE_CLAIM_EXPECTED_WINDOW_SECONDS", "30")
+    runtime = RuntimeAdmission()
+    monkeypatch.setattr(admission_module, "_RUNTIME_ADMISSION", runtime)
+    before = datetime.fromisoformat(runtime.host_lifecycle()["expected_back_by"].replace("Z", "+00:00"))
+    assert before < started + timedelta(seconds=3)
+
+    handoff = _handoff(tmp_path)
+    waiter = asyncio.create_task(handoff.wait_for_permit())
+    await asyncio.sleep(0.05)
+    _permit(handoff)
+    await asyncio.wait_for(waiter, timeout=1)
+    permitted = datetime.now(UTC)
+
+    served = runtime.host_lifecycle()
+    assert served["state"] == "updating"
+    back_by = datetime.fromisoformat(served["expected_back_by"].replace("Z", "+00:00"))
+    assert permitted + timedelta(seconds=29) <= back_by <= permitted + timedelta(seconds=30)
+
+
+@pytest.mark.asyncio
 async def test_permit_wait_ends_at_the_attempt_cutoff(tmp_path) -> None:
     handoff = _handoff(tmp_path, cutoff=datetime.now(UTC) + timedelta(seconds=0.05))
     with pytest.raises(CatalogHandoffAborted):
