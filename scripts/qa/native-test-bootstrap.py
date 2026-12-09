@@ -332,6 +332,12 @@ def main() -> int:
         environment["LONGHOUSE_NATIVE_SMOKE_ARTIFACT_DIR"] = str(
             scratch / "artifacts/native-installer"
         )
+    if not hosted:
+        # A job that a newer push cancels is killed before its `finally` reaches
+        # remove_simulators, and its booted simulator (about 260 processes) stays up: four
+        # of them used up the runner user's process limit on 2026-12-09. This job holds the
+        # bench lock, so no simulator left now belongs to a running job.
+        remove_simulators(environment)
     if not hosted and uses_xcode(args.target):
         environment["IOS_DERIVED_DATA_PATH"] = str(kept_derived_data(runner_temp))
         environment["IOS_DERIVED_DATA_KEPT"] = "1"
