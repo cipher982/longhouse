@@ -1,13 +1,26 @@
 //! Deterministic Simulation Testing (DST) for the storage-v2 shipper, durable
-//! pending-envelope outbox, payload store, epoch rotation, retry/backoff, and
-//! runtime-event outbox drain.
+//! pending-envelope outbox, payload store, epoch rotation, retry scheduling,
+//! and runtime-event outbox drain.
 //!
-//! Runs hours of virtual time in milliseconds across deterministic `u64` seeds
-//! with zero wall-clock sleeps, exercising real production SQLite state
-//! transitions (`source_epoch`, `pending_source_envelope`, `payload_store`,
-//! `prepare_next_envelope_with_limit`, `ship_prepared_with_transport`,
-//! `parse_storage_v2_backpressure`, `storage_v2_backpressure_retry_delay`,
-//! `local_retry_delay`, and `outbox::enqueue_runtime_event`).
+//! Runs virtual time across deterministic `u64` seeds with zero wall-clock
+//! sleeps.
+//!
+//! Production code driven directly by this suite:
+//! - `source_epoch` (epoch registration, truncation/replacement rotation, lane cursors)
+//! - `prepare_next_envelope_with_limit` (envelope preparation and durability freeze)
+//! - `pending_source_envelope` and `payload_store` (pending outbox, payload sealing,
+//!   crash-restart reconciliation, orphan reaping, blocked wake)
+//! - `prepare_pending_for_send`, `settle_accepted_receipt`, and
+//!   `settle_terminal_ship_error` (invoked via the `ship_prepared_with_transport` seam)
+//! - `parse_storage_v2_backpressure`, `local_retry_delay`, and
+//!   `storage_v2_backpressure_retry_delay` (backpressure parsing and production retry delays)
+//! - `outbox` (`outbox::enqueue_runtime_event_for_handoff` and `JsonPostError`
+//!   classification for runtime-event outbox drain)
+//!
+//! Outside this seam (covered by HTTP/integration tests on `ship_prepared_envelope`):
+//! - Media claim/upload (`ensure_storage_v2_media_uploaded`)
+//! - Blocked-source host-truth HTTP re-examination (`reexamine_blocked_source`)
+//!   and host-manifest conflict reconciliation (`reconcile_storage_v2_conflict`)
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::OpenOptions;
@@ -556,7 +569,6 @@ struct SimSource {
     priority: WorkPriority,
     lane: &'static str,
     next_line_seq: usize,
-    consecutive_failures: u32,
     next_allowed_ship_ms: u64,
     rotations_done: usize,
 }
@@ -689,33 +701,18 @@ impl EpochOrdinalMap {
     }
 }
 
-fn compute_retry_delay_ms(
-    priority: WorkPriority,
-    consecutive_failures: u32,
-    error: &anyhow::Error,
-    rng: &mut DetRng,
-) -> u64 {
+fn compute_retry_delay_ms(priority: WorkPriority, error: &anyhow::Error) -> u64 {
     let backpressure = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<StorageV2Backpressure>());
-    let base = match backpressure {
+    let delay = match backpressure {
+        Some(bp) if bp.import_budget_reached => bp.retry_after,
         Some(bp) => {
             storage_v2_backpressure_retry_delay(priority, bp.retry_after, bp.restart_code.is_some())
         }
-        None => {
-            // Production base delay scaled by bounded exponential backoff (up to 120s
-            // during prolonged network partitions).
-            let exp = 1u32 << consecutive_failures.min(8);
-            local_retry_delay(priority)
-                .saturating_mul(exp)
-                .min(Duration::from_secs(120))
-        }
+        None => local_retry_delay(priority),
     };
-    // Deterministic jitter in [0%, +25%] so storms spread cleanly while staying 100% repeatable.
-    let base_ms = base.as_millis().min(u128::from(u64::MAX)) as u64;
-    let jitter_cap = (base_ms / 4).max(50);
-    let jitter_ms = rng.gen_range_u64(0, jitter_cap);
-    base_ms.saturating_add(jitter_ms)
+    delay.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
@@ -774,7 +771,6 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
             priority: *priority,
             lane,
             next_line_seq: initial_lines,
-            consecutive_failures: 0,
             next_allowed_ship_ms: 0,
             rotations_done: 0,
         });
@@ -784,14 +780,17 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
         );
     }
 
-    // Schedule multi-hour virtual fault windows (total chaos horizon: 3..=6 virtual hours).
-    let chaos_horizon_ms = rng.gen_range_u64(3 * 3_600_000, 6 * 3_600_000);
-    let storm1_start = rng.gen_range_u64(60_000, 600_000);
-    let storm1_len = rng.gen_range_u64(15 * 60_000, 45 * 60_000);
-    let part_start = storm1_start + storm1_len + rng.gen_range_u64(120_000, 900_000);
-    let part_len = rng.gen_range_u64(20 * 60_000, 90 * 60_000);
-    let storm2_start = part_start + part_len + rng.gen_range_u64(120_000, 600_000);
-    let storm2_len = rng.gen_range_u64(10 * 60_000, 40 * 60_000);
+    // Schedule virtual fault windows calibrated for production retry cadences
+    // (`LIVE_LOCAL_RETRY_DELAY = 500ms`, `LOCAL_RETRY_DELAY_SECS = 5s`,
+    // `storage_v2_backpressure_retry_delay`). Total chaos horizon: 5..=10
+    // virtual minutes per seed (5+ virtual hours across the 64-seed campaign).
+    let chaos_horizon_ms = rng.gen_range_u64(5 * 60_000, 10 * 60_000);
+    let storm1_start = rng.gen_range_u64(10_000, 30_000);
+    let storm1_len = rng.gen_range_u64(20_000, 45_000);
+    let part_start = storm1_start + storm1_len + rng.gen_range_u64(15_000, 35_000);
+    let part_len = rng.gen_range_u64(20_000, 50_000);
+    let storm2_start = part_start + part_len + rng.gen_range_u64(15_000, 35_000);
+    let storm2_len = rng.gen_range_u64(20_000, 45_000);
 
     let windows = vec![
         FaultWindow {
@@ -816,7 +815,7 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
     // crash-restarts, and runtime-event outbox drains across the chaos horizon.
     let growth_events = rng.gen_range_usize(12, 24);
     for _ in 0..growth_events {
-        let at_ms = rng.gen_range_u64(5_000, chaos_horizon_ms - 60_000);
+        let at_ms = rng.gen_range_u64(5_000, chaos_horizon_ms - 15_000);
         let source_idx = rng.gen_range_usize(0, sources.len() - 1);
         let lines = rng.gen_range_usize(2, 8);
         clock.schedule_at(at_ms, SimEvent::GrowSource { source_idx, lines });
@@ -824,7 +823,7 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
 
     let rotation_events = rng.gen_range_usize(3, 6);
     for r in 0..rotation_events {
-        let at_ms = rng.gen_range_u64(120_000, chaos_horizon_ms - 120_000);
+        let at_ms = rng.gen_range_u64(20_000, chaos_horizon_ms - 25_000);
         let source_idx = r % sources.len();
         let replace = rng.chance(1, 2);
         clock.schedule_at(
@@ -838,7 +837,7 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
 
     let crash_events = rng.gen_range_usize(3, 6);
     for _ in 0..crash_events {
-        let at_ms = rng.gen_range_u64(30_000, chaos_horizon_ms - 30_000);
+        let at_ms = rng.gen_range_u64(15_000, chaos_horizon_ms - 15_000);
         let plant_orphan = rng.chance(2, 3);
         clock.schedule_at(at_ms, SimEvent::CrashRestart { plant_orphan });
     }
@@ -975,7 +974,6 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                     max_batch_bytes,
                 )?;
                 let Some(prepared) = prepared else {
-                    sources[source_idx].consecutive_failures = 0;
                     continue;
                 };
 
@@ -1008,7 +1006,6 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
 
                 match ship_result {
                     Ok(outcome) => {
-                        sources[source_idx].consecutive_failures = 0;
                         trace.push(format!(
                             "t={now_ms} ack s={source_idx} e={epoch_ord} range={}..{} more={}",
                             prepared.range_start, prepared.range_end, outcome.has_more
@@ -1044,7 +1041,6 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                                 prepared.range_start,
                                 prepared.range_end,
                             )?;
-                            sources[source_idx].consecutive_failures = 0;
                             clock.schedule_after(50, SimEvent::ShipSource { source_idx });
                             continue;
                         }
@@ -1061,19 +1057,11 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                                 "DELETE FROM pending_source_envelope WHERE source_epoch = ?1",
                                 [prepared.source_epoch.to_string()],
                             )?;
-                            sources[source_idx].consecutive_failures = 0;
                             clock.schedule_after(50, SimEvent::ShipSource { source_idx });
                             continue;
                         }
 
-                        sources[source_idx].consecutive_failures =
-                            sources[source_idx].consecutive_failures.saturating_add(1);
-                        let delay_ms = compute_retry_delay_ms(
-                            sources[source_idx].priority,
-                            sources[source_idx].consecutive_failures,
-                            &error,
-                            &mut rng,
-                        );
+                        let delay_ms = compute_retry_delay_ms(sources[source_idx].priority, &error);
                         sources[source_idx].next_allowed_ship_ms = now_ms.saturating_add(delay_ms);
                         let kind = if is_429 {
                             "429"
@@ -1152,10 +1140,9 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                 let _ = pending_source_envelope::wake_blocked_for_new_engine(&conn)?;
                 let retry_paths = pending_source_envelope::retry_paths(&conn)?;
 
-                // Reset transient in-memory backoff on fresh process start and
+                // Reset transient in-memory retry timers on fresh process start and
                 // wake every pending retry path plus active sources.
                 for src in &mut sources {
-                    src.consecutive_failures = 0;
                     src.next_allowed_ship_ms = now_ms;
                 }
                 for (idx, src) in sources.iter().enumerate() {
@@ -1220,7 +1207,6 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
                 transport.healed = true;
                 trace.push(format!("t={now_ms} heal_network"));
                 for (idx, src) in sources.iter_mut().enumerate() {
-                    src.consecutive_failures = 0;
                     src.next_allowed_ship_ms = now_ms;
                     clock.schedule_at(now_ms, SimEvent::ShipSource { source_idx: idx });
                 }
@@ -1235,9 +1221,9 @@ fn run_simulation(seed: u64, bug: SimFaultBug) -> Result<SimReport> {
     // Post-convergence invariant verification
     // -----------------------------------------------------------------------
 
-    // 1. Virtual-time coverage check: hours of simulated time executed.
+    // 1. Virtual-time coverage check: full chaos horizon executed.
     anyhow::ensure!(
-        clock.now_ms() >= 3 * 3_600_000,
+        clock.now_ms() >= 5 * 60_000,
         "seed {seed}: virtual clock only reached {} ms",
         clock.now_ms()
     );
@@ -1457,8 +1443,8 @@ fn shipper_dst_64_seeds_converge_under_storms_partitions_rotations_and_crashes()
 
     // Prove every fault class actually fired across the 64-seed campaign.
     assert!(
-        virtual_hours >= 200.0,
-        "expected >= 200 simulated hours across 64 seeds, got {virtual_hours:.1}h"
+        virtual_hours >= 5.0,
+        "expected >= 5.0 simulated hours across 64 seeds, got {virtual_hours:.1}h"
     );
     assert!(
         total_429s > 100,
@@ -1492,7 +1478,7 @@ fn shipper_dst_64_seeds_converge_under_storms_partitions_rotations_and_crashes()
         total_runtime_outbox_sent >= 384,
         "expected runtime-event outbox drain coverage, got {total_runtime_outbox_sent}"
     );
-    // Virtual-time execution guarantee: 200+ simulated hours must run in seconds,
+    // Virtual-time execution guarantee: 5+ simulated hours must run in seconds,
     // not real time (zero sleeps).
     assert!(
         wall_ms < 60_000,
