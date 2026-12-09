@@ -1426,7 +1426,12 @@ class LaunchMixin:
                 latest_run = (
                     orm.query(LiveSessionRun)
                     .filter(LiveSessionRun.thread_id == thread.id)
-                    .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+                    .order_by(
+                        LiveSessionRun.ended_at.is_(None).desc(),
+                        LiveSessionRun.started_at.desc(),
+                        LiveSessionRun.ended_at.desc(),
+                        LiveSessionRun.id.desc(),
+                    )
                     .first()
                 )
                 if not is_console_origin:
@@ -2304,7 +2309,12 @@ class LaunchMixin:
                 latest_thread_run = (
                     orm.query(LiveSessionRun)
                     .filter(LiveSessionRun.thread_id == thread_id)
-                    .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+                    .order_by(
+                        LiveSessionRun.ended_at.is_(None).desc(),
+                        LiveSessionRun.started_at.desc(),
+                        LiveSessionRun.ended_at.desc(),
+                        LiveSessionRun.id.desc(),
+                    )
                     .first()
                 )
                 if (
@@ -2510,7 +2520,12 @@ class LaunchMixin:
                 latest_run_id = (
                     orm.query(LiveSessionRun.id)
                     .filter(LiveSessionRun.thread_id == run.thread_id)
-                    .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+                    .order_by(
+                        LiveSessionRun.ended_at.is_(None).desc(),
+                        LiveSessionRun.started_at.desc(),
+                        LiveSessionRun.ended_at.desc(),
+                        LiveSessionRun.id.desc(),
+                    )
                     .limit(1)
                     .scalar()
                 )

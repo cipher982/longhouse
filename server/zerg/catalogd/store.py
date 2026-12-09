@@ -1220,7 +1220,12 @@ def _enqueue_console_wake_turn(orm: Session, event: Any, *, observed_at: datetim
         latest_run_for_wake = (
             orm.query(LiveSessionRun)
             .filter(LiveSessionRun.thread_id == str(thread.id))
-            .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+            .order_by(
+                LiveSessionRun.ended_at.is_(None).desc(),
+                LiveSessionRun.started_at.desc(),
+                LiveSessionRun.ended_at.desc(),
+                LiveSessionRun.id.desc(),
+            )
             .first()
         )
         if latest_run_for_wake is None or str(latest_run_for_wake.launch_origin or "") != "console_turn":
@@ -1439,7 +1444,12 @@ def _record_console_invocation_closed_notice(orm: Session, event: Any, *, observ
     latest_run = (
         orm.query(LiveSessionRun)
         .filter(LiveSessionRun.thread_id == str(event.thread_id))
-        .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+        .order_by(
+            LiveSessionRun.ended_at.is_(None).desc(),
+            LiveSessionRun.started_at.desc(),
+            LiveSessionRun.ended_at.desc(),
+            LiveSessionRun.id.desc(),
+        )
         .first()
     )
     if latest_run is None or str(latest_run.id) != run_id or latest_run.ended_at is None:
@@ -3280,7 +3290,18 @@ def _session_fact_statements() -> SimpleNamespace:
         threads=select(thread_table)
         .where(thread_table.c.session_id.in_(session_ids))
         .order_by(thread_table.c.created_at.asc(), thread_table.c.id.asc()),
-        runs=select(run_table).where(run_table.c.thread_id.in_(thread_ids)).order_by(run_table.c.started_at.desc(), run_table.c.id.desc()),
+        # An active open run (ended_at IS NULL) always outranks already-ended
+        # runs on the same thread; otherwise a fast retry/continuation sharing
+        # the same started_at tick would let random UUID4 id ordering hide the
+        # active run behind the ended one.
+        runs=select(run_table)
+        .where(run_table.c.thread_id.in_(thread_ids))
+        .order_by(
+            run_table.c.ended_at.is_(None).desc(),
+            run_table.c.started_at.desc(),
+            run_table.c.ended_at.desc(),
+            run_table.c.id.desc(),
+        ),
         connections=select(connection_table)
         .where(connection_table.c.run_id.in_(bindparam("run_ids", expanding=True)))
         .order_by(connection_table.c.acquired_at.asc(), connection_table.c.id.asc()),

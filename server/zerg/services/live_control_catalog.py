@@ -141,7 +141,12 @@ def load_live_control_session(db: Session, session_id: UUID | str) -> LiveContro
         latest_run = (
             db.query(LiveSessionRun)
             .filter(LiveSessionRun.thread_id == str(row.primary_thread_id))
-            .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+            .order_by(
+                LiveSessionRun.ended_at.is_(None).desc(),
+                LiveSessionRun.started_at.desc(),
+                LiveSessionRun.ended_at.desc(),
+                LiveSessionRun.id.desc(),
+            )
             .first()
         )
         if latest_run is not None and latest_run.ended_at is None:
@@ -408,7 +413,12 @@ def live_control_command_block_reason(db: Session, *, session_id: UUID | str) ->
             LiveSessionThread.session_id == str(session_id),
             LiveSessionThread.is_primary == 1,
         )
-        .order_by(LiveSessionRun.started_at.desc(), LiveSessionRun.id.desc())
+        .order_by(
+            LiveSessionRun.ended_at.is_(None).desc(),
+            LiveSessionRun.started_at.desc(),
+            LiveSessionRun.ended_at.desc(),
+            LiveSessionRun.id.desc(),
+        )
         .first()
     )
     if latest_run is not None and normalize_utc(latest_run.ended_at) is not None:
