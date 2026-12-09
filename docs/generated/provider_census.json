@@ -469,6 +469,20 @@
     {
       "path": "engine/src/pipeline/parser.rs",
       "providers": [
+        "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "engine/src/pipeline/parser/io.rs",
+      "providers": [
+        "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "engine/src/pipeline/parser/tests.rs",
+      "providers": [
         "antigravity",
         "claude",
         "codex",
