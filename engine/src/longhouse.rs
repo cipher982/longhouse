@@ -71,6 +71,9 @@ mod pty_relay;
 #[path = "remote_session.rs"]
 mod remote_session;
 #[allow(dead_code)]
+#[path = "request_id.rs"]
+mod request_id;
+#[allow(dead_code)]
 #[path = "state/shipping_identity.rs"]
 mod shipping_identity;
 #[path = "slash_input.rs"]
