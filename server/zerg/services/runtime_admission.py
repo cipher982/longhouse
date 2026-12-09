@@ -111,6 +111,10 @@ class RuntimeAdmission:
         }
         self._lock = asyncio.Lock()
         self._reopen_event = asyncio.Event()
+        # Set when a drain closes writes, cleared when they reopen. A request
+        # that waits on a machine reply watches it: the drain waits for every
+        # admitted request, so such a wait must not hold the departing process.
+        self._writes_closing = asyncio.Event()
         self._initial_open_event = asyncio.Event()
         if not self._startup_closed:
             self._reopen_event.set()
@@ -240,6 +244,14 @@ class RuntimeAdmission:
             return False
         async with self._lock:
             return self._admission_unlocked() == "open"
+
+    @property
+    def writes_closing(self) -> bool:
+        return self._writes_closing.is_set()
+
+    async def wait_until_writes_close(self) -> None:
+        """Return once a drain has closed writes on this process."""
+        await self._writes_closing.wait()
 
     @property
     def initially_opened(self) -> bool:
@@ -377,6 +389,7 @@ class RuntimeAdmission:
             self._startup_closed = False
             self._claim_phase = "reopen"
             self._reopen_event.set()
+            self._writes_closing.clear()
             self._initial_open_event.set()
             result = self._snapshot_unlocked()
             result.update(
@@ -638,6 +651,7 @@ class RuntimeAdmission:
                 claim_cutoff=_format_claim_time(self._claim_cutoff),
             )
             self._state = "draining"
+            self._writes_closing.set()
             self._request_fingerprints[request_id] = fingerprint
             result = self._snapshot_unlocked()
             result.update(
@@ -876,6 +890,7 @@ class RuntimeAdmission:
                 self._claim_attempt_id = attempt_id
                 self._claim_phase = "reopen"
                 self._reopen_event.set()
+                self._writes_closing.clear()
                 self._initial_open_event.set()
                 result = self._snapshot_unlocked()
                 result.update(
@@ -956,6 +971,7 @@ class RuntimeAdmission:
             self._claim_attempt_id = attempt_id
             self._claim_phase = "reopen"
             self._reopen_event.set()
+            self._writes_closing.clear()
             self._initial_open_event.set()
             result = self._snapshot_unlocked()
             result.update(

@@ -6,9 +6,12 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections.abc import Coroutine
 from dataclasses import dataclass
 from datetime import datetime
 from datetime import timezone
+from typing import TYPE_CHECKING
+from typing import Any
 from uuid import UUID
 from uuid import uuid4
 
@@ -23,12 +26,15 @@ from zerg.services.session_turns import SESSION_TURN_STATE_FAILED
 from zerg.services.session_turns import SESSION_TURN_STATE_QUEUED
 from zerg.services.session_turns import SESSION_TURN_STATE_STARTING
 
+if TYPE_CHECKING:
+    from zerg.services.machine_control_channel import MachineControlCommandResponse
+
 CONSOLE_TURN_START_COMMAND = "session.turn.start"
 CONSOLE_TURN_INTERRUPT_COMMAND = "session.turn.interrupt"
 CONSOLE_INVOCATION_CLOSE_COMMAND = "session.invocation.close"
 CONSOLE_TURN_STEER_COMMAND = "session.turn.steer"
 CONSOLE_CONTROL_REPLY_TIMEOUT_SECONDS = 10
-_BACKGROUND_DISPATCH_TASKS: set[asyncio.Task[None]] = set()
+_BACKGROUND_DISPATCH_TASKS: set[asyncio.Task[Any]] = set()
 # `session.turn.start` replies only after the provider process is up. OMP's
 # engine adapter waits for the process's `ready` frame (RPC_READY_DEADLINE, 20 s
 # in engine/src/console_rpc.rs), then for its identity (8 s, omp_print.rs), then
@@ -617,8 +623,6 @@ async def enqueue_catalog_console_turn(
             raise ConsoleTurnUnavailable("report_not_found", "The staged bug report was not found") from exc
 
     from zerg.services.catalogd_supervisor import get_catalogd_client
-    from zerg.services.machine_control_channel import capability_ready
-    from zerg.services.machine_control_channel import get_machine_control_channel_registry
 
     client = get_catalogd_client()
     accepted_wall_ms = int(time.time() * 1000)
@@ -728,6 +732,101 @@ async def enqueue_catalog_console_turn(
             is_fresh=bool(turn.get("is_fresh", True)),
             origin=str(turn.get("origin") or "user"),
         )
+    try:
+        return await _dispatch_committed_turn(
+            client=client,
+            registry=registry,
+            owner_id=owner_id,
+            session_id=session_id,
+            message=message,
+            client_request_id=client_request_id,
+            async_accept=async_accept,
+            turn=turn,
+            turn_id=turn_id,
+            run_id=run_id,
+            receipt_id=receipt_id,
+            created=bool(result.get("created")),
+            accepted_wall_ms=accepted_wall_ms,
+            accepted_mono=accepted_mono,
+        )
+    except Exception:  # noqa: BLE001 - the turn is already stored
+        # The turn row is committed as `starting`; what failed is writing the
+        # machine's answer (a drain closed the catalog under this request, the
+        # catalog was busy). Answering "could not confirm this was saved"
+        # (input_receipt_unknown) about a stored turn sent people to Retry.
+        # `starting` is what the catalog holds; the successor's reconcile
+        # re-dispatches the same run_id and the engine joins it.
+        logger.exception("Console turn %s is stored but its start outcome was not recorded", turn_id)
+        return CatalogConsoleTurn(
+            turn_id=turn_id,
+            run_id=run_id,
+            state=SESSION_TURN_STATE_STARTING,
+            created=bool(result.get("created")),
+            receipt_id=receipt_id,
+            is_fresh=bool(turn.get("is_fresh", True)),
+            origin=str(turn.get("origin") or "user"),
+        )
+
+
+def _finish_abandoned_turn_start(task: asyncio.Task) -> None:
+    _BACKGROUND_DISPATCH_TASKS.discard(task)
+    if not task.cancelled():
+        task.exception()
+
+
+async def _turn_start_reply_unless_drained(
+    send: Coroutine[Any, Any, MachineControlCommandResponse],
+) -> MachineControlCommandResponse | None:
+    """The machine's turn-start reply, or None once a drain closes writes first.
+
+    The drain waits for every admitted request, and this one would hold it until
+    the machine answered (7.7 s on a canary deploy, up to the reply timeout),
+    then fail to record the answer in the closed catalog. The turn row is already
+    committed as `starting`, so the request stops waiting and says so; the
+    successor's reconcile re-sends the same run_id and the engine joins the run
+    it may already have started. The send keeps running until the machine
+    answers or times out, so its pending entry is cleaned up as usual; nothing
+    reads its result.
+    """
+    from zerg.services.runtime_admission import runtime_admission
+
+    send_task = asyncio.ensure_future(send)
+    drained = asyncio.ensure_future(runtime_admission().wait_until_writes_close())
+    try:
+        await asyncio.wait({send_task, drained}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        send_task.cancel()
+        raise
+    finally:
+        drained.cancel()
+    if send_task.done():
+        return send_task.result()
+    _BACKGROUND_DISPATCH_TASKS.add(send_task)
+    send_task.add_done_callback(_finish_abandoned_turn_start)
+    return None
+
+
+async def _dispatch_committed_turn(
+    *,
+    client,
+    registry,
+    owner_id: int,
+    session_id: UUID,
+    message: str,
+    client_request_id: str,
+    async_accept: bool,
+    turn: dict,
+    turn_id: UUID,
+    run_id: UUID,
+    receipt_id: UUID | None,
+    created: bool,
+    accepted_wall_ms: int,
+    accepted_mono: float,
+) -> CatalogConsoleTurn:
+    """Start a committed `starting` turn on its machine and record the answer."""
+    from zerg.services.machine_control_channel import capability_ready
+    from zerg.services.machine_control_channel import get_machine_control_channel_registry
+
     control = registry or get_machine_control_channel_registry()
     provider = str(turn["provider"])
     device_id = str(turn["device_id"])
@@ -760,7 +859,7 @@ async def enqueue_catalog_console_turn(
             turn_id=turn_id,
             run_id=run_id,
             state=SESSION_TURN_STATE_STARTING,
-            created=bool(result.get("created")),
+            created=created,
             receipt_id=receipt_id,
             error_code=None,
             error=None,
@@ -818,15 +917,36 @@ async def enqueue_catalog_console_turn(
             int((time.monotonic() - accepted_mono) * 1000),
         )
         command_started = time.monotonic()
-        response = await control.send_command(
-            owner_id=owner_id,
-            device_id=device_id,
-            session_id=str(session_id),
-            command_type=CONSOLE_TURN_START_COMMAND,
-            payload=payload,
-            command_id=str(run_id),
-            timeout_secs=console_turn_start_reply_timeout_seconds(provider, has_fork_stage=bool(turn.get("fork_from_session_id"))),
+        reply = await _turn_start_reply_unless_drained(
+            control.send_command(
+                owner_id=owner_id,
+                device_id=device_id,
+                session_id=str(session_id),
+                command_type=CONSOLE_TURN_START_COMMAND,
+                payload=payload,
+                command_id=str(run_id),
+                timeout_secs=console_turn_start_reply_timeout_seconds(provider, has_fork_stage=bool(turn.get("fork_from_session_id"))),
+            )
         )
+        if reply is None:
+            logger.info(
+                "console_latency stage=command_left_for_successor session=%s turn=%s run=%s request=%s command_ms=%d",
+                session_id,
+                turn_id,
+                run_id,
+                payload["client_request_id"],
+                int((time.monotonic() - command_started) * 1000),
+            )
+            return CatalogConsoleTurn(
+                turn_id=turn_id,
+                run_id=run_id,
+                state=SESSION_TURN_STATE_STARTING,
+                created=created,
+                receipt_id=receipt_id,
+                is_fresh=bool(turn.get("is_fresh", True)),
+                origin=str(turn.get("origin") or "user"),
+            )
+        response = reply
         response_message = dict(response.message or {})
         detail = response_message.get("error") if isinstance(response_message.get("error"), dict) else {}
         response_error_code = str(detail.get("code") or "").strip() or None
@@ -863,7 +983,7 @@ async def enqueue_catalog_console_turn(
                     turn_id=turn_id,
                     run_id=run_id,
                     state=persisted_state,
-                    created=bool(result.get("created")),
+                    created=created,
                     receipt_id=receipt_id,
                     error=str(persisted_turn.get("error") or "") or None,
                 )
@@ -871,7 +991,7 @@ async def enqueue_catalog_console_turn(
                 turn_id=turn_id,
                 run_id=run_id,
                 state=persisted_state,
-                created=bool(result.get("created")),
+                created=created,
                 receipt_id=receipt_id,
                 error_code="turn_start_outcome_unknown",
                 error=error,
@@ -903,7 +1023,7 @@ async def enqueue_catalog_console_turn(
                     turn_id=turn_id,
                     run_id=run_id,
                     state=persisted_state,
-                    created=bool(result.get("created")),
+                    created=created,
                     receipt_id=receipt_id,
                     error_code=error_code,
                     error=error,
@@ -938,7 +1058,7 @@ async def enqueue_catalog_console_turn(
             turn_id=turn_id,
             run_id=run_id,
             state=state,
-            created=bool(result.get("created")),
+            created=created,
             receipt_id=receipt_id,
             error=str(persisted_turn.get("error") or "") or None,
         )
@@ -954,7 +1074,7 @@ async def enqueue_catalog_console_turn(
         turn_id=turn_id,
         run_id=run_id,
         state=state,
-        created=bool(result.get("created")),
+        created=created,
         receipt_id=receipt_id,
         error_code=error_code,
         error=error,
