@@ -3582,7 +3582,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         &extension_root,
         crate::omp_session::LAUNCH_CONFIG_OVERLAY,
     )?;
-    let mut command = Command::new(&binary);
+    let mut command = crate::spawn_responsibility::provider_command(&binary);
     // A fresh launch lets OMP create its native session in this launch's
     // canonical-cwd bucket, with the overlay keeping a fresh launch fresh. A
     // cold resume passes only the validated retained exact file. In both cases,

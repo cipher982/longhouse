@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use crate::console_adapter::{claim_process_liveness, read_growth, stderr_tail, ClaimLiveness};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
@@ -230,7 +230,7 @@ pub async fn start_cursor_print_turn(
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
-    let mut command = Command::new(&config.cursor_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.cursor_bin);
     command
         .args(&args)
         .current_dir(&config.cwd)
@@ -1217,6 +1217,7 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 #[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
+    use tokio::process::Command;
 
     fn golden_cursor_sink(home: &crate::console_sink_golden::GoldenHome) -> CursorPrintSink {
         use crate::console_sink_golden::*;

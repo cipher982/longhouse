@@ -133,6 +133,7 @@ mod shipping;
 mod shipping_stats;
 mod sign_in;
 mod slash_input;
+mod spawn_responsibility;
 mod state;
 mod status_slot;
 mod storage_v2_contract;
@@ -1806,6 +1807,8 @@ fn init_file_tracing(log_dir: Option<&std::path::Path>) -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    // A provider launch can re-exec this binary as its disclaiming trampoline.
+    spawn_responsibility::run_trampoline_if_requested();
     // A QA engine reads the factory's fault selection before anything else (no-op in a release build).
     qa_fault::load_config();
     let cli = Cli::parse();

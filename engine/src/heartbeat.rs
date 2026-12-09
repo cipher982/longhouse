@@ -5481,6 +5481,8 @@ fn get_disk_free() -> u64 {
 }
 
 #[cfg(unix)]
+// statvfs block fields are u32 on macOS and u64 on Linux; widen on both.
+#[allow(clippy::useless_conversion)]
 fn disk_free_bytes(path: &std::path::Path) -> u64 {
     use std::ffi::CString;
     use std::mem::MaybeUninit;
@@ -5494,7 +5496,7 @@ fn disk_free_bytes(path: &std::path::Path) -> u64 {
         let mut stat: MaybeUninit<libc::statvfs> = MaybeUninit::uninit();
         if libc::statvfs(path_str.as_ptr(), stat.as_mut_ptr()) == 0 {
             let s = stat.assume_init();
-            s.f_bavail * s.f_frsize
+            u64::from(s.f_bavail).saturating_mul(u64::from(s.f_frsize))
         } else {
             0
         }

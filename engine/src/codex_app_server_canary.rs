@@ -846,7 +846,7 @@ fn app_server_command(
         AppServerTransport::Stdio => "stdio://".to_string(),
         AppServerTransport::WebSocket => format!("ws://127.0.0.1:{}", config.listen_port),
     };
-    let mut command = Command::new(&config.codex_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.codex_bin);
     command
         .arg("app-server")
         .arg("--listen")

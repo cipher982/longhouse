@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use crate::console_adapter::{read_growth, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
@@ -1970,7 +1970,7 @@ fn spawn_claude(
 ) -> std::io::Result<Child> {
     let stdin_c =
         std::ffi::CString::new(stdin_path.as_os_str().as_bytes()).map_err(std::io::Error::other)?;
-    let mut command = Command::new(&config.claude_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.claude_bin);
     command
         .args(args)
         .current_dir(&config.cwd)

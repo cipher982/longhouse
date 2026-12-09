@@ -18,7 +18,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use uuid::Uuid;
 
 use crate::console_adapter::{stderr_tail, ClaimLiveness};
@@ -346,7 +346,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
-    let mut command = Command::new(&config.omp_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.omp_bin);
     command
         .args(&args)
         .current_dir(&config.cwd)
@@ -4107,6 +4107,7 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 #[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
+    use tokio::process::Command;
 
     fn golden_omp_sink(home: &crate::console_sink_golden::GoldenHome) -> OmpPrintSink {
         use crate::console_sink_golden::*;

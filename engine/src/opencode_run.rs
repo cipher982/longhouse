@@ -24,7 +24,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -897,7 +897,7 @@ fn spawn_server(
         port.to_string(),
         "--pure".to_string(),
     ];
-    let mut command = Command::new(opencode_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(opencode_bin);
     command
         .args(&args)
         .current_dir(cwd)

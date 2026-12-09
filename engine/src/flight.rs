@@ -301,6 +301,8 @@ fn prune_old_files(dir: &Path) {
 }
 
 #[cfg(unix)]
+// statvfs block fields are u32 on macOS and u64 on Linux; widen on both.
+#[allow(clippy::useless_conversion)]
 fn disk_free_bytes(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -310,7 +312,7 @@ fn disk_free_bytes(path: &Path) -> Option<u64> {
         return None;
     }
     let stat = unsafe { stat.assume_init() };
-    Some(stat.f_bavail.saturating_mul(stat.f_frsize))
+    Some(u64::from(stat.f_bavail).saturating_mul(u64::from(stat.f_frsize)))
 }
 
 #[cfg(not(unix))]

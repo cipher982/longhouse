@@ -44,7 +44,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use crate::console_adapter::{claim_process_liveness, stderr_tail, ClaimLiveness};
 use crate::console_sink::{ConsoleProvider, ConsoleRun};
@@ -249,7 +249,7 @@ pub async fn start_antigravity_acp_turn(
         .collect::<Vec<_>>();
 
     let launch_id = Uuid::new_v4().to_string();
-    let mut command = Command::new(&config.antigravity_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.antigravity_bin);
     command
         .args(&args)
         .current_dir(&config.cwd)
@@ -1978,7 +1978,7 @@ async fn recovered_claim_liveness(
     }
     #[cfg(target_os = "macos")]
     {
-        let mut command = Command::new("lsof");
+        let mut command = tokio::process::Command::new("lsof");
         command
             .args(["-nP", "-Fp", "--"])
             .arg(stdout_path)
@@ -2618,6 +2618,7 @@ fn normalized_optional(value: &Option<String>) -> Option<String> {
 #[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
+    use tokio::process::Command;
 
     fn worker(id: &str, role: &str) -> crate::antigravity_subagents::WorkingChild {
         crate::antigravity_subagents::WorkingChild {

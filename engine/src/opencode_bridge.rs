@@ -120,7 +120,7 @@ pub fn start(config: StartConfig) -> Result<StartResult> {
         .write(true)
         .truncate(true)
         .open(&log_path)?;
-    let mut command = Command::new(&binary);
+    let mut command = crate::spawn_responsibility::provider_command(&binary);
     let engine = std::env::current_exe().context("resolve native engine for OpenCode MCP")?;
     // This process is the paired engine binary, so the registered command is
     // absolute and remains valid even when the facade is not on PATH.
@@ -322,7 +322,7 @@ pub fn attach(
     let binary = resolve_binary(opencode_bin)?;
     let runtime = tokio::runtime::Runtime::new()?;
     runtime.block_on(assert_health(&state.server_url, &state.password))?;
-    let mut command = Command::new(binary);
+    let mut command = crate::spawn_responsibility::provider_command(binary);
     command
         .args([
             "attach",

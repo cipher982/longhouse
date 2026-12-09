@@ -3410,7 +3410,7 @@ fn build_codex_bridge_attach_command(
         .clone()
         .unwrap_or_else(|| state.codex_bin.clone());
 
-    let mut command = std::process::Command::new(&codex_bin);
+    let mut command = crate::spawn_responsibility::provider_command(&codex_bin);
     command
         .arg("-c")
         .arg(CODEX_DISABLE_UPDATE_CHECK_CONFIG)
@@ -3859,7 +3859,7 @@ fn apply_app_server_env(command: &mut Command, config: &BridgeRunConfig) {
 }
 
 async fn spawn_app_server_client(config: &BridgeRunConfig) -> Result<RpcClient> {
-    let mut command = Command::new(&config.codex_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.codex_bin);
     let coordination_command =
         std::env::current_exe().context("resolving Longhouse engine for Codex coordination MCP")?;
     let coordination_token_file = write_coordination_token_file(config)?;

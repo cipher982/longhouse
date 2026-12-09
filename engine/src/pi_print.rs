@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::process::{Child, Command};
+use tokio::process::Child;
 
 use crate::console_adapter::{claim_process_liveness, stderr_tail, ClaimLiveness};
 use crate::console_lifecycle::{
@@ -175,7 +175,7 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
         .chain(args.iter().cloned())
         .collect::<Vec<_>>();
 
-    let mut command = Command::new(&config.pi_bin);
+    let mut command = crate::spawn_responsibility::tokio_provider_command(&config.pi_bin);
     command
         .args(&args)
         .current_dir(&config.cwd)

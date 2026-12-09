@@ -1676,7 +1676,7 @@ pub fn launch(config: LaunchConfig) -> Result<i32> {
         )
     });
     let socket = &server.socket_path;
-    let mut command = Command::new(&binary);
+    let mut command = crate::spawn_responsibility::provider_command(&binary);
     command
         .arg("--session-dir")
         .arg(&target.session_dir)
