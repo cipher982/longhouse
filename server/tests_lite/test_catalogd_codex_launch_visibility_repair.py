@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.models import FactHead
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
@@ -157,22 +156,14 @@ def _seed_eligible_session(
                 can_resume=1,
                 acquired_at=now,
                 last_health_at=now,
-            )
-        )
-        db.add(
-            FactHead(
-                family="control",
-                subject_key=f"connection:{connection_id}:{lease_generation}",
-                source="provider_control",
-                source_epoch=lease_generation,
-                session_id=session_id,
-                ordering_mode="observed_at",
-                evidence_hash=canonical_evidence_hash(control_value),
-                observed_at=now,
-                valid_until=now + timedelta(minutes=2),
-                value_json=json.dumps(control_value),
-                updated_commit_seq=1,
-                received_at=now,
+                control_source="provider_control",
+                control_state="attached",
+                control_observed_at=now.replace(tzinfo=None),
+                control_lease_ttl_ms=120_000,
+                control_terminal_attached=1,
+                control_granted_ops_json=json.dumps(control_value["granted_operations"]),
+                control_evidence_hash=canonical_evidence_hash(control_value),
+                control_valid_until=(now + timedelta(minutes=2)).replace(tzinfo=None),
             )
         )
         db.commit()
