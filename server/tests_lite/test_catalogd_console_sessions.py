@@ -596,8 +596,8 @@ def test_catalog_console_turns_claim_and_wake_fifo(tmp_path, monkeypatch):
         _commit_seq, heads = read_typed_session_heads(connection, session_id=str(session_id))
         connection.rollback()
     activity = next(head for head in heads if head["family"] == "activity")
-    assert json.loads(activity["value_json"])["kind"] == "thinking"
-    assert json.loads(activity["value_json"])["run_id"] == first["turn"]["run_id"]
+    assert activity["value"]["kind"] == "thinking"
+    assert activity["value"]["run_id"] == first["turn"]["run_id"]
     active_read = store.read_shadow_session_state(session_id=str(session_id), owner_id=1)
     active_state = project_catalog_session_facts(
         active_read["legacy_facts"],

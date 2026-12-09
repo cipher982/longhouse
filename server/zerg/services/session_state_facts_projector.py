@@ -1915,10 +1915,13 @@ def _head_value(
     family: Literal["activity", "delegation", "delegation_lifecycle", "control", "continuation"],
     session_id: str,
 ) -> dict[str, Any]:
-    raw = head.get("value_json")
-    value = json.loads(raw) if isinstance(raw, str) else raw
+    if "value" in head:
+        value = head["value"]
+    else:
+        raw = head.get("value_json")
+        value = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(value, dict):
-        raise ValueError("fact head value_json must contain an object")
+        raise ValueError("fact head value must contain an object")
     if head.get("session_id") != session_id:
         raise ValueError("fact head indexed session_id does not match the requested session")
     if value.get("session_id") != session_id:

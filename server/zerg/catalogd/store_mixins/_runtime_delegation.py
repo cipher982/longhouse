@@ -395,7 +395,8 @@ def _attach_delegation_children(connection, *, facts: list[dict[str, Any]], head
         for head in session_heads:
             if head["family"] not in {"delegation", "delegation_lifecycle"}:
                 continue
-            value = json.loads(head["value_json"])
+            raw_value = head.get("value")
+            value = raw_value if isinstance(raw_value, Mapping) else json.loads(head["value_json"])
             if value.get("run_id") != str(run_id):
                 continue
             items = (

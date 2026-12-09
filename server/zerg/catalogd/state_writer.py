@@ -884,10 +884,10 @@ def heads_from_typed_state(
     connection_rows: Sequence[Mapping[str, Any]] = (),
     resume_row: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Synthesize canonical projector head dicts from the 3 natural-grain tables.
+    """Build canonical projector head dicts from the 3 natural-grain live tables.
 
-    Used by the S1 parity test suite and by C3's read cutover before shrinking
-    session_state_facts_projector.py.
+    Emits decoded ``value`` dicts directly so the read path avoids a redundant
+    ``json.dumps`` / ``json.loads`` round-trip per head.
     """
     heads: list[dict[str, Any]] = []
     state_seq = int(state_row.get("updated_commit_seq") or 0) if state_row else 0
@@ -918,7 +918,7 @@ def heads_from_typed_state(
                     "source": source,
                     "source_epoch": run_id,
                     "evidence_hash": clip.get("evidence_hash") or canonical_evidence_hash(value),
-                    "value_json": canonical_value_json(value),
+                    "value": value,
                     "valid_until": clip.get("valid_until"),
                     "updated_commit_seq": state_seq,
                     "received_at": clip.get("received_at"),
@@ -939,7 +939,7 @@ def heads_from_typed_state(
                     "source": source,
                     "source_epoch": run_id,
                     "evidence_hash": clip.get("evidence_hash") or canonical_evidence_hash(value),
-                    "value_json": canonical_value_json(value),
+                    "value": value,
                     "valid_until": clip.get("valid_until"),
                     "updated_commit_seq": state_seq,
                     "received_at": clip.get("received_at"),
@@ -981,7 +981,7 @@ def heads_from_typed_state(
                     "source": source,
                     "source_epoch": run_id,
                     "evidence_hash": edge.get("evidence_hash") or canonical_evidence_hash(value),
-                    "value_json": canonical_value_json(value),
+                    "value": value,
                     "valid_until": None,
                     "updated_commit_seq": state_seq,
                     "received_at": edge.get("received_at"),
@@ -1030,7 +1030,7 @@ def heads_from_typed_state(
                 "source": str(conn.get("control_source") or "provider_control"),
                 "source_epoch": gen,
                 "evidence_hash": canonical_evidence_hash(value),
-                "value_json": canonical_value_json(value),
+                "value": value,
                 "valid_until": _iso_utc(conn.get("control_valid_until")),
                 "updated_commit_seq": state_seq,
                 "received_at": _iso_utc(conn.get("control_observed_at")),
@@ -1058,7 +1058,7 @@ def heads_from_typed_state(
                 "source": str(resume_row.get("source") or "managed_resume_contract_scan"),
                 "source_epoch": "",
                 "evidence_hash": str(resume_row.get("evidence_hash") or canonical_evidence_hash(value)),
-                "value_json": canonical_value_json(value),
+                "value": value,
                 "valid_until": _iso_utc(resume_row.get("valid_until")),
                 "updated_commit_seq": int(resume_row.get("updated_commit_seq") or 0),
                 "received_at": _iso_utc(resume_row.get("updated_at")),

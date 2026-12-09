@@ -84,6 +84,27 @@ from zerg.provider_contract.session_visibility_policy import evaluate_origin_vis
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.provider_contract.session_visibility_policy import visible_in_test_scope
 
+
+def _serialize_state_head(head: Mapping[str, Any]) -> dict[str, Any]:
+    """Serialize one typed state head for catalogd RPC transport."""
+    valid_until = head["valid_until"]
+    received_at = head["received_at"]
+    return {
+        "family": head["family"],
+        "session_id": head["session_id"],
+        "subject_key": head["subject_key"],
+        "source": head["source"],
+        "source_epoch": head["source_epoch"],
+        "evidence_hash": head["evidence_hash"],
+        "value": head["value"],
+        "valid_until": valid_until.isoformat() if isinstance(valid_until, datetime) else valid_until,
+        "updated_commit_seq": head["updated_commit_seq"],
+        # What the activity lease anchors to. Omitted, every head this path
+        # serializes reads as expired.
+        "received_at": received_at.isoformat() if isinstance(received_at, datetime) else received_at,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Timeline list statements, built once per shape
 # ---------------------------------------------------------------------------
@@ -813,31 +834,7 @@ class SessionsMixin:
                         **(
                             {
                                 "heads_truncated": heads_by_session[str(item["catalog"]["session_id"])][1],
-                                "heads": [
-                                    {
-                                        "family": head["family"],
-                                        "session_id": head["session_id"],
-                                        "subject_key": head["subject_key"],
-                                        "source": head["source"],
-                                        "source_epoch": head["source_epoch"],
-                                        "evidence_hash": head["evidence_hash"],
-                                        "value_json": head["value_json"],
-                                        "valid_until": (
-                                            head["valid_until"].isoformat()
-                                            if isinstance(head["valid_until"], datetime)
-                                            else head["valid_until"]
-                                        ),
-                                        "updated_commit_seq": head["updated_commit_seq"],
-                                        # What the activity lease anchors to. Omitted, every
-                                        # head this path serializes reads as expired.
-                                        "received_at": (
-                                            head["received_at"].isoformat()
-                                            if isinstance(head["received_at"], datetime)
-                                            else head["received_at"]
-                                        ),
-                                    }
-                                    for head in heads_by_session[str(item["catalog"]["session_id"])][0]
-                                ],
+                                "heads": [_serialize_state_head(head) for head in heads_by_session[str(item["catalog"]["session_id"])][0]],
                             }
                             if include_state_heads
                             else {}
@@ -928,27 +925,7 @@ class SessionsMixin:
                 "head_count": len(heads),
                 "heads_truncated": heads_truncated,
                 "legacy_facts": session_facts[0],
-                "heads": [
-                    {
-                        "family": head["family"],
-                        "session_id": head["session_id"],
-                        "subject_key": head["subject_key"],
-                        "source": head["source"],
-                        "source_epoch": head["source_epoch"],
-                        "evidence_hash": head["evidence_hash"],
-                        "value_json": head["value_json"],
-                        "valid_until": (
-                            head["valid_until"].isoformat() if isinstance(head["valid_until"], datetime) else head["valid_until"]
-                        ),
-                        "updated_commit_seq": head["updated_commit_seq"],
-                        # What the activity lease anchors to. Omitted, every
-                        # head this path serializes reads as expired.
-                        "received_at": (
-                            head["received_at"].isoformat() if isinstance(head["received_at"], datetime) else head["received_at"]
-                        ),
-                    }
-                    for head in heads
-                ],
+                "heads": [_serialize_state_head(head) for head in heads],
             }
 
     def read_shadow_sessions_state(self, *, session_ids: list[str], owner_id: int) -> dict[str, Any]:
@@ -997,27 +974,7 @@ class SessionsMixin:
                         "head_count": len(heads),
                         "heads_truncated": False,
                         "legacy_facts": session_facts,
-                        "heads": [
-                            {
-                                "family": head["family"],
-                                "session_id": head["session_id"],
-                                "subject_key": head["subject_key"],
-                                "source": head["source"],
-                                "source_epoch": head["source_epoch"],
-                                "evidence_hash": head["evidence_hash"],
-                                "value_json": head["value_json"],
-                                "valid_until": (
-                                    head["valid_until"].isoformat() if isinstance(head["valid_until"], datetime) else head["valid_until"]
-                                ),
-                                "updated_commit_seq": head["updated_commit_seq"],
-                                # What the activity lease anchors to. Omitted, every
-                                # head this path serializes reads as expired.
-                                "received_at": (
-                                    head["received_at"].isoformat() if isinstance(head["received_at"], datetime) else head["received_at"]
-                                ),
-                            }
-                            for head in heads
-                        ],
+                        "heads": [_serialize_state_head(head) for head in heads],
                     }
                 )
             return {

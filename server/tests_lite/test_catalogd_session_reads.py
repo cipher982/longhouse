@@ -1683,7 +1683,7 @@ async def test_shadow_state_read_is_owner_scoped_and_commit_coherent(daemon_path
         assert result["legacy_facts"]["catalog"]["session_id"] == session_id
         assert {head["family"] for head in result["heads"]} == {"activity", "control"}
         activity = next(head for head in result["heads"] if head["family"] == "activity")
-        assert json.loads(activity["value_json"])["tool_name"] == "Shell"
+        assert activity["value"]["tool_name"] == "Shell"
         assert activity["updated_commit_seq"] == expected_commit_seq
         observed_at = datetime.fromisoformat(result["observed_at"])
         legacy = project_catalog_session_facts(result["legacy_facts"], observed_at=observed_at).session_state

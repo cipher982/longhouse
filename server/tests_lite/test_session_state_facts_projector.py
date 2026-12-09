@@ -652,6 +652,8 @@ def test_session_head_read_and_projection_share_fact_commit_snapshot(tmp_path):
 
     assert commit_seq == expected_commit_seq == projection.commit_seq
     assert projection.activity.state == "quiescent"
+    assert heads and isinstance(heads[0]["value"], dict)
+    assert "value_json" not in heads[0]
     assert any("sqlite_autoindex_live_session_state" in str(row) or "USING INDEX" in str(row) for row in query_plan)
 
 
