@@ -1910,8 +1910,8 @@ def test_shadow_state_read_bounds_combined_rpc_payload(daemon_paths):
             [
                 {
                     "family": "activity",
-                    "subject_key": f"run:bounded-{index}",
-                    "source": "provider_runtime",
+                    "subject_key": f"run:{session_id}",
+                    "source": f"provider_runtime_{index}",
                     "source_epoch": f"epoch-{index}",
                     "session_id": session_id,
                     "ordering_mode": "sequenced",
@@ -1948,7 +1948,7 @@ def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
     initialize_catalog_schema(engine)
     now = datetime.now(UTC).replace(microsecond=0)
     session_id = "77777777-7777-4777-8777-777777777777"
-    run_id = "run-lifecycle"
+    run_id = session_id
 
     def head(family: str, subject_key: str, value: dict, seq: int) -> dict:
         return {
@@ -2025,6 +2025,163 @@ def test_shadow_state_reads_only_registry_matched_lifecycle_heads(daemon_paths):
         lifecycle = [h["subject_key"] for h in result["heads"] if h["family"] == "delegation_lifecycle"]
         assert lifecycle == [f"run:{run_id}:agent:agent-native", f"run:{run_id}:agent:agent-kept"]
         assert result["head_count"] == 3
+
+
+def test_shadow_state_scopes_activity_and_delegation_heads_to_latest_run(daemon_paths):
+    # A long-running Console session creates a new run_id per turn and writes
+    # up to four activity/delegation heads per run. After ~64 turns, historical
+    # runs exceed the 256-head bound. Scoping activity/delegation reads to
+    # latest_run keeps the live run's delegation and activity intact.
+    database_path, _socket_path = daemon_paths
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    now = datetime.now(UTC).replace(microsecond=0)
+    session_id = "88888888-8888-4888-8888-888888888888"
+    latest_run_id = session_id
+
+    def make_head(family: str, run_id: str, source: str, value: dict, seq: int) -> dict:
+        valid_until = now + timedelta(minutes=30)
+        payload = {"valid_until": valid_until.isoformat(), **value}
+        encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return {
+            "family": family,
+            "subject_key": f"run:{run_id}",
+            "source": source,
+            "source_epoch": run_id,
+            "session_id": session_id,
+            "ordering_mode": "observed_at",
+            "source_seq": None,
+            "evidence_hash": hashlib.sha256(encoded.encode()).hexdigest(),
+            "observed_at": now,
+            "valid_until": valid_until,
+            "value_json": encoded,
+            "updated_commit_seq": seq,
+            "received_at": now,
+        }
+
+    rows: list[dict] = []
+    seq = 1
+    for index in range(140):
+        old_run = f"old-run-{index}"
+        rows.append(
+            make_head(
+                "activity",
+                old_run,
+                "claude_hook",
+                {
+                    "authority_class": "provider_runtime",
+                    "kind": "idle",
+                    "observed_at": now.isoformat(),
+                    "provider": "claude",
+                    "run_id": old_run,
+                    "session_id": session_id,
+                    "source": "claude_hook",
+                },
+                seq,
+            )
+        )
+        seq += 1
+        rows.append(
+            make_head(
+                "delegation",
+                old_run,
+                "claude_console",
+                {
+                    "authority_class": "provider_runtime",
+                    "count": 0,
+                    "items": [],
+                    "kinds": {},
+                    "observed_at": now.isoformat(),
+                    "provider": "claude",
+                    "run_id": old_run,
+                    "session_id": session_id,
+                    "source": "claude_console",
+                },
+                seq,
+            )
+        )
+        seq += 1
+
+    rows.append(
+        make_head(
+            "activity",
+            latest_run_id,
+            "claude_hook",
+            {
+                "authority_class": "provider_runtime",
+                "kind": "idle",
+                "observed_at": now.isoformat(),
+                "provider": "claude",
+                "run_id": latest_run_id,
+                "session_id": session_id,
+                "source": "claude_hook",
+            },
+            seq,
+        )
+    )
+    seq += 1
+    rows.append(
+        make_head(
+            "delegation",
+            latest_run_id,
+            "claude_console",
+            {
+                "authority_class": "provider_runtime",
+                "count": 2,
+                "items": [
+                    {"id": "agent-a", "kind": "subagent", "status": "running", "description": "Deploy UX"},
+                    {"id": "agent-b", "kind": "subagent", "status": "running", "description": "Search restarts"},
+                ],
+                "kinds": {"subagent": 2},
+                "observed_at": now.isoformat(),
+                "provider": "claude",
+                "run_id": latest_run_id,
+                "session_id": session_id,
+                "source": "claude_console",
+            },
+            seq,
+        )
+    )
+
+    with engine.begin() as connection:
+        connection.execute(LiveUser.__table__.insert().values(id=7, email="owner@example.com", role="ADMIN", is_active=True))
+        _seed_session(connection, session_id=session_id, device_id="cube-ws", now=now, owner_id="7", origin_kind="console")
+        connection.execute(FactHead.__table__.insert(), rows)
+
+    store = CatalogStore(engine)
+    single = store.read_shadow_session_state(session_id=session_id, owner_id=7)
+    many = store.read_shadow_sessions_state(session_ids=[session_id], owner_id=7)["sessions"][0]
+    listed = store.list_session_timeline(
+        project=None,
+        provider=None,
+        environment=None,
+        include_test=True,
+        hide_autonomous=False,
+        include_automation=True,
+        device_id=None,
+        days_back=7,
+        limit=20,
+        offset=0,
+        owner_id=7,
+        include_state_heads=True,
+    )
+    engine.dispose()
+
+    [row] = [row for row in listed["rows"] if row["facts"]["catalog"]["session_id"] == session_id]
+    for result in (single, many, row):
+        assert result["heads_truncated"] is False
+        assert len(result["heads"]) == 2
+        assert {h["subject_key"] for h in result["heads"]} == {f"run:{latest_run_id}"}
+
+    projected = project_catalog_session_facts(
+        row["facts"],
+        observed_at=datetime.fromisoformat(listed["observed_at"]),
+        canonical_heads=row["heads"],
+        commit_seq=int(listed["commit_seq"]),
+    )
+    assert projected.session_state.delegation.state == "pending"
+    assert projected.session_state.delegation.count == 2
+    assert projected.session_state.delegation.kinds == {"subagent": 2}
 
 
 @pytest.mark.asyncio

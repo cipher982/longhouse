@@ -1145,6 +1145,10 @@ async def list_session_subagents(
         result = await catalog.call(
             "session.subagents.list.v2",
             {"session_id": str(session_id), "owner_id": str(owner_id)},
+            # Match timeline.py's subagents read timeout so long-running
+            # sessions do not 503 at the 1 s default when a workspace read
+            # holds a catalogd read slot.
+            timeout_seconds=4.25,
         )
     except (CatalogRemoteError, CatalogUnavailable) as exc:
         raise HTTPException(

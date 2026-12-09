@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -31,6 +32,7 @@ from sqlalchemy import String
 from sqlalchemy import and_
 from sqlalchemy import delete
 from sqlalchemy import func
+from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import text
 from sqlalchemy import tuple_
@@ -55,6 +57,9 @@ MAX_RECEIPTS_PER_CANDIDATE = 16
 MAX_CONFLICTS_PER_CANDIDATE = 8
 MAX_HEADS_PER_FAMILY = 2_048
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+# Run-bound state families whose subject_key is always ``run:<run_id>`` and
+# whose projector only ever consumes the session's current/latest run.
+_RUN_SCOPED_STATE_HEAD_FAMILIES = frozenset({"activity", "delegation"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,18 +398,33 @@ def read_bounded_session_fact_heads(
     session_id: str,
     families: tuple[str, ...],
     limit: int,
+    latest_run_id: str | None = None,
 ) -> tuple[int, list[dict[str, Any]], bool]:
-    """Read a bounded, recent subset for diagnostic projection."""
+    """Read a bounded, recent subset for state projection.
+
+    When ``latest_run_id`` is provided, run-bound families (``activity`` and
+    ``delegation``, whose subject_key is always ``run:<run_id>``) are scoped
+    to that run so historical Console turns cannot overflow the per-session
+    head bound and erase live state.
+    """
 
     if not session_id or len(session_id) > 255:
         raise ValueError("session_id is missing or too long")
     if not families or limit <= 0:
         raise ValueError("fact head families and limit are required")
     commit_seq = _current_commit_seq(connection)
+    run_id = str(latest_run_id or "").strip() or None
+    run_scoped = tuple(family for family in families if family in _RUN_SCOPED_STATE_HEAD_FAMILIES)
+    unscoped = tuple(family for family in families if family not in _RUN_SCOPED_STATE_HEAD_FAMILIES)
+    if run_id is not None and run_scoped:
+        run_predicate = and_(FactHead.family.in_(run_scoped), FactHead.subject_key == f"run:{run_id}")
+        family_predicate = or_(run_predicate, FactHead.family.in_(unscoped)) if unscoped else run_predicate
+    else:
+        family_predicate = FactHead.family.in_(families)
     rows = list(
         connection.execute(
             select(FactHead.__table__)
-            .where(FactHead.session_id == session_id, FactHead.family.in_(families))
+            .where(FactHead.session_id == session_id, family_predicate)
             .order_by(
                 FactHead.updated_commit_seq.desc(),
                 FactHead.family.asc(),
@@ -424,6 +444,7 @@ def read_bounded_sessions_fact_heads(
     session_ids: list[str],
     families: tuple[str, ...],
     limit_per_session: int,
+    latest_run_by_session: Mapping[str, str | None] | None = None,
 ) -> tuple[int, dict[str, list[dict[str, Any]]], set[str]]:
     """Read one bounded page of session heads without an N+1 query loop."""
 
@@ -436,25 +457,86 @@ def read_bounded_sessions_fact_heads(
     truncated: set[str] = set()
     if not session_ids:
         return commit_seq, grouped, truncated
-    rows = connection.execute(
-        select(FactHead.__table__)
-        .where(FactHead.session_id.in_(session_ids), FactHead.family.in_(families))
-        .order_by(
-            FactHead.session_id.asc(),
-            FactHead.updated_commit_seq.desc(),
-            FactHead.family.asc(),
-            FactHead.subject_key.asc(),
-            FactHead.source.asc(),
-            FactHead.source_epoch.asc(),
+
+    run_scoped = tuple(family for family in families if family in _RUN_SCOPED_STATE_HEAD_FAMILIES)
+    unscoped = tuple(family for family in families if family not in _RUN_SCOPED_STATE_HEAD_FAMILIES)
+    scoped_runs: dict[str, str] = {}
+    if latest_run_by_session and run_scoped:
+        for session_id in session_ids:
+            run_id = str(latest_run_by_session.get(session_id) or "").strip()
+            if run_id:
+                scoped_runs[session_id] = f"run:{run_id}"
+
+    if not scoped_runs:
+        rows = connection.execute(
+            select(FactHead.__table__)
+            .where(FactHead.session_id.in_(session_ids), FactHead.family.in_(families))
+            .order_by(
+                FactHead.session_id.asc(),
+                FactHead.updated_commit_seq.desc(),
+                FactHead.family.asc(),
+                FactHead.subject_key.asc(),
+                FactHead.source.asc(),
+                FactHead.source_epoch.asc(),
+            )
+        ).mappings()
+        for row in rows:
+            session_id = str(row["session_id"])
+            heads = grouped[session_id]
+            if len(heads) < limit_per_session:
+                heads.append(dict(row))
+            else:
+                truncated.add(session_id)
+        return commit_seq, grouped, truncated
+
+    raw_by_session: dict[str, list[dict[str, Any]]] = {session_id: [] for session_id in session_ids}
+    scoped_ids = list(scoped_runs)
+    scoped_subjects = sorted(set(scoped_runs.values()))
+    for row in connection.execute(
+        select(FactHead.__table__).where(
+            FactHead.session_id.in_(scoped_ids),
+            FactHead.family.in_(run_scoped),
+            FactHead.subject_key.in_(scoped_subjects),
         )
-    ).mappings()
-    for row in rows:
+    ).mappings():
         session_id = str(row["session_id"])
-        heads = grouped[session_id]
-        if len(heads) < limit_per_session:
-            heads.append(dict(row))
-        else:
+        if row["subject_key"] == scoped_runs.get(session_id):
+            raw_by_session[session_id].append(dict(row))
+
+    unscoped_run_session_ids = [session_id for session_id in session_ids if session_id not in scoped_runs]
+    if unscoped_run_session_ids:
+        for row in connection.execute(
+            select(FactHead.__table__).where(
+                FactHead.session_id.in_(unscoped_run_session_ids),
+                FactHead.family.in_(run_scoped),
+            )
+        ).mappings():
+            raw_by_session[str(row["session_id"])].append(dict(row))
+
+    if unscoped:
+        for row in connection.execute(
+            select(FactHead.__table__).where(
+                FactHead.session_id.in_(session_ids),
+                FactHead.family.in_(unscoped),
+            )
+        ).mappings():
+            raw_by_session[str(row["session_id"])].append(dict(row))
+
+    for session_id, session_rows in raw_by_session.items():
+        session_rows.sort(
+            key=lambda head: (
+                -int(head["updated_commit_seq"]),
+                str(head["family"]),
+                str(head["subject_key"]),
+                str(head["source"]),
+                str(head["source_epoch"]),
+            )
+        )
+        if len(session_rows) > limit_per_session:
             truncated.add(session_id)
+            grouped[session_id] = session_rows[:limit_per_session]
+        else:
+            grouped[session_id] = session_rows
     return commit_seq, grouped, truncated
 
 

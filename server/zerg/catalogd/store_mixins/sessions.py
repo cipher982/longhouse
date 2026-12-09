@@ -92,6 +92,17 @@ from zerg.provider_contract.session_visibility_policy import evaluate_origin_vis
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.provider_contract.session_visibility_policy import visible_in_test_scope
 
+
+def _latest_run_id_for_facts(item: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(item, Mapping):
+        return None
+    latest_run = item.get("latest_run")
+    if not isinstance(latest_run, Mapping):
+        return None
+    run_id = str(latest_run.get("id") or "").strip()
+    return run_id or None
+
+
 # ---------------------------------------------------------------------------
 # Timeline list statements, built once per shape
 # ---------------------------------------------------------------------------
@@ -803,11 +814,17 @@ class SessionsMixin:
             )
             heads_by_session: dict[str, tuple[list[dict[str, Any]], bool]] = {}
             if include_state_heads:
+                latest_run_by_session = {
+                    str(item["catalog"]["session_id"]): _latest_run_id_for_facts(item)
+                    for item in facts
+                    if isinstance(item, Mapping) and isinstance(item.get("catalog"), Mapping) and item["catalog"].get("session_id")
+                }
                 _head_commit_seq, grouped_heads, truncated_sessions = read_bounded_sessions_fact_heads(
                     connection,
                     session_ids=session_ids,
                     families=_STATE_HEAD_FAMILIES,
                     limit_per_session=SHADOW_STATE_FACT_HEAD_LIMIT,
+                    latest_run_by_session=latest_run_by_session,
                 )
                 _merge_registry_lifecycle_heads(connection, grouped_heads)
                 heads_by_session = {session_id: (heads, session_id in truncated_sessions) for session_id, heads in grouped_heads.items()}
@@ -923,6 +940,7 @@ class SessionsMixin:
                 session_id=session_id,
                 families=_STATE_HEAD_FAMILIES,
                 limit=SHADOW_STATE_FACT_HEAD_LIMIT,
+                latest_run_id=_latest_run_id_for_facts(session_facts[0]),
             )
             heads = _merge_registry_lifecycle_heads(connection, {session_id: heads})[session_id]
             _attach_delegation_children(connection, facts=session_facts, heads_by_session={session_id: heads})
@@ -981,11 +999,13 @@ class SessionsMixin:
                 for item in facts
                 if isinstance(item, dict) and isinstance((catalog := item.get("catalog")), dict) and catalog.get("session_id")
             }
+            latest_run_by_session = {sid: _latest_run_id_for_facts(item) for sid, item in facts_by_id.items()}
             commit_seq, heads_by_session, truncated = read_bounded_sessions_fact_heads(
                 connection,
                 session_ids=owned_ids,
                 families=_STATE_HEAD_FAMILIES,
                 limit_per_session=SHADOW_STATE_FACT_HEAD_LIMIT,
+                latest_run_by_session=latest_run_by_session,
             )
             _merge_registry_lifecycle_heads(connection, heads_by_session)
             _attach_delegation_children(connection, facts=facts, heads_by_session=heads_by_session)
