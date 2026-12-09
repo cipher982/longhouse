@@ -307,7 +307,7 @@ class CatalogdSupervisor:
                 )
                 self._reader_process = process
                 self._write_reader_status("starting", ownership="owned", pid=process.pid)
-                if gated:
+                if gated and gate is not None:
                     await self._release_gated_reader(process, gate)
                 loop = asyncio.get_running_loop()
                 started_at = loop.time()

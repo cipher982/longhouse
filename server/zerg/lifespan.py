@@ -86,10 +86,12 @@ async def _start_object_worker_pools() -> list[BaseException | None]:
     from zerg.services.raw_object_workers import get_raw_object_worker_pool
     from zerg.services.render_object_workers import get_render_object_worker_pool
 
-    return await asyncio.gather(
-        get_raw_object_worker_pool().start(),
-        get_render_object_worker_pool().start(),
-        return_exceptions=True,
+    return list(
+        await asyncio.gather(
+            get_raw_object_worker_pool().start(),
+            get_render_object_worker_pool().start(),
+            return_exceptions=True,
+        )
     )
 
 

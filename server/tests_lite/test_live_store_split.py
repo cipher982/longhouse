@@ -246,6 +246,8 @@ def test_initialize_live_database_creates_only_live_tables(tmp_path):
         "live_session_runs",
         "live_session_connections",
         "live_session_launch_attempts",
+        "live_session_state",
+        "live_resume_contracts",
     }
     assert "sessions" not in tables
     assert "agent_heartbeats" not in tables

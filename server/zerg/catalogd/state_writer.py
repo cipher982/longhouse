@@ -28,6 +28,8 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+from typing import Literal
+from typing import overload
 from uuid import UUID
 
 from sqlalchemy import Connection
@@ -766,7 +768,8 @@ def apply_state_from_facts(
                     delegation_edges = {}
                 elif delegation_run_id is None:
                     delegation_run_id = run_id
-                item = value.get("item") if isinstance(value.get("item"), Mapping) else {}
+                raw_item = value.get("item")
+                item = raw_item if isinstance(raw_item, Mapping) else {}
                 agent_id = str(item.get("id") or fact.subject_key).strip()
                 if not agent_id:
                     continue
@@ -959,7 +962,8 @@ def heads_from_typed_state(
         for _agent_id, edge in delegation_edges.items():
             if not isinstance(edge, Mapping):
                 continue
-            edge_item = edge.get("item") if isinstance(edge.get("item"), Mapping) else {}
+            raw_edge_item = edge.get("item")
+            edge_item = raw_edge_item if isinstance(raw_edge_item, Mapping) else {}
             if delegation_clips:
                 item_id = edge_item.get("id")
                 tool_id = edge_item.get("parent_tool_call_id")
@@ -1334,6 +1338,26 @@ def _apply_exact_run_terminal_evidence(connection: Connection, facts: Sequence[R
     return counts
 
 
+@overload
+def _bind_control_evidence_identities(
+    connection: Connection,
+    facts: Sequence[ReducerFact],
+    *,
+    device_id: str,
+    return_connections: Literal[False] = False,
+) -> dict[str, int]: ...
+
+
+@overload
+def _bind_control_evidence_identities(
+    connection: Connection,
+    facts: Sequence[ReducerFact],
+    *,
+    device_id: str,
+    return_connections: Literal[True],
+) -> tuple[dict[str, int], dict[tuple[str, str, str], dict[str, Any]]]: ...
+
+
 def _bind_control_evidence_identities(
     connection: Connection,
     facts: Sequence[ReducerFact],
@@ -1349,7 +1373,7 @@ def _bind_control_evidence_identities(
     run_table = LiveSessionRun.__table__
     thread_table = LiveSessionThread.__table__
     counts = {"bound": 0, "matched": 0, "unbound": 0, "mismatched": 0}
-    incoming_generations: dict[tuple[str, str, str, str], set[tuple[str, str]]] = {}
+    incoming_generations: dict[tuple[str, str, str, str | None], set[tuple[str, str]]] = {}
     for fact in facts:
         if fact.family != "control":
             continue
