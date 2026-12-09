@@ -2308,6 +2308,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_session_state_proptest.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_session_title.py",
       "providers": [
         "claude",
