@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from collections.abc import Sequence
 from typing import Any
 
 from zerg.storage_v2.render_objects import COMPACTION_COUNTS
@@ -106,7 +107,7 @@ def served_compaction(event: Mapping[str, Any], event_id: str, fact: object, pro
     return None
 
 
-def assign_legacy_keys(events: list[Mapping[str, Any]]) -> None:
+def assign_legacy_keys(events: Sequence[Mapping[str, Any]]) -> None:
     """Give an old-render summary its marker's key when it directly follows it.
 
     Old renders carry no provider key, so a marker and the summary row the

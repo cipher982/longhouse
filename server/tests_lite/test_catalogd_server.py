@@ -1160,7 +1160,8 @@ async def test_writer_busy_rejection_carries_retry_after_to_the_caller(daemon_pa
     try:
         assert await asyncio.to_thread(entered.wait, 5)
         with pytest.raises(CatalogRemoteError) as raised:
-            await client.call("auth.device.list.v2", {"owner_id": 1, "include_revoked": False})
+            # A mutation: reads such as the device list run on the read lane, not the writer.
+            await client.call("auth.device.revoke.v2", {"owner_id": 1, "token_id": "token-1"})
         error = raised.value
         assert error.code == "resource_exhausted"
         assert error.retryable is True

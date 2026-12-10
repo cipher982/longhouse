@@ -1182,7 +1182,7 @@ def _page_items(
     if len(projected_with_ts) > len(events):
         projected_with_ts.sort(key=lambda entry: (entry[0], entry[1]))
     items = [entry[2] for entry in projected_with_ts]
-    assign_legacy_keys([item["event"] for item in items if isinstance(item.get("event"), dict)])
+    assign_legacy_keys([item_event for item_event in (item.get("event") for item in items) if isinstance(item_event, dict)])
 
     hidden_positions = _queued_copies_of_delivered_notices(facts)
     if hidden_positions:
@@ -1191,7 +1191,9 @@ def _page_items(
             for event in events
             if event.get("interaction_kind") == "provider_notification" and _event_source_position(event) in hidden_positions
         }
-        items = [item for item in items if not (isinstance(item.get("event"), Mapping) and item["event"].get("id") in hidden_ids)]
+        items = [
+            item for item in items if not (isinstance(item_event := item.get("event"), Mapping) and item_event.get("id") in hidden_ids)
+        ]
 
     # Claude writes queue-operation task-notifications for subagent-owned
     # background shells/monitors into the parent JSONL. Filter them at
