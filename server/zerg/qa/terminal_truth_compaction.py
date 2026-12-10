@@ -445,7 +445,8 @@ def run_compaction_suite(
     """Run each compaction cell in a pass of its own (one host, engine, HOME and scripted model per cell)."""
 
     drivers = {**FAKE_PROVIDERS, **(drivers or PROVIDERS)}
-    cli = longhouse_cli or (Path(shutil.which("longhouse")) if shutil.which("longhouse") else None)
+    found_cli = shutil.which("longhouse")
+    cli = longhouse_cli or (Path(found_cli) if found_cli else None)
     results: list[dict[str, Any]] = []
     for spec in specs:
         plan = plan_compaction_cell(spec)

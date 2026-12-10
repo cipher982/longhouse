@@ -331,9 +331,9 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
         )
     )
     receipt = ""
-    got, rows = api.get(f"/api/sessions/{sid}/inputs?client_request_id={request_id}", browser=True)
+    got, inputs = api.get(f"/api/sessions/{sid}/inputs?client_request_id={request_id}", browser=True)
     with contextlib.suppress(ValueError, IndexError, AttributeError):
-        found = json.loads(rows)[0] if got == 200 else {}
+        found = json.loads(inputs)[0] if got == 200 else {}
         receipt = str(found.get("delivery_status") or found.get("status") or "")
     # The mod holds a /compact until the compaction ends, longer than the
     # engine's outcome grace, so the receipt can stay "delivering" after the
