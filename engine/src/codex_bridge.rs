@@ -538,6 +538,9 @@ struct CodexRuntimeTracker {
     attention_state: Option<CodexAttentionState>,
     active_items: BTreeMap<String, ActiveCodexItem>,
     next_item_sequence: u64,
+    /// The `contextCompaction` item Codex has started and not completed: the
+    /// turn waits on a summary, so the phase is compacting.
+    compaction_item: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5789,12 +5792,14 @@ impl CodexRuntimeTracker {
                 self.mark_turn_started(extract_string(params, &["turn", "id"]));
                 self.attention_state = None;
                 self.active_items.clear();
+                self.compaction_item = None;
                 vec![self.current_phase_update()]
             }
             "turn/completed" => {
                 self.clear_active_turn();
                 self.attention_state = None;
                 self.active_items.clear();
+                self.compaction_item = None;
                 vec![self.current_phase_update()]
             }
             "item/started" => self
@@ -5837,6 +5842,10 @@ impl CodexRuntimeTracker {
         // never delivered a usable turn id.
         self.begin_turn_epoch();
         self.note_active_turn_activity();
+        if item_type == "contextCompaction" {
+            self.compaction_item = Some(item_id);
+            return Some(self.current_phase_update());
+        }
         if !item_supports_runtime_tracking(item_type.as_str(), item) {
             return None;
         }
@@ -5862,6 +5871,10 @@ impl CodexRuntimeTracker {
         let item_id = item.get("id").and_then(Value::as_str)?;
         self.begin_turn_epoch();
         self.note_active_turn_activity();
+        if self.compaction_item.as_deref() == Some(item_id) {
+            self.compaction_item = None;
+            return Some(self.current_phase_update());
+        }
         self.active_items.remove(item_id)?;
         Some(self.current_phase_update())
     }
@@ -5918,6 +5931,12 @@ impl CodexRuntimeTracker {
                     phase: "needs_user",
                     tool_name: None,
                 },
+            };
+        }
+        if self.compaction_item.is_some() {
+            return BridgeRuntimeUpdate::Phase {
+                phase: crate::managed_phase_contract::PHASE_COMPACTING,
+                tool_name: None,
             };
         }
         if let Some(tool_name) = self.primary_running_tool() {
@@ -10231,6 +10250,50 @@ mod tests {
         let err = parse_stop_ipc_response(b"{\"ok\":false,\"error\":\"boom\"}\n")
             .expect_err("error payload should fail");
         assert!(err.to_string().contains("daemon IPC error: boom"));
+    }
+
+    #[test]
+    fn codex_runtime_tracker_reads_a_context_compaction_item_as_compacting() {
+        let mut tracker = CodexRuntimeTracker::default();
+        let phase = |updates: Vec<BridgeRuntimeUpdate>| updates.into_iter().next().unwrap();
+        assert_phase_update(
+            phase(tracker.handle_notification(
+                "turn/started",
+                &json!({"turn": {"id": "turn-1", "status": "inProgress"}}),
+            )),
+            "thinking",
+            None,
+        );
+        let compaction = json!({"item": {"id": "cmp-1", "type": "contextCompaction"}});
+        assert_phase_update(
+            phase(tracker.handle_notification("item/started", &compaction)),
+            "compacting",
+            None,
+        );
+        // Output from elsewhere in the turn does not end it; only the item's own completion does.
+        tracker.handle_notification(
+            "item/agentMessage/delta",
+            &json!({"itemId": "msg-1", "delta": "x"}),
+        );
+        assert_phase_update(tracker.current_phase_update(), "compacting", None);
+        assert_phase_update(
+            phase(tracker.handle_notification("item/completed", &compaction)),
+            "thinking",
+            None,
+        );
+        // A compaction the turn never completed ends with the turn.
+        tracker.handle_notification("item/started", &compaction);
+        tracker.handle_notification(
+            "turn/completed",
+            &json!({"turn": {"id": "turn-1", "status": "completed"}}),
+        );
+        assert_ne!(
+            tracker.current_phase_update(),
+            BridgeRuntimeUpdate::Phase {
+                phase: "compacting",
+                tool_name: None
+            }
+        );
     }
 
     #[test]

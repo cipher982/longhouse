@@ -4,7 +4,7 @@
 //! private state. Runtime plugins and answerable permission pauses stay out of
 //! this first native slice until their reply path is native too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -547,6 +547,7 @@ async fn monitor_opencode_events_once(
     }
     let mut pending = String::new();
     let mut live_text = LiveTextTracker::default();
+    let mut compaction = CompactionTracker::default();
     while !*stop.borrow() {
         let chunk = tokio::select! {
             chunk = response.chunk() => chunk?,
@@ -619,7 +620,7 @@ async fn monitor_opencode_events_once(
                     }
                     None => {}
                 }
-                if let Some((provider_session_id, phase)) = status_phase(&event) {
+                if let Some((provider_session_id, phase)) = compaction.phase(&event) {
                     if let Err(error) = publish_phase_signal(
                         state_path,
                         longhouse_session_id,
@@ -700,6 +701,73 @@ fn status_phase(event: &Value) -> Option<(&str, &'static str)> {
         _ => return None,
     };
     Some((session_id, phase))
+}
+
+/// OpenCode compacts inside its own `busy` status, so the status stream alone
+/// reads a compaction as ordinary work.
+///
+/// What OpenCode 1.19.6 sends on `/global/event` for both a `/compact` and an
+/// automatic compaction (captured by `make prove opencode/helm:compaction`,
+/// 2026-12-10): a user message holding a `compaction` part, `session.status`
+/// busy, then the summary itself as an assistant message with `summary: true`
+/// (announced unfinished, busy again, its text, then finished), then
+/// `session.compacted`, busy, and either `session.status` idle (`/compact`) or
+/// the turn carrying on (automatic). The `session.compaction.*` names in the
+/// binary never reach this stream. So a session is compacting from its
+/// unfinished summary message until that message finishes (an error finishes
+/// it too), `session.compacted`, idle or `session.error`, and a `busy` in
+/// between keeps it compacting.
+#[derive(Default)]
+struct CompactionTracker {
+    compacting: HashSet<String>,
+}
+
+impl CompactionTracker {
+    fn phase<'a>(&mut self, event: &'a Value) -> Option<(&'a str, &'static str)> {
+        let payload = event.get("payload")?;
+        let properties = payload.get("properties")?;
+        let kind = payload.get("type").and_then(Value::as_str)?;
+        if kind == "message.updated" {
+            let info = properties.get("info")?;
+            if info.get("role").and_then(Value::as_str) != Some("assistant")
+                || info.get("summary").and_then(Value::as_bool) != Some(true)
+            {
+                return None;
+            }
+            let session_id = info
+                .get("sessionID")
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())?;
+            let finished = info
+                .get("time")
+                .and_then(|time| time.get("completed"))
+                .is_some_and(|completed| !completed.is_null());
+            if !finished {
+                self.compacting.insert(session_id.to_string());
+                return Some((session_id, crate::managed_phase_contract::PHASE_COMPACTING));
+            }
+            // OpenCode is still busy after the summary: a `/compact` reports idle
+            // next, an automatic compaction carries on with the turn.
+            return self
+                .compacting
+                .remove(session_id)
+                .then_some((session_id, crate::managed_phase_contract::PHASE_RUNNING));
+        }
+        if matches!(kind, "session.compacted" | "session.error") {
+            let session_id = properties.get("sessionID").and_then(Value::as_str)?;
+            return self
+                .compacting
+                .remove(session_id)
+                .then_some((session_id, crate::managed_phase_contract::PHASE_RUNNING));
+        }
+        let (session_id, phase) = status_phase(event)?;
+        if phase == crate::managed_phase_contract::PHASE_IDLE {
+            self.compacting.remove(session_id);
+        } else if self.compacting.contains(session_id) {
+            return Some((session_id, crate::managed_phase_contract::PHASE_COMPACTING));
+        }
+        Some((session_id, phase))
+    }
 }
 
 /// Publish the bound session's current phase from OpenCode's own status map.
@@ -1977,6 +2045,84 @@ mod tests {
         assert_eq!(idle_session_id(&legacy), Some("ses_legacy"));
         assert_eq!(idle_session_id(&current), Some("ses_current"));
         assert_eq!(idle_session_id(&busy), None);
+    }
+
+    #[test]
+    fn a_compaction_reads_as_compacting_through_opencodes_busy_status() {
+        let status = |kind: &str| {
+            global(
+                "session.status",
+                json!({"sessionID": "ses_1", "status": {"type": kind}}),
+            )
+        };
+        let summary = |completed: Value| {
+            global(
+                "message.updated",
+                json!({"sessionID": "ses_1", "info": {"id": "msg_sum", "sessionID": "ses_1", "role": "assistant",
+                       "summary": true, "time": {"created": 1, "completed": completed}}}),
+            )
+        };
+        let compaction_part = global(
+            "message.part.updated",
+            json!({"part": {"id": "prt_c", "messageID": "msg_u", "sessionID": "ses_1", "type": "compaction", "auto": false}}),
+        );
+        let compacted = global("session.compacted", json!({"sessionID": "ses_1"}));
+        // The sequence OpenCode 1.19.6 sends for /compact (prove opencode/helm:compaction).
+        let mut tracker = CompactionTracker::default();
+        let phases: Vec<_> = [
+            compaction_part.clone(),
+            status("busy"),
+            summary(Value::Null),
+            status("busy"),
+            summary(json!(2)),
+            summary(json!(2)),
+            compacted.clone(),
+            status("busy"),
+            status("idle"),
+        ]
+        .iter()
+        .map(|event| tracker.phase(event).map(|(_, phase)| phase))
+        .collect();
+        assert_eq!(
+            phases,
+            [
+                None,
+                Some("running"),
+                Some("compacting"),
+                Some("compacting"),
+                Some("running"),
+                None,
+                None,
+                Some("running"),
+                Some("idle")
+            ]
+        );
+        // A summary that never finishes still ends at session.compacted, an error or idle.
+        for end in [
+            compacted,
+            global("session.error", json!({"sessionID": "ses_1"})),
+            status("idle"),
+        ] {
+            let mut tracker = CompactionTracker::default();
+            tracker.phase(&summary(Value::Null));
+            assert_ne!(
+                tracker.phase(&end).map(|(_, phase)| phase),
+                Some("compacting")
+            );
+            assert_eq!(tracker.phase(&status("busy")), Some(("ses_1", "running")));
+        }
+        // A user message's `summary` is a diff object, not a compaction.
+        let user = global(
+            "message.updated",
+            json!({"info": {"id": "msg_u", "sessionID": "ses_1", "role": "user", "summary": {"diffs": []}}}),
+        );
+        assert_eq!(CompactionTracker::default().phase(&user), None);
+        // Another session's compaction leaves this one's busy alone.
+        let mut tracker = CompactionTracker::default();
+        let mut other = summary(Value::Null);
+        other["payload"]["properties"]["info"]["sessionID"] = json!("ses_child");
+        assert_eq!(tracker.phase(&other), Some(("ses_child", "compacting")));
+        assert_eq!(tracker.phase(&status("busy")), Some(("ses_1", "running")));
     }
 
     #[test]

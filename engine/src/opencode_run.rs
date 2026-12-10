@@ -416,6 +416,9 @@ enum Action {
     RejectQuestion(String),
     /// Something that can end the turn happened: reconcile now.
     Reconcile,
+    /// A compaction's summary message started or finished: the phase, and the
+    /// message, whose id keys the phase event so each compaction gets its own.
+    CompactionPhase(&'static str, String),
 }
 
 struct Projector {
@@ -550,11 +553,35 @@ impl Projector {
                     .get("time")
                     .and_then(|time| time.get("completed"))
                     .is_some_and(|completed| !completed.is_null());
-                if finished {
-                    vec![Action::Reconcile]
-                } else {
-                    Vec::new()
+                let mut actions = Vec::new();
+                // A compaction's summary is an assistant message `summary: true`
+                // (opencode_bridge.rs `CompactionTracker` has the captured
+                // sequence): compacting until it finishes, then the turn goes on.
+                if info.get("role").and_then(Value::as_str) == Some("assistant")
+                    && info.get("summary").and_then(Value::as_bool) == Some(true)
+                {
+                    let id = info.get("id").and_then(Value::as_str).unwrap_or_default();
+                    if !finished && self.mark_delivered(id, "compacting") {
+                        actions.push(Action::CompactionPhase(
+                            crate::managed_phase_contract::PHASE_COMPACTING,
+                            id.to_string(),
+                        ));
+                    } else if finished
+                        && self
+                            .emitted
+                            .contains(&(id.to_string(), "compacting".to_string()))
+                        && self.mark_delivered(id, "compacted")
+                    {
+                        actions.push(Action::CompactionPhase(
+                            crate::managed_phase_contract::PHASE_THINKING,
+                            id.to_string(),
+                        ));
+                    }
                 }
+                if finished {
+                    actions.push(Action::Reconcile);
+                }
+                actions
             }
             Some("message.part.updated") => {
                 let Some(part) = props.get("part") else {
@@ -1476,6 +1503,10 @@ async fn follow_turn(
                             Action::ApprovePermission(id) => approve(server, &mut replied, id),
                             Action::RejectQuestion(id) => reject(server, &mut replied, id),
                             Action::Reconcile => reconcile = true,
+                            Action::CompactionPhase(phase, message_id) => {
+                                sink.post_phase_keyed(phase, None, &format!("{phase}:{message_id}"))
+                                    .await
+                            }
                         }
                     }
                 }
@@ -2723,6 +2754,12 @@ impl OpenCodeRunSink {
     }
 
     async fn post_phase(&self, phase: &str, tool_name: Option<String>) {
+        self.post_phase_keyed(phase, tool_name, phase).await;
+    }
+
+    /// `key` makes the event unique within the run: a phase that recurs (the
+    /// turn after a compaction thinks again) needs a key of its own.
+    async fn post_phase_keyed(&self, phase: &str, tool_name: Option<String>, key: &str) {
         // OpenCode reports phases on the durable queue, not a status slot.
         let observed_at = Utc::now();
         self.persist_local_phase(phase, tool_name.as_deref(), observed_at);
@@ -2731,7 +2768,7 @@ impl OpenCodeRunSink {
             "phase_signal",
             observed_at.to_rfc3339(),
             format!(
-                "opencode-run:{}:{}:phase:{phase}",
+                "opencode-run:{}:{}:phase:{key}",
                 self.session_id, self.run_id
             ),
             self.with_transport(json!({})),
@@ -3294,6 +3331,52 @@ mod tests {
 
     fn frame(kind: &str, properties: Value) -> Value {
         json!({"id": "evt_1", "type": kind, "properties": properties})
+    }
+
+    #[test]
+    fn a_compaction_summary_reads_as_compacting_until_it_finishes() {
+        let mut projector = Projector::new("ses_1");
+        let now = Instant::now();
+        let summary = |completed: Value| {
+            frame(
+                "message.updated",
+                json!({"info": {"id": "msg_sum", "role": "assistant", "sessionID": "ses_1",
+                                "summary": true, "time": {"created": 1, "completed": completed}}}),
+            )
+        };
+        let phases = |actions: Vec<Action>| -> Vec<&'static str> {
+            actions
+                .into_iter()
+                .filter_map(|action| match action {
+                    Action::CompactionPhase(phase, message_id) => {
+                        assert_eq!(message_id, "msg_sum");
+                        Some(phase)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            phases(projector.interpret(&summary(Value::Null), now)),
+            ["compacting"]
+        );
+        assert!(phases(projector.interpret(&summary(Value::Null), now)).is_empty());
+        let finished = projector.interpret(&summary(json!(2)), now);
+        assert!(finished
+            .iter()
+            .any(|action| matches!(action, Action::Reconcile)));
+        assert_eq!(phases(finished), ["thinking"]);
+        // OpenCode restates the finished message; the phase is stated once.
+        assert!(phases(projector.interpret(&summary(json!(2)), now)).is_empty());
+        // An ordinary assistant message, or another session's summary, states no phase.
+        let plain = frame(
+            "message.updated",
+            json!({"info": {"id": "msg_a", "role": "assistant", "sessionID": "ses_1", "time": {"created": 1}}}),
+        );
+        assert!(phases(projector.interpret(&plain, now)).is_empty());
+        let mut child = summary(Value::Null);
+        child["properties"]["info"]["sessionID"] = json!("ses_child");
+        assert!(phases(projector.interpret(&child, now)).is_empty());
     }
 
     #[test]

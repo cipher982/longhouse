@@ -809,6 +809,21 @@ impl AppServerProjection {
                 });
                 events
             }
+            // Codex states a compaction as an item of its own: started when the
+            // turn begins waiting on the summary, completed when it lands.
+            "item/started" | "item/completed"
+                if json_string(params, &["item", "type"]).as_deref()
+                    == Some("contextCompaction") =>
+            {
+                vec![ProjectedAppServerEvent::Phase {
+                    phase: if method == "item/started" {
+                        crate::managed_phase_contract::PHASE_COMPACTING
+                    } else {
+                        crate::managed_phase_contract::PHASE_THINKING
+                    },
+                    tool_name: None,
+                }]
+            }
             "turn/started" => vec![ProjectedAppServerEvent::Phase {
                 phase: "thinking",
                 tool_name: None,
@@ -5813,6 +5828,26 @@ for line in sys.stdin:
             .is_none());
         input.discard_wake_input(&wake_id).await;
         assert!(input.wake_input_prompt(&wake_id, now).await.is_none());
+    }
+
+    #[test]
+    fn a_context_compaction_item_reads_as_compacting_until_it_completes() {
+        let mut projection = AppServerProjection::default();
+        let item = json!({"id": "cmp-1", "type": "contextCompaction"});
+        assert_eq!(
+            projection.apply(&json!({"method": "item/started", "params": {"item": item}})),
+            [ProjectedAppServerEvent::Phase {
+                phase: "compacting",
+                tool_name: None
+            }]
+        );
+        assert_eq!(
+            projection.apply(&json!({"method": "item/completed", "params": {"item": item}})),
+            [ProjectedAppServerEvent::Phase {
+                phase: "thinking",
+                tool_name: None
+            }]
+        );
     }
 
     #[test]
