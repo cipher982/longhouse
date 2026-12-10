@@ -623,7 +623,7 @@ wheels = [
 
 [[package]]
 name = "longhouse"
-version = "0.1.99"
+version = "0.1.100"
 source = { editable = "." }
 dependencies = [
     { name = "boto3" },

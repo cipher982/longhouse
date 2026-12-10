@@ -13,7 +13,7 @@ large_enum_variant = "allow"
 
 [package]
 name = "longhouse-engine"
-version = "0.1.99"
+version = "0.1.100"
 edition = "2021"
 description = "Longhouse session shipper — high-performance Rust engine"
 license = "Apache-2.0"
