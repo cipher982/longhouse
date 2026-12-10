@@ -4223,6 +4223,16 @@ def _records_with_kind(records: list[dict], kind: str) -> list[dict]:
     return [{**records[0], "interaction_kind": kind}, *records[1:]]
 
 
+def test_a_full_fts_merge_waits_until_the_small_segments_are_worth_rewriting_the_big_one():
+    from zerg.searchd.server import fts_full_merge_due
+
+    # david010, 2026-12-10: one 852,266-page segment and 16 segments of 250 pages in all.
+    assert not fts_full_merge_due({"segments": 17, "leaf_pages": 852_516, "largest_leaf_pages": 852_266})
+    assert fts_full_merge_due({"segments": 17, "leaf_pages": 1_100_000, "largest_leaf_pages": 852_266})
+    # Many similar segments (a fresh rebuild) still merge fully.
+    assert fts_full_merge_due({"segments": 20, "leaf_pages": 2_000, "largest_leaf_pages": 100})
+
+
 def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
     """Slices of a segment merge must end in one segment with the same search page,
     and a merge cut off part way must read as in progress so the next run resumes it."""
@@ -4241,8 +4251,9 @@ def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
         connection.execute("INSERT INTO events_fts(events_fts, rank) VALUES('pgsz', 64)")
         _publish_needle_sessions(store, now_us=now_us, count=12, padding_words=200)
         structure = store.fts_structure(table="events_fts")
-        assert structure == {"segments": segids(), "merging": False}
+        assert (structure["segments"], structure["merging"]) == (segids(), False)
         assert structure["segments"] > 1
+        assert 0 < structure["largest_leaf_pages"] < structure["leaf_pages"]
         params = {**_search_params("needle"), "limit": 5, "include_snippets": False}
         before = [(row["search_event_id"], row["rank"]) for row in store.search(**params)["results"]]
         assert not store.merge_fts_step(table="events_fts", pages=1, start=True)["done"]
@@ -4252,7 +4263,9 @@ def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
             slices += 1
             assert slices < 1000
         assert slices >= 2
-        assert store.fts_structure(table="events_fts") == {"segments": 1, "merging": False}
+        merged = store.fts_structure(table="events_fts")
+        assert (merged["segments"], merged["merging"]) == (1, False)
+        assert merged["largest_leaf_pages"] == merged["leaf_pages"] > 0
         assert segids() == 1
         after = [(row["search_event_id"], round(row["rank"], 9)) for row in store.search(**params)["results"]]
         assert after == [(event_id, round(rank, 9)) for event_id, rank in before]

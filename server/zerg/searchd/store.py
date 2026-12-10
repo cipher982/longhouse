@@ -315,8 +315,8 @@ _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 _FTS_TABLES = ("events_fts", "searchable_fts")
 
 
-def _decode_fts_structure(block: bytes) -> tuple[int, bool]:
-    """Read the segment count and in-progress merge flag of an FTS5 structure record.
+def _decode_fts_structure(block: bytes) -> tuple[int, bool, int, int]:
+    """Read segment count, in-progress merge flag, and leaf pages (all, largest segment) of an FTS5 structure record.
 
     Layout per fts5StructureDecode in SQLite's fts5_index.c: a 4-byte cookie,
     an optional V2 marker, varints for the level count, segment count and
@@ -342,13 +342,22 @@ def _decode_fts_structure(block: bytes) -> tuple[int, bool]:
     segments, at = varint(at)
     _write_counter, at = varint(at)
     merging = False
+    leaf_pages = 0
+    largest = 0
     for _level in range(levels):
         level_merge, at = varint(at)
         level_segments, at = varint(at)
         merging = merging or level_merge > 0
-        for _field in range(level_segments * (8 if v2 else 3)):
-            _value, at = varint(at)
-    return segments, merging
+        for _segment in range(level_segments):
+            fields = []
+            for _field in range(8 if v2 else 3):
+                value, at = varint(at)
+                fields.append(value)
+            # (segid, first leaf page, last leaf page, ...): an empty segment has last < first.
+            pages = max(0, fields[2] - fields[1] + 1)
+            leaf_pages += pages
+            largest = max(largest, pages)
+    return segments, merging, leaf_pages, largest
 
 
 # Most recent matching events considered before ranking. The old 50K window
@@ -1022,13 +1031,13 @@ class SearchStore:
         self._fts_analyzed_pages = 0
 
     def fts_structure(self, *, table: str) -> dict[str, object]:
-        """Segment count and whether a merge is part done, from the FTS5 structure record."""
+        """Segment count, whether a merge is part done, and leaf pages in all and in the largest segment."""
 
         if table not in _FTS_TABLES:
             raise ValueError(f"unknown FTS table {table!r}")
         row = self.connection.execute(f"SELECT block FROM {table}_data WHERE id = 10").fetchone()
-        segments, merging = _decode_fts_structure(bytes(row[0])) if row else (0, False)
-        return {"segments": segments, "merging": merging}
+        segments, merging, leaf_pages, largest = _decode_fts_structure(bytes(row[0])) if row else (0, False, 0, 0)
+        return {"segments": segments, "merging": merging, "leaf_pages": leaf_pages, "largest_leaf_pages": largest}
 
     def merge_fts_step(self, *, table: str, pages: int, start: bool) -> dict[str, object]:
         """Do one bounded slice of an FTS5 segment merge.

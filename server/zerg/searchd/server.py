@@ -88,6 +88,26 @@ class _ReadWorker:
 FTS_MERGE_PAGES = 64
 FTS_MERGE_PAUSE_SECONDS = 0.1
 FTS_MERGE_MIN_SEGMENTS = 16
+# A full merge rewrites every segment, the largest included. On david010
+# (2026-12-10) events_fts was one 852k-page segment (3.5 GB) plus 16 segments of
+# 3-134 pages: merging all of them rewrote 3.5 GB to absorb ~250 pages, and the
+# check ran at every start and hourly (2.8 GB written in the ten minutes after
+# a restart). A tiny segment costs a search about one page read, so a full
+# merge waits until the rest adds up to this share of the largest segment;
+# until then only same-level merges run (positive page counts), which rewrite
+# just the small segments. Each byte of the big segment is then rewritten
+# about once per 25% of index growth instead of every hour.
+FTS_FULL_MERGE_MIN_FRACTION = 0.25
+
+
+def fts_full_merge_due(structure: dict[str, object]) -> bool:
+    """True when the segments other than the largest hold enough pages to justify rewriting it."""
+
+    largest = int(structure.get("largest_leaf_pages") or 0)
+    rest = int(structure.get("leaf_pages") or 0) - largest
+    return rest >= FTS_FULL_MERGE_MIN_FRACTION * largest
+
+
 FTS_MERGE_INTERVAL_SECONDS = 3_600.0
 FTS_MERGE_RETRY_SECONDS = 300.0
 FTS_MERGE_MAX_SLICES = 20_000
@@ -595,9 +615,11 @@ class SearchDaemon:
             return self._error(request, "internal", "searchd operation failed")
 
     async def _merge_fts_postings(self) -> None:
-        """Keep each FTS index near one segment, in short writer slices.
+        """Keep each FTS index to few segments without rewriting the largest one for nothing.
 
-        Checked at start and then hourly. A merge runs as FTS_MERGE_PAGES-page
+        Checked at start and then hourly. Past FTS_MERGE_MIN_SEGMENTS it merges
+        the small segments among themselves, and everything into one only when
+        `fts_full_merge_due`. A merge runs as FTS_MERGE_PAGES-page
         slices with a pause between them, so publications interleave. A run that
         hits the slice cap, fails or is cut off by a restart leaves the merge
         part done in the FTS5 structure, and the next run continues it.
@@ -611,6 +633,10 @@ class SearchDaemon:
                     resuming = bool(structure["merging"])
                     if not resuming and segments <= FTS_MERGE_MIN_SEGMENTS:
                         continue
+                    largest = int(structure.get("largest_leaf_pages") or 0)
+                    # Resuming continues whatever merge is part done; a new one
+                    # is a full merge only when the small segments are worth it.
+                    full = not resuming and fts_full_merge_due(structure)
                     started = time.monotonic()
                     slices = 0
                     worst = 0.0
@@ -620,19 +646,20 @@ class SearchDaemon:
                     # picks it up.
                     while not done and not self._closing and slices < FTS_MERGE_MAX_SLICES:
                         slice_started = time.monotonic()
-                        result = await self._run(
-                            self._store.merge_fts_step, table=table, pages=FTS_MERGE_PAGES, start=slices == 0 and not resuming
-                        )
+                        result = await self._run(self._store.merge_fts_step, table=table, pages=FTS_MERGE_PAGES, start=full and slices == 0)
                         worst = max(worst, time.monotonic() - slice_started)
                         slices += 1
                         done = bool(result["done"])
                         await asyncio.sleep(FTS_MERGE_PAUSE_SECONDS)
                     after = await self._run(self._store.fts_structure, table=table)
                     logger.info(
-                        "searchd merged %s segments=%d->%d resumed=%s finished=%s slices=%d seconds=%.0f worst_slice=%.2f",
+                        "searchd merged %s full=%s segments=%d->%d leaf_pages=%d largest=%d resumed=%s finished=%s slices=%d seconds=%.0f worst_slice=%.2f",
                         table,
+                        full,
                         segments,
                         after["segments"],
+                        int(structure.get("leaf_pages") or 0),
+                        largest,
                         resuming,
                         done,
                         slices,
