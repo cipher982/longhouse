@@ -48,6 +48,8 @@ struct SleepBatch<'a> {
 
 pub(super) struct MachineSleeps {
     path: PathBuf,
+    /// The file's contents, read once; the file is written on every change.
+    records: Vec<SleepRecord>,
     in_flight: Option<tokio::task::JoinHandle<()>>,
     last_attempt: Option<Instant>,
     /// `slept_at` values the server accepted, drained into the file on the loop.
@@ -56,8 +58,10 @@ pub(super) struct MachineSleeps {
 
 impl MachineSleeps {
     pub(super) fn new(agent_dir: &Path) -> Self {
+        let path = agent_dir.join("machine-sleeps.json");
         Self {
-            path: agent_dir.join("machine-sleeps.json"),
+            records: load(&path),
+            path,
             in_flight: None,
             last_attempt: None,
             acked: Arc::new(Mutex::new(Vec::new())),
@@ -72,16 +76,16 @@ impl MachineSleeps {
         let Ok(gap) = chrono::Duration::from_std(gap) else {
             return;
         };
-        let mut records = load(&self.path);
-        records.push(SleepRecord {
+        self.records.push(SleepRecord {
             slept_at: (now - gap).to_rfc3339(),
             woke_at: now.to_rfc3339(),
             posted: false,
         });
-        if records.len() > KEEP {
-            records.drain(..records.len() - KEEP);
+        if self.records.len() > KEEP {
+            let excess = self.records.len() - KEEP;
+            self.records.drain(..excess);
         }
-        save(&self.path, &records);
+        save(&self.path, &self.records);
         // Post at once rather than waiting out a retry window from before the sleep.
         self.last_attempt = None;
     }
@@ -89,14 +93,13 @@ impl MachineSleeps {
     /// Mark what the server accepted, then post anything still unposted.
     pub(super) fn tick(&mut self, client: &ShipperClient, offline: bool) {
         let acked: Vec<String> = std::mem::take(&mut *self.acked.lock().unwrap());
-        let mut records = load(&self.path);
         if !acked.is_empty() {
-            for record in records.iter_mut() {
+            for record in self.records.iter_mut() {
                 if acked.contains(&record.slept_at) {
                     record.posted = true;
                 }
             }
-            save(&self.path, &records);
+            save(&self.path, &self.records);
         }
         if offline
             || self
@@ -109,7 +112,8 @@ impl MachineSleeps {
         {
             return;
         }
-        let pending: Vec<SleepRecord> = records.into_iter().filter(|r| !r.posted).collect();
+        let pending: Vec<SleepRecord> =
+            self.records.iter().filter(|r| !r.posted).cloned().collect();
         if pending.is_empty() {
             return;
         }
@@ -163,6 +167,9 @@ fn save(path: &Path, records: &[SleepRecord]) {
     let Ok(bytes) = serde_json::to_vec_pretty(records) else {
         return;
     };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
     let tmp = path.with_extension("json.tmp");
     if std::fs::write(&tmp, bytes).is_ok() {
         let _ = std::fs::rename(&tmp, path);

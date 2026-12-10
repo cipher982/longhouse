@@ -37,6 +37,7 @@ function renderApiErrorBlock(apiError: Record<string, unknown>, body?: string | 
         <div class="tool row notice static api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
           <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml(summary.title)}</span></div>
         </div>
+        ${sentenceHtml}
       `;
 }
 

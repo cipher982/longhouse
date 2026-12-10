@@ -202,6 +202,9 @@ function SingleNoticeRow({
   if (event.machine_sleep) {
     const { machine, slept_at: sleptAt, woke_at: wokeAt } = event.machine_sleep;
     const minutes = Math.max(1, Math.round((Date.parse(wokeAt) - Date.parse(sleptAt)) / 60_000));
+    const hours = Math.floor(minutes / 60);
+    const duration =
+      hours === 0 ? `${minutes} min` : minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
     return (
       <div
         id={`event-${event.id}`}
@@ -214,7 +217,7 @@ function SingleNoticeRow({
           <span className="tl-reasoning__label">
             {machine?.trim() || "The machine"} was asleep {timeRange(sleptAt, wokeAt)}
           </span>
-          <span className="tl-reasoning__summary">{minutes} min</span>
+          <span className="tl-reasoning__summary">{duration}</span>
         </div>
       </div>
     );

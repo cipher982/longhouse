@@ -452,14 +452,14 @@ export function SessionChat({
   const [requestedSend, setRequestedSend] = useState<string | null>(null);
   const handleSendRequest = useCallback(
     (text: string) => {
-      if (draft.trim() && draft.trim() !== text.trim()) {
+      if ((draft.trim() && draft.trim() !== text.trim()) || composerAttachments.attachments.length > 0) {
         setError("Your unsent message is still in the box. Send it or clear it first.");
         return;
       }
       setDraft(text);
       setRequestedSend(text);
     },
-    [draft, setDraft],
+    [composerAttachments.attachments.length, draft, setDraft],
   );
   useComposerSendRequests(session.id, handleSendRequest);
   useEffect(() => {

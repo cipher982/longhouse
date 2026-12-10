@@ -143,10 +143,19 @@ impl super::DaemonState {
         if !cfg!(target_os = "macos") {
             return;
         }
-        let live: HashSet<String> = super::disk_guard_sessions(&self.last_managed_observations)
+        // Every provider with a live process: the disk guard's list, plus
+        // Antigravity, which the disk guard does not steer.
+        let mut live: HashSet<String> = super::disk_guard_sessions(&self.last_managed_observations)
             .into_iter()
             .map(|root| root.session_id)
             .collect();
+        live.extend(
+            self.last_managed_observations
+                .antigravity
+                .iter()
+                .filter(|o| o.provider_alive)
+                .map(|o| o.session_id.clone()),
+        );
         match working_sessions(&self.conn, &live, chrono::Utc::now()) {
             Ok(working) => self.keep_awake.observe(working),
             Err(error) => tracing::warn!(%error, "Keep-awake could not read the phase ledger"),

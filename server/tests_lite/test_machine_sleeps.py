@@ -161,3 +161,55 @@ def test_a_sleep_long_after_the_last_work_is_not_shown_and_errors_outside_sleep_
     assert not [item for item in items if item["event"].get("machine_sleep")]
     notice = next(item["event"] for item in items if item["event"].get("api_error"))
     assert notice["api_error"]["failure_class"] == "network"
+
+
+def test_the_header_and_a_console_receipt_agree_with_the_timeline_about_a_sleep(tmp_path):
+    from sqlalchemy import insert
+
+    from zerg.catalogd.store_mixins._session_facts import _sleeps_covering_newest_error
+    from zerg.models.live_store import LiveMachineSleep
+    from zerg.services.session_state_facts_projector import project_provider_failure
+    from zerg.services.storage_v2_workspace import _failed_turn_notice
+
+    slept, woke = datetime(2026, 12, 10, 0, 24, 40, tzinfo=UTC), datetime(2026, 12, 10, 0, 35, 25, tzinfo=UTC)
+    engine = create_catalog_engine(tmp_path / "live.db")
+    initialize_catalog_schema(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            insert(LiveMachineSleep.__table__).values(owner_id=7, device_id="cinder", slept_at=slept, woke_at=woke, received_at=woke)
+        )
+    error = {"kind": "step.api_error", "at": (woke + timedelta(seconds=20)).isoformat(), "source_position": 4, "payload": {}}
+    with engine.connect() as connection:
+        covered = _sleeps_covering_newest_error(
+            connection,
+            catalogs={"s-1": {"device_id": "cinder"}, "s-2": {"device_id": "wisp"}},
+            provider_facts_by_session={"s-1": [error], "s-2": [error]},
+        )
+    engine.dispose()
+    assert set(covered) == {"s-1"}
+
+    facts = [{**error, "payload": {"error": "stream disconnected before completion", "terminal": True}}]
+    header = project_provider_failure(facts, turn_started_at=None, last_user_input_at=None, slept=True)
+    assert header is not None and header.failure_class == "machine_slept"
+    assert project_provider_failure(facts, turn_started_at=None, last_user_input_at=None).failure_class == "network"
+
+    receipt = {
+        "turn_state": "failed",
+        "provider": "codex",
+        "created_at": (slept - timedelta(seconds=30)).isoformat(),
+        "updated_at": (woke + timedelta(seconds=5)).isoformat(),
+        "error_json": '{"code": "provider_unreachable", "message": "stream disconnected before completion"}',
+    }
+    _sent, _failed, payload, _text = _failed_turn_notice(receipt, machine="cinder", sleeps=[(slept, woke)])
+    assert payload["failure_class"] == "machine_slept"
+    assert payload["headline"] == "Cut off: cinder went to sleep"
+    _sent, _failed, payload, _text = _failed_turn_notice(receipt, machine="cinder", sleeps=[])
+    assert payload["failure_class"] == "network"
+
+
+def test_an_overnight_sleep_reads_in_hours():
+    from zerg.services.storage_v2_workspace import _sleep_item
+
+    slept = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
+    item = _sleep_item(session_id=uuid4(), slept_at=slept, woke_at=slept + timedelta(hours=8, minutes=5), machine="cinder")
+    assert item["event"]["content_text"] == "cinder was asleep for 8 h 5 min"

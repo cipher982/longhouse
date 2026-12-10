@@ -2976,4 +2976,23 @@ describe("TimelinePane cut-off notice", () => {
     expect(screen.queryByTestId("session-api-error-continue")).toBeNull();
     expect(screen.getByTestId("session-api-error-advice")).toHaveTextContent("Send continue");
   });
+
+  it("keeps Continue when the only rows after the cut-off are later sleeps", () => {
+    const laterSleep = {
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: "2026-12-10T00:40:00Z",
+      event: {
+        ...messageItem.event,
+        id: "sleep:later",
+        role: "system",
+        content_text: "cinder was asleep for 15 min",
+        interaction_kind: "provider_notification",
+        timestamp: "2026-12-10T00:40:00Z",
+        machine_sleep: { machine: "cinder", slept_at: "2026-12-10T00:40:00Z", woke_at: "2026-12-10T00:55:00Z" },
+      },
+    };
+    renderWith([cutOff(42), laterSleep], "sess-1");
+    expect(screen.getByTestId("session-api-error-continue")).toBeInTheDocument();
+  });
 });

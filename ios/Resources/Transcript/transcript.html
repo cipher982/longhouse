@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-y9AGgr7llPaztjQVE7ibwmEYN41da/ICaIZ4CwVt7k0='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ZU+b0zg0zd6QANXOq3tOVKHIcQTiaEExt+syLPfogqE='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2816,6 +2816,7 @@ summary:has(> .run-dot) {
         <div class="tool row notice static api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
           <div class="tool-head">${badgeHtml}<span class="tool-title">${escapeHtml(summary.title)}</span></div>
         </div>
+        ${sentenceHtml}
       `;
 	}
 	function message(item, index, recovered = false) {
@@ -6005,7 +6006,7 @@ summary:has(> .run-dot) {
 	}
 	/** A system row that carries a structured provider notice worth showing. */
 	function isSystemNotice(event) {
-		return event.role === "system" && (Boolean(event.task_notification) || event.waiting_background_agents != null && event.waiting_background_agents > 0 || Boolean(event.api_error));
+		return event.role === "system" && (Boolean(event.task_notification) || event.waiting_background_agents != null && event.waiting_background_agents > 0 || Boolean(event.api_error) || Boolean(event.machine_sleep));
 	}
 	function hasVisibleMessageContent(event) {
 		if (event.role === "user") return true;

@@ -498,6 +498,55 @@ def _session_fact_statements() -> SimpleNamespace:
 _MAX_CONTINUATION_CHAIN_DEPTH = 64
 
 
+# A provider error this close after a wake happened because of the sleep
+# (storage_v2_workspace keeps the same window for the timeline row).
+_SLEEP_ERROR_AFTER_WAKE_SECONDS = 120
+
+
+def _sleeps_covering_newest_error(
+    connection: Connection,
+    *,
+    catalogs: Mapping[str, Mapping[str, Any]],
+    provider_facts_by_session: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, list[dict[str, str | None]]]:
+    """The machine sleep a session's newest provider error fell in, for sessions whose newest error did.
+
+    One indexed lookup per session that has an API error at all, so a page of
+    healthy sessions costs nothing.
+    """
+
+    from datetime import timedelta
+
+    from zerg.models.live_store import LiveMachineSleep
+
+    table = LiveMachineSleep.__table__
+    covered: dict[str, list[dict[str, str | None]]] = {}
+    for session_id, facts in provider_facts_by_session.items():
+        errors = [fact for fact in facts if fact.get("kind") == "step.api_error"]
+        device_id = str((catalogs.get(session_id) or {}).get("device_id") or "").strip()
+        if not errors or not device_id:
+            continue
+        newest = max(errors, key=lambda fact: (str(fact.get("at") or ""), int(fact.get("source_position") or 0)))
+        try:
+            at = datetime.fromisoformat(str(newest.get("at")))
+        except ValueError:
+            continue
+        at = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+        row = connection.execute(
+            select(table.c.slept_at, table.c.woke_at)
+            .where(
+                table.c.device_id == device_id,
+                table.c.slept_at <= at,
+                table.c.woke_at >= at - timedelta(seconds=_SLEEP_ERROR_AFTER_WAKE_SECONDS),
+            )
+            .order_by(table.c.slept_at.desc())
+            .limit(1)
+        ).first()
+        if row is not None:
+            covered[session_id] = [{"slept_at": _encode_datetime(row.slept_at), "woke_at": _encode_datetime(row.woke_at)}]
+    return covered
+
+
 def _resolve_continuation_lineages(
     connection,
     *,
@@ -969,6 +1018,8 @@ def _assemble_session_facts(
             limits=_COMPACT_DELEGATION_PROVIDER_FACT_LIMITS,
         )
 
+    sleeps_by_session = _sleeps_covering_newest_error(connection, catalogs=catalogs, provider_facts_by_session=provider_facts_by_session)
+
     result: list[dict[str, Any]] = []
     continuation_lineage_by_session = _resolve_continuation_lineages(
         connection,
@@ -1070,6 +1121,7 @@ def _assemble_session_facts(
                         else {}
                     )
                 ),
+                **({"machine_sleeps": sleeps_by_session[session_id]} if session_id in sleeps_by_session else {}),
                 "provider_alias": (
                     _truncate_utf8(str(provider_alias_by_thread[thread_id]["alias_value"]), 512)
                     if not compact and thread_id in provider_alias_by_thread

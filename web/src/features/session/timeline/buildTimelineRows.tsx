@@ -163,7 +163,12 @@ export function buildTimelineRows({
           subagentSessionId={subagentSessionId}
           stream={item.stream}
           // Continue only while the cut-off is still the last thing that happened.
-          onContinue={itemIndex === filteredItems.length - 1 && tailOutbox.length === 0 ? onContinue : undefined}
+          onContinue={
+            tailOutbox.length === 0 &&
+            filteredItems.slice(itemIndex + 1).every((later) => later.kind === "provider_notification" && Boolean(later.event.machine_sleep))
+              ? onContinue
+              : undefined
+          }
         />
       );
     }

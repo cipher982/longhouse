@@ -368,6 +368,7 @@ def project_served_session_state_facts(
             catalog_facts.get("provider_facts"),
             turn_started_at=turn.started_at,
             last_user_input_at=_optional_wire_datetime(catalog.get("last_user_input_at"), "catalog.last_user_input_at"),
+            slept=bool(catalog_facts.get("machine_sleeps")),
         ),
     )
 
@@ -412,6 +413,7 @@ def project_provider_failure(
     *,
     turn_started_at: datetime | None,
     last_user_input_at: datetime | None,
+    slept: bool = False,
 ) -> ProviderFailureFacts | None:
     """The provider failure the session is left on, read from its transcript facts.
 
@@ -447,7 +449,9 @@ def project_provider_failure(
     payload = error.get("payload") or {}
     words = " ".join(str(payload.get(key) or "") for key in ("error", "details", "error_type", "code"))
     return ProviderFailureFacts(
-        failure_class=classify_provider_failure(words, status_code=payload.get("status_code")),
+        # The catalog found this error inside a sleep of the session's machine
+        # (`machine_sleeps`): that decides it, as on the timeline row.
+        failure_class="machine_slept" if slept else classify_provider_failure(words, status_code=payload.get("status_code")),
         observed_at=error["at"],
     )
 

@@ -819,19 +819,26 @@ def _sleep_item(*, session_id: UUID, slept_at: datetime, woke_at: datetime, mach
     """A row saying the session's machine was asleep; clients format the times in local time."""
 
     minutes = max(1, round((woke_at - slept_at).total_seconds() / 60))
+    hours, rest = divmod(minutes, 60)
+    duration = f"{minutes} min" if hours == 0 else (f"{hours} h" if rest == 0 else f"{hours} h {rest} min")
     name = machine or "The machine"
     item = _notice_item(
         session_id=session_id,
         event_id=f"sleep:{slept_at.isoformat()}",
         at=slept_at,
-        content_text=f"{name} was asleep for {minutes} min",
+        content_text=f"{name} was asleep for {duration}",
         api_error=None,
     )
     item["event"]["machine_sleep"] = {"machine": machine, "slept_at": slept_at.isoformat(), "woke_at": woke_at.isoformat()}
     return item
 
 
-def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime, dict[str, Any], str] | None:
+def _failed_turn_notice(
+    receipt: Mapping[str, Any],
+    *,
+    machine: str | None = None,
+    sleeps: list[tuple[datetime, datetime]] | None = None,
+) -> tuple[datetime, datetime, dict[str, Any], str] | None:
     """(sent, failed, api_error payload, text) for a Console turn that ended on a provider failure, else None."""
 
     from zerg.services.provider_failure import describe_failure
@@ -844,13 +851,19 @@ def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime,
         return None
     if not isinstance(error, dict):
         return None
-    description = describe_failure(error.get("message"), code=error.get("code"), provider=receipt.get("provider"))
-    words = description["words"]
-    if not words:
-        return None
     sent_at = _parse_ts(receipt.get("created_at"))
     failed_at = _parse_ts(receipt.get("updated_at")) or sent_at
     if sent_at is None or failed_at is None:
+        return None
+    slept = _sleep_covering(failed_at, sleeps or []) is not None
+    description = describe_failure(
+        error.get("message"),
+        code="machine_slept" if slept else error.get("code"),
+        provider=receipt.get("provider"),
+        machine=machine,
+    )
+    words = description["words"]
+    if not words:
         return None
     payload = {
         "error": words,
@@ -1133,7 +1146,7 @@ def _page_items(
     if page_is_tail:
         shown_errors = [at for fact in facts if fact.get("kind") == "step.api_error" and (at := _parse_ts(fact.get("at"))) is not None]
         for receipt_index, receipt in enumerate(receipts):
-            notice = _failed_turn_notice(receipt)
+            notice = _failed_turn_notice(receipt, machine=machine, sleeps=sleeps)
             if notice is None:
                 continue
             started_at, failed_at, payload, content = notice
@@ -1517,6 +1530,20 @@ async def _stitch_projection_page(
     else:
         start_idx = total_segments - 1 if anchor == "tail" else 0
 
+    # Each segment shows the sleeps of the machine it ran on.
+    starts_by_device: dict[str, datetime] = {}
+    for seg in segments:
+        device_id = getattr(seg.session, "device_id", None)
+        started_at = getattr(seg.session, "started_at", None)
+        if device_id and isinstance(started_at, datetime):
+            prior = starts_by_device.get(device_id)
+            starts_by_device[device_id] = started_at if prior is None or _aware(started_at) < _aware(prior) else prior
+    catalogd = get_catalogd_client()
+    sleep_lists = await asyncio.gather(
+        *(_machine_sleeps(catalogd, owner_id=owner_id, device_id=device_id, since=since) for device_id, since in starts_by_device.items())
+    )
+    sleeps_by_device = dict(zip(starts_by_device, sleep_lists, strict=True))
+
     focus_turn_ends: dict[str, dict[str, object]] = {}
     focus_events: list[dict[str, object]] = []
     focus_generation_id: str | None = None
@@ -1540,6 +1567,7 @@ async def _stitch_projection_page(
             media_refs=seg.media_refs,
             closed_override=True if idx < total_segments - 1 else None,
             api_error_id_prefix=f"fact:{seg.session_id}:api_error",
+            machine_sleeps=sleeps_by_device.get(getattr(seg.session, "device_id", None) or ""),
         )
         if idx == total_segments - 1:
             focus_turn_ends = turn_ends
