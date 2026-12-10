@@ -116,7 +116,7 @@ function buildRosterTree(items: readonly DelegationTask[]): RosterTreeNode[] {
   return flattened;
 }
 
-type TaskTone = "running" | "waiting" | "failed" | "done";
+type TaskTone = "running" | "waiting" | "failed" | "done" | "unknown";
 
 function taskStatusTone(task: DelegationTask): TaskTone {
   const status = (task.native_progress?.status ?? task.status ?? "").trim().toLowerCase();
@@ -256,6 +256,7 @@ const TONE_WORD: Record<TaskTone, string> = {
   waiting: "waiting on its own work",
   failed: "failed",
   done: "finished",
+  unknown: "no recent update",
 };
 
 function BackgroundWorkRows({
@@ -263,12 +264,15 @@ function BackgroundWorkRows({
   active,
   finished,
   nowMs,
+  live,
   onNavigate,
 }: {
   delegation: SessionStateFacts["delegation"] | null | undefined;
   active: readonly DelegationTask[];
   finished: readonly DelegationTask[];
   nowMs: number;
+  /** False once the report is past its window: live rows then claim nothing. */
+  live: boolean;
   onNavigate: () => void;
 }) {
   const inRouter = useInRouterContext();
@@ -291,14 +295,17 @@ function BackgroundWorkRows({
   return (
     <ul className="status-strip-panel__rows" data-testid="session-background-work-list">
       {rows.map(({ task, depth }) => {
-        const tone = taskStatusTone(task);
+        const reported = taskStatusTone(task);
+        const tone: TaskTone = !live && (reported === "running" || reported === "waiting") ? "unknown" : reported;
         const title = task.description?.trim() || task.id;
         const step =
           tone === "failed"
             ? task.native_progress?.step_label?.trim() || "failed"
             : tone === "done"
               ? "finished"
-              : task.native_progress?.step_label?.trim() || (tone === "waiting" ? "Waiting on its own work" : "");
+              : tone === "unknown"
+                ? "no recent update"
+                : task.native_progress?.step_label?.trim() || (tone === "waiting" ? "Waiting on its own work" : "");
         const elapsedMs = tone === "done" || tone === "failed" ? null : formatTaskElapsedMs(task, nowMs, delegation);
         const when = elapsedMs != null ? formatTurnDuration(elapsedMs) : formatClock(task.ended_at);
         const href = task.session_id ? `/timeline/${task.session_id}` : null;
@@ -410,7 +417,10 @@ export function BackgroundWorkLine({
         <div className="status-strip-panel" id={panelId} role="region" aria-label="Background work">
           <div className="status-strip-panel__head">
             <span className="status-strip-panel__heading">Background</span>
-            <span className="status-strip-panel__summary">{running}</span>
+            <span className="status-strip-panel__summary">
+              {running}
+              {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
+            </span>
             {onStopAll ? (
               confirmingStop ? (
                 <>
@@ -452,6 +462,7 @@ export function BackgroundWorkLine({
               active={active}
               finished={finished}
               nowMs={nowMs}
+              live={live}
               onNavigate={() => setOpen(false)}
             />
           ) : (

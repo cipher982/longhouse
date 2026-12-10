@@ -1420,6 +1420,7 @@ def project_machine_session_delta(
                     "state": state.delegation.state,
                     "count": state.delegation.count,
                     "kinds": state.delegation.kinds,
+                    "summary": state.delegation.summary,
                     "observed_at": state.delegation.observed_at.isoformat() if state.delegation.observed_at else None,
                     "valid_until": state.delegation.valid_until.isoformat() if state.delegation.valid_until else None,
                     "items": (

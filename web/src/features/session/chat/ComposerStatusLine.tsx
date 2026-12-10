@@ -17,7 +17,7 @@ import {
 } from "@/shared/instruments/toolActivity";
 import { BEAT_MS } from "@/shared/hooks/useHeartbeat";
 import { getWindowActivity } from "@/shared/hooks/useWindowActivity";
-import { delegatedWorkLabel, mainLoopStatusLabel } from "@/shared/session/sessionStatus";
+import { delegatedWorkLabel, headlineIsLastObservedBackground, mainLoopStatusLabel } from "@/shared/session/sessionStatus";
 import {
   formatClockTime,
   getSessionHeaderState,
@@ -180,7 +180,11 @@ export function useComposerStatusState({
   // second detail beside it.
   const composerLeadLabel = composerForegroundDetail || composerWorkingLabel;
   const leafLive = composerState.tone === "live" && !isDelegatedWork;
-  const composerObservedClock = formatClockTime(Date.parse(activity.observed_at ?? ""));
+  // The time of what the headline describes, which is the activity's only when
+  // the headline is about the main loop.
+  const composerObservedClock = formatClockTime(
+    Date.parse(session.session_state.presentation.primary?.observed_at ?? activity.observed_at ?? ""),
+  );
   // Only an open, resting session continues from here; an ended one that
   // still accepts input keeps the caller's own placeholder.
   const dockPlaceholder =
@@ -254,9 +258,15 @@ export function ComposerStatusLine({
   // composer's border, because nothing in it edits the next message. One line
   // per source, each only when it has something to say: NEEDS YOU, NOW (the
   // main agent itself), the goal and plan, then BACKGROUND work.
+  // A headline that is only the last background report is the BACKGROUND
+  // line's to say, with its age; saying it here too repeats it.
+  const unknownIsBackgroundReport =
+    composerState.tone === "unknown" && headlineIsLastObservedBackground(session.session_state);
   const showNowLine =
     !showComposerUnavailableState &&
-    ((composerState.tone === "live" && !isDelegatedWork) || streamAhead || composerState.tone === "unknown");
+    ((composerState.tone === "live" && !isDelegatedWork) ||
+      streamAhead ||
+      (composerState.tone === "unknown" && !unknownIsBackgroundReport));
   const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
   // At rest the line names the resting state ("Idle since 9:21", "Run
   // failed") unless the machine chip already speaks for the session; delegated

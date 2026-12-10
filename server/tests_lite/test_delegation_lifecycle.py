@@ -372,7 +372,8 @@ def test_live_delegation_expiry_is_unknown_and_old_run_cannot_pollute_new_run(li
         "delegation"
     ]
     assert stale["state"] == "unknown"
-    assert stale["items"] is None
+    # The last report stays, to be shown as last observed, never as running.
+    assert [item["id"] for item in stale["items"]] == ["agent-1"]
     assert stale["state"] != "none"
 
     current_at = base + timedelta(seconds=1)

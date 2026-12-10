@@ -765,9 +765,11 @@ def test_expired_delegation_evidence_is_unknown_not_an_empty_registry():
     )
 
     assert facts.delegation.state == "unknown"
-    assert facts.delegation.count == 0
+    # The last report's count stays, to be shown as last observed.
+    assert facts.delegation.count == 3
     assert facts.delegation.observed_at is not None
     assert facts.working_set != "open"
+    assert facts.presentation.primary is None or facts.presentation.primary.key != "delegated_work"
 
 
 def test_a_reachable_but_empty_registry_is_none_not_unknown():
@@ -2201,6 +2203,30 @@ def _task(task_id: str, kind: str, status: str = "running", parent: str | None =
             "2 commands still running (1 left by a finished agent)",
             "2 commands running (1 left by a finished agent)",
         ),
+        # A nested agent still at work under a finished one counts instead of it.
+        (
+            [_task("ag-done", "subagent", "waiting"), _task("ag-child", "subagent", parent="ag-done")],
+            "1 agent still running (1 left by a finished agent)",
+            "1 agent running (1 left by a finished agent)",
+        ),
+        # A finished (completed) agent's leftover command is a leftover too.
+        (
+            [_task("ag-done", "subagent", "completed"), _task("sh-left", "shell", parent="ag-done")],
+            "1 command still running (1 left by a finished agent)",
+            "1 command running (1 left by a finished agent)",
+        ),
+        # A nested agent under a working one is its own agent.
+        (
+            [_task("ag-1", "subagent"), _task("ag-child", "subagent", parent="ag-1")],
+            "2 agents still running",
+            "2 agents running",
+        ),
+        # An agent with a blank id owns nothing: an unowned command stays a command.
+        (
+            [_task(" ", "subagent"), _task("sh-1", "shell")],
+            "1 agent · 1 command still running",
+            "1 agent · 1 command running",
+        ),
         # An agent waiting on work nobody can name still counts, and says why.
         (
             [_task("ag-wait", "subagent", "waiting"), _task("sh-1", "shell")],
@@ -2225,3 +2251,73 @@ def test_background_work_counts_each_piece_once(items, label, summary):
     assert facts.presentation.primary.key == "delegated_work"
     assert facts.presentation.primary.label == label
     assert facts.delegation.summary == summary
+
+
+def test_a_command_left_by_an_agent_that_already_left_the_list_is_still_its_leftover():
+    facts = _facts(
+        runtime=_runtime(phase="idle", confidence="live"),
+        delegation=SessionDelegationFacts(
+            state="pending",
+            count=2,
+            items=[_task("sh-main", "shell"), _task("sh-left", "shell", parent="ag-gone")],
+            recent_items=[_task("ag-gone", "subagent", "completed")],
+            observed_at=NOW - timedelta(seconds=5),
+            valid_until=NOW + timedelta(minutes=5),
+        ),
+    )
+
+    assert facts.presentation.primary is not None
+    assert facts.presentation.primary.label == "2 commands still running (1 left by a finished agent)"
+    assert facts.delegation.count == 2
+    assert facts.delegation.kinds == {"shell": 2}
+
+
+def test_folded_count_is_what_the_facts_serve():
+    facts = _facts(
+        runtime=_runtime(phase="idle", confidence="live"),
+        delegation=SessionDelegationFacts(
+            state="pending",
+            count=3,
+            kinds={"subagent": 1, "shell": 2},
+            items=[_task("sh-main", "shell"), _task("ag-done", "subagent", "waiting"), _task("sh-left", "shell", parent="ag-done")],
+            observed_at=NOW - timedelta(seconds=5),
+            valid_until=NOW + timedelta(minutes=5),
+        ),
+    )
+
+    assert facts.delegation.count == 2
+    assert facts.delegation.kinds == {"shell": 2}
+    assert facts.delegation.summary == "2 commands running (1 left by a finished agent)"
+
+
+def test_a_console_session_whose_turn_ended_still_says_what_background_work_it_last_saw():
+    """A Console run ends with every turn; a stale background report still reads as last observed."""
+    from zerg.services.session_state_contract import SessionActivityFacts
+    from zerg.services.session_state_contract import SessionRunFacts
+    from zerg.services.session_state_contract import assemble_session_state_facts
+
+    base = _facts(runtime=_runtime(phase="idle", confidence="live"))
+    report_at = NOW - timedelta(minutes=45)
+    facts = assemble_session_state_facts(
+        mode="console",
+        disposition=base.disposition,
+        launch=None,
+        run=SessionRunFacts(lifecycle="ended", ended_at=NOW - timedelta(minutes=46), end_reason="completed"),
+        activity=SessionActivityFacts(state="unknown"),
+        delegation=SessionDelegationFacts(
+            state="unknown",
+            count=1,
+            items=[_task("sh-1", "shell")],
+            observed_at=report_at,
+            valid_until=report_at + timedelta(minutes=30),
+        ),
+        control=base.control,
+        pending_interaction=None,
+        transcript=base.transcript,
+        host=base.host,
+    )
+
+    assert facts.presentation.primary is not None
+    assert facts.presentation.primary.key == "no_recent_activity"
+    assert facts.presentation.primary.label == "Last observed: 1 command running"
+    assert facts.presentation.primary.observed_at == report_at

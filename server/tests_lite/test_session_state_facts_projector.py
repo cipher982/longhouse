@@ -5,6 +5,8 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 
+import pytest
+
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.state_writer import ReducerFact
@@ -956,15 +958,22 @@ _FINISHED_AGENT_LEFTOVER_ITEMS = [
 ]
 
 
-def _served_claude_helm(items: list[dict], *, now: datetime, observed_at: datetime = NOW):
+def _served_claude_helm(
+    items: list[dict],
+    *,
+    now: datetime,
+    observed_at: datetime = NOW,
+    control_at: datetime | None = None,
+    activity: dict | None = None,
+):
     return project_served_session_state_facts(
         session_id="session-1",
         commit_seq=86,
         catalog_facts=BOUND_CONTROL_CATALOG_FACTS,
         heads=[
-            _activity(observed_at=observed_at, valid_until=observed_at + timedelta(seconds=15), kind="idle"),
+            activity or _activity(observed_at=observed_at, valid_until=observed_at + timedelta(seconds=15), kind="idle"),
             _claude_registry_head(items, observed_at=observed_at),
-            _control(observed_at=now - timedelta(seconds=10), grants=["interrupt", "send_input"]),
+            _control(observed_at=control_at or now - timedelta(seconds=10), grants=["interrupt", "send_input"]),
         ],
         supported_operations={"send_input", "interrupt"},
         pending_interaction=None,
@@ -978,6 +987,9 @@ def test_a_finished_agents_leftover_command_is_counted_once():
     served = _served_claude_helm(_FINISHED_AGENT_LEFTOVER_ITEMS, now=NOW + timedelta(minutes=5))
 
     assert served.delegation.state == "pending"
+    # Counted once in the facts too, so a count beside the line agrees with it.
+    assert served.delegation.count == 2
+    assert served.delegation.kinds == {"shell": 2}
     assert served.delegation.summary == "2 commands running (1 left by a finished agent)"
     assert served.presentation.primary is not None
     assert served.presentation.primary.key == "delegated_work"
@@ -997,7 +1009,7 @@ def test_background_work_past_its_report_window_is_last_observed_not_running():
     assert served.delegation.observed_at == NOW
     assert served.delegation.valid_until == NOW + timedelta(minutes=30)
     assert [item.id for item in served.delegation.items or []] == ["bwhj8exnh", "af72a2198e4c13cf7", "b2rtflt7z"]
-    assert served.delegation.summary == "2 commands running (1 left by a finished agent)"
+    assert served.delegation.summary == "Last observed: 2 commands running (1 left by a finished agent)"
     primary = served.presentation.primary
     assert primary is not None
     assert primary.key == "no_recent_activity"
@@ -1005,6 +1017,58 @@ def test_background_work_past_its_report_window_is_last_observed_not_running():
     assert primary.observed_at == NOW
     assert "still running" not in primary.label
     assert served.presentation.signal.state == "unknown"
+
+
+def test_last_observed_background_work_survives_a_lapsed_lease():
+    """A Mac that slept (or a Shadow session, which has no lease) leaves the
+    last report standing as last observed, not as nothing."""
+
+    later = NOW + timedelta(minutes=45)
+    served = _served_claude_helm(_FINISHED_AGENT_LEFTOVER_ITEMS, now=later, control_at=NOW)
+
+    assert served.control.connection != "connected"
+    assert served.delegation.state == "unknown"
+    assert served.delegation.count == 2
+    assert served.delegation.summary == "Last observed: 2 commands running (1 left by a finished agent)"
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.label == "Last observed: 2 commands running (1 left by a finished agent)"
+
+
+@pytest.mark.parametrize(
+    ("status", "progress_status"),
+    [("completed", "running"), ("failed", "running"), ("running", "waiting"), ("running", "completed")],
+)
+def test_an_agent_that_stopped_working_does_not_hold_a_stale_registry(status, progress_status):
+    later = NOW + timedelta(minutes=45)
+    items = [
+        {
+            "id": "agent-1",
+            "kind": "subagent",
+            "status": status,
+            "first_observed_at": NOW.isoformat(),
+            "native_progress": {"status": progress_status, "observed_at": (later - timedelta(minutes=2)).isoformat()},
+        },
+        {"id": "shell-1", "kind": "shell", "status": "running", "first_observed_at": NOW.isoformat()},
+    ]
+
+    served = _served_claude_helm(items, now=later)
+
+    assert served.control.connection == "connected"
+    assert served.delegation.state == "unknown"
+
+
+def test_a_fresh_idle_outranks_an_older_background_report():
+    later = NOW + timedelta(minutes=45)
+    served = _served_claude_helm(
+        _FINISHED_AGENT_LEFTOVER_ITEMS,
+        now=later,
+        activity=_activity(observed_at=later - timedelta(seconds=2), valid_until=later + timedelta(seconds=13), kind="idle"),
+    )
+
+    assert served.activity.state == "quiescent"
+    assert served.delegation.state == "unknown"
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.label == "Idle"
 
 
 def test_served_projector_without_control_head_fails_actions_closed():

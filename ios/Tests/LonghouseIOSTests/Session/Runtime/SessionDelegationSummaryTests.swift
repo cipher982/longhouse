@@ -40,6 +40,37 @@ struct SessionDelegationSummaryTests {
         #expect(!summary.replacesHeadline, "the parent's own headline stays primary")
     }
 
+    /// The server counts each piece of work once: a finished agent's leftover
+    /// command is a command, not also an agent. Its line wins over the local count.
+    @Test
+    func theServersCountWinsOverTheLocalOne() throws {
+        var detail = ChatUITestWorkspaceClient.makeDetail(
+            sessionID: "ui-test-chat-session",
+            events: [],
+            title: ChatUITestWorkspaceClient.titleForFixture("background-tasks")
+        )
+        var facts = try #require(detail.stateFacts.delegation)
+        facts.summary = "2 commands running (1 left by a finished agent)"
+        detail.stateFacts.delegation = facts
+        let summary = SessionDelegationSummary(detail: detail, asOf: Date())
+        #expect(summary.label == "Background · 2 commands running (1 left by a finished agent)")
+
+        // Past its window the server says what it last saw, and so does the dock.
+        detail.stateFacts.delegation = SessionDelegationFacts(
+            state: "unknown",
+            count: 2,
+            kinds: ["shell": 2],
+            source: "claude_hook",
+            observedAt: "2026-12-09T19:23:00Z",
+            validUntil: "2026-12-09T19:53:00Z",
+            items: facts.items,
+            summary: "Last observed: 2 commands running (1 left by a finished agent)"
+        )
+        let stale = SessionDelegationSummary(detail: detail, asOf: Date())
+        #expect(stale.presentation.isUnknown)
+        #expect(stale.label == "Background · Last observed: 2 commands running (1 left by a finished agent)")
+    }
+
     @Test
     func expiredPositiveEvidenceBecomesUnknownRatherThanDisappearing() {
         let summary = summary(ofFixture: "background-tasks-expired-positive")

@@ -288,6 +288,9 @@ struct SessionDelegationFacts: Hashable, Codable, Sendable {
     let validUntil: String?
     let items: [SessionDelegationTask]?
     var recentItems: [SessionDelegationTask]? = nil
+    /// The server's count of the work, each piece once ("2 commands running
+    /// (1 left by a finished agent)"), the same count as the session's label.
+    var summary: String? = nil
 }
 
 /// Stable presentation buckets for the provider's canonical task kinds.

@@ -971,7 +971,7 @@ def assemble_session_state_facts(
         launch=launch,
         run=run,
         activity=activity,
-        delegation=delegation.model_copy(update={"summary": delegation_summary(delegation)}),
+        delegation=served_delegation(delegation),
         turn=turn,
         control=control,
         pending_interaction=pending_interaction,
@@ -1147,51 +1147,74 @@ def _counted_kinds(kinds: Mapping[str, int]) -> list[str]:
     return parts
 
 
-def _delegation_phrase(delegation: SessionDelegationFacts) -> tuple[str, str]:
-    """The background work as counted nouns, and a note on whose it is.
+def _fold_delegation(delegation: SessionDelegationFacts) -> tuple[dict[str, int], str]:
+    """The background work by kind with each piece counted once, and a note on whose it is.
 
-    Each piece of work counts once. A command or monitor an agent started
-    belongs to that agent: while the agent works it is part of the agent's work
-    and is not counted again; once the agent has finished and only waits on
-    it, the command is what is left running, so the command counts and the
-    agent does not ("2 commands", "1 left by a finished agent"). An agent that
-    waits on work nobody can name still counts, as waiting on its own work.
+    A command or monitor an agent started belongs to that agent: while the
+    agent works it is part of the agent's work and is not counted again. Once
+    the agent has finished (waiting on it, or done, even if it has already
+    left the list for `recent_items`), what it left running counts instead of
+    it ("2 commands", "1 left by a finished agent"); a nested agent still at
+    work counts the same way. An agent that waits on work nobody can name
+    still counts, as waiting on its own work.
     """
     if delegation.items is None:
-        parts = _counted_kinds(delegation.kinds)
-        return (" · ".join(parts) if parts else f"{delegation.count} background {'task' if delegation.count == 1 else 'tasks'}", "")
+        return dict(delegation.kinds), ""
     visible = [item for item in delegation.items if not item.internal]
-    agents = {_agent_key(item.id): item for item in visible if item.kind in _OWNING_AGENT_KINDS}
-    waiting = {key for key, item in agents.items() if item.status.strip().lower() in PASSIVE_DELEGATION_STATUSES}
-    kinds: dict[str, int] = {}
+    agents: dict[str, SessionDelegationTaskResponse] = {}
+    for item in visible:
+        key = _agent_key(item.id)
+        if key is not None and item.kind in _OWNING_AGENT_KINDS:
+            agents.setdefault(key, item)
+    finished = {key for key, item in agents.items() if item.status.strip().lower() in _FINISHED_AGENT_STATUSES}
+    gone = {
+        key
+        for item in delegation.recent_items or []
+        if item.kind in _OWNING_AGENT_KINDS and (key := _agent_key(item.id)) is not None and key not in agents
+    }
+    # Who owns each item, when that owner is an agent other than itself.
+    owner_of: dict[int, str] = {}
+    for item in visible:
+        owner = _agent_key(item.parent_agent_id)
+        if owner is not None and (owner in agents or owner in gone) and owner != _agent_key(item.id):
+            owner_of[id(item)] = owner
     left_behind = 0
     owners_with_leftovers: set[str] = set()
     for item in visible:
-        if item.kind in _OWNING_AGENT_KINDS:
-            continue
-        owner = _agent_key(item.parent_agent_id)
-        if owner in agents and owner not in waiting:
-            continue
-        if owner in waiting:
+        owner = owner_of.get(id(item))
+        if owner is not None and (owner in finished or owner in gone):
             left_behind += 1
             owners_with_leftovers.add(owner)
-        kinds[item.kind] = kinds.get(item.kind, 0) + 1
+    kinds: dict[str, int] = {}
     waiting_on_unnamed = 0
-    for key, item in agents.items():
-        if key in owners_with_leftovers:
+    for item in visible:
+        owner = owner_of.get(id(item))
+        if item.kind in _OWNING_AGENT_KINDS:
+            key = _agent_key(item.id)
+            if key is not None and agents.get(key) is not item:
+                continue
+            if key in owners_with_leftovers:
+                continue
+            if item.status.strip().lower() in PASSIVE_DELEGATION_STATUSES:
+                waiting_on_unnamed += 1
+        elif owner is not None and owner not in owners_with_leftovers:
+            # Part of a working agent's work.
             continue
-        if key in waiting:
-            waiting_on_unnamed += 1
         kinds[item.kind] = kinds.get(item.kind, 0) + 1
-    parts = _counted_kinds(kinds)
-    count = sum(kinds.values())
-    counted = " · ".join(parts) if parts else f"{count} background {'task' if count == 1 else 'tasks'}"
     notes = []
     if left_behind:
         notes.append(f"{left_behind} left by {'a finished agent' if len(owners_with_leftovers) == 1 else 'finished agents'}")
     if waiting_on_unnamed:
         notes.append(f"{waiting_on_unnamed} waiting on {'its' if waiting_on_unnamed == 1 else 'their'} own work")
-    return counted, f" ({'; '.join(notes)})" if notes else ""
+    return kinds, f" ({'; '.join(notes)})" if notes else ""
+
+
+def _delegation_phrase(delegation: SessionDelegationFacts) -> tuple[str, str]:
+    """The background work as counted nouns, and a note on whose it is (`_fold_delegation`)."""
+    kinds, note = _fold_delegation(delegation)
+    parts = _counted_kinds(kinds)
+    count = sum(kinds.values()) if delegation.items is not None else delegation.count
+    return (" · ".join(parts) if parts else f"{count} background {'task' if count == 1 else 'tasks'}"), note
 
 
 def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = False) -> str:
@@ -1210,13 +1233,26 @@ def delegation_summary(delegation: SessionDelegationFacts) -> str | None:
     """The background line every client shows ("2 commands running (1 left by a finished agent)").
 
     Counted by the same rule as the session's label, so the line and the label
-    never disagree on how much is running. None when nothing is reported.
-    Whether the report is current is `valid_until`'s to say, not this text's.
+    never disagree on how much is running. A report past its window says what
+    was last seen ("Last observed: 2 commands running"), never that it runs.
+    None when nothing is reported.
     """
     if delegation.count <= 0 or delegation.state == "none":
         return None
     counted, note = _delegation_phrase(delegation)
-    return f"{counted} running{note}"
+    line = f"{counted} running{note}"
+    return f"Last observed: {line}" if delegation.state == "unknown" else line
+
+
+def served_delegation(delegation: SessionDelegationFacts) -> SessionDelegationFacts:
+    """The delegation as served: each piece of work counted once in `count` and
+    `kinds` (`_fold_delegation`), with the line that says it."""
+    update: dict[str, Any] = {"summary": delegation_summary(delegation)}
+    if delegation.items is not None and delegation.count > 0:
+        kinds, _ = _fold_delegation(delegation)
+        update["kinds"] = kinds
+        update["count"] = sum(kinds.values())
+    return delegation.model_copy(update=update)
 
 
 def _delegation_counted(delegation: SessionDelegationFacts) -> str:
@@ -1250,6 +1286,7 @@ TERMINAL_DELEGATION_STATUSES = frozenset(
 )
 PASSIVE_DELEGATION_STATUSES = frozenset({"waiting", "idle", "paused"})
 _PASSIVE_OR_TERMINAL_DELEGATION_STATUSES = PASSIVE_DELEGATION_STATUSES | TERMINAL_DELEGATION_STATUSES
+_FINISHED_AGENT_STATUSES = _PASSIVE_OR_TERMINAL_DELEGATION_STATUSES
 
 
 def _delegation_has_active_agent(delegation: SessionDelegationFacts) -> bool:
@@ -1461,15 +1498,26 @@ def _primary(
     # Background work whose last report is past its window is not claimed as
     # running: it is what was last seen, and clients add its age, as for a main
     # loop whose evidence went stale.
+    # A main-loop observation newer than the report outranks it: a fresh
+    # Idle is what the session is doing now.
     if (
         delegation.state == "unknown"
         and delegation.count > 0
-        and activity.state in {"quiescent", "unknown"}
-        and (run is None or run.lifecycle != "ended")
+        and (
+            activity.state == "unknown"
+            or (
+                activity.state == "quiescent"
+                and activity.observed_at is not None
+                and delegation.observed_at is not None
+                and activity.observed_at <= delegation.observed_at
+            )
+        )
+        # A Console run ends with every turn; its background work outlives it.
+        and (run is None or run.lifecycle != "ended" or mode == "console")
     ):
         return SessionPresentationLabel(
             key="no_recent_activity",
-            label=f"Last observed: {delegation_summary(delegation)}",
+            label=delegation_summary(delegation) or "Last observed: background work",
             tone="quiet",
             observed_at=delegation.observed_at,
         )

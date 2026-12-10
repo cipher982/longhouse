@@ -1010,7 +1010,16 @@ struct SessionDelegationSummary {
                 label = nil
             }
         case .unknown:
-            label = "Background work status unknown"
+            // A report the server already calls past its window says what it
+            // last saw ("Last observed: 2 commands running"); a report that
+            // only lapsed on this clock still claims to run, so it says nothing.
+            if detail.stateFacts.delegation?.state.lowercased() == "unknown",
+               let served = detail.stateFacts.delegation?.summary?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !served.isEmpty {
+                label = "Background · \(served)"
+            } else {
+                label = "Background work status unknown"
+            }
         case .known(let facts):
             label = Self.summary(for: facts)
         }
@@ -1046,6 +1055,12 @@ struct SessionDelegationSummary {
     }
 
     private static func summary(for facts: SessionDelegationFacts) -> String? {
+        // The server counts each piece of work once (a finished agent's
+        // leftover command is a command, not also an agent); the local count
+        // is for a report without its line.
+        if let served = facts.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !served.isEmpty {
+            return "Background · \(served)"
+        }
         if let items = facts.items {
             guard !items.isEmpty else { return facts.recentItems?.isEmpty == false ? "Recently finished background work" : nil }
             let waitingAgents = items.filter {

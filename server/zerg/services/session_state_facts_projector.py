@@ -1536,27 +1536,16 @@ def _project_delegation(
     On a connected Helm session (a live control lease) the report outlives its
     own window only while an agent in it is still seen working: a subagent's
     tool hooks stamp its progress, and the next Stop brings a fresh registry.
-    Without that, nothing is reporting on the work (a command a finished
-    subagent left behind, or one that outlived every hook), so it is `unknown`,
-    and the last report's items stay so every client can say what was last
-    seen running and when.
+    Otherwise nothing is reporting on the work (a command a finished subagent
+    left behind, one that outlived every hook, a Shadow session, a Mac that
+    went to sleep), so it is `unknown`, and the last report's items stay so
+    every client can say what was last seen running and when.
     """
     if winner is None:
         return SessionDelegationFacts()
     head, value, observed_at, valid_until = winner
     source = str(head.get("source") or "").strip() or None
     lease_active = lease_valid_until is not None and lease_valid_until > now
-    if valid_until <= now and not lease_active:
-        return SessionDelegationFacts(
-            state="unknown",
-            # Retain the last explicit empty registry for presentation only;
-            # unknown still forbids treating it as a current no-work claim.
-            items=[] if value.get("items") == [] else None,
-            recent_items=[_project_delegation_task(item, children) for item in value.get("recent_items") or []],
-            source=source,
-            observed_at=observed_at,
-            valid_until=valid_until,
-        )
     kinds: dict[str, int] = {}
     raw_kinds = value.get("kinds")
     if isinstance(raw_kinds, Mapping):
@@ -1597,13 +1586,15 @@ def _project_delegation(
     if count == 0 and valid_until <= now:
         return SessionDelegationFacts(
             state="unknown",
+            # Retain the last explicit empty registry for presentation only;
+            # unknown still forbids treating it as a current no-work claim.
             items=[] if value.get("items") == [] else None,
             recent_items=recent_items,
             source=source,
             observed_at=observed_at,
             valid_until=valid_until,
         )
-    held = valid_until <= now and items is not None and _an_agent_is_seen_working(items, now=now)
+    held = valid_until <= now and lease_active and items is not None and _an_agent_is_seen_working(items, now=now)
     if valid_until <= now and not held:
         # The last report, served as unknown: what was seen, not what runs.
         return SessionDelegationFacts(
@@ -1638,11 +1629,15 @@ def _project_delegation(
 _AGENT_PROGRESS_VOUCHES_FOR = timedelta(minutes=30)
 
 
+_NOT_WORKING_STATUSES = PASSIVE_DELEGATION_STATUSES | TERMINAL_DELEGATION_STATUSES
+
+
 def _an_agent_is_seen_working(items: Collection[SessionDelegationTaskResponse], *, now: datetime) -> bool:
     for item in items:
         if item.internal or item.kind not in _AGENT_DELEGATION_KINDS:
             continue
-        if item.status.strip().lower() in PASSIVE_DELEGATION_STATUSES:
+        statuses = {item.status, item.native_progress.status if item.native_progress is not None else None}
+        if any((status or "").strip().lower() in _NOT_WORKING_STATUSES for status in statuses):
             continue
         progress_at = item.native_progress.observed_at if item.native_progress is not None else None
         if progress_at is not None and progress_at.tzinfo is None:
@@ -1677,7 +1672,7 @@ def _with_transcript_background_tasks(
     is attached and nothing live claims the delegation axis, those open tasks
     are the background work. A live registry, empty or not, always wins.
     """
-    if delegation.items is not None or delegation.state == "pending":
+    if delegation.state in {"pending", "none"} or delegation.items == []:
         return delegation
     if control.connection not in {"connected", "degraded"}:
         return delegation
@@ -1728,7 +1723,7 @@ def _with_active_child_sessions(
     live activity heads or unfinished-transcript clocks. A live provider
     delegation registry, empty or not, always takes precedence.
     """
-    if delegation.items is not None or delegation.state == "pending":
+    if delegation.state in {"pending", "none"} or delegation.items == []:
         return delegation
     raw_children = catalog_facts.get("active_child_sessions")
     if not isinstance(raw_children, list) or not raw_children:

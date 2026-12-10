@@ -1460,9 +1460,41 @@ struct BackgroundOwnerCache {
     /// `agent-<id>.jsonl` -> bytes already scanned.
     #[serde(default)]
     offsets: std::collections::BTreeMap<String, u64>,
-    /// Background task id -> the subagent id whose transcript started it.
+    /// Background task id -> the subagent id whose transcript started it, and
+    /// when it was found (`found`), so the oldest go first when it is full.
     #[serde(default)]
-    owners: std::collections::BTreeMap<String, String>,
+    owners: std::collections::BTreeMap<String, (String, u64)>,
+    #[serde(default)]
+    found: u64,
+}
+
+impl BackgroundOwnerCache {
+    fn record(&mut self, id: String, agent_id: &str) -> bool {
+        if self
+            .owners
+            .get(&id)
+            .is_some_and(|(owner, _)| owner == agent_id)
+        {
+            return false;
+        }
+        self.found += 1;
+        self.owners.insert(id, (agent_id.to_owned(), self.found));
+        true
+    }
+
+    /// Keep the newest half when full. Ownership is never dropped because one
+    /// registry happened not to list a command: the scan has already passed
+    /// the line that named it.
+    fn prune(&mut self) -> bool {
+        if self.owners.len() <= BACKGROUND_OWNER_CACHE_LIMIT {
+            return false;
+        }
+        let mut found: Vec<u64> = self.owners.values().map(|(_, at)| *at).collect();
+        found.sort_unstable();
+        let keep_from = found[found.len() - BACKGROUND_OWNER_CACHE_LIMIT / 2];
+        self.owners.retain(|_, (_, at)| *at >= keep_from);
+        true
+    }
 }
 
 fn background_owner_cache_path(home: &Path, session_id: &str) -> PathBuf {
@@ -1501,12 +1533,14 @@ fn background_task_ids(bytes: &[u8]) -> Vec<String> {
     ids
 }
 
-/// Read what each subagent transcript gained since the last scan.
-fn scan_background_owners(subagents: &Path, cache: &mut BackgroundOwnerCache) {
+/// Read what each subagent transcript gained since the last scan. Returns
+/// whether the cache changed, so an unchanged one is not rewritten.
+fn scan_background_owners(subagents: &Path, cache: &mut BackgroundOwnerCache) -> bool {
     use std::io::{Seek, SeekFrom};
     let Ok(entries) = std::fs::read_dir(subagents) else {
-        return;
+        return false;
     };
+    let mut changed = false;
     let mut transcripts: Vec<(String, String, u64)> = entries
         .filter_map(Result::ok)
         .filter_map(|entry| {
@@ -1534,7 +1568,7 @@ fn scan_background_owners(subagents: &Path, cache: &mut BackgroundOwnerCache) {
             .filter(|offset| *offset <= len)
             .unwrap_or(0);
         if offset == len {
-            cache.offsets.insert(name, offset);
+            changed |= cache.offsets.insert(name, offset) != Some(offset);
             continue;
         }
         let want = (len - offset).min(budget);
@@ -1550,17 +1584,41 @@ fn scan_background_owners(subagents: &Path, cache: &mut BackgroundOwnerCache) {
         }
         budget = budget.saturating_sub(chunk.len() as u64);
         // Stop at the last complete line: the line being written is read
-        // whole next time. A chunk cut by the budget with no newline at all
-        // is one enormous line, and is skipped rather than read forever.
-        let consumed = match chunk.iter().rposition(|byte| *byte == b'\n') {
-            Some(index) => index + 1,
-            None if (chunk.len() as u64) < len - offset => chunk.len(),
-            None => 0,
+        // whole next time. A last line with no newline yet is complete when it
+        // parses. A chunk cut by the budget with no newline at all is one
+        // enormous line: it is searched as it is and not read again.
+        let at_eof = chunk.len() as u64 == len - offset;
+        let line_start = chunk
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |index| index + 1);
+        let consumed = if line_start == chunk.len()
+            || (at_eof && serde_json::from_slice::<Value>(&chunk[line_start..]).is_ok())
+            || (!at_eof && line_start == 0)
+        {
+            chunk.len()
+        } else {
+            line_start
         };
         for id in background_task_ids(&chunk[..consumed]) {
-            cache.owners.insert(id, agent_id.clone());
+            changed |= cache.record(id, &agent_id);
         }
-        cache.offsets.insert(name, offset + consumed as u64);
+        let next = offset + consumed as u64;
+        changed |= cache.offsets.insert(name, next) != Some(next);
+    }
+    changed
+}
+
+fn write_background_owner_cache(cache_path: &Path, cache: &BackgroundOwnerCache) {
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let staging = cache_path.with_extension(format!("{}.tmp", std::process::id()));
+    if let Ok(bytes) = serde_json::to_vec(cache) {
+        if std::fs::write(&staging, bytes).is_ok() && std::fs::rename(&staging, cache_path).is_err()
+        {
+            let _ = std::fs::remove_file(&staging);
+        }
     }
 }
 
@@ -1607,29 +1665,15 @@ fn attach_background_owners(home: &Path, session_id: &str, input: &Value, snapsh
                 id.strip_prefix("shell-")
                     .and_then(|bare| cache.owners.get(bare))
             })
-            .cloned()
+            .map(|(owner, _)| owner.clone())
     };
     if unowned
         .iter()
         .any(|index| task_id_of(&items[*index]).is_some_and(|id| owner_of(&cache, &id).is_none()))
     {
-        scan_background_owners(&subagents, &mut cache);
-        if cache.owners.len() > BACKGROUND_OWNER_CACHE_LIMIT {
-            let live: HashSet<String> = items.iter().filter_map(task_id_of).collect();
-            cache
-                .owners
-                .retain(|id, _| live.contains(id) || live.contains(&format!("shell-{id}")));
-        }
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let staging = cache_path.with_extension(format!("{}.tmp", std::process::id()));
-        if let Ok(bytes) = serde_json::to_vec(&cache) {
-            if std::fs::write(&staging, bytes).is_ok()
-                && std::fs::rename(&staging, &cache_path).is_err()
-            {
-                let _ = std::fs::remove_file(&staging);
-            }
+        let changed = scan_background_owners(&subagents, &mut cache) | cache.prune();
+        if changed {
+            write_background_owner_cache(&cache_path, &cache);
         }
     }
     for index in unowned {
@@ -3197,22 +3241,56 @@ mod tests {
             .open(&agent_transcript)
             .unwrap();
         use std::io::Write;
-        file.write_all(br#"{"type":"user","toolUseResult":{"backgroundTaskId": "bsecond01"}}"#)
+        file.write_all(br#"{"type":"user","toolUseResult":{"backgroundTaskId": "bsecond01""#)
             .unwrap();
-        // Half a line is not read yet; the whole line is.
+        // Half a line is not read yet; the whole line is, even before its newline.
         let input = stop(json!([
             {"id": "shell-bsecond01", "type": "shell", "status": "running"},
         ]));
         let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:24:00Z").unwrap();
         attach_background_owners(&home, "session-1", &input, &mut snapshot);
         assert!(snapshot["items"][0].get("parent_agent_id").is_none());
-        file.write_all(b"\n").unwrap();
+        file.write_all(b"}}").unwrap();
         let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:25:00Z").unwrap();
         attach_background_owners(&home, "session-1", &input, &mut snapshot);
         assert_eq!(snapshot["items"][0]["parent_agent_id"], "af72a2198e4c13cf7");
+        file.write_all(b"\n").unwrap();
+
+        // The parent's own command never resolves; once the scan has read the
+        // newline above, with nothing new to read the cache is not rewritten
+        // on every Stop.
+        let input = stop(json!([
+            {"id": "bwhj8exnh", "type": "shell", "status": "running"},
+        ]));
+        let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:26:00Z").unwrap();
+        attach_background_owners(&home, "session-1", &input, &mut snapshot);
+        let before = std::fs::metadata(&cache_path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:27:00Z").unwrap();
+        attach_background_owners(&home, "session-1", &input, &mut snapshot);
+        assert!(snapshot["items"][0].get("parent_agent_id").is_none());
+        assert_eq!(
+            std::fs::metadata(&cache_path).unwrap().modified().unwrap(),
+            before
+        );
 
         clear_background_owner_cache(&home, "session-1");
         assert!(!cache_path.exists());
+    }
+
+    #[test]
+    fn a_full_owner_cache_forgets_its_oldest_finds_first() {
+        let mut cache = BackgroundOwnerCache::default();
+        for index in 0..=BACKGROUND_OWNER_CACHE_LIMIT {
+            cache.record(format!("b{index:08}"), "agent1");
+        }
+        assert!(cache.prune());
+        assert_eq!(cache.owners.len(), BACKGROUND_OWNER_CACHE_LIMIT / 2);
+        assert!(!cache.owners.contains_key("b00000000"));
+        assert!(cache
+            .owners
+            .contains_key(&format!("b{BACKGROUND_OWNER_CACHE_LIMIT:08}")));
+        assert!(!cache.prune());
     }
 
     #[test]

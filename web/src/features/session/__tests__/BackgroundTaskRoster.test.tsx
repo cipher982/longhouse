@@ -167,16 +167,24 @@ describe("BackgroundWorkLine", () => {
     renderLine({
       delegation: delegation([shell, agentRoot, leftover], {
         state: "unknown",
-        summary: "2 commands running (1 left by a finished agent)",
+        summary: "Last observed: 2 commands running (1 left by a finished agent)",
         observed_at: "2026-04-15T15:30:00Z",
         valid_until: "2026-04-15T16:00:00Z",
       }),
     });
     const toggle = screen.getByTestId("session-background-work-toggle");
     expect(screen.getByTestId("session-background-work-summary")).toHaveTextContent(
-      /^2 commands running \(1 left by a finished agent\) · no update since/,
+      /^Last observed: 2 commands running \(1 left by a finished agent\) · no update since/,
     );
     expect(toggle.className).toContain("is-stale");
+
+    // Opened, the list says the same and its rows claim nothing is running.
+    fireEvent.click(toggle);
+    expect(screen.getByRole("region", { name: "Background work" })).toHaveTextContent(
+      "Last observed: 2 commands running (1 left by a finished agent) · no update since",
+    );
+    const rows = screen.getAllByTestId("session-background-work-item");
+    expect(rows.map((row) => row.getAttribute("data-task-status"))).toEqual(["unknown", "unknown", "unknown"]);
   });
 
   it("asks once before stopping background work, and offers it only when given a way to stop", () => {

@@ -5267,6 +5267,44 @@ describe("SessionChat composer status", () => {
     expect(composerHead()).not.toHaveTextContent("Using Shell");
   });
 
+  it("says a stale background report once, on the background line, with the report's own time", () => {
+    const now = Date.now();
+    const reportAt = new Date(now - 45 * 60_000).toISOString();
+    const facts = makeSessionStateFacts({
+      access: "live_control",
+      activity: "unknown",
+      observedAt: new Date(now - 2 * 60_000).toISOString(),
+    });
+    facts.presentation.primary = {
+      key: "no_recent_activity",
+      tone: "quiet",
+      label: "Last observed: 2 commands running (1 left by a finished agent)",
+      observed_at: reportAt,
+    };
+    facts.presentation.signal = { state: "unknown", valid_until: null };
+    facts.delegation = {
+      state: "unknown",
+      count: 2,
+      kinds: { shell: 2 },
+      items: [
+        { id: "bwhj8exnh", kind: "shell", status: "running", description: "Poll the deploy" },
+        { id: "b2rtflt7z", kind: "shell", status: "running", description: "Wait", parent_agent_id: "af72" },
+      ],
+      recent_items: [],
+      summary: "Last observed: 2 commands running (1 left by a finished agent)",
+      observed_at: reportAt,
+      valid_until: new Date(now - 15 * 60_000).toISOString(),
+      source: "claude_hook",
+    } as never;
+
+    renderSessionChat({ session: makeSession({ session_state: facts }) }, { queryClient: lockedClient() });
+
+    expect(screen.queryByTestId("session-status-now")).toBeNull();
+    expect(screen.getByTestId("session-background-work-summary")).toHaveTextContent(
+      /^Last observed: 2 commands running \(1 left by a finished agent\) · no update since/,
+    );
+  });
+
   it("omits the composer clock without a turn anchor and suppresses it during delegated work", async () => {
     const now = Date.now();
     const { rerender, onOutboxChange } = renderSessionChat(

@@ -307,6 +307,18 @@ button.status-strip-line:hover .status-strip-line__action {
   content: "\2715";
 }
 
+.status-strip-icon--unknown {
+  color: var(--color-text-muted);
+}
+
+.status-strip-icon--unknown::before {
+  content: "?";
+}
+
+.status-strip-panel__row--unknown .status-strip-panel__step {
+  color: var(--color-text-muted);
+}
+
 .status-strip-icon--done {
   color: var(--color-intent-success);
   font-size: 12px;

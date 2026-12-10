@@ -13,6 +13,7 @@ function reserve(facts: SessionStateFacts): SessionStateFacts {
 import {
   delegatedWorkLabel,
   executingToolName,
+  headlineIsLastObservedBackground,
   sessionIsWorking,
   sessionNeedsInteraction,
   servedSignal,
@@ -158,5 +159,26 @@ describe("sessionStatus", () => {
     expect(executingToolName({ state: "executing", tool: " Bash " })).toBe("Bash");
     expect(executingToolName({ state: "thinking", tool: "Bash" })).toBeNull();
     expect(executingToolName(null)).toBeNull();
+  });
+});
+
+describe("headlineIsLastObservedBackground", () => {
+  const reportAt = "2026-09-27T11:15:00Z";
+  const facts = (primaryAt: string, delegationState: "unknown" | "pending") => {
+    const served = makeSessionStateFacts({ activity: "unknown" });
+    served.presentation.primary = {
+      key: "no_recent_activity",
+      tone: "quiet",
+      label: "Last observed: 1 command running",
+      observed_at: primaryAt,
+    };
+    served.delegation = { state: delegationState, count: 1, kinds: { shell: 1 }, observed_at: reportAt } as never;
+    return served;
+  };
+
+  it("is the last background report only when the headline carries the report's own time", () => {
+    expect(headlineIsLastObservedBackground(facts(reportAt, "unknown"))).toBe(true);
+    expect(headlineIsLastObservedBackground(facts("2026-09-27T11:59:00Z", "unknown"))).toBe(false);
+    expect(headlineIsLastObservedBackground(facts(reportAt, "pending"))).toBe(false);
   });
 });

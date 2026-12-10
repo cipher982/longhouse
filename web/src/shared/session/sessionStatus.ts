@@ -81,6 +81,24 @@ export function delegatedWorkLabel(facts: StatusFacts, nowMs: number): string | 
 }
 
 /**
+ * Is the headline the last report of background work ("Last observed: 2
+ * commands running")? The server serves it as `no_recent_activity` stamped with
+ * the report's own time, while the delegation axis is unknown with the report
+ * still in it. The BACKGROUND line already shows that report and its age.
+ */
+export function headlineIsLastObservedBackground(
+  facts: Pick<SessionStateFacts, "presentation" | "delegation">,
+): boolean {
+  const primary = facts.presentation.primary;
+  const delegation = facts.delegation;
+  if (primary?.key !== "no_recent_activity" || delegation?.state !== "unknown" || !((delegation.count ?? 0) > 0)) {
+    return false;
+  }
+  const headlineAt = Date.parse(primary.observed_at ?? "");
+  return Number.isFinite(headlineAt) && headlineAt === Date.parse(delegation.observed_at ?? "");
+}
+
+/**
  * The words for a pending interaction: always the server's own copy. It tells
  * a question ("Needs your answer") from an approval ("Needs approval"); a client
  * that invents "Waiting for approval" makes a question read as something else.

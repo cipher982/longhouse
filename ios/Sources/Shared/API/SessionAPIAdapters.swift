@@ -82,7 +82,8 @@ private extension APISessionDelegationFacts {
             observedAt: observedAt,
             validUntil: validUntil,
             items: items?.map(\.sessionDelegationTask),
-            recentItems: recentItems?.map(\.sessionDelegationTask)
+            recentItems: recentItems?.map(\.sessionDelegationTask),
+            summary: summary
         )
     }
 }
