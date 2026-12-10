@@ -746,3 +746,31 @@ def test_a_scripted_error_needs_a_known_class_and_a_message(tmp_path):
     script.write_text(json.dumps({"turns": [{"id": "x", "match": "M", "error": "quota"}]}))
     with pytest.raises(ValueError, match="needs an error_message"):
         scripted_model_server.load_script(script)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("tools", [False, True])
+def test_a_turn_can_script_the_chat_completions_token_counts(tmp_path: Path, streaming: bool, tools: bool) -> None:
+    """OpenCode compacts when a step reports a nearly full window; the compaction cell scripts those counts per turn."""
+
+    turn: dict = {"id": "u", "match": "USAGE_TURN", "usage": {"prompt_tokens": 195_000, "cached_tokens": 150_000, "completion_tokens": 40}}
+    turn.update({"tool_call": {"type": "shell", "command": "echo hi"}} if tools else {"reply": "counted"})
+    script = tmp_path / "script.json"
+    script.write_text(json.dumps({"turns": [turn]}))
+    with _running_server(tmp_path, script_path=script) as (endpoint, _receipt_file):
+        values = _request(endpoint, "chat", [_message("chat", "USAGE_TURN")], streaming=streaming, tools=tools)
+    usage = next(item["usage"] for item in values if item.get("usage"))
+    assert usage == {
+        "prompt_tokens": 195_000,
+        "completion_tokens": 40,
+        "total_tokens": 195_040,
+        "prompt_tokens_details": {"cached_tokens": 150_000},
+    }
+
+
+def test_scripted_token_counts_must_be_known_non_negative_integers(tmp_path: Path) -> None:
+    script = tmp_path / "script.json"
+    for usage in ({"prompt_tokens": -1}, {"input": 3}, {"prompt_tokens": True}, {}):
+        script.write_text(json.dumps({"turns": [{"id": "x", "match": "M", "reply": "r", "usage": usage}]}))
+        with pytest.raises(ValueError, match="usage takes"):
+            scripted_model_server.load_script(script)
