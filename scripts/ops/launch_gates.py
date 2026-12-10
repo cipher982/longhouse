@@ -1182,6 +1182,9 @@ def main(argv: list[str]) -> int:
     record.add_argument("--release", default="")
     record.add_argument("--url", default="")
     record.add_argument("--details-file", type=Path)
+    funnel = sub.add_parser("funnel", help="newcomer funnel: time per stage against its target, from the stranger runs")
+    funnel.add_argument("--runs", type=int, default=10, help="how many of the newest runs per path to read")
+    funnel.add_argument("--json", action="store_true")
     run = sub.add_parser("run", help="run a gate's existing check and record it")
     run.add_argument("gate", choices=sorted(PRODUCERS))
     run.add_argument("extra", nargs=argparse.REMAINDER)
@@ -1197,6 +1200,14 @@ def main(argv: list[str]) -> int:
         )
         key = LaunchReceipts.from_environment().put(args.gate, body)
         print(json.dumps({"recorded": key, "passed": body["passed"]}))
+        return 0
+
+    if args.command == "funnel":
+        import newcomer_funnel  # noqa: PLC0415
+
+        receipts = LaunchReceipts.from_environment()
+        summaries = [newcomer_funnel.summarize(path, receipts.list(path.gate), args.runs) for path in newcomer_funnel.PATHS]
+        print(json.dumps(summaries, indent=2) if args.json else newcomer_funnel.render(summaries))
         return 0
 
     ctx = context()
