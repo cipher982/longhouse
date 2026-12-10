@@ -73,6 +73,9 @@ class GenerationPlan:
     # message the provider would get, so a harness can find it downstream.
     error: str | None = None
     error_message: str | None = None
+    # The token counts a Chat Completions answer reports instead of the fixed ones (``_openai_usage``): a harness that
+    # needs a provider to see a nearly full context window (OpenCode's auto compaction) scripts them per turn.
+    usage: dict[str, int] | None = None
 
     def effective_tool_calls(self) -> tuple[tuple[str, dict], ...]:
         if self.tool_calls:
@@ -362,6 +365,14 @@ def load_script(path: Path) -> tuple[list[dict], str]:
                 raise ValueError(f"turn {turn_id!r} history group is not present")
             if isinstance(group, str) and group not in pattern.groupindex:
                 raise ValueError(f"turn {turn_id!r} history group is not present")
+        usage = turn.get("usage")
+        if usage is not None and (
+            not isinstance(usage, dict)
+            or not usage
+            or set(usage) - {"prompt_tokens", "completion_tokens", "cached_tokens"}
+            or any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in usage.values())
+        ):
+            raise ValueError(f"turn {turn_id!r} usage takes non-negative prompt_tokens, completion_tokens and cached_tokens")
         error = turn.get("error")
         if error is not None:
             if error not in PROVIDER_ERRORS:
@@ -832,6 +843,7 @@ def _scripted_plan(payload: dict, turns: list[dict]) -> GenerationPlan | None:
             wait_gate=turn.get("wait_gate"),
             gate_timeout_s=float(turn.get("gate_timeout_s") or 30.0),
             open_gate=turn.get("open_gate"),
+            usage=turn.get("usage"),
         )
     return None
 
@@ -861,12 +873,19 @@ def _plan(payload: dict) -> tuple[str, str | tuple[str, dict]]:
     return "text", plan.text or ""
 
 
-def _openai_usage() -> dict[str, int]:
-    return {
-        "prompt_tokens": INPUT_TOKENS,
-        "completion_tokens": OUTPUT_TOKENS,
-        "total_tokens": TOTAL_TOKENS,
-    }
+def _openai_usage(scripted: dict[str, int] | None = None) -> dict[str, Any]:
+    if not scripted:
+        return {
+            "prompt_tokens": INPUT_TOKENS,
+            "completion_tokens": OUTPUT_TOKENS,
+            "total_tokens": TOTAL_TOKENS,
+        }
+    prompt = scripted.get("prompt_tokens", INPUT_TOKENS)
+    completion = scripted.get("completion_tokens", OUTPUT_TOKENS)
+    usage: dict[str, Any] = {"prompt_tokens": prompt, "completion_tokens": completion, "total_tokens": prompt + completion}
+    if scripted.get("cached_tokens"):
+        usage["prompt_tokens_details"] = {"cached_tokens": scripted["cached_tokens"]}
+    return usage
 
 
 def _response_object(response_id: str, model: str, text: str, *, status: str) -> dict:
@@ -1394,7 +1413,7 @@ class MockHandler(BaseHTTPRequestHandler):
             flush=True,
         )
         if calls:
-            emitted = self._chat_tools(payload, calls, text=plan.text, turn_id=plan.turn_id, pace=plan.pace)
+            emitted = self._chat_tools(payload, calls, text=plan.text, turn_id=plan.turn_id, pace=plan.pace, usage=plan.usage)
             self._finish_plan(plan, payload, emitted)
             return
         text = plan.text or ""
@@ -1416,7 +1435,7 @@ class MockHandler(BaseHTTPRequestHandler):
                             "finish_reason": "stop",
                         }
                     ],
-                    "usage": _openai_usage(),
+                    "usage": _openai_usage(plan.usage),
                 },
                 plan.turn_id,
             )
@@ -1490,7 +1509,7 @@ class MockHandler(BaseHTTPRequestHandler):
                         "created": created,
                         "model": model,
                         "choices": [],
-                        "usage": _openai_usage(),
+                        "usage": _openai_usage(plan.usage),
                     },
                 ),
                 (None, "[DONE]"),
@@ -1820,6 +1839,7 @@ class MockHandler(BaseHTTPRequestHandler):
         text: str | None = None,
         turn_id: str | None = None,
         pace: Pacing | None = None,
+        usage: dict[str, int] | None = None,
     ) -> list[dict[str, Any]]:
         model = str(payload.get("model") or "mock-model")
         completion_id = f"chatcmpl_{uuid4().hex}"
@@ -1854,7 +1874,7 @@ class MockHandler(BaseHTTPRequestHandler):
                             "finish_reason": "tool_calls",
                         }
                     ],
-                    "usage": _openai_usage(),
+                    "usage": _openai_usage(usage),
                 },
                 turn_id,
             )
@@ -1932,7 +1952,7 @@ class MockHandler(BaseHTTPRequestHandler):
                         "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
                     },
                 ),
-                (None, {**chunk, "choices": [], "usage": _openai_usage()}),
+                (None, {**chunk, "choices": [], "usage": _openai_usage(usage)}),
                 (None, "[DONE]"),
             ]
         )

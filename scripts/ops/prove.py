@@ -8,6 +8,7 @@ A cell is one of:
   * a Terminal Truth cell, ``provider/mode`` with an optional ``:scenario`` (long_reply when omitted), for example
     ``claude/helm``, ``claude/helm:tool``, ``codex/console:thinking``. Scenarios: long_reply, two_message, thinking,
     tool, subagent, question, question_steer (Claude Helm only: AskUserQuestion answered from Longhouse), slash_command,
+    compaction (OpenCode Helm only: /compact and an automatic mid-turn compaction, each served as one compaction),
     steer (a steer from Longhouse enters the running turn), repeat_message (the same words sent twice from Longhouse each
     link to their own transcript event). Judged by ``zerg.qa.terminal_truth`` exactly as the Terminal Truth gate judges it.
   * a web cell, ``web/provider/mode`` with an optional ``:scenario`` (thinking, tool or subagent; tool when omitted), for example
@@ -96,6 +97,8 @@ TT_SCENARIOS = (
     "error_network",
     # The provider dies mid-turn: shown as a crash, never "Done".
     "error_crash",
+    # A real /compact and an automatic mid-turn compaction, served as one compaction each (OpenCode Helm).
+    "compaction",
 )
 KIND_SCENARIOS = ("thinking", "tool", "subagent")
 TT_PROVIDERS = ("claude", "codex", "opencode", "pi", "omp", "antigravity", "cursor")

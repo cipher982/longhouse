@@ -15,6 +15,8 @@ The code is split by responsibility; this module is the command line and re-expo
 - ``terminal_truth_verdicts``: stages, the verdict rule, the ledger expectations, results and tables;
 - ``terminal_truth_question``: Claude's AskUserQuestion answered from Longhouse (the question and question_steer scenarios);
 - ``terminal_truth_command``: slash commands sent from Longhouse run as typed (the slash_command scenario);
+- ``terminal_truth_compaction``: a real provider compaction served as one compaction with its numbers and summary (the
+  compaction scenario);
 - ``terminal_truth_steer``: a steer sent from Longhouse enters the running turn, Helm and Console (the steer scenario);
 - ``terminal_truth_provider_error``: a provider-side failure (auth, quota, rate limit, model, server, network) shows as
   a failure with the provider's own words, Shadow, Helm and Console (the error_<class> scenarios);
@@ -38,6 +40,9 @@ from zerg.qa.scripted_model_server import parse_pacing
 from zerg.qa.terminal_truth_command import SCENARIOS as COMMAND_SCENARIOS
 from zerg.qa.terminal_truth_command import render_command
 from zerg.qa.terminal_truth_command import run_command_suite
+from zerg.qa.terminal_truth_compaction import SCENARIOS as COMPACTION_SCENARIOS
+from zerg.qa.terminal_truth_compaction import render_compaction
+from zerg.qa.terminal_truth_compaction import run_compaction_suite
 from zerg.qa.terminal_truth_kinds import SCENARIOS
 from zerg.qa.terminal_truth_kinds import kinds_expectation
 from zerg.qa.terminal_truth_kinds import render_expectations
@@ -215,6 +220,7 @@ def main(argv: list[str] | None = None) -> int:
             "subagent",
             *QUESTION_SCENARIOS,
             *COMMAND_SCENARIOS,
+            *COMPACTION_SCENARIOS,
             *STEER_SCENARIOS,
             *ERROR_SCENARIOS,
         ],
@@ -401,6 +407,26 @@ def main(argv: list[str] | None = None) -> int:
         if args.out:
             args.out.write_text(json.dumps(command_results, indent=2) + "\n")
         code = 1 if any(r["outcome"] == "fail" for r in command_results) or all(r["outcome"] != "pass" for r in command_results) else 0
+        print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
+        return code
+    if args.scenario in COMPACTION_SCENARIOS:  # a real compaction on the served timeline: pass or fail per cell, no timing
+        compaction_results = run_compaction_suite(
+            declared,
+            engine=args.engine,
+            longhouse_cli=args.longhouse_cli,
+            keep=args.keep,
+            ready_timeout=args.ready_timeout,
+            drivers=drivers,
+            host_environment=host_environment,
+            engine_environment=engine_environment,
+            log=lambda message: print(message, file=sys.stderr, flush=True),
+        )
+        print(render_compaction(compaction_results))
+        if args.out:
+            args.out.write_text(json.dumps(compaction_results, indent=2) + "\n")
+        code = (
+            1 if any(r["outcome"] == "fail" for r in compaction_results) or all(r["outcome"] != "pass" for r in compaction_results) else 0
+        )
         print(f"\nterminal truth {args.scenario}: {'PASS' if code == 0 else 'FAIL'} (exit {code})")
         return code
     if args.scenario in QUESTION_SCENARIOS:  # a question answered from Longhouse: pass or fail per cell, no timing
