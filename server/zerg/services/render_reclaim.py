@@ -200,8 +200,12 @@ def _last_pass(root: Path) -> datetime | None:
 async def run_render_reclaim_pass(catalog: CatalogClient, root: Path) -> dict:
     """One full reclaim and orphan sweep, recorded in ``root/.render-reclaim.json``."""
 
+    from zerg.services.raw_reclaim import reclaim_cutoff
+
     store = FilesystemImmutableObjectStore(root)
-    retired_before = datetime.now(UTC) - timedelta(days=DEFAULT_MIN_AGE_DAYS)
+    # Not past the oldest recovery point: its catalog copy may still serve a
+    # row retired after it was taken.
+    retired_before = reclaim_cutoff(root.parent, min_age_days=DEFAULT_MIN_AGE_DAYS)
     result: dict = {"retired_before": retired_before.isoformat()}
     result["retired"] = await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=None)
     result["orphans"] = await sweep_orphan_render_files(catalog, store, root=root)

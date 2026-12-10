@@ -563,6 +563,139 @@ class StorageMixin:
             ],
         }
 
+    def plan_retired_raw_reclaim(
+        self,
+        *,
+        retired_before: datetime,
+        after_source: tuple[str, str, str] | None,
+        max_objects: int,
+    ) -> dict[str, Any]:
+        """Sources with retired raw objects to check, each with its live objects, in a read snapshot.
+
+        Walks source identities (machine, provider, opaque source id) in the
+        order of ``ix_raw_objects_machine_source`` and returns those that have
+        retired, unreclaimed objects retired before ``retired_before``,
+        stopping once ``max_objects`` rows are gathered (always at least one
+        source). The caller proves, record by record, which candidates' every
+        record is in one of the source's live objects, and only those are
+        marked (``mark_raw_objects_reclaimed``).
+        """
+
+        if not 1 <= max_objects <= 50_000:
+            raise ValueError("max_objects must be between 1 and 50000")
+        raw = LiveRawObject.__table__
+        cutoff = _reclaim_cutoff(retired_before)
+        identity = (raw.c.machine_id, raw.c.provider, raw.c.opaque_source_id)
+        sources: list[dict[str, Any]] = []
+        gathered = 0
+        cursor = after_source
+        done = False
+        with _read_snapshot(self.engine) as connection:
+            while gathered < max_objects:
+                query = select(*identity).distinct().order_by(*identity).limit(200)
+                if cursor is not None:
+                    query = query.where(tuple_(*identity) > tuple_(*cursor))
+                batch = [tuple(str(value) for value in row) for row in connection.execute(query)]
+                if not batch:
+                    done = True
+                    break
+                for source in batch:
+                    cursor = source
+                    rows = (
+                        connection.execute(
+                            select(
+                                raw.c.envelope_id,
+                                raw.c.object_path,
+                                raw.c.object_hash,
+                                raw.c.compressed_size,
+                                raw.c.retired_at,
+                                raw.c.reclaimed_at,
+                            ).where(raw.c.machine_id == source[0], raw.c.provider == source[1], raw.c.opaque_source_id == source[2])
+                        )
+                        .mappings()
+                        .all()
+                    )
+                    candidates = [
+                        row
+                        for row in rows
+                        if row["reclaimed_at"] is None
+                        and (retired_at := _as_aware_utc(row["retired_at"])) is not None
+                        and retired_at < cutoff
+                    ]
+                    if not candidates:
+                        continue
+                    live = [row for row in rows if row["retired_at"] is None]
+                    sources.append(
+                        {
+                            "machine_id": source[0],
+                            "provider": source[1],
+                            "opaque_source_id": source[2],
+                            "candidates": [_raw_file_ref(row) for row in candidates],
+                            "live": [_raw_file_ref(row) for row in live],
+                        }
+                    )
+                    gathered += len(candidates) + len(live)
+                    if gathered >= max_objects:
+                        break
+        return {
+            "sources": sources,
+            "next_source": list(cursor) if cursor is not None else None,
+            "done": done,
+        }
+
+    def mark_raw_objects_reclaimed(
+        self,
+        *,
+        envelope_ids: tuple[str, ...],
+        proof_envelope_ids: tuple[str, ...],
+        retired_before: datetime,
+    ) -> dict[str, Any]:
+        """Mark retired raw objects reclaimed when their proof still holds, and return their files.
+
+        ``proof_envelope_ids`` are the live objects whose records covered every
+        record of ``envelope_ids``. If any of them was retired since the plan,
+        nothing is marked (``stale_proof``): its replacement may have dropped
+        records, so the proof must be made again. A candidate is marked only if
+        it is still retired before the cutoff and not yet reclaimed. The caller
+        deletes the returned files after this commits; an interruption leaves a
+        reclaimed row whose file is still there, which is harmless.
+        """
+
+        if len(envelope_ids) > 50_000 or len(proof_envelope_ids) > 50_000:
+            raise ValueError("at most 50000 envelope ids per mark")
+        raw = LiveRawObject.__table__
+        cutoff = _reclaim_cutoff(retired_before)
+        if not envelope_ids:
+            return {"marked": [], "stale_proof": False}
+        now = datetime.now(UTC)
+        with _write_transaction(self.engine) as connection:
+            live_proofs = 0
+            for offset in range(0, len(proof_envelope_ids), 500):
+                chunk = list(proof_envelope_ids[offset : offset + 500])
+                live_proofs += int(
+                    connection.execute(select(func.count()).where(raw.c.envelope_id.in_(chunk), raw.c.retired_at.is_(None))).scalar_one()
+                )
+            if live_proofs != len(set(proof_envelope_ids)):
+                return {"marked": [], "stale_proof": True}
+            marked: list[Any] = []
+            for offset in range(0, len(envelope_ids), 500):
+                chunk = list(envelope_ids[offset : offset + 500])
+                rows = [
+                    row
+                    for row in connection.execute(
+                        select(raw.c.envelope_id, raw.c.object_path, raw.c.object_hash, raw.c.compressed_size, raw.c.retired_at).where(
+                            raw.c.envelope_id.in_(chunk), raw.c.reclaimed_at.is_(None)
+                        )
+                    ).mappings()
+                    if (retired_at := _as_aware_utc(row["retired_at"])) is not None and retired_at < cutoff
+                ]
+                if rows:
+                    connection.execute(
+                        update(raw).where(raw.c.envelope_id.in_([str(row["envelope_id"]) for row in rows])).values(reclaimed_at=now)
+                    )
+                marked.extend(rows)
+        return {"marked": [_raw_file_ref(row) for row in marked], "stale_proof": False}
+
     def render_objects_known_batch(self, *, object_hashes: tuple[str, ...]) -> dict[str, Any]:
         """Which of these render object hashes a catalog row names, retired or not."""
 
@@ -3360,3 +3493,12 @@ def _render_reclaim_candidates(connection: Any, rows: list[Any]) -> tuple[list[A
         else:
             keep.append(row)
     return keep, skipped_unrendered, skipped_current_generation
+
+
+def _raw_file_ref(row: Any) -> dict[str, Any]:
+    return {
+        "envelope_id": str(row["envelope_id"]),
+        "object_path": str(row["object_path"]),
+        "object_hash": str(row["object_hash"]),
+        "compressed_size": int(row["compressed_size"]),
+    }

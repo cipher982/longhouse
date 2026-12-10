@@ -573,6 +573,57 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
         result.update(deleted)
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _plan_retired_raw_reclaim(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = request.params
+        if not isinstance(params["retired_before"], str):
+            return self._error(request, "invalid_request", "retired_before must be an ISO-8601 timestamp")
+        try:
+            retired_before = _parse_datetime(params["retired_before"], "retired_before")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        max_objects = params["max_objects"]
+        if type(max_objects) is not int or not 1 <= max_objects <= 50_000:
+            return self._error(request, "invalid_request", "max_objects must be an integer between 1 and 50000")
+        after_source = params["after_source"]
+        if after_source is not None and (
+            not isinstance(after_source, list) or len(after_source) != 3 or not all(isinstance(part, str) for part in after_source)
+        ):
+            return self._error(request, "invalid_cursor", "after_source must be null or [machine_id, provider, opaque_source_id]")
+        assert self._store is not None
+        result = await self._run_read_store(
+            self._store.plan_retired_raw_reclaim,
+            retired_before=retired_before,
+            after_source=tuple(after_source) if after_source is not None else None,
+            max_objects=max_objects,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _mark_raw_objects_reclaimed(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = request.params
+        if not isinstance(params["retired_before"], str):
+            return self._error(request, "invalid_request", "retired_before must be an ISO-8601 timestamp")
+        try:
+            retired_before = _parse_datetime(params["retired_before"], "retired_before")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        envelope_ids = params["envelope_ids"]
+        proof_envelope_ids = params["proof_envelope_ids"]
+        for name, value in (("envelope_ids", envelope_ids), ("proof_envelope_ids", proof_envelope_ids)):
+            if (
+                not isinstance(value, list)
+                or len(value) > 50_000
+                or not all(isinstance(item, str) and 0 < len(item) <= 64 for item in value)
+            ):
+                return self._error(request, "invalid_request", f"{name} must be a list of at most 50000 envelope ids")
+        assert self._store is not None
+        result = await self._run_derived_write_waiting(
+            self._store.mark_raw_objects_reclaimed,
+            envelope_ids=tuple(envelope_ids),
+            proof_envelope_ids=tuple(proof_envelope_ids),
+            retired_before=retired_before,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _run_derived_write_waiting(self, operation: Any, **kwargs: Any) -> Any:
         """A derived-lane write that waits out a full queue for a few seconds instead of failing at once."""
 

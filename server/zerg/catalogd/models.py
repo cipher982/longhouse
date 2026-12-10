@@ -190,6 +190,11 @@ class RawObject(CatalogBase):
     # Not indexed on purpose: see RETIRED_AT_TRAP_INDEXES in schema.py.
     retired_at = Column(DateTime(timezone=True), nullable=True)
     retirement_revision = Column(BigInteger, nullable=True)
+    # Set when a retired object's file was deleted because every record in it
+    # was proven to live in a live raw object of the same source
+    # (services/raw_reclaim.py). The row stays: it is the tombstone that turns
+    # away a stale re-ship, and restore reads retired_at, not the bytes.
+    reclaimed_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         Index(

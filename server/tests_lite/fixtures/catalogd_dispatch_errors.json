@@ -2485,6 +2485,52 @@
    "retryable": false
   }
  },
+ "storage.raw.reclaim.mark.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "retired_before must be an ISO-8601 timestamp",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.raw.reclaim.mark.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.raw.reclaim.mark.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
+ "storage.raw.reclaim.plan.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "retired_before must be an ISO-8601 timestamp",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.raw.reclaim.plan.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.raw.reclaim.plan.v2 has invalid parameters",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "storage.raw_object.commit.v2": {
   "empty": {
    "code": "invalid_request",

@@ -532,6 +532,16 @@ CATALOGD_ROUTES: dict[str, _Route] = {
         frozenset({"object_hashes"}),
         "storage.render.objects.known.batch.v2 requires object_hashes",
     ),
+    "storage.raw.reclaim.plan.v2": _Route(
+        "_plan_retired_raw_reclaim",
+        frozenset({"after_source", "max_objects", "retired_before"}),
+        "storage.raw.reclaim.plan.v2 has invalid parameters",
+    ),
+    "storage.raw.reclaim.mark.v2": _Route(
+        "_mark_raw_objects_reclaimed",
+        frozenset({"envelope_ids", "proof_envelope_ids", "retired_before"}),
+        "storage.raw.reclaim.mark.v2 has invalid parameters",
+    ),
     "storage.render.retired.reclaim.v2": _Route(
         "_reclaim_retired_render_objects",
         frozenset({"after_revision", "after_rowid", "limit", "retired_before"}),

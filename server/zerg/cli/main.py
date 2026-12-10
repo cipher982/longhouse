@@ -316,9 +316,6 @@ def db_reclaim_retired_render(
     """
 
     import asyncio
-    from datetime import UTC
-    from datetime import datetime
-    from datetime import timedelta
 
     from zerg.catalogd.client import CatalogClient
     from zerg.services.catalogd_supervisor import catalogd_paths
@@ -330,8 +327,10 @@ def db_reclaim_retired_render(
     _, socket_path = catalogd_paths()
     catalog = CatalogClient(socket_path)
     root = storage_v2_root()
+    from zerg.services.raw_reclaim import reclaim_cutoff
+
     store = FilesystemImmutableObjectStore(root)
-    retired_before = datetime.now(UTC) - timedelta(days=min_age_days)
+    retired_before = reclaim_cutoff(root.parent, min_age_days=min_age_days)
 
     async def execute() -> dict:
         result: dict = {"retired_before": retired_before.isoformat()}
@@ -348,6 +347,51 @@ def db_reclaim_retired_render(
     typer.echo(json.dumps(result, indent=2, sort_keys=True))
     parts = [part for key in ("retired", "orphans") if (part := result.get(key))]
     if any(part.get("error") or part.get("files_unverifiable") for part in parts):
+        raise typer.Exit(code=1)
+
+
+@db_app.command(name="reclaim-retired-raw")
+def db_reclaim_retired_raw(
+    min_age_days: int = typer.Option(7, "--min-age-days", min=1, help="Only rows retired at least this many days ago."),
+    max_sources: int | None = typer.Option(None, "--max-sources", min=1, help="Stop after this many sources (default: all)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Prove and count only; mark and delete nothing."),
+) -> None:
+    """Delete files of retired raw objects whose every record is in live raw of the same source.
+
+    Rows stay, marked reclaimed. Only rows retired before the oldest recovery
+    point and at least --min-age-days ago are considered. Prints totals as
+    JSON; exits 1 on an error or a file that failed its hash check.
+    """
+
+    import asyncio
+
+    from zerg.catalogd.client import CatalogClient
+    from zerg.services.catalogd_supervisor import catalogd_paths
+    from zerg.services.raw_object_workers import storage_v2_root
+    from zerg.services.raw_reclaim import reclaim_cutoff
+    from zerg.services.raw_reclaim import reclaim_retired_raw
+    from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
+
+    _, socket_path = catalogd_paths()
+    catalog = CatalogClient(socket_path)
+    root = storage_v2_root()
+    retired_before = reclaim_cutoff(root.parent, min_age_days=min_age_days)
+
+    async def execute() -> dict:
+        try:
+            return await reclaim_retired_raw(
+                catalog,
+                FilesystemImmutableObjectStore(root),
+                retired_before=retired_before,
+                dry_run=dry_run,
+                max_sources=max_sources,
+            )
+        finally:
+            await catalog.close()
+
+    result = asyncio.run(execute())
+    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    if result.get("error") or result.get("files_unverifiable"):
         raise typer.Exit(code=1)
 
 

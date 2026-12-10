@@ -1,0 +1,205 @@
+"""Reclaim the files of retired raw objects whose every record lives on in live raw.
+
+A source-epoch replacement retires the predecessor epoch's raw. Most
+replacements re-ship the same records (a parser change replays a provider's
+whole history; a status-file flip re-shipped one transcript 146 times), so the
+retired copy is a byte-for-byte duplicate. Some replacements drop records, and
+then the retired object is the only copy of them (146 Codex prompts on
+david010). Raw history is never junk, so a retired object's file is deleted
+only when every one of its records, compared as exact bytes, is in a live raw
+object of the same source (same machine, provider and opaque source id). Its
+row stays, marked ``reclaimed_at``: it still turns away a stale re-ship, and
+generation restore reads ``retired_at``, not the bytes.
+
+Recovery points (the catalog copies a schema deploy takes under
+``.longhouse-recovery``) name object files by path. A row retired after the
+oldest of them was taken is still live in that copy, so only rows retired
+before the oldest recovery point, and at least a week ago, are candidates.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import time
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from pathlib import Path
+
+from zerg.catalogd.client import CatalogClient
+from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
+from zerg.storage_v2.object_store import ObjectStoreError
+from zerg.storage_v2.raw_objects import RawObjectError
+from zerg.storage_v2.raw_objects import read_raw_object_from_store
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_MIN_AGE_DAYS = 7
+PLAN_MAX_OBJECTS = 5_000
+PAUSE_SECONDS = 0.05
+RECOVERY_DIR = ".longhouse-recovery"
+# The filesystem store is unbound; this name also skips the tenant check of a
+# decoded object, which an operator tool reading its own tenant does not need.
+_TENANT = "local-filesystem-read"
+
+
+def recovery_point_floor(data_root: Path) -> datetime | None:
+    """When the oldest recovery point under ``data_root`` was taken, or None when there is none.
+
+    Raises OSError when the folder exists but cannot be read: a reclaim must
+    not guess past a recovery point it cannot see.
+    """
+
+    folder = data_root / RECOVERY_DIR
+    if not folder.exists():
+        return None
+    stamps = [entry.stat().st_mtime for entry in folder.iterdir() if entry.is_dir()]
+    if not stamps:
+        return None
+    return datetime.fromtimestamp(min(stamps), tz=UTC)
+
+
+def reclaim_cutoff(data_root: Path, *, min_age_days: int = DEFAULT_MIN_AGE_DAYS, now: datetime | None = None) -> datetime:
+    """Rows retired before this may be reclaimed: a week ago, or the oldest recovery point if earlier."""
+
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=min_age_days)
+    floor = recovery_point_floor(data_root)
+    return min(cutoff, floor) if floor is not None else cutoff
+
+
+def _record_digests(store: FilesystemImmutableObjectStore, ref: dict) -> list[bytes]:
+    decoded = read_raw_object_from_store(
+        store,
+        ref["object_path"],
+        expected_object_hash=ref["object_hash"],
+        expected_tenant_id=_TENANT,
+    )
+    return [hashlib.sha256(record.data).digest() for record in decoded.spec.records]
+
+
+def _prove_source(store: FilesystemImmutableObjectStore, source: dict) -> tuple[list[dict], dict]:
+    """The candidates whose every record is in a live object, and counts of the rest."""
+
+    counts = {"objects_unique": 0, "objects_unreadable": 0, "live_unreadable": 0}
+    live: set[bytes] = set()
+    for ref in source["live"]:
+        try:
+            live.update(_record_digests(store, ref))
+        except (ObjectStoreError, RawObjectError):
+            counts["live_unreadable"] += 1
+    if counts["live_unreadable"]:
+        # An unreadable live object leaves the proof incomplete in the safe
+        # direction only (fewer covered records), but it is a fault to report,
+        # not a source to act on.
+        return [], counts
+    covered: list[dict] = []
+    for ref in source["candidates"]:
+        try:
+            digests = _record_digests(store, ref)
+        except (ObjectStoreError, RawObjectError):
+            counts["objects_unreadable"] += 1
+            continue
+        if all(digest in live for digest in digests):
+            covered.append(ref)
+        else:
+            counts["objects_unique"] += 1
+    return covered, counts
+
+
+async def reclaim_retired_raw(
+    catalog: CatalogClient,
+    store: FilesystemImmutableObjectStore,
+    *,
+    retired_before: datetime,
+    dry_run: bool = False,
+    max_sources: int | None = None,
+    pause_seconds: float = PAUSE_SECONDS,
+) -> dict:
+    """Walk every source with retired raw, prove and mark covered objects, then delete their files."""
+
+    totals = {
+        "retired_before": retired_before.isoformat(),
+        "dry_run": dry_run,
+        "sources_checked": 0,
+        "objects_checked": 0,
+        "objects_covered": 0,
+        "bytes_covered": 0,
+        "objects_unique": 0,
+        "objects_unreadable": 0,
+        "sources_live_unreadable": 0,
+        "sources_stale_proof": 0,
+        "objects_reclaimed": 0,
+        "files_deleted": 0,
+        "bytes_freed": 0,
+        "files_missing": 0,
+        "files_unverifiable": 0,
+        "complete": False,
+        "error": None,
+    }
+    after_source = None
+    started = time.monotonic()
+    try:
+        while max_sources is None or totals["sources_checked"] < max_sources:
+            page = await catalog.call(
+                "storage.raw.reclaim.plan.v2",
+                {"retired_before": retired_before.isoformat(), "after_source": after_source, "max_objects": PLAN_MAX_OBJECTS},
+                timeout_seconds=120.0,
+            )
+            for source in page["sources"]:
+                if max_sources is not None and totals["sources_checked"] >= max_sources:
+                    break
+                totals["sources_checked"] += 1
+                totals["objects_checked"] += len(source["candidates"])
+                covered, counts = await asyncio.to_thread(_prove_source, store, source)
+                totals["objects_unique"] += counts["objects_unique"]
+                totals["objects_unreadable"] += counts["objects_unreadable"]
+                totals["sources_live_unreadable"] += 1 if counts["live_unreadable"] else 0
+                totals["objects_covered"] += len(covered)
+                totals["bytes_covered"] += sum(int(ref["compressed_size"]) for ref in covered)
+                if dry_run or not covered:
+                    continue
+                marked = await catalog.call(
+                    "storage.raw.reclaim.mark.v2",
+                    {
+                        "retired_before": retired_before.isoformat(),
+                        "envelope_ids": [ref["envelope_id"] for ref in covered],
+                        "proof_envelope_ids": [ref["envelope_id"] for ref in source["live"]],
+                    },
+                    timeout_seconds=60.0,
+                )
+                if marked["stale_proof"]:
+                    totals["sources_stale_proof"] += 1
+                    continue
+                totals["objects_reclaimed"] += len(marked["marked"])
+                for ref in marked["marked"]:
+                    try:
+                        removed = await asyncio.to_thread(
+                            store.delete_verified,
+                            tenant_id=_TENANT,
+                            key=ref["object_path"],
+                            sha256=ref["object_hash"],
+                            sync_directory=False,
+                        )
+                    except ObjectStoreError:
+                        totals["files_unverifiable"] += 1
+                        continue
+                    if removed:
+                        totals["files_deleted"] += 1
+                        totals["bytes_freed"] += int(ref["compressed_size"])
+                    else:
+                        totals["files_missing"] += 1
+                if pause_seconds:
+                    await asyncio.sleep(pause_seconds)
+            after_source = page["next_source"]
+            if page["done"] or after_source is None:
+                totals["complete"] = True
+                break
+    except Exception as exc:  # noqa: BLE001 - report the progress already committed
+        totals["error"] = f"{type(exc).__name__}: {exc}"
+    totals["elapsed_seconds"] = round(time.monotonic() - started, 1)
+    return totals
+
+
+__all__ = ["DEFAULT_MIN_AGE_DAYS", "reclaim_cutoff", "reclaim_retired_raw", "recovery_point_floor"]
