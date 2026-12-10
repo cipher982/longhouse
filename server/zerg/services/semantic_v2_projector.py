@@ -136,6 +136,11 @@ class SemanticV2Projector:
         )
         if repaired.get("complete") is not True:
             raise RuntimeError("semantic projection repair did not converge")
+        if int(repaired.get("updated_object_count") or 0) > 0:
+            # The repair raised transcript_revision; no ingest wake follows it.
+            from zerg.services.session_pubsub import publish_session_transcript_rewrite
+
+            publish_session_transcript_rewrite(session_id=session_id, provider="claude", source="semantic_projection")
         # A Claude session owes an AI title only once its semantic projection
         # is complete, and no ingest event announces that moment.
         from zerg.services.storage_session_titles import request_storage_title_reconcile

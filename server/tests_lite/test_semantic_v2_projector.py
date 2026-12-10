@@ -12,8 +12,11 @@ import zerg.services.semantic_v2_projector as semantic_projector
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("render_state", ["ready", "retired"])
-async def test_claude_semantic_repair_runs_from_claim_and_completes(monkeypatch, render_state):
+@pytest.mark.parametrize(
+    ("render_state", "updated_object_count"),
+    [("ready", 1), ("ready", 0), ("retired", 1)],
+)
+async def test_claude_semantic_repair_runs_from_claim_and_completes(monkeypatch, render_state, updated_object_count):
     # A retired session (its generations superseded on purpose) completes
     # without a repair instead of failing on its missing current generation.
     session_id = str(uuid4())
@@ -54,9 +57,13 @@ async def test_claude_semantic_repair_runs_from_claim_and_completes(monkeypatch,
 
     async def repair(**kwargs):
         repairs.append(kwargs)
-        return {"complete": True, "updated_object_count": 1}
+        return {"complete": True, "updated_object_count": updated_object_count}
 
     monkeypatch.setattr(semantic_projector, "repair_storage_session_semantic_projection", repair)
+    import zerg.services.session_pubsub as session_pubsub
+
+    wakes: list[dict] = []
+    monkeypatch.setattr(session_pubsub, "publish_session_transcript_rewrite", lambda **kwargs: wakes.append(kwargs))
     catalog = Catalog()
     projector = semantic_projector.SemanticV2Projector(
         catalog=catalog,
@@ -80,3 +87,9 @@ async def test_claude_semantic_repair_runs_from_claim_and_completes(monkeypatch,
         "projector.state.complete.v2",
     ]
     assert calls[-1][1]["completed_revision"] == 12
+    # A repair that rewrote rows raised the transcript revision: the session's
+    # page and every list are woken, or they keep the old revision.
+    if render_state == "ready" and updated_object_count:
+        assert wakes == [{"session_id": session_id, "provider": "claude", "source": "semantic_projection"}]
+    else:
+        assert wakes == []

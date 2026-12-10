@@ -455,6 +455,29 @@ def publish_session_runtime_update(
     bus.publish(TOPIC_TIMELINE, payload)
 
 
+def publish_session_transcript_rewrite(*, session_id: str, provider: str | None, source: str) -> None:
+    """Wake session and timeline subscribers after the server rewrote a session's stored rows.
+
+    A host render or a semantic projection repair raises the session's
+    transcript_revision without an ingest. Without this wake an open page and
+    every session list keep the old revision until some later write, so a
+    client that follows the list (or an open page that attaches later) never
+    learns the rows moved. It is an ingest wake with no rows inserted: clients
+    read the rows since what they hold.
+    """
+    payload = {
+        "session_id": session_id,
+        "kind": "ingest",
+        "events_inserted": 0,
+        "provider": provider,
+        "source": source,
+        "server_fanout_at_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+    }
+    bus = get_pubsub()
+    bus.publish(topic_session(session_id), payload)
+    bus.publish(TOPIC_TIMELINE, payload)
+
+
 def publish_session_read_update(*, session_id: str, source: str = "mark_read") -> None:
     """Wake subscribers after a viewer preference write so it fans out.
 

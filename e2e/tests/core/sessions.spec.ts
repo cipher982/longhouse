@@ -958,14 +958,17 @@ test.describe("Sessions Page", () => {
     await expect(page.getByText(otherText).first()).toBeVisible({ timeout: 15_000 });
 
     // A writes while B is open. The follower reads it once the rail's stream
-    // reports A's new transcript revision.
-    const backgroundRead = page.waitForResponse(
-      (response) =>
-        response.ok() &&
-        new URL(response.url()).pathname.startsWith(`/api/timeline/sessions/${aId}/`) &&
-        /\/(projection|workspace)$/.test(new URL(response.url()).pathname),
-      { timeout: 20_000 },
-    );
+    // reports A's new transcript revision. The revision keeps moving for a
+    // moment after the write (the catalog finishing it), and the follower
+    // reads a session at most once a second: wait until the list's revision
+    // has settled and the follower has read A at it.
+    let followedRevision = -1;
+    page.on("response", async (response) => {
+      const url = new URL(response.url());
+      if (url.pathname !== `/api/timeline/sessions/${aId}/projection` || !response.ok()) return;
+      const body = (await response.json().catch(() => null)) as { transcript_revision?: number } | null;
+      followedRevision = Math.max(followedRevision, body?.transcript_revision ?? -1);
+    });
     await ingestSession(request, {
       id: aId,
       project,
@@ -973,9 +976,28 @@ test.describe("Sessions Page", () => {
       ended_at: null,
       events: [event(laterText, at(2))],
     });
-    await backgroundRead;
+    const listedRevision = async () => {
+      const response = await request.get("/api/timeline/sessions?limit=50");
+      const body = (await response.json()) as {
+        sessions: { head: { id: string; session_state?: { transcript?: { transcript_revision?: number } } } }[];
+      };
+      return body.sessions.find((card) => card.head.id === aId)?.head.session_state?.transcript?.transcript_revision ?? null;
+    };
+    let settled: number | null = null;
+    await expect
+      .poll(
+        async () => {
+          const before = await listedRevision();
+          await page.waitForTimeout(1_500);
+          const after = await listedRevision();
+          settled = before !== null && before === after ? after : null;
+          return settled !== null && followedRevision >= settled;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
     // Let the read's rows land in the cache before switching.
-    await page.waitForTimeout(500);
+    await page.waitForTimeout(300);
 
     const readsAfterSwitch: string[] = [];
     page.on("request", (pending) => {
