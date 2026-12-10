@@ -29,9 +29,9 @@ reports = "codex-cli 0.175.0"
 [claude]
 kind = "npm"
 package = "@anthropic-ai/claude-code"
-version = "2.1.337"
+version = "2.1.341"
 binary = "claude"
-reports = "2.1.337 (Claude Code)"
+reports = "2.1.341 (Claude Code)"
 
 [opencode]
 kind = "npm"
@@ -43,15 +43,15 @@ reports = "1.19.6"
 [pi]
 kind = "npm"
 package = "@earendil-works/pi-coding-agent"
-version = "1.8.0"
+version = "1.9.0"
 binary = "pi"
-reports = "1.8.0"
+reports = "1.9.0"
 
 [omp]
 kind = "omp"
-version = "19.4.9"
+version = "19.4.11"
 binary = "omp"
-reports = "omp/19.4.9"
+reports = "omp/19.4.11"
 
 [antigravity]
 kind = "agy"

@@ -837,7 +837,7 @@
     "attachment/hook_additional_context": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.198",
-      "last_seen_version": "2.1.332",
+      "last_seen_version": "2.1.341",
       "entrypoints": [
         "cli",
         "sdk-cli"
@@ -847,6 +847,7 @@
         "hookEvent",
         "hookKinds",
         "hookName",
+        "isStartup",
         "toolUseID",
         "type"
       ]
@@ -2671,7 +2672,7 @@
     "user/string": {
       "classification": "transcript",
       "first_seen_version": "2.0.76",
-      "last_seen_version": "2.1.337",
+      "last_seen_version": "2.1.341",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -2679,6 +2680,7 @@
       ],
       "keys": [
         "agentId",
+        "brief",
         "cwd",
         "dataFlowOn",
         "entrypoint",
