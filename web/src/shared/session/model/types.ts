@@ -78,7 +78,12 @@ export type TimelineAction = {
 export type TimelineItem =
   | { kind: "seam"; seam: TimelineSeam }
   | { kind: "action"; action: TimelineAction }
-  | { kind: "compaction"; event: AgentEvent }
+  | {
+      kind: "compaction";
+      event: AgentEvent;
+      /** The provider's separate summary row folded into this boundary (Claude's isCompactSummary). */
+      summary?: AgentEvent;
+    }
   | {
       kind: "provider_notification";
       event: AgentEvent;

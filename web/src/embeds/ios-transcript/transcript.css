@@ -197,6 +197,16 @@ body {
   font-weight: 500;
 }
 
+.compaction-summary {
+  margin: -4px 0 10px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.compaction-summary > summary {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .compaction-detail {
   color: var(--tertiary);
   font-size: 11px;

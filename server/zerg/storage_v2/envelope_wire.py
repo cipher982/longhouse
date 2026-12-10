@@ -16,6 +16,7 @@ import logging
 from typing import Any
 from uuid import UUID
 
+from zerg.provider_contract.provider_interaction_semantics import INTERACTION_COMPACTION_BOUNDARY
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_REASONING
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_SYSTEM
@@ -261,6 +262,8 @@ def parse_render_spec(
                     record_payload["interaction_kind"] = INTERACTION_PROVIDER_REASONING
                 elif item_kind == "turn_end":
                     record_payload["interaction_kind"] = INTERACTION_PROVIDER_SYSTEM
+                elif item_kind == "compaction":
+                    record_payload["interaction_kind"] = INTERACTION_COMPACTION_BOUNDARY
             continue
         raw_role = _raw_record_role(raw_json)
         if raw_role is not None:

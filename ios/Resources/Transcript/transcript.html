@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-vwuoNLOyRd50NXQB+3Qgm2PMdLpmjAhzOO/reVlnE9g='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-NW1JX8SiSuPRO5e6A49KqmweSoLjzAMI/xOYWJ7kfmE='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -204,6 +204,16 @@ body {
   font-weight: 500;
 }
 
+.compaction-summary {
+  margin: -4px 0 10px;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.compaction-summary > summary {
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
 .compaction-detail {
   color: var(--tertiary);
   font-size: 11px;
@@ -2557,7 +2567,7 @@ summary:has(> .run-dot) {
 		if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 		return `${seconds}s`;
 	}
-	function formatCompactTokens(tokens) {
+	function formatCompactTokens$1(tokens) {
 		const safe = Math.max(0, Math.round(tokens));
 		if (safe >= 1e6) {
 			const m = safe / 1e6;
@@ -2574,7 +2584,7 @@ summary:has(> .run-dot) {
 	function formatChildMeta(child) {
 		const parts = [];
 		if (typeof child.durationMs === "number" && Number.isFinite(child.durationMs) && child.durationMs >= 0) parts.push(formatCompactDuration(child.durationMs));
-		if (typeof child.totalTokens === "number" && Number.isFinite(child.totalTokens) && child.totalTokens > 0) parts.push(formatCompactTokens(child.totalTokens));
+		if (typeof child.totalTokens === "number" && Number.isFinite(child.totalTokens) && child.totalTokens > 0) parts.push(formatCompactTokens$1(child.totalTokens));
 		parts.push(`${child.toolCalls}${child.toolCalls === 1 ? " call" : " calls"}`);
 		return parts.join(" · ");
 	}
@@ -2915,14 +2925,18 @@ summary:has(> .run-dot) {
       `;
 	}
 	function compaction(item) {
-		const { title, detail } = summarizeCompactionNotice(item.body);
-		const subtitle = detail ? `<span class="compaction-detail">${escapeHtml(detail)}</span>` : "";
+		const subtitle = item.subtitle ? `<span class="compaction-detail">${escapeHtml(item.subtitle)}</span>` : "";
+		const summary = item.body ? `<details class="compaction-summary" data-testid="session-compaction-summary" data-open-key="${escapeHtml(item.id)}">
+          <summary>Summary the agent continued from</summary>
+          <div class="details-body">${markdownToHtml(item.body)}</div>
+        </details>` : "";
 		return `
         <div class="row action compaction" data-testid="session-compaction-boundary">
           <span class="action-rule"></span>
-          <span class="action-title">${escapeHtml(title)}</span>
+          <span class="action-title">${escapeHtml(item.title || "Context compacted")}</span>
           ${subtitle}
         </div>
+        ${summary}
       `;
 	}
 	function taskStreamRow$1(item) {
@@ -3794,6 +3808,19 @@ summary:has(> .run-dot) {
 		if (hours > 0) return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
 		if (minutes > 0) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`;
 		return `${seconds}s`;
+	}
+	/** Compact token formatting matching Claude Code CLI ("1.0M", "194.2k", "126k", "420"). */
+	function formatCompactTokens(tokens) {
+		const safe = Math.max(0, Math.round(tokens));
+		if (safe >= 1e6) {
+			const millions = safe / 1e6;
+			return `${millions >= 10 ? Math.round(millions) : millions.toFixed(1)}M`;
+		}
+		if (safe >= 1e3) {
+			const rounded = (safe / 1e3).toFixed(1);
+			return rounded.endsWith(".0") ? `${rounded.slice(0, -2)}k` : `${rounded}k`;
+		}
+		return String(safe);
 	}
 	//#endregion
 	//#region src/shared/session/model/diff.ts
@@ -5176,6 +5203,47 @@ summary:has(> .run-dot) {
 		"df": "list"
 	};
 	//#endregion
+	//#region src/shared/session/model/compaction.ts
+	/** A boundary marker's own text: a stock label, optionally with legacy `[key=value]` hints. */
+	var STOCK_LABEL = /^(?:conversation compacted|context compacted|context microcompacted|microcompacted[^\n[]*)\s*(?:\[[^\]\n]*\])?$/i;
+	/** Shorter single-line text is a one-line note (Claude's `summary` title row), not a resumable summary. */
+	var SUMMARY_MIN_CHARS = 200;
+	/** True when the row's text is the summary the agent resumed from rather than a label. */
+	function isCompactionSummaryText(text) {
+		const trimmed = (text ?? "").trim();
+		if (!trimmed || STOCK_LABEL.test(trimmed)) return false;
+		return trimmed.includes("\n") || trimmed.length >= SUMMARY_MIN_CHARS;
+	}
+	function capitalize(value) {
+		return value.charAt(0).toUpperCase() + value.slice(1);
+	}
+	function structuredDetail(facts) {
+		const parts = [];
+		if (facts.trigger) parts.push(capitalize(facts.trigger));
+		const pre = facts.pre_tokens;
+		const post = facts.post_tokens;
+		if (pre != null && post != null) parts.push(`${formatCompactTokens(pre)} → ${formatCompactTokens(post)} tokens`);
+		else if (pre != null) parts.push(`${formatCompactTokens(pre)} tokens`);
+		if (facts.tokens_saved != null) parts.push(`${formatCompactTokens(facts.tokens_saved)} saved`);
+		if (facts.duration_ms != null && facts.duration_ms > 0) parts.push(formatTurnDuration(facts.duration_ms));
+		return parts.length > 0 ? parts.join(" · ") : null;
+	}
+	function describeCompaction(event, summaryEvent) {
+		const ownText = event.content_text ?? "";
+		const ownIsSummary = isCompactionSummaryText(ownText);
+		const summarySource = ownIsSummary ? ownText : summaryEvent?.content_text;
+		const summary = isCompactionSummaryText(summarySource) ? (summarySource ?? "").trim() : null;
+		const legacy = ownIsSummary ? null : summarizeCompactionNotice(ownText);
+		const micro = event.compaction?.micro ?? legacy?.title === "Context microcompacted";
+		const detail = (event.compaction ? structuredDetail(event.compaction) : null) ?? legacy?.detail ?? null;
+		return {
+			title: micro ? "Context microcompacted" : "Context compacted",
+			detail,
+			micro,
+			summary
+		};
+	}
+	//#endregion
 	//#region src/shared/session/model/shellSalience.ts
 	/**
 	* Content-aware salience for shell tool calls (spec: Change B in
@@ -6057,12 +6125,28 @@ summary:has(> .run-dot) {
 		return taskId;
 	}
 	/**
-	* One row per background task: a Monitor that fires 33 times between two
-	* pieces of work is one row, not 33. Notices of other tasks may sit between a
-	* task's notices; any other row (a message, a call, a thought) ends every
-	* group, so no notice moves past work that came after it. The row stays at
-	* the task's first notice, and each member's selection opens it.
+	* One compaction, one row: a provider that writes a boundary and then the
+	* summary it resumed from (Claude) gets both folded together. The boundary
+	* stays the row's event (it carries the served numbers); the summary rides
+	* along. Two boundaries, two summaries or a microcompact never fold.
 	*/
+	function foldCompaction(previous, event) {
+		if (previous?.kind !== "compaction" || previous.summary) return null;
+		if (previous.event.compaction?.micro || event.compaction?.micro) return null;
+		const previousIsSummary = isCompactionSummaryText(previous.event.content_text);
+		if (previousIsSummary === isCompactionSummaryText(event.content_text)) return null;
+		const boundaryText = previousIsSummary ? event.content_text : previous.event.content_text;
+		if (/microcompact/i.test(boundaryText ?? "")) return null;
+		return previousIsSummary ? {
+			kind: "compaction",
+			event,
+			summary: previous.event
+		} : {
+			kind: "compaction",
+			event: previous.event,
+			summary: event
+		};
+	}
 	function groupTaskStreams(items, eventIdToSelectionKey) {
 		const out = [];
 		let open = /* @__PURE__ */ new Map();
@@ -6186,7 +6270,12 @@ summary:has(> .run-dot) {
 				continue;
 			}
 			if (event.interaction_kind === "compaction_boundary") {
-				items.push({
+				const folded = foldCompaction(items[items.length - 1], event);
+				if (folded) {
+					items[items.length - 1] = folded;
+					const absorbed = folded.summary ?? event;
+					eventIdToSelectionKey.set(absorbed.id, `compaction:${folded.event.id}`);
+				} else items.push({
 					kind: "compaction",
 					event
 				});
@@ -7360,10 +7449,14 @@ summary:has(> .run-dot) {
 				setIf(row, "subtitle", item.action.action.provider);
 				row.status = item.action.action.kind;
 				return row;
-			case "compaction":
+			case "compaction": {
 				row = baseRow(id, "compaction");
-				row.body = item.event.content_text ?? "";
+				const compaction = describeCompaction(item.event, item.summary);
+				row.title = compaction.title;
+				setIf(row, "subtitle", compaction.detail);
+				setIf(row, "body", compaction.summary);
 				return row;
+			}
 			case "provider_notification":
 				row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
 				if (item.stream) row.taskStream = taskStreamRow(item.stream, clock);

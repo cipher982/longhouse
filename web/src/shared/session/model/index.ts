@@ -91,6 +91,8 @@ export {
   summarizeTaskStream,
 } from "./providerNotice";
 
+export { describeCompaction, isCompactionSummaryText } from "./compaction";
+export type { CompactionDescription } from "./compaction";
 export { foldWork, stretchCalls } from "./workStretch";
 export type { FoldedItem, WorkStretch } from "./workStretch";
 export { holdLive, LIVE_ROW_PROVIDERS, unsavedLive, withLive } from "./liveItems";

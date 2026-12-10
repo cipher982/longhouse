@@ -1792,11 +1792,12 @@ providers:
       canary: opencode_transcript_signals
       trigger: none_reliable
     context.compaction:
-      disposition: not_implemented
-      raw_source: sidecar:opencode.db/session.time_compacting
+      disposition: implemented
+      raw_source: "opencode.db part type compaction (the marker) + assistant message summary: true (the summary; its tokens give pre/post)"
+      fixture: engine/tests/fixtures/golden/opencode/compaction.json
       canary: opencode_transcript_signals
       trigger: slash_compact
-      owner_action: "surface session.time_compacting as context.compaction"
+      owner_action: "shapes from the SDK types (CompactionPart, AssistantMessage.summary); confirm on the first real compaction and add a golden fixture"
     input.queue:
       disposition: upstream_absent
       raw_source: none
@@ -2825,11 +2826,11 @@ providers:
       canary: cursor_transcript_signals
       trigger: census
     context.compaction:
-      disposition: not_implemented
-      raw_source: "store:user blob providerOptions.cursor.isSummary == true (7 in 260 stores, 2026-11-15)"
+      disposition: implemented
+      raw_source: "store:user blob providerOptions.cursor.isSummary == true (7 in 260 stores, 2026-11-15); no token counts in the store"
+      fixture: engine/tests/fixtures/golden/cursor/store_compaction.json
       canary: cursor_transcript_signals
       trigger: census
-      owner_action: "mark the summary user blob as a compaction boundary"
     input.queue:
       disposition: upstream_absent
       raw_source: "none: no queue or queued-input record in store JSON blobs or meta across 260 stores (2026-11-15)"

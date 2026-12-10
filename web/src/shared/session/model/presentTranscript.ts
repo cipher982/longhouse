@@ -33,6 +33,7 @@ import type {
   TurnEnd,
 } from "@/embeds/ios-transcript/types";
 import { summarizeTaskStream } from "./providerNotice";
+import { describeCompaction } from "./compaction";
 import { collapseUnchanged, lineDiff } from "./diff";
 import { stripLegacyReasoningPrefix } from "./thoughtProse";
 import { getEditStat, formatEditStat } from "./editSummary";
@@ -790,10 +791,14 @@ function mapItem(
       row.status = item.action.action.kind;
       return row;
     }
-    case "compaction":
+    case "compaction": {
       row = baseRow(id, "compaction");
-      row.body = item.event.content_text ?? "";
+      const compaction = describeCompaction(item.event, item.summary);
+      row.title = compaction.title;
+      setIf(row, "subtitle", compaction.detail);
+      setIf(row, "body", compaction.summary);
       return row;
+    }
     case "provider_notification": {
       row = notificationRow(id, item.event.content_text ?? "", { event: item.event });
       if (item.stream) row.taskStream = taskStreamRow(item.stream, clock);

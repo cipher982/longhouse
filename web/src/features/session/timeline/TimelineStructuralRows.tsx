@@ -1,12 +1,13 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
 import type { TimelineAction, TimelineSeam } from "@/shared/session/model";
 import {
   formatContinuationStamp,
   formatTime,
   formatTurnEndPresentation,
-  summarizeCompactionNotice,
+  describeCompaction,
 } from "@/shared/session/model";
+import { MarkdownBody } from "../MarkdownBody";
 
 export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
   return (
@@ -21,26 +22,55 @@ export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
   );
 });
 
-export const CompactionRow = memo(function CompactionRow({ event }: { event: AgentEvent }) {
-  const { title, detail } = summarizeCompactionNotice(event.content_text);
-  const isMicro = title === "Context microcompacted";
+/**
+ * A compaction as one divider: what happened, what the provider reported
+ * (trigger, tokens before → after, duration), and, when the provider wrote
+ * one, the summary the agent resumed from behind a toggle.
+ */
+export const CompactionRow = memo(function CompactionRow({
+  event,
+  summary: summaryEvent,
+}: {
+  event: AgentEvent;
+  summary?: AgentEvent;
+}) {
+  const { title, detail, micro, summary } = describeCompaction(event, summaryEvent);
+  const [open, setOpen] = useState(false);
+  const bodyId = `compaction-summary-${event.id}`;
   return (
     <div
       id={`event-${event.id}`}
-      className={`tl-seam tl-seam--compaction${isMicro ? " tl-compaction" : ""}`}
+      className={`tl-seam tl-seam--compaction${micro ? " tl-compaction" : ""}`}
       data-testid="session-compaction-boundary"
     >
       <div className="tl-seam__rule" />
-      <div className={isMicro ? "tl-compaction__body" : "tl-seam__body"}>
-        <span className={`tl-seam__label${isMicro ? " tl-compaction__label" : ""}`}>{title}</span>
+      <div className={micro ? "tl-compaction__body" : "tl-seam__body"}>
+        <span className={`tl-seam__label${micro ? " tl-compaction__label" : ""}`}>{title}</span>
         {detail ? (
-          <span className={`tl-seam__description${isMicro ? " tl-compaction__detail" : ""}`}>{detail}</span>
+          <span className={`tl-seam__description${micro ? " tl-compaction__detail" : ""}`}>{detail}</span>
+        ) : null}
+        {summary ? (
+          <button
+            type="button"
+            className="tl-compaction__toggle"
+            aria-expanded={open}
+            aria-controls={bodyId}
+            data-testid="session-compaction-summary-toggle"
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? "Hide summary" : "Summary the agent continued from"}
+          </button>
         ) : null}
       </div>
-      <div className="tl-seam__rule" />
-      <div className={isMicro ? "tl-compaction__stamp" : "tl-seam__stamp"} title={formatTime(event.timestamp)}>
+      <div className={micro ? "tl-compaction__stamp" : "tl-seam__stamp"} title={formatTime(event.timestamp)}>
         {formatContinuationStamp(event.timestamp)}
       </div>
+      {summary && open ? (
+        <div id={bodyId} className="tl-compaction__summary" data-testid="session-compaction-summary">
+          <MarkdownBody content={summary} />
+        </div>
+      ) : null}
+      <div className="tl-seam__rule" />
     </div>
   );
 });

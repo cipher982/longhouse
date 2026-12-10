@@ -86,7 +86,7 @@ class RenderRecord:
 
 # The item facts a parser may assert and the values each may take.
 ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
-    "kind": frozenset({"reasoning", "turn_end", TOOL_START}),
+    "kind": frozenset({"reasoning", "turn_end", TOOL_START, "compaction"}),
     "phase": frozenset({"commentary", "final"}),
     "phase_source": frozenset({"native", "derived"}),
     "visibility": frozenset({"full", "summary", "withheld"}),

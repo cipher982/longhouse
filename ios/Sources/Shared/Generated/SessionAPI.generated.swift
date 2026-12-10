@@ -787,6 +787,7 @@ struct APIEventResponse: Codable, Hashable, Sendable {
     let taskNotification: [String: JSONValue]?
     let waitingBackgroundAgents: Int?
     let apiError: [String: JSONValue]?
+    let compaction: [String: JSONValue]?
     let machineSleep: [String: JSONValue]?
     let timestamp: String
     let inActiveContext: Bool?

@@ -216,7 +216,7 @@ def test_pi_and_omp_catalogs_hold_every_shape_the_parser_has_a_path_for(provider
 def test_opencode_catalog_holds_every_part_type_and_role_the_parser_has_a_path_for():
     part_types = _arms("extract_events_from_part")
     roles = _arms("event_role")
-    assert part_types == {"text", "tool", "file", "patch", "reasoning", "step-start", "step-finish"}
+    assert part_types == {"text", "tool", "file", "patch", "reasoning", "step-start", "step-finish", "compaction"}
     assert roles == {"user", "assistant", "system", "developer", "tool"}
 
     (family,) = _catalog("opencode")["families"]
@@ -224,7 +224,7 @@ def test_opencode_catalog_holds_every_part_type_and_role_the_parser_has_a_path_f
     assert set(family["segments"][2]) == roles
 
     records = [{"message": {"role": role}, "part": {"type": part_type}} for part_type in part_types for role in roles]
-    assert _assert_all_classified("opencode", records) == 7 * 5
+    assert _assert_all_classified("opencode", records) == 8 * 5
 
     tool = _tool()
     catalog = _catalog("opencode")

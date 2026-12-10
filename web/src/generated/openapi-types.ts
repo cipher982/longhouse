@@ -4370,6 +4370,13 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
+             * Compaction
+             * @description On a compaction_boundary row, what the provider reported about the compaction: trigger (auto|manual), pre_tokens, post_tokens, tokens_saved, duration_ms, replacement_items, and micro (old tool output cleared rather than the conversation summarized). Keys the provider did not report are absent.
+             */
+            compaction?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Machine Sleep
              * @description When this row says the session's machine was asleep: machine, slept_at, woke_at
              */

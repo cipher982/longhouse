@@ -236,6 +236,14 @@
    "segments": [
     "part",
     {
+     "compaction": {
+      "classification": "signal:context.compaction",
+      "keys": [
+       "auto",
+       "overflow",
+       "type"
+      ]
+     },
      "file": {
       "classification": "transcript:file"
      },

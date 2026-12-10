@@ -24,6 +24,7 @@ import {
   type ToolTier,
 } from "./toolTiers.generated";
 import { isReasoningEvent, stripLegacyReasoningPrefix } from "./thoughtProse";
+import { isCompactionSummaryText } from "./compaction";
 import { classifyShellCommand, isShellTool, type ShellSalience } from "./shellSalience";
 import { formatFinalAnswer } from "./finalAnswer";
 import { childrenForToolCall } from "./subagents";
@@ -873,6 +874,27 @@ function taskStreamKey(event: AgentEvent): string | null {
  * group, so no notice moves past work that came after it. The row stays at
  * the task's first notice, and each member's selection opens it.
  */
+type CompactionItem = Extract<TimelineItem, { kind: "compaction" }>;
+
+/**
+ * One compaction, one row: a provider that writes a boundary and then the
+ * summary it resumed from (Claude) gets both folded together. The boundary
+ * stays the row's event (it carries the served numbers); the summary rides
+ * along. Two boundaries, two summaries or a microcompact never fold.
+ */
+function foldCompaction(previous: TimelineItem | undefined, event: AgentEvent): CompactionItem | null {
+  if (previous?.kind !== "compaction" || previous.summary) return null;
+  if (previous.event.compaction?.micro || event.compaction?.micro) return null;
+  const previousIsSummary = isCompactionSummaryText(previous.event.content_text);
+  const eventIsSummary = isCompactionSummaryText(event.content_text);
+  if (previousIsSummary === eventIsSummary) return null;
+  const boundaryText = previousIsSummary ? event.content_text : previous.event.content_text;
+  if (/microcompact/i.test(boundaryText ?? "")) return null;
+  return previousIsSummary
+    ? { kind: "compaction", event, summary: previous.event }
+    : { kind: "compaction", event: previous.event, summary: event };
+}
+
 function groupTaskStreams(items: TimelineItem[], eventIdToSelectionKey: Map<AgentEventId, string>): TimelineItem[] {
   const out: TimelineItem[] = [];
   let open = new Map<string, number>();
@@ -1020,7 +1042,14 @@ export function buildTimelineModel(
       continue;
     }
     if (event.interaction_kind === "compaction_boundary") {
-      items.push({ kind: "compaction", event });
+      const folded = foldCompaction(items[items.length - 1], event);
+      if (folded) {
+        items[items.length - 1] = folded;
+        const absorbed = folded.summary ?? event;
+        eventIdToSelectionKey.set(absorbed.id, `compaction:${folded.event.id}`);
+      } else {
+        items.push({ kind: "compaction", event });
+      }
       continue;
     }
     if (event.interaction_kind === "provider_notification") {

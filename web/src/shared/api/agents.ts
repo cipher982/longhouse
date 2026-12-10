@@ -642,6 +642,17 @@ export interface AgentEventItem {
   end_reason?: "completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown" | null;
 }
 
+/** The `context.compaction` fact served on a compaction row. */
+export interface AgentEventCompaction {
+  trigger?: string | null;
+  pre_tokens?: number | null;
+  post_tokens?: number | null;
+  tokens_saved?: number | null;
+  duration_ms?: number | null;
+  replacement_items?: number | null;
+  micro?: boolean;
+}
+
 export interface AgentEvent {
   id: AgentEventId;
   cursor?: string | null;
@@ -672,6 +683,8 @@ export interface AgentEvent {
   task_notification?: TaskNotificationPayload | null;
   waiting_background_agents?: number | null;
   api_error?: ApiErrorPayload | null;
+  /** On a compaction_boundary row, what the provider reported; absent keys were not reported. */
+  compaction?: AgentEventCompaction | null;
   /** This row says the session's machine was asleep from slept_at to woke_at. */
   machine_sleep?: { machine?: string | null; slept_at: string; woke_at: string } | null;
   timestamp: string;

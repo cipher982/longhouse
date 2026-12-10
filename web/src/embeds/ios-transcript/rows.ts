@@ -6,7 +6,6 @@ import { mediaStrip } from "./media";
 import { thoughtProse } from "../../shared/session/model/thoughtProse";
 import {
   summarizeApiError,
-  summarizeCompactionNotice,
   summarizeProviderNotice,
   summarizeTaskNotification,
 } from "../../shared/session/model/providerNotice";
@@ -171,15 +170,24 @@ export function seam(item: TranscriptItem): string {
       `;
 }
 
+/// The row arrives described (presentTranscript's describeCompaction): title,
+/// the provider's numbers as the subtitle, and the summary the agent resumed
+/// from as the body, which opens behind a tap.
 export function compaction(item: TranscriptItem): string {
-  const { title, detail } = summarizeCompactionNotice(item.body);
-  const subtitle = detail ? `<span class="compaction-detail">${escapeHtml(detail)}</span>` : "";
+  const subtitle = item.subtitle ? `<span class="compaction-detail">${escapeHtml(item.subtitle)}</span>` : "";
+  const summary = item.body
+    ? `<details class="compaction-summary" data-testid="session-compaction-summary" data-open-key="${escapeHtml(item.id)}">
+          <summary>Summary the agent continued from</summary>
+          <div class="details-body">${markdownToHtml(item.body)}</div>
+        </details>`
+    : "";
   return `
         <div class="row action compaction" data-testid="session-compaction-boundary">
           <span class="action-rule"></span>
-          <span class="action-title">${escapeHtml(title)}</span>
+          <span class="action-title">${escapeHtml(item.title || "Context compacted")}</span>
           ${subtitle}
         </div>
+        ${summary}
       `;
 }
 

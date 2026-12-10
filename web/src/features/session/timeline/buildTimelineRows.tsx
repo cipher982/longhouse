@@ -141,7 +141,7 @@ export function buildTimelineRows({
       return <ActionRow key={item.action.key} action={item.action} />;
     }
     if (item.kind === "compaction") {
-      return <CompactionRow key={item.event.id} event={item.event} />;
+      return <CompactionRow key={item.event.id} event={item.event} summary={item.summary} />;
     }
     if (item.kind === "reasoning") {
       return (

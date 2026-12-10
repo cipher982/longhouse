@@ -1609,6 +1609,15 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_context_compaction.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor",
+        "pi"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_conversation_reset.py",
       "providers": [
         "antigravity",

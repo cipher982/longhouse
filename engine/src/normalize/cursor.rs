@@ -159,6 +159,12 @@ pub(crate) fn render_cursor_records(
             .unwrap_or("assistant");
         let blocks = cursor_message_blocks(&message);
         let phase = cursor_message_phase(&message);
+        // Cursor writes the summary it continues from after a compaction as
+        // a user message; nobody typed it. Spec: context-compaction.md.
+        let is_compaction_summary = message
+            .pointer("/providerOptions/cursor/isSummary")
+            .and_then(Value::as_bool)
+            == Some(true);
         for (subordinal, block) in blocks.iter().enumerate() {
             let kind = block
                 .get("type")
@@ -189,6 +195,12 @@ pub(crate) fn render_cursor_records(
                     }
                     let (effective_role, effective_text, kind_override) = if kind == "reasoning" {
                         ("assistant".to_string(), text, None)
+                    } else if is_compaction_summary {
+                        (
+                            "system".to_string(),
+                            text,
+                            Some("compaction_boundary".to_string()),
+                        )
                     } else {
                         classify_cursor_text_with(role, &text, typed_check)
                     };
@@ -238,7 +250,11 @@ pub(crate) fn render_cursor_records(
                     None,
                 ),
             };
-            let item = cursor_block_item(kind, &event_role, block, &phase);
+            let item = if is_compaction_summary && kind == "text" {
+                ItemFacts::compaction()
+            } else {
+                cursor_block_item(kind, &event_role, block, &phase)
+            };
             let event_id_material = format!("cursor:{blob_id}:{subordinal}");
             records.push(StorageV2RenderRecord {
                 item,
@@ -485,4 +501,62 @@ pub struct CursorRawRecord {
 /// The content hash that names a Cursor raw record, and a typed prompt in a witness.
 pub fn cursor_record_hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    fn blob(position: u64, blob_id: &str, message: Value) -> CursorRawRecord {
+        let bytes = serde_json::to_vec(&message).unwrap();
+        CursorRawRecord {
+            source_position: position,
+            bytes: serde_json::to_vec(&serde_json::json!({
+                "kind": "blob",
+                "blob_id": blob_id,
+                "blob_bytes_b64": BASE64_STANDARD.encode(bytes),
+            }))
+            .unwrap(),
+        }
+    }
+
+    /// Cursor's summary is a user blob flagged `providerOptions.cursor.isSummary`
+    /// (7 in 260 stores, 2026-11-15). It rendered as a user bubble; it is the
+    /// provider's compaction. Spec: control-plane/docs/specs/context-compaction.md.
+    #[test]
+    fn summary_blob_renders_as_a_compaction_row_not_a_user_message() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/golden/cursor/store_compaction.json"
+        ))
+        .unwrap();
+        let selected = vec![
+            blob(
+                0,
+                "b-typed",
+                serde_json::json!({"role": "user", "content": [{"type": "text", "text": "<user_query>fix the queue</user_query>"}]}),
+            ),
+            blob(1, "b-summary", fixture["message"].clone()),
+        ];
+        let roots = vec!["b-typed".to_string(), "b-summary".to_string()];
+        let records = render_cursor_records(
+            Some(&roots),
+            &selected,
+            1_779_000_000_000_000,
+            &CursorRenderInputs::default(),
+        )
+        .unwrap();
+
+        assert_eq!(records[0].role, "user");
+        let summary = &records[1];
+        assert_eq!(summary.role, "system");
+        assert_eq!(
+            summary.interaction_kind.as_deref(),
+            Some("compaction_boundary")
+        );
+        assert_eq!(summary.item, ItemFacts::compaction());
+        assert!(summary
+            .content_text
+            .as_deref()
+            .is_some_and(|text| text.contains("The queue fix is in progress.")));
+    }
 }

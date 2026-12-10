@@ -21,6 +21,11 @@ pub enum ItemKind {
     /// while a Cursor-backed turn runs). Readers drop it once a call row with
     /// the same `tool_call_id` exists, since that row is the complete call.
     ToolStart,
+    /// The provider compacted the conversation: its boundary marker or the
+    /// summary it resumed from. Set where the raw record alone cannot say so
+    /// (OpenCode, Cursor); the host classifies the other providers from raw.
+    /// Spec: control-plane/docs/specs/context-compaction.md.
+    Compaction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -102,6 +107,13 @@ pub struct ItemFacts {
 impl ItemFacts {
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    pub fn compaction() -> Self {
+        Self {
+            kind: Some(ItemKind::Compaction),
+            ..Self::default()
+        }
     }
 
     pub fn reasoning(visibility: Visibility) -> Self {

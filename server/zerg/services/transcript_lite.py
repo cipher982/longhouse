@@ -73,6 +73,7 @@ _EVENT_DEFAULTS: dict[str, Any] = {
     "task_notification": None,
     "waiting_background_agents": None,
     "api_error": None,
+    "compaction": None,
     "machine_sleep": None,
     "media_refs": [],
     # Canonical item facts; a client hides text-less reasoning and turn-end rows by them.

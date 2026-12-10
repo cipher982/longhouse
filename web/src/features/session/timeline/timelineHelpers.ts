@@ -2,11 +2,11 @@ import type { AgentEvent, AgentEventTurnEnd, SessionStateFacts } from "@/shared/
 import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
 import type { ActivityGroup, SubagentChild, TimelineItem, ToolInteraction } from "@/shared/session/model";
 import {
+  describeCompaction,
   formatToolInput,
   isBareWithheldReasoning,
   isToolInteractionRunning,
   narrationTrail,
-  summarizeCompactionNotice,
   timelineItemIdentity,
 } from "@/shared/session/model";
 import { parseUTC } from "@/shared/lib/dateUtils";
@@ -41,7 +41,7 @@ interface TranscriptQuestion {
 
 export function tier3ItemLabel(item: TimelineItem): string | null {
   if (item.kind === "compaction") {
-    return /microcompact/i.test(item.event.content_text ?? "") ? "Microcompacted" : "Compacted";
+    return describeCompaction(item.event, item.summary).micro ? "Microcompacted" : "Compacted";
   }
   if (item.kind === "reasoning" && isBareWithheldReasoning(item.event)) {
     return "Reasoning withheld";
@@ -61,7 +61,7 @@ export function tier3ItemLabel(item: TimelineItem): string | null {
 
 export function isTier3MechanicalItem(item: TimelineItem, index: number, lastProgressIndex: number): boolean {
   if (item.kind === "compaction") {
-    return summarizeCompactionNotice(item.event.content_text).title === "Context microcompacted";
+    return describeCompaction(item.event, item.summary).micro;
   }
   if (item.kind === "reasoning") return isBareWithheldReasoning(item.event);
   if (item.kind === "provider_notification") {
@@ -257,7 +257,10 @@ export function filterTimelineItems(
         (item.action.action.provider || "").toLowerCase().includes(query)
       );
     }
-    if (item.kind === "provider_notification" || item.kind === "compaction") {
+    if (item.kind === "compaction") {
+      return [item.event.content_text, item.summary?.content_text].some((text) => text?.toLowerCase().includes(query));
+    }
+    if (item.kind === "provider_notification") {
       return item.event.content_text?.toLowerCase().includes(query) ?? false;
     }
     const interactions =

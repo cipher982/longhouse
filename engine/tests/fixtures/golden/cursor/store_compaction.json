@@ -1,0 +1,17 @@
+{
+ "comment": "The user blob Cursor's store.db holds after it summarizes a conversation, flagged providerOptions.cursor.isSummary (7 in 260 stores, 2026-11-15 survey). Nobody typed it; the store carries no token counts. Spec: control-plane/docs/specs/context-compaction.md.",
+ "message": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "Summary of the conversation so far:\nThe queue fix is in progress."
+   }
+  ],
+  "providerOptions": {
+   "cursor": {
+    "isSummary": true
+   }
+  }
+ }
+}

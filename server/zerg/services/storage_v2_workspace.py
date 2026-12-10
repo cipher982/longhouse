@@ -299,6 +299,26 @@ def _served_api_error(
     return served
 
 
+_COMPACTION_COUNT_KEYS = ("pre_tokens", "post_tokens", "tokens_saved", "duration_ms", "replacement_items")
+
+
+def served_compaction(fact: object) -> dict[str, Any] | None:
+    """The ``context.compaction`` fact at a compaction row's position, as clients read it.
+
+    ``micro`` is Claude's microcompact (old tool output cleared, conversation
+    kept); every other compaction replaces the conversation with a summary.
+    """
+
+    if not isinstance(fact, Mapping):
+        return None
+    served: dict[str, Any] = {key: fact[key] for key in _COMPACTION_COUNT_KEYS if type(fact.get(key)) is int}
+    trigger = fact.get("trigger")
+    if isinstance(trigger, str) and trigger.strip():
+        served["trigger"] = trigger.strip().lower()
+    served["micro"] = fact.get("boundary_kind") == "microcompact"
+    return served
+
+
 def _is_provider_written_error(event: Mapping[str, object], api_error: Mapping[str, Any]) -> bool:
     """Whether an assistant row is the CLI's own error line written in place of a reply.
 
@@ -451,6 +471,8 @@ def _event_projection(
             if match is not None:
                 waiting_background_agents = int(match.group(1))
 
+    compaction = served_compaction(pos_facts.get("context.compaction")) if event.get("interaction_kind") == "compaction_boundary" else None
+
     api_error: dict[str, Any] | None = None
     role = event["role"]
     interaction_kind = event.get("interaction_kind")
@@ -496,6 +518,7 @@ def _event_projection(
             "task_notification": task_notification,
             "waiting_background_agents": waiting_background_agents,
             "api_error": api_error,
+            "compaction": compaction,
             "machine_sleep": None,
             "timestamp": event["timestamp"],
             "in_active_context": event.get("branch_kind") != "abandoned",

@@ -720,6 +720,17 @@ fn parse_rows_with_context(
                 raw_line: None,
             });
         }
+        if part_data.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(payload) = opencode_compaction_fact(&message_data, role) {
+                push_opencode_fact(
+                    &mut provider_facts,
+                    "context.compaction",
+                    timestamp_from_ms(part.time_created.max(message.time_created)),
+                    source_offset,
+                    payload,
+                );
+            }
+        }
         // Each finished model step reports its tokens: the step's usage, and
         // proof that a request succeeded after any earlier failure.
         if let Some(payload) = opencode_step_usage(&message_data, &part_data) {
@@ -1811,6 +1822,35 @@ fn opencode_turn_end(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// OpenCode marks the summary its compaction agent writes with `summary: true`
+/// (and `mode: "compaction"` on builds that name the agent).
+fn opencode_is_compaction_summary(message_data: &Value, role: &str) -> bool {
+    role == "assistant"
+        && (message_data.get("summary").and_then(Value::as_bool) == Some(true)
+            || message_data.get("mode").and_then(Value::as_str) == Some("compaction"))
+}
+
+/// What the compaction call read (the conversation it summarised) and wrote
+/// (the summary), from the summary message's own token counts.
+fn opencode_compaction_fact(message_data: &Value, role: &str) -> Option<Value> {
+    if !opencode_is_compaction_summary(message_data, role) {
+        return None;
+    }
+    let tokens = message_data.get("tokens")?;
+    let count = |value: Option<&Value>| value.and_then(Value::as_u64);
+    let input = count(tokens.get("input"));
+    let cache_read = count(tokens.pointer("/cache/read")).unwrap_or(0);
+    let output = count(tokens.get("output"));
+    let mut payload = serde_json::Map::new();
+    if let Some(input) = input {
+        payload.insert("pre_tokens".to_string(), Value::from(input + cache_read));
+    }
+    if let Some(output) = output.filter(|output| *output > 0) {
+        payload.insert("post_tokens".to_string(), Value::from(output));
+    }
+    (!payload.is_empty()).then_some(Value::Object(payload))
+}
+
 fn extract_events_from_part(
     provider_session_id: &str,
     longhouse_session_id: &str,
@@ -1827,6 +1867,27 @@ fn extract_events_from_part(
         "text" => {
             let text = part_data.get("text").and_then(Value::as_str).unwrap_or("");
             if text.trim().is_empty() {
+                return Ok(());
+            }
+            if opencode_is_compaction_summary(message_data, role) {
+                // The summary OpenCode's compaction agent wrote; the session
+                // continues from it. Not an answer to anyone.
+                events.push(ParsedEvent {
+                    item: ItemFacts::compaction(),
+                    uuid: stable_event_uuid(provider_session_id, &part.id, "text"),
+                    parent_uuid: None,
+                    session_id: longhouse_session_id.to_string(),
+                    timestamp: timestamp_from_ms(part.time_created.max(message.time_created)),
+                    role: Role::System,
+                    content_text: Some(text.to_string()),
+                    tool_name: None,
+                    tool_input_json: None,
+                    tool_output_text: None,
+                    tool_call_id: None,
+                    source_offset,
+                    raw_type: "opencode_compaction_summary".to_string(),
+                    raw_line: Some(part.data.clone()),
+                });
                 return Ok(());
             }
             // OpenCode's `finish` on the message: `tool-calls` while the turn
@@ -1976,6 +2037,27 @@ fn extract_events_from_part(
             });
         }
         "step-start" | "step-finish" => {}
+        "compaction" => {
+            // The marker on the message that asked for a compaction (`auto`
+            // when OpenCode hit its context limit, else `/compact`). It has
+            // no text; the summary follows as its own message.
+            events.push(ParsedEvent {
+                item: ItemFacts::compaction(),
+                uuid: stable_event_uuid(provider_session_id, &part.id, "compaction"),
+                parent_uuid: None,
+                session_id: longhouse_session_id.to_string(),
+                timestamp: timestamp_from_ms(part.time_created.max(message.time_created)),
+                role: Role::System,
+                content_text: Some("Conversation compacted".to_string()),
+                tool_name: None,
+                tool_input_json: None,
+                tool_output_text: None,
+                tool_call_id: None,
+                source_offset,
+                raw_type: "opencode_compaction".to_string(),
+                raw_line: Some(part.data.clone()),
+            });
+        }
         _ => {
             // OpenCode adds part types independently of the message schema.
             // Preserve a future textual part as conservative system context;
@@ -3227,6 +3309,86 @@ mod tests {
                 && event.content_text.as_deref() == Some("future provider context")
                 && event.raw_type == "opencode_unknown_future_text"
         }));
+    }
+
+    /// The fixture's shapes come from OpenCode's SDK types (CompactionPart;
+    /// AssistantMessage `summary`): no local session had compacted yet.
+    #[test]
+    fn parse_opencode_renders_compaction_as_marker_and_summary_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+
+        let conn = Connection::open(&db_path).unwrap();
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/golden/opencode/compaction.json"
+        ))
+        .unwrap();
+        for message in fixture["messages"].as_array().unwrap() {
+            let time = message["time"].as_i64().unwrap();
+            conn.execute(
+                "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, 'ses_test', ?2, ?2, ?3)",
+                params![message["id"].as_str().unwrap(), time, message["data"].to_string()],
+            )
+            .unwrap();
+        }
+        for part in fixture["parts"].as_array().unwrap() {
+            let time = part["time"].as_i64().unwrap();
+            conn.execute(
+                "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, 'ses_test', ?3, ?3, ?4)",
+                params![
+                    part["id"].as_str().unwrap(),
+                    part["message"].as_str().unwrap(),
+                    time,
+                    part["data"].to_string()
+                ],
+            )
+            .unwrap();
+        }
+        drop(conn);
+
+        let result = parse_opencode_session(&db_path, "ses_test").unwrap();
+        let marker = result
+            .events
+            .iter()
+            .find(|event| event.raw_type == "opencode_compaction")
+            .expect("compaction marker row");
+        assert_eq!(marker.role, Role::System);
+        assert_eq!(marker.item, ItemFacts::compaction());
+
+        let summary = result
+            .events
+            .iter()
+            .find(|event| event.raw_type == "opencode_compaction_summary")
+            .expect("compaction summary row");
+        assert_eq!(summary.role, Role::System);
+        assert_eq!(summary.item, ItemFacts::compaction());
+        assert!(summary
+            .content_text
+            .as_deref()
+            .is_some_and(|text| text.contains("We fixed the queue")));
+        assert!(
+            !result
+                .events
+                .iter()
+                .any(|event| event.role == Role::Assistant
+                    && event
+                        .content_text
+                        .as_deref()
+                        .is_some_and(|text| text.contains("We fixed the queue"))),
+            "the summary is not an assistant reply"
+        );
+
+        let fact = result
+            .provider_facts
+            .iter()
+            .find(|fact| fact.kind == "context.compaction")
+            .expect("compaction fact");
+        assert_eq!(fact.source_offset, summary.source_offset);
+        assert_eq!(
+            fact.payload,
+            serde_json::json!({"pre_tokens": 151_200, "post_tokens": 900})
+        );
     }
 
     #[test]
