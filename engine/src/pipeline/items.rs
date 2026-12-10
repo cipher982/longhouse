@@ -102,6 +102,12 @@ pub struct ItemFacts {
     /// provider recorded it with the text: a steer a hook delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<String>,
+    /// The time the provider stamped on this row (RFC 3339), set only when it
+    /// is earlier than the time the row sorts at. Antigravity stamps a message
+    /// the user sends mid-turn when it was sent but appends it after steps
+    /// stamped later; the row sorts at its step and shows this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_time: Option<String>,
     /// This row is (part of) a context compaction; `kind` is `Compaction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compaction: Option<CompactionFacts>,

@@ -640,6 +640,8 @@ export interface AgentEventItem {
   visibility?: "full" | "summary" | "withheld" | null;
   intent?: string | null;
   end_reason?: "completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown" | null;
+  /** The time the provider stamped on the row when it is earlier than `timestamp`, which is when the row sorts (an Antigravity mid-turn steer). */
+  provider_time?: string | null;
 }
 
 /**

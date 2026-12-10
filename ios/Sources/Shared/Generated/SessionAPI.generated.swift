@@ -693,6 +693,7 @@ struct APIItemFactsResponse: Codable, Hashable, Sendable {
     let intent: String?
     let endReason: String?
     let outcome: String?
+    let providerTime: String?
 }
 
 enum APIToolCallState: String, Codable, Hashable, Sendable, CaseIterable {

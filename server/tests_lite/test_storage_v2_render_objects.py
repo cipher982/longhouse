@@ -200,7 +200,12 @@ def test_render_object_preserves_claude_parent_uuid(tmp_path):
 
 def test_render_object_keeps_item_facts_and_omits_them_when_absent(tmp_path):
     base = _spec()
-    item = {"phase": "commentary", "phase_source": "derived", "intent": "Run the tests"}
+    item = {
+        "phase": "commentary",
+        "phase_source": "derived",
+        "intent": "Run the tests",
+        "provider_time": "2026-12-10T16:20:26.000000Z",
+    }
     with_item = replace(base, records=(replace(base.records[0], item=item),))
 
     sealed = seal_render_object(tmp_path, with_item)
@@ -219,6 +224,8 @@ def test_render_object_keeps_item_facts_and_omits_them_when_absent(tmp_path):
         {"visibility": "partial"},
         {"intent": "  "},
         {"end_reason": "completed", "extra": "x"},
+        {"provider_time": "2026-12-10T11:20:26-05:00"},
+        {"provider_time": "yesterday"},
     ],
 )
 def test_render_object_rejects_unknown_item_facts(tmp_path, item):

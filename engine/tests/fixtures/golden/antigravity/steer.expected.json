@@ -56,7 +56,10 @@
       "kind": "event",
       "role": "user",
       "raw_type": "antigravity_user",
-      "content_text": "while they run, check the ethernet link"
+      "content_text": "while they run, check the ethernet link",
+      "item": {
+        "provider_time": "2026-12-10T16:20:26.000000Z"
+      }
     },
     {
       "kind": "event",

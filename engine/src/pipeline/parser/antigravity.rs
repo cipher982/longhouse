@@ -879,6 +879,7 @@ pub(super) fn extract_antigravity_events(
     // earlier, and rows sort in step order. No step's time moves earlier.
     let own_time = antigravity_timestamp(obj);
     let timestamp = step_clock.map_or(own_time, |clock| own_time.max(clock));
+    let first_new = events.len();
     extract_antigravity_record(
         obj,
         session_id,
@@ -889,6 +890,18 @@ pub(super) fn extract_antigravity_events(
         facts,
         pending,
     );
+    // The row shows the time the provider stamped on it, never a carried one.
+    let stamped = obj
+        .created_at
+        .as_deref()
+        .or(obj.timestamp.as_deref())
+        .and_then(parse_timestamp);
+    if let Some(stamped) = stamped.filter(|stamped| *stamped < timestamp) {
+        let shown = stamped.to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
+        for event in &mut events[first_new..] {
+            event.item.provider_time = Some(shown.clone());
+        }
+    }
     pending.max_step = obj.step_index.max(max_step);
     pending.step_clock = Some(timestamp);
 }

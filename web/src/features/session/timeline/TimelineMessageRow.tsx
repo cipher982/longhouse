@@ -115,6 +115,8 @@ export const MessageRow = memo(function MessageRow({
   const preview = isUser && showsImages ? withoutImageTokenLines(basePreview) : basePreview;
   const outside = isOutsideActiveContext(event);
   const isAssistant = event.role === "assistant";
+  // A row that sorts after its own time (an Antigravity mid-turn steer) shows the time the provider stamped.
+  const shownAt = event.item?.provider_time ?? event.timestamp;
   const isLonghouseAuthored =
     event.input_origin?.authored_via === "longhouse" || viaLonghouse || Boolean(send);
   const isLong = messageLineCount(preview) > MESSAGE_COLLAPSE_LINE_LIMIT;
@@ -163,7 +165,7 @@ export const MessageRow = memo(function MessageRow({
             {...{ elementtiming: "longhouse-session-timeline-row" }}
           >
             {isAssistant ? "" : `${event.role} · `}
-            {formatTime(event.timestamp)}
+            {formatTime(shownAt)}
           </span>
           {outside ? (
             <span className="tl-chip tl-chip--warning">outside active context</span>
@@ -178,7 +180,7 @@ export const MessageRow = memo(function MessageRow({
       <div className="tl-msg__body">
         {isAssistant && !outside ? (
           <span className="tl-msg__time tl-msg__time--aside" {...{ elementtiming: "longhouse-session-timeline-row" }}>
-            <RelativeTime iso={event.timestamp} testId="session-reply-time" />
+            <RelativeTime iso={shownAt} testId="session-reply-time" />
           </span>
         ) : null}
         {isAssistant ? (
@@ -228,7 +230,7 @@ export const MessageRow = memo(function MessageRow({
               {action.label}
             </button>
           ))}
-          <RelativeTime iso={event.timestamp} className="tl-msg__ago" testId="session-ask-time" />
+          <RelativeTime iso={shownAt} className="tl-msg__ago" testId="session-ask-time" />
           {isLonghouseAuthored ? (
             <span className="tl-msg__origin" aria-label="Sent via Longhouse" data-testid="session-input-origin-longhouse">
               via Longhouse

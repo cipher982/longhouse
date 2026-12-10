@@ -1673,6 +1673,14 @@ class ItemFactsResponse(UTCBaseModel):
             "or background (it returned a handle to work that keeps running)"
         ),
     )
+    provider_time: Optional[datetime] = Field(
+        None,
+        description=(
+            "The time the provider stamped on the row, when it is earlier than the event's timestamp, "
+            "which is when the row sorts. A message the user sends mid-turn to Antigravity sorts after "
+            "the steps that were still running and shows this time."
+        ),
+    )
 
 
 class EventResponse(UTCBaseModel):

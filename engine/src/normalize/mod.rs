@@ -41,7 +41,10 @@ pub(crate) mod render;
 // ahead of it, so a message sent mid-turn sorts at its step_index.
 // v11: OpenCode's synthetic user text (the continuation after an automatic
 // compaction) is a system row, and that compaction's summary ends no turn.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v11";
+// v12: an Antigravity step timed later than its own stamp carries
+// `item.provider_time`, the time Antigravity stamped, so the row shows when
+// it was sent.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v12";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

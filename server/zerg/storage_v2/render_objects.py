@@ -100,6 +100,9 @@ ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
     # The Longhouse send a user row is (its client_request_id), where the
     # provider recorded the id with the text: a steer delivered by a hook.
     "input_id": None,
+    # The time the provider stamped on the row when it is earlier than the
+    # row's order time (an Antigravity mid-turn steer). RFC 3339, UTC.
+    "provider_time": None,
     # A context compaction record: an object, checked by _validate_compaction.
     "compaction": None,
 }
@@ -272,6 +275,16 @@ def _validate_compaction(value: object) -> None:
         raise RenderObjectValidationError("render item compaction covers is not a bounded id list")
 
 
+def _is_utc_time(value: str) -> bool:
+    if len(value) > 40 or not value.endswith("Z"):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _validate_item(item: object) -> None:
     if not isinstance(item, dict) or not item or not set(item) <= set(ITEM_FACT_VALUES):
         raise RenderObjectValidationError("render item facts are not a known shape")
@@ -290,6 +303,9 @@ def _validate_item(item: object) -> None:
     input_id = item.get("input_id")
     if input_id is not None and not _INPUT_ID.fullmatch(input_id):
         raise RenderObjectValidationError("render item input_id is not a client request id")
+    provider_time = item.get("provider_time")
+    if provider_time is not None and not _is_utc_time(provider_time):
+        raise RenderObjectValidationError("render item provider_time is not an RFC 3339 UTC time")
 
 
 def validate_render_object_spec(spec: RenderObjectSpec) -> None:

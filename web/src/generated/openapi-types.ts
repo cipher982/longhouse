@@ -4875,6 +4875,11 @@ export interface components {
              * @description How a tool call ended: failed (the provider marked its result an error) or background (it returned a handle to work that keeps running)
              */
             outcome?: ("failed" | "background") | null;
+            /**
+             * Provider Time
+             * @description The time the provider stamped on the row, when it is earlier than the event's timestamp, which is when the row sorts. A message the user sends mid-turn to Antigravity sorts after the steps that were still running and shows this time.
+             */
+            provider_time?: string | null;
         };
         /**
          * LastTurnResponse

@@ -2957,6 +2957,22 @@ describe("TimelinePane cut-off notice", () => {
     expect(notice.querySelector(".tl-reasoning__time")?.getAttribute("title")).toBe(formatTime("2026-12-10T00:24:40Z"));
   });
 
+  it("shows a mid-turn steer at the time the provider stamped, not the time it sorts at", () => {
+    const steer: TimelineItem = {
+      kind: "message",
+      event: {
+        ...messageItem.event,
+        id: 9,
+        role: "user",
+        content_text: "while they run, check the ethernet link",
+        timestamp: "2026-12-10T16:20:55Z",
+        item: { provider_time: "2026-12-10T16:18:26.000000Z" },
+      },
+    };
+    renderWith([steer], "sess-1");
+    expect(screen.getByTestId("session-ask-time")).toHaveAttribute("datetime", "2026-12-10T16:18:26.000Z");
+  });
+
   it("keeps Continue tied to the whole session, not what a search shows", async () => {
     renderWith([cutOff(42), reply(1)], "sess-1");
     // The search hides the reply; the cut-off is still not the last word.
