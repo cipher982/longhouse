@@ -1285,7 +1285,7 @@ async fn monitor_recovered_claude_claim(
     let mut offset = claim.projected_stdout_offset;
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
-    let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
+    let mut last_trigger = unknown_trigger();
     let mut delegation_sync = DelegationSyncState::default();
 
     loop {
@@ -1362,7 +1362,9 @@ async fn monitor_recovered_claude_claim(
                 && event.get("type").and_then(Value::as_str) == Some("result");
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
                 stream.begin_turn();
-                if let Some(wake) = invocation.response_started(last_trigger.clone()) {
+                if let Some(wake) = invocation
+                    .response_started(std::mem::replace(&mut last_trigger, unknown_trigger()))
+                {
                     sink.for_binding(&invocation.latest_turn())
                         .post_wake_signal(&wake)
                         .await;
@@ -1375,8 +1377,13 @@ async fn monitor_recovered_claude_claim(
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
             }
-            if let Some(trigger) = task_trigger(&event) {
-                last_trigger = trigger;
+            // Only a task Claude reports while parked can be what wakes it:
+            // one reported mid-turn (a foreground command's own completion)
+            // is not, and a wake with no report (a Monitor event) is unknown.
+            if invocation.state() == InvocationState::Parked {
+                if let Some(trigger) = task_trigger(&event) {
+                    last_trigger = trigger;
+                }
             }
             if let Some(update) = registry_update(&event) {
                 apply_registry_update(&invocation, &sink, update, &mut delegation_sync).await;
@@ -1665,7 +1672,7 @@ async fn monitor_claude_print(
     let mut offset = 0_u64;
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
-    let mut last_trigger = json!({"kind": "unknown", "task_ids": [], "summary": ""});
+    let mut last_trigger = unknown_trigger();
     let mut delegation_sync = DelegationSyncState::default();
     let mut observed_run = invocation.latest_turn().run_id;
 
@@ -1753,7 +1760,9 @@ async fn monitor_claude_print(
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 stream.begin_turn();
-                if let Some(wake) = invocation.response_started(last_trigger.clone()) {
+                if let Some(wake) = invocation
+                    .response_started(std::mem::replace(&mut last_trigger, unknown_trigger()))
+                {
                     let wake_sink = sink.for_binding(&invocation.latest_turn());
                     wake_sink.post_wake_signal(&wake).await;
                 }
@@ -1765,8 +1774,13 @@ async fn monitor_claude_print(
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
             }
-            if let Some(trigger) = task_trigger(&event) {
-                last_trigger = trigger;
+            // Only a task Claude reports while parked can be what wakes it:
+            // one reported mid-turn (a foreground command's own completion)
+            // is not, and a wake with no report (a Monitor event) is unknown.
+            if invocation.state() == InvocationState::Parked {
+                if let Some(trigger) = task_trigger(&event) {
+                    last_trigger = trigger;
+                }
             }
             if let Some(update) = registry_update(&event) {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
@@ -2810,6 +2824,10 @@ fn normalize_task_kind(kind: &str) -> String {
     }
 }
 
+fn unknown_trigger() -> Value {
+    json!({"kind": "unknown", "task_ids": [], "summary": ""})
+}
+
 fn task_trigger(event: &Value) -> Option<Value> {
     let subtype = event
         .get("subtype")
@@ -3665,6 +3683,9 @@ elif prompt.startswith("scenario=background") or prompt.startswith("scenario=par
         background = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         (root / "task.pid").write_text(str(background.pid))
     emit({"type": "system", "subtype": "background_tasks_changed", "tasks": [task]})
+    if prompt.startswith("scenario=wake_immediate"):
+        # Claude reports a foreground command's own completion mid-turn.
+        emit({"type": "system", "subtype": "task_notification", "task_id": "fg-1", "status": "completed", "summary": "List served rows", "task_type": "local_bash"})
     assistant("waiting for background work")
     emit({"type": "result", "subtype": "success", "is_error": False})
     if prompt.startswith("scenario=wake_user"):
@@ -4589,6 +4610,10 @@ for _ in sys.stdin:
                 assert_eq!(first_claim.invocation_state.as_deref(), Some("parked"));
                 let invocation = crate::console_lifecycle::lookup_launch(&first.launch_id).unwrap();
                 let wake = wait_for_event(&home, &session_id, "wake_signal").await;
+                // A wake Claude reports nothing for (a Monitor event) is not
+                // labeled with a task that finished during the earlier turn.
+                assert_eq!(wake["payload"]["trigger"]["kind"], "unknown");
+                assert_eq!(wake["payload"]["trigger"]["summary"], "");
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
                 while invocation.state() == InvocationState::Responding
                     || invocation.pending_wake_id().is_some()
