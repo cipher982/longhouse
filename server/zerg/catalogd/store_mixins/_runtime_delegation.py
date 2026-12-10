@@ -1184,6 +1184,11 @@ def _runtime_delegation_facts(connection, *, events: list[Any]) -> list[ReducerF
             item["native_child_source_path"] = native_child_source_path
         if isinstance(registered_at, str):
             item["registered_at"] = registered_at
+        # When the producer saw the work start (a command it backgrounded), as
+        # opposed to when this registry first listed it.
+        started_at = _parse_iso_utc(raw.get("started_at")) or _parse_iso_utc(previous_item.get("started_at"))
+        if started_at is not None:
+            item["started_at"] = started_at.isoformat()
         progress = raw.get("native_progress")
         if isinstance(progress, Mapping):
             item["native_progress"] = SessionDelegationProgress.model_validate(progress).model_dump(mode="json", exclude_none=True)

@@ -62,6 +62,7 @@ TASK_KINDS = {
     "invoke_subagent": "subagent",
     "invoke-subagent": "subagent",
     "swarm": "subagent",
+    "schedule": "timer",
 }
 
 
@@ -174,8 +175,7 @@ class BackgroundTasks:
         """The background work still running at one point of the transcript, counted by kind.
 
         A task runs at ``at`` when it started before it and neither its own end
-        nor a stop of every task came before it. Timers are waiting, not
-        running. A task that started before the oldest notice of a full window
+        nor a stop of every task came before it, timers included. A task that started before the oldest notice of a full window
         is left out, as in ``open_tasks``: its end may be in the notices the
         read did not carry.
         """
@@ -189,10 +189,9 @@ class BackgroundTasks:
                 continue
             if any(started_at < stop <= at for stop in self.all_stopped_at):
                 continue
-            start = self.started[task_id]
-            if is_timer(start):
-                continue
-            kind = task_kind(start)
+            # A timer counts: it is set to wake the loop, so the loop did not
+            # stop for good even with nothing else running.
+            kind = task_kind(self.started[task_id])
             kinds[kind] = kinds.get(kind, 0) + 1
         return kinds
 

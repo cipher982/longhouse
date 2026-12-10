@@ -17,9 +17,10 @@ DELEGATION_NOUNS: dict[str, str] = {
     "monitor": "monitor",
     "mcp_task": "MCP task",
     "cloud_session": "cloud session",
+    "timer": "timer",
 }
 
-DELEGATION_KIND_ORDER = ("subagent", "shell", "monitor", "workflow", "teammate", "cloud_session", "mcp_task", "other")
+DELEGATION_KIND_ORDER = ("subagent", "shell", "monitor", "workflow", "teammate", "cloud_session", "mcp_task", "timer", "other")
 
 
 def counted_kinds(kinds: Mapping[str, int]) -> list[str]:

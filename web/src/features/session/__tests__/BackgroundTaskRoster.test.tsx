@@ -162,6 +162,30 @@ describe("BackgroundWorkLine", () => {
     expect(toggle).toHaveTextContent("no update since");
   });
 
+  it("says how long the oldest running piece has run, so a hung command is visible closed", () => {
+    // The 2026-12-10 incident: two commands the agent backgrounded, hung for hours.
+    const hungA = { ...shell, id: "call-a", description: "bun raycast probe", started_at: "2026-04-15T06:16:00Z" } as Task;
+    const hungB = { ...shell, id: "call-b", description: "bun tile scan", started_at: "2026-04-15T06:15:00Z" } as Task;
+    renderLine({
+      delegation: delegation([hungA, hungB], {
+        summary: "2 commands running",
+        observed_at: "2026-04-15T16:11:30Z",
+        valid_until: "2026-04-15T16:13:30Z",
+      }),
+    });
+    expect(screen.getByTestId("session-background-work-summary")).toHaveTextContent(
+      /^2 commands running · longest 9h 57m$/,
+    );
+    // Lapsed evidence claims no age: the line says how old the report is instead.
+    renderLine({
+      delegation: delegation([hungA], {
+        observed_at: "2026-04-15T15:00:00Z",
+        valid_until: "2026-04-15T15:02:00Z",
+      }),
+    });
+    expect(screen.getAllByTestId("session-background-work-longest")).toHaveLength(1);
+  });
+
   it("shows the server's count, so the line and the session's label agree", () => {
     const leftover = { ...shell, id: "b2rtflt7z", parent_agent_id: "agent-root" } as Task;
     renderLine({

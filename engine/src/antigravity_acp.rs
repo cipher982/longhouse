@@ -1525,6 +1525,9 @@ fn background_call_kind(tool_name: &str) -> Option<&'static str> {
     match tool_name.to_ascii_lowercase().as_str() {
         "invoke_subagent" | "invoke-subagent" | "swarm" => None,
         "run_command" => Some("shell"),
+        // A `schedule` call stays open until its timer fires and wakes the
+        // model: the turn is waiting on it, as it waits on a command.
+        "schedule" => Some("timer"),
         _ => Some("other"),
     }
 }
@@ -2897,6 +2900,14 @@ mod tests {
             .expect("the change is posted");
         assert_eq!(cleared["count"], 0);
         assert_eq!(cleared["blocks_parent"], false);
+    }
+
+    #[test]
+    fn an_open_timer_is_waited_on_and_a_subagent_call_is_left_to_the_scan() {
+        assert_eq!(background_call_kind("run_command"), Some("shell"));
+        assert_eq!(background_call_kind("schedule"), Some("timer"));
+        assert_eq!(background_call_kind("read_file"), Some("other"));
+        assert_eq!(background_call_kind("invoke_subagent"), None);
     }
 
     #[test]

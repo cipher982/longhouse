@@ -291,8 +291,9 @@ def test_an_antigravity_turn_end_says_what_kept_running_at_that_point():
     facts = [
         start("task-1", "run_command", 10),
         start("timer-1", "schedule", 11),
-        end(20),  # task-1 running: "1 command kept running"
+        end(20),  # task-1 running, and a timer set to wake the loop
         notice("task-1", "completed", 30),
+        notice("timer-1", "fired", 35),
         start("task-2", "run_command", 40),
         start("task-3", "run_command", 45),
         end(70),  # two commands running
@@ -301,7 +302,11 @@ def test_an_antigravity_turn_end_says_what_kept_running_at_that_point():
     ]
     background = BackgroundTasks.from_facts(sorted(facts, key=fact_order, reverse=True))
     ends = turn_ends_by_event(facts, events, background=background)
-    assert ends["a-1"]["pending_background"] == {"count": 1, "kinds": {"shell": 1}, "summary": "1 command"}
+    assert ends["a-1"]["pending_background"] == {
+        "count": 2,
+        "kinds": {"shell": 1, "timer": 1},
+        "summary": "1 command and 1 timer",
+    }
     assert ends["a-3"]["pending_background"] == {"count": 2, "kinds": {"shell": 2}, "summary": "2 commands"}
     assert "pending_background" not in ends["a-4"]
     # The session's last turn carries the same words when its end had work left.

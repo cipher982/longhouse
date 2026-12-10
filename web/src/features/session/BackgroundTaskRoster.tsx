@@ -402,6 +402,17 @@ export function BackgroundWorkLine({
   const done = finished.filter((item) => taskStatusTone(item) === "done").length;
   const failedItems = [...active, ...finished].filter((item) => taskStatusTone(item) === "failed");
   const lastSeen = formatClock(delegation?.observed_at);
+  // How long the oldest running piece has run. A wait that has gone on for
+  // hours is the signal a person acts on (a hung command reads the same as a
+  // slow one otherwise), so the closed line says it without opening the list.
+  const longestMs = live
+    ? active.reduce<number | null>((longest, task) => {
+        if (taskStatusTone(task) !== "running") return longest;
+        const elapsed = formatTaskElapsedMs(task, nowMs, delegation);
+        return elapsed !== null && (longest === null || elapsed > longest) ? elapsed : longest;
+      }, null)
+    : null;
+  const longest = longestMs !== null && longestMs >= 60_000 ? formatTurnDuration(longestMs) : null;
   // A count-only registry has no list to show, but its work can still be stopped.
   const canOpen = active.length > 0 || finished.length > 0 || Boolean(onStopAll);
 
@@ -491,6 +502,12 @@ export function BackgroundWorkLine({
             </>
           ) : null}
           <span className="status-strip-line__main">{running}</span>
+          {longest ? (
+            <span className="status-strip-line__muted" data-testid="session-background-work-longest">
+              {" "}
+              · longest {longest}
+            </span>
+          ) : null}
           {done > 0 ? <span className="status-strip-line__muted"> · {done} done</span> : null}
           {!live && lastSeen ? <span className="status-strip-line__muted"> · no update since {lastSeen}</span> : null}
         </span>

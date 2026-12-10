@@ -1507,7 +1507,10 @@ def _project_delegation_task(item: Mapping[str, Any], children: Mapping[str, Any
         parent_agent_id=_text(item.get("parent_agent_id")) or _text(child.get("parent_agent_id")),
         spawn_depth=spawn_depth_val,
         first_observed_at=_optional_wire_datetime(item.get("first_observed_at"), "first_observed_at"),
-        started_at=_optional_wire_datetime(child.get("started_at"), "started_at"),
+        # A child session knows when it started; work with no session of its
+        # own (a backgrounded command) carries the producer's start time.
+        started_at=_optional_wire_datetime(child.get("started_at"), "started_at")
+        or _optional_wire_datetime(item.get("started_at"), "started_at"),
         last_activity_at=_optional_wire_datetime(child.get("last_activity_at"), "last_activity_at"),
         session_id=_text(child.get("session_id")),
         user_messages=int(child["user_messages"]) if child.get("user_messages") is not None else None,

@@ -1994,6 +1994,47 @@ def test_a_snapshot_that_says_the_loop_is_blocked_is_served_as_blocking_until_wi
     assert served["delegation"]["blocks_parent"] is False
 
 
+def test_a_backgrounded_command_keeps_the_start_time_its_producer_saw(live_catalog, live_catalog_client):
+    """The 2026-12-10 incident: two commands hung for ten hours. The engine
+    knows when each started; that age is what tells hung from slow, so the
+    registry keeps it rather than the time it first listed the command."""
+    email = "delegation-command-age@example.test"
+    owner = live_catalog.create_user(email)
+    token = live_catalog.create_device_token(owner_id=owner, device_id=DEVICE_ID)
+    session_id, thread_id, run_id = _seed_running_session(live_catalog, owner_id=owner)
+    observed = datetime.now(UTC).replace(microsecond=0) - timedelta(seconds=10)
+    started = observed - timedelta(hours=9, minutes=56)
+    command = {"id": "call-1", "kind": "shell", "status": "running", "description": "bun probe", "started_at": started.isoformat()}
+    waiting = _event(
+        session_id=session_id,
+        thread_id=thread_id,
+        run_id=run_id,
+        occurred_at=observed,
+        dedupe_key="blocked-on-command",
+        items=[command],
+    )
+    waiting.update(kind="delegation_signal", phase=None)
+    waiting["payload"]["delegation"]["blocks_parent"] = True
+    _post_event(live_catalog_client, token=token, event=waiting)
+    served = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
+    item = served["delegation"]["items"][0]
+    assert datetime.fromisoformat(item["started_at"].replace("Z", "+00:00")) == started
+    # A restatement without the field keeps the start it already has.
+    restated = _event(
+        session_id=session_id,
+        thread_id=thread_id,
+        run_id=run_id,
+        occurred_at=observed + timedelta(seconds=1),
+        dedupe_key="blocked-on-command-restated",
+        items=[{key: value for key, value in command.items() if key != "started_at"}],
+    )
+    restated.update(kind="delegation_signal", phase=None)
+    restated["payload"]["delegation"]["blocks_parent"] = True
+    _post_event(live_catalog_client, token=token, event=restated)
+    served = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
+    assert datetime.fromisoformat(served["delegation"]["items"][0]["started_at"].replace("Z", "+00:00")) == started
+
+
 def test_a_command_linked_to_its_finished_subagent_is_served_once(live_catalog, live_catalog_client):
     """The 2026-12-09 registry as the engine now ships it: the subagent's
     leftover command carries `parent_agent_id`, which the reducer keeps, so the
