@@ -187,7 +187,9 @@ pub(super) fn cursor_text_projection(
     let Some(evidence) = evidence else {
         return CursorTextProjection::default();
     };
-    let cursor_store::RootMessageBlobIds::Parsed(root_ids) = &snapshot.root_message_blob_ids else {
+    let cursor_store::RootMessageBlobIds::Parsed(conversation_ids) =
+        &snapshot.root_message_blob_ids
+    else {
         return CursorTextProjection::default();
     };
     let blobs = snapshot
@@ -195,6 +197,40 @@ pub(super) fn cursor_text_projection(
         .iter()
         .map(|row| (row.id.as_str(), row.data_bytes.as_slice()))
         .collect::<HashMap<_, _>>();
+    let (projection, aligned) = aligned_text_projection(conversation_ids, &blobs, evidence);
+    if aligned || evidence.ambiguous || snapshot.compaction_archive_ids.is_empty() {
+        return projection;
+    }
+    // The receipts did not line up with the prompts of the whole conversation
+    // in exactly one way. The current root alone still decides its own
+    // blocks, exactly as it did before compaction history was read, and every
+    // earlier block stays suppressed: no receipt authorizes it.
+    let Some(root_ids) = snapshot
+        .root_blob_id
+        .as_deref()
+        .and_then(|root_id| blobs.get(root_id))
+        .and_then(|bytes| cursor_store::parse_root_message_blob_ids(bytes).ok())
+    else {
+        return projection;
+    };
+    let (mut root_projection, _) = aligned_text_projection(&root_ids, &blobs, evidence);
+    let in_root: HashSet<&str> = root_ids.iter().map(String::as_str).collect();
+    root_projection.suppressed.extend(
+        projection
+            .suppressed
+            .into_iter()
+            .filter(|(blob_id, _)| !in_root.contains(blob_id.as_str())),
+    );
+    root_projection
+}
+
+/// Suppression and abandonment over `root_ids`, and whether the receipts
+/// aligned with its store turns (otherwise every text block is suppressed).
+fn aligned_text_projection(
+    root_ids: &[String],
+    blobs: &HashMap<&str, &[u8]>,
+    evidence: &crate::cursor_visibility::CursorVisibilityEvidence,
+) -> (CursorTextProjection, bool) {
     let mut store_turns = Vec::<CursorStoreTurn>::new();
     let mut current_turn: Option<CursorStoreTurn> = None;
     for blob_id in root_ids {
@@ -275,7 +311,7 @@ pub(super) fn cursor_text_projection(
             receipt_turn_count = evidence.turns.len(),
             "Suppressing managed Cursor assistant text"
         );
-        return projection;
+        return (projection, false);
     }
     let Some(alignment) = unique_cursor_turn_alignment(&store_turns, &evidence.turns) else {
         tracing::warn!(
@@ -284,7 +320,7 @@ pub(super) fn cursor_text_projection(
             receipt_turn_count = evidence.turns.len(),
             "Suppressing managed Cursor assistant text"
         );
-        return projection;
+        return (projection, false);
     };
     for (store_index, evidence_index) in alignment {
         let store_turn = &store_turns[store_index];
@@ -320,7 +356,7 @@ pub(super) fn cursor_text_projection(
             }
         }
     }
-    projection
+    (projection, true)
 }
 
 pub(super) fn unique_cursor_turn_alignment(
@@ -1330,6 +1366,7 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         root_blob_id: store_snapshot.root_blob_id.clone(),
         root_available: root_ids.is_some(),
         root_message_blob_ids: root_ids.clone().filter(|_| !root_order_is_stored),
+        compaction_archives: store_snapshot.compaction_archive_ids.clone(),
         started_at: started_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
         last_activity_at: last_activity_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
         workspace: workspace_facts.as_ref().map(|(cwd, project, git_repo)| {

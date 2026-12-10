@@ -2181,6 +2181,7 @@ mod tests {
                 meta_rows: Vec::new(),
                 blob_rows,
                 root_message_blob_ids: cursor_store::RootMessageBlobIds::Parsed(root_ids),
+                compaction_archive_ids: Vec::new(),
             },
             selected,
         )
@@ -2244,6 +2245,98 @@ mod tests {
             abandoned,
             vec!["reply one", "reply two", "reply three", "reply four"]
         );
+    }
+
+    /// Receipts authorize Cursor's assistant text by lining up with the
+    /// store's prompts across the whole conversation, compaction history
+    /// included. When the history does not line up, the current root still
+    /// decides its own replies as it did before history was read, and the
+    /// history's text stays suppressed.
+    #[test]
+    fn cursor_receipts_authorize_history_text_and_never_cost_the_current_root_its_replies() {
+        let old_ask = "1111111111111111111111111111111111111111111111111111111111111111";
+        let old_reply = "2222222222222222222222222222222222222222222222222222222222222222";
+        let summary = "3333333333333333333333333333333333333333333333333333333333333333";
+        let new_ask = "4444444444444444444444444444444444444444444444444444444444444444";
+        let new_reply = "5555555555555555555555555555555555555555555555555555555555555555";
+        let root = "6666666666666666666666666666666666666666666666666666666666666666";
+        let (mut snapshot, selected) = cursor_visibility_fixture(vec![
+            (
+                old_ask,
+                serde_json::json!({"role":"user","content":[{"type":"text","text":"<user_query>old ask</user_query>"}]}),
+            ),
+            (
+                old_reply,
+                serde_json::json!({"role":"assistant","content":[{"type":"text","text":"old reply"}]}),
+            ),
+            (
+                summary,
+                serde_json::json!({"role":"user","content":"Your conversation was summarized.","providerOptions":{"cursor":{"isSummary":true}}}),
+            ),
+            (
+                new_ask,
+                serde_json::json!({"role":"user","content":[{"type":"text","text":"<user_query>new ask</user_query>"}]}),
+            ),
+            (
+                new_reply,
+                serde_json::json!({"role":"assistant","content":[{"type":"text","text":"new reply"}]}),
+            ),
+        ]);
+        // The current root lists the summary and what followed; the archive
+        // holds the rest.
+        let mut root_bytes = Vec::new();
+        for id in [summary, new_ask, new_reply] {
+            root_bytes.extend_from_slice(&[0x0a, 0x20]);
+            root_bytes.extend(
+                (0..id.len())
+                    .step_by(2)
+                    .map(|at| u8::from_str_radix(&id[at..at + 2], 16).unwrap()),
+            );
+        }
+        snapshot.root_blob_id = Some(root.to_string());
+        snapshot.blob_rows.push(cursor_store::CursorStoreBlobRow {
+            id: root.to_string(),
+            data_bytes: root_bytes,
+            data_storage_class: cursor_store::SqliteStorageClass::Blob,
+        });
+        snapshot.compaction_archive_ids = vec!["7".repeat(64)];
+        let turn = |generation: &str, prompt: &str, reply: &str| {
+            crate::cursor_visibility::CursorProviderTurn {
+                generation_id: generation.to_string(),
+                launch_id: None,
+                prompt: prompt.to_string(),
+                response_text: Some(reply.to_string()),
+                stop_status: Some("completed".to_string()),
+                stop_observed_at: None,
+            }
+        };
+        let shown = |evidence: &crate::cursor_visibility::CursorVisibilityEvidence| {
+            cursor_render_records(&snapshot, &selected, 0, Some(evidence), None, None)
+                .unwrap()
+                .into_iter()
+                .filter(|record| record.role == "assistant")
+                .filter_map(|record| record.content_text)
+                .collect::<Vec<_>>()
+        };
+
+        let aligned = crate::cursor_visibility::CursorVisibilityEvidence {
+            turns: vec![
+                turn("g1", "old ask", "old reply"),
+                turn("g2", "new ask", "new reply"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(shown(&aligned), vec!["old reply", "new reply"]);
+
+        // Receipts in an order the history's prompts cannot take.
+        let history_does_not_align = crate::cursor_visibility::CursorVisibilityEvidence {
+            turns: vec![
+                turn("g2", "new ask", "new reply"),
+                turn("g1", "old ask", "old reply"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(shown(&history_does_not_align), vec!["new reply"]);
     }
 
     #[test]

@@ -2826,11 +2826,10 @@ providers:
       trigger: census
     context.compaction:
       disposition: implemented
-      raw_source: "store:user blob providerOptions.cursor.isSummary == true, content one string (114 blobs in 38 real stores, 2026-12-10); no token counts in the store. A compaction replaces the root: [system, user_info, the in-progress prompt, the summary, the continuation]; root field 13 lists the pre-compaction roots"
+      raw_source: "store:user blob providerOptions.cursor.isSummary == true, content one string (114 blobs in 38 real stores, 2026-12-10); no token counts in the store. A compaction replaces the root with [system, user_info, the in-progress prompt, the summary, the continuation] and appends an archive blob to root field 13 (oldest first): archive field 1 lists the messages it summarized away, field 4 names the summary blob (114 archives in 38 stores, every one present, 2026-12-10). The render order is each archive's messages and summary, then the current root (cursor-store-render-v12)"
       fixture: engine/tests/fixtures/golden/cursor/store_compaction.json
       canary: cursor_transcript_signals
       trigger: census
-      owner_action: "a compaction rewrites the root, so the epoch replays from the current root and the served session loses everything before the newest compaction (one row served for 13 real compactions on david010); render from the pre-compaction roots (field 13) plus the current one. Spec: context-compaction.md"
     input.queue:
       disposition: upstream_absent
       raw_source: "none: no queue or queued-input record in store JSON blobs or meta across 260 stores (2026-11-15)"

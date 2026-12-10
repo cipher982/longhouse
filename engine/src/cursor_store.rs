@@ -32,7 +32,12 @@ pub struct CursorStoreSnapshot {
     pub updated_at_ms: Option<i64>,
     pub meta_rows: Vec<CursorStoreMetaRow>,
     pub blob_rows: Vec<CursorStoreBlobRow>,
+    /// The conversation order (`cursor_conversation_order`): every compaction
+    /// archive's messages and summary, then the current root's messages.
     pub root_message_blob_ids: RootMessageBlobIds,
+    /// The compaction archives (root field 13, oldest first) that order was
+    /// built from; their blob rows are in `blob_rows`.
+    pub compaction_archive_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -203,21 +208,24 @@ pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
     let created_at_ms = root_metadata.get("createdAt").and_then(Value::as_i64);
     let updated_at_ms = cursor_updated_at_ms(path, created_at_ms);
     let blob_rows = read_blob_rows(&snapshot)?;
-    let root_message_blob_ids = match root_blob_id.as_deref() {
+    let (root_message_blob_ids, archive_rows) = match root_blob_id.as_deref() {
         Some(root_blob_id) => match blob_rows.iter().find(|row| row.id == root_blob_id) {
-            Some(root_blob) => match parse_root_message_blob_ids(&root_blob.data_bytes) {
-                Ok(ids) => RootMessageBlobIds::Parsed(ids),
-                Err(error) => RootMessageBlobIds::Unavailable {
-                    reason: error.to_string(),
+            Some(root_blob) => root_ordering(&root_blob.data_bytes, |id| {
+                Ok(blob_rows.iter().find(|row| row.id == id).cloned())
+            })?,
+            None => (
+                RootMessageBlobIds::Unavailable {
+                    reason: format!("Cursor root blob {root_blob_id} is missing from blobs"),
                 },
-            },
-            None => RootMessageBlobIds::Unavailable {
-                reason: format!("Cursor root blob {root_blob_id} is missing from blobs"),
-            },
+                Vec::new(),
+            ),
         },
-        None => RootMessageBlobIds::Unavailable {
-            reason: "Cursor meta['0'] has no latestRootBlobId".to_string(),
-        },
+        None => (
+            RootMessageBlobIds::Unavailable {
+                reason: "Cursor meta['0'] has no latestRootBlobId".to_string(),
+            },
+            Vec::new(),
+        ),
     };
     snapshot.commit()?;
     Ok(CursorStoreSnapshot {
@@ -228,6 +236,7 @@ pub fn read_cursor_store(path: &Path) -> Result<CursorStoreSnapshot> {
         meta_rows,
         blob_rows,
         root_message_blob_ids,
+        compaction_archive_ids: archive_rows.into_iter().map(|row| row.id).collect(),
     })
 }
 
@@ -256,9 +265,11 @@ pub fn read_cursor_prompt_blobs(path: &Path) -> Result<Vec<CursorStoreBlobRow>> 
     Ok(out)
 }
 
-/// Read only metadata and the current root blob. Referenced messages are loaded
-/// separately only when a root extension needs an explicit reference record;
-/// raw source capture uses the paged visitor below.
+/// Read only metadata, the current root blob and the compaction archives it
+/// lists. Referenced messages are loaded separately only when a root extension
+/// needs an explicit reference record; raw source capture uses the paged
+/// visitor below. The archives sit in `blob_rows` after the root, so a capture
+/// records them ahead of the root observation that names them.
 pub fn read_cursor_render_snapshot(path: &Path) -> Result<CursorStoreSnapshot> {
     let mut conn = open_readonly(path)?;
     let snapshot = conn.transaction()?;
@@ -273,16 +284,15 @@ pub fn read_cursor_render_snapshot(path: &Path) -> Result<CursorStoreSnapshot> {
     let created_at_ms = root_metadata.get("createdAt").and_then(Value::as_i64);
     let updated_at_ms = cursor_updated_at_ms(path, created_at_ms);
     let mut blob_rows = Vec::new();
+    let mut compaction_archive_ids = Vec::new();
     let root_message_blob_ids = match root_blob_id.as_deref() {
         Some(root_id) => match read_blob_row(&snapshot, root_id)? {
             Some(root_blob) => {
-                let ordering = match parse_root_message_blob_ids(&root_blob.data_bytes) {
-                    Ok(ids) => RootMessageBlobIds::Parsed(ids),
-                    Err(error) => RootMessageBlobIds::Unavailable {
-                        reason: error.to_string(),
-                    },
-                };
+                let (ordering, archive_rows) =
+                    root_ordering(&root_blob.data_bytes, |id| read_blob_row(&snapshot, id))?;
                 blob_rows.push(root_blob);
+                compaction_archive_ids = archive_rows.iter().map(|row| row.id.clone()).collect();
+                blob_rows.extend(archive_rows);
                 ordering
             }
             None => RootMessageBlobIds::Unavailable {
@@ -302,7 +312,61 @@ pub fn read_cursor_render_snapshot(path: &Path) -> Result<CursorStoreSnapshot> {
         meta_rows,
         blob_rows,
         root_message_blob_ids,
+        compaction_archive_ids,
     })
+}
+
+/// The conversation order of a root, and the compaction archive rows it was
+/// built from. A root that does not parse has no order; an archive the store
+/// lacks or that does not parse is left out, and the host, told which
+/// archives were used, leaves it out too.
+fn root_ordering(
+    root_bytes: &[u8],
+    mut read_blob: impl FnMut(&str) -> Result<Option<CursorStoreBlobRow>>,
+) -> Result<(RootMessageBlobIds, Vec<CursorStoreBlobRow>)> {
+    let root_ids = match parse_root_message_blob_ids(root_bytes) {
+        Ok(ids) => ids,
+        Err(error) => {
+            return Ok((
+                RootMessageBlobIds::Unavailable {
+                    reason: error.to_string(),
+                },
+                Vec::new(),
+            ))
+        }
+    };
+    // A field 13 this reader does not understand leaves the root's own order,
+    // as before archives were read.
+    let archive_ids = parse_root_compaction_archive_ids(root_bytes).unwrap_or_else(|error| {
+        tracing::warn!(error = %error, "Cursor root field 13 does not parse; no compaction history");
+        Vec::new()
+    });
+    let mut archives = Vec::with_capacity(archive_ids.len());
+    let mut archive_rows = Vec::with_capacity(archive_ids.len());
+    for archive_id in &archive_ids {
+        let Some(row) = read_blob(archive_id)? else {
+            tracing::warn!(
+                archive_id,
+                "Cursor compaction archive is missing from blobs; its history is left out"
+            );
+            continue;
+        };
+        match parse_compaction_archive(&row.data_bytes) {
+            Ok(archive) => {
+                archives.push(archive);
+                archive_rows.push(row);
+            }
+            Err(error) => tracing::warn!(
+                archive_id,
+                error = %error,
+                "Cursor compaction archive does not parse; its history is left out"
+            ),
+        }
+    }
+    Ok((
+        RootMessageBlobIds::Parsed(cursor_conversation_order(&archives, &root_ids)),
+        archive_rows,
+    ))
 }
 
 pub fn read_cursor_blob_rows(path: &Path, blob_ids: &[String]) -> Result<Vec<CursorStoreBlobRow>> {
@@ -892,6 +956,81 @@ fn hex_nibble(byte: u8) -> Result<u8> {
 }
 
 pub(crate) fn parse_root_message_blob_ids(bytes: &[u8]) -> Result<Vec<String>> {
+    Ok(blob_id_fields(bytes, "root", &[1])?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect())
+}
+
+/// Root field 13: the compaction archives, oldest first.
+pub(crate) fn parse_root_compaction_archive_ids(bytes: &[u8]) -> Result<Vec<String>> {
+    Ok(blob_id_fields(bytes, "root", &[13])?
+        .into_iter()
+        .map(|(_, id)| id)
+        .collect())
+}
+
+/// One compaction as Cursor archives it. A compaction replaces the root with
+/// a short new one (`[system, user_info, the in-progress prompt, the summary,
+/// the continuation]`) and lists, in the new root's field 13, an archive blob
+/// whose field 1 holds the messages it summarized away, in order, and whose
+/// field 4 names the summary message it wrote. Every later root keeps the
+/// whole field 13 list. Field 2 repeats the summary text; field 3 is not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CursorCompactionArchive {
+    pub messages: Vec<String>,
+    pub summary: Option<String>,
+}
+
+pub(crate) fn parse_compaction_archive(bytes: &[u8]) -> Result<CursorCompactionArchive> {
+    let mut archive = CursorCompactionArchive {
+        messages: Vec::new(),
+        summary: None,
+    };
+    for (field, id) in blob_id_fields(bytes, "compaction archive", &[1, 4])? {
+        match field {
+            1 => archive.messages.push(id),
+            4 => archive.summary = Some(id),
+            _ => {}
+        }
+    }
+    Ok(archive)
+}
+
+/// The whole conversation in Cursor's order: each compaction archive's
+/// messages and then its summary, oldest first, then the current root.
+/// A message Cursor lists again after a compaction (the prompt in progress
+/// when it compacted, carried into the new root) is the same blob, so each
+/// blob takes the first place Cursor lists it; the current root alone keeps
+/// its own order exactly, so a root with no compaction is unchanged.
+/// Checked against 38 real stores holding 114 compactions (2026-12-10): every
+/// summary placed, typed prompts in time order. Spec: context-compaction.md.
+pub(crate) fn cursor_conversation_order(
+    archives: &[CursorCompactionArchive],
+    root_ids: &[String],
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut order = Vec::new();
+    for id in archives
+        .iter()
+        .flat_map(|archive| archive.messages.iter().chain(archive.summary.iter()))
+    {
+        if seen.insert(id.as_str()) {
+            order.push(id.clone());
+        }
+    }
+    order.extend(
+        root_ids
+            .iter()
+            .filter(|id| !seen.contains(id.as_str()))
+            .cloned(),
+    );
+    order
+}
+
+/// The 32-byte blob ids in `fields` of a Cursor root or archive protobuf, in
+/// order, as `(field, hex id)`. Other fields are skipped unread.
+fn blob_id_fields(bytes: &[u8], what: &str, fields: &[u64]) -> Result<Vec<(u64, String)>> {
     let mut index = 0usize;
     let mut ids = Vec::new();
     while index < bytes.len() {
@@ -906,18 +1045,18 @@ pub(crate) fn parse_root_message_blob_ids(bytes: &[u8]) -> Result<Vec<String>> {
                 let length = usize::try_from(read_varint(bytes, &mut index)?)
                     .context("protobuf length exceeds usize")?;
                 let value = take(bytes, &mut index, length)?;
-                if field_number == 1 {
+                if fields.contains(&field_number) {
                     if value.len() != 32 {
                         bail!(
-                            "Cursor root field 1 blob id has length {}, expected 32",
+                            "Cursor {what} field {field_number} blob id has length {}, expected 32",
                             value.len()
                         );
                     }
-                    ids.push(hex_bytes(value));
+                    ids.push((field_number, hex_bytes(value)));
                 }
             }
             5 => skip(bytes, &mut index, 4)?,
-            wire => bail!("unsupported Cursor root protobuf wire type {wire}"),
+            wire => bail!("unsupported Cursor {what} protobuf wire type {wire}"),
         }
     }
     Ok(ids)
@@ -1157,6 +1296,123 @@ mod tests {
             RootMessageBlobIds::Unavailable { .. }
         ));
         assert_eq!(snapshot.records.len(), 4);
+    }
+
+    fn id(byte: u8) -> String {
+        format!("{byte:02x}").repeat(32)
+    }
+
+    fn ids(bytes: &[u8]) -> Vec<String> {
+        bytes.iter().map(|byte| id(*byte)).collect()
+    }
+
+    fn id_field(field: u8, byte: u8) -> Vec<u8> {
+        let mut out = vec![(field << 3) | 2, 0x20];
+        out.extend_from_slice(&[byte; 32]);
+        out
+    }
+
+    fn archive(messages: &[u8], summary: u8) -> CursorCompactionArchive {
+        CursorCompactionArchive {
+            messages: ids(messages),
+            summary: Some(id(summary)),
+        }
+    }
+
+    /// The shapes real stores hold (38 stores, 114 compactions, 2026-12-10):
+    /// the prompt in progress is carried into the new root, before the summary
+    /// or after it, and each archive's summary sits where it compacted.
+    #[test]
+    fn conversation_order_puts_each_summary_after_its_archive_and_each_message_once() {
+        // Compacted mid-turn twice: the new root is [system, user_info, the
+        // prompt in progress, summary, continuation], and the next archive
+        // starts with that prompt again.
+        let archives = [
+            archive(&[0x01, 0x02, 0x03], 0x0a),
+            archive(&[0x03, 0x04, 0x05], 0x0b),
+        ];
+        assert_eq!(
+            cursor_conversation_order(&archives, &ids(&[0x90, 0x91, 0x03, 0x0b, 0x06])),
+            ids(&[0x01, 0x02, 0x03, 0x0a, 0x04, 0x05, 0x0b, 0x90, 0x91, 0x06])
+        );
+        // The prompt that set off the compaction listed after the summary.
+        assert_eq!(
+            cursor_conversation_order(
+                &[archive(&[0x01, 0x02, 0x03], 0x0a)],
+                &ids(&[0x90, 0x91, 0x0a, 0x03, 0x04])
+            ),
+            ids(&[0x01, 0x02, 0x03, 0x0a, 0x90, 0x91, 0x04])
+        );
+        // No compaction: the root exactly as Cursor lists it.
+        let root = ids(&[0x90, 0x91, 0x01, 0x02, 0x01]);
+        assert_eq!(cursor_conversation_order(&[], &root), root);
+    }
+
+    #[test]
+    fn render_snapshot_reads_compaction_archives_ahead_of_the_root_observation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("store.db");
+        let conn = fixture(&path);
+        let archive_id = id(0xa0);
+        let missing_archive_id = id(0xa1);
+        let mut archive_bytes = id_field(1, 0xc1);
+        archive_bytes.extend(id_field(1, 0xc2));
+        archive_bytes.extend([0x12, 0x03, b'S', b'u', b'm']);
+        archive_bytes.extend([0x18, 0x03]);
+        archive_bytes.extend(id_field(4, 0xc3));
+        conn.execute(
+            "INSERT INTO blobs (id, data) VALUES (?1, ?2)",
+            rusqlite::params![archive_id, archive_bytes],
+        )
+        .unwrap();
+        // The current root lists the old archive and one the store lost.
+        let mut root = id_field(1, 0xbb);
+        root.extend_from_slice(&[0x10, 0x01]);
+        root.extend(id_field(13, 0xa0));
+        root.extend(id_field(13, 0xa1));
+        conn.execute(
+            "UPDATE blobs SET data = ?1 WHERE id = ?2",
+            rusqlite::params![root, ROOT_ID],
+        )
+        .unwrap();
+        drop(conn);
+
+        let snapshot = read_cursor_render_snapshot(&path).unwrap();
+        assert_eq!(
+            snapshot.root_message_blob_ids,
+            RootMessageBlobIds::Parsed(ids(&[0xc1, 0xc2, 0xc3, 0xbb])),
+            "the archive's messages and summary come before the current root"
+        );
+        assert_eq!(snapshot.compaction_archive_ids, vec![archive_id.clone()]);
+        assert!(!snapshot
+            .compaction_archive_ids
+            .contains(&missing_archive_id));
+        assert_eq!(
+            read_cursor_store(&path).unwrap().root_message_blob_ids,
+            snapshot.root_message_blob_ids
+        );
+
+        let raw = cursor_store_raw_snapshot_from(&snapshot, "fixture".to_string()).unwrap();
+        let kinds: Vec<(String, Option<String>)> = raw
+            .records
+            .iter()
+            .map(|record| {
+                let value: Value = serde_json::from_slice(record).unwrap();
+                (
+                    value["kind"].as_str().unwrap().to_string(),
+                    value["blob_id"].as_str().map(str::to_owned),
+                )
+            })
+            .collect();
+        let archive_at = kinds
+            .iter()
+            .position(|(kind, blob)| kind == "blob" && blob.as_deref() == Some(archive_id.as_str()))
+            .expect("the archive is captured with the root");
+        let observation_at = kinds
+            .iter()
+            .position(|(kind, _)| kind == "root_observation")
+            .unwrap();
+        assert!(archive_at < observation_at);
     }
 
     #[test]

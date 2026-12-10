@@ -291,7 +291,9 @@ pub(crate) fn rebuild_opencode_envelope(
 /// and including it, plus its capture witness.
 ///
 /// The root order comes from the epoch's own `root_observation` record when
-/// one precedes the envelope's end, else from the witness. Visibility, prompt
+/// one precedes the envelope's end, with the compaction archives the witness
+/// names read from the epoch's records before that end, else from the witness
+/// itself. Visibility, prompt
 /// authorship and turn failure are the laptop's shipped answers: the hook
 /// journal and `prompt_history.json` are not raw on the host, so a change to
 /// those rules still needs the laptop.
@@ -323,23 +325,24 @@ pub(crate) fn rebuild_cursor_envelope(
             .root_blob_id
             .as_deref()
             .context("Cursor witness has a root order but no root blob id")?;
+        let earlier_records = || {
+            stored
+                .iter()
+                .flat_map(|stored_envelope| stored_envelope.records.iter())
+                .filter(|record| record.source_position < envelope.range_end)
+        };
         let mut found = None;
-        'search: for stored_envelope in stored {
-            for record in &stored_envelope.records {
-                if record.source_position >= envelope.range_end {
-                    continue;
-                }
-                let value: Value = serde_json::from_slice(&record.bytes()?)?;
-                if value.get("kind").and_then(Value::as_str) == Some("root_observation")
-                    && value.get("root_blob_id").and_then(Value::as_str) == Some(root_blob_id)
-                {
-                    let encoded = value
-                        .get("root_blob_bytes_b64")
-                        .and_then(Value::as_str)
-                        .context("root observation has no bytes")?;
-                    found = Some(BASE64_STANDARD.decode(encoded)?);
-                    break 'search;
-                }
+        for record in earlier_records() {
+            let value: Value = serde_json::from_slice(&record.bytes()?)?;
+            if value.get("kind").and_then(Value::as_str) == Some("root_observation")
+                && value.get("root_blob_id").and_then(Value::as_str) == Some(root_blob_id)
+            {
+                let encoded = value
+                    .get("root_blob_bytes_b64")
+                    .and_then(Value::as_str)
+                    .context("root observation has no bytes")?;
+                found = Some(BASE64_STANDARD.decode(encoded)?);
+                break;
             }
         }
         let bytes = found.with_context(|| {
@@ -348,7 +351,55 @@ pub(crate) fn rebuild_cursor_envelope(
                 envelope.range_end
             )
         })?;
-        Some(crate::cursor_store::parse_root_message_blob_ids(&bytes)?)
+        let root_ids = crate::cursor_store::parse_root_message_blob_ids(&bytes)?;
+        let mut archive_bytes: HashMap<&str, Vec<u8>> = HashMap::new();
+        if !witness.compaction_archives.is_empty() {
+            // A capture records the archives ahead of the root observation
+            // that names them, so the walk ends early in the epoch.
+            for record in earlier_records() {
+                if archive_bytes.len() == witness.compaction_archives.len() {
+                    break;
+                }
+                let value: Value = serde_json::from_slice(&record.bytes()?)?;
+                if !matches!(
+                    value.get("kind").and_then(Value::as_str),
+                    Some("blob" | "root_reference")
+                ) {
+                    continue;
+                }
+                let Some(archive_id) =
+                    value.get("blob_id").and_then(Value::as_str).and_then(|id| {
+                        witness
+                            .compaction_archives
+                            .iter()
+                            .find(|archive| archive.as_str() == id)
+                    })
+                else {
+                    continue;
+                };
+                let encoded = value
+                    .get("blob_bytes_b64")
+                    .and_then(Value::as_str)
+                    .context("stored Cursor blob record has no bytes")?;
+                archive_bytes.insert(archive_id.as_str(), BASE64_STANDARD.decode(encoded)?);
+            }
+        }
+        let archives = witness
+            .compaction_archives
+            .iter()
+            .map(|archive_id| {
+                let bytes = archive_bytes.get(archive_id.as_str()).with_context(|| {
+                    format!(
+                        "no stored Cursor compaction archive {archive_id} before {}",
+                        envelope.range_end
+                    )
+                })?;
+                crate::cursor_store::parse_compaction_archive(bytes)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Some(crate::cursor_store::cursor_conversation_order(
+            &archives, &root_ids,
+        ))
     };
     let selected = envelope
         .records

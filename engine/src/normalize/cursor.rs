@@ -17,7 +17,8 @@ pub(crate) fn cursor_message_blocks(message: &Value) -> Vec<Value> {
 /// What the Cursor render needs beyond the envelope's own records, answered
 /// on the laptop from the whole store, the hook receipts and the prompt
 /// history, and shipped as the envelope's capture witness. Keys are
-/// `(message_order, subordinal)`: a block's place in the root order.
+/// `(message_order, subordinal)`: a block's place in the root order, which is
+/// the whole conversation across compactions (`cursor_conversation_order`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CursorRenderInputs {
     /// SHA-256 of each trimmed user text in this envelope that Cursor's prompt
@@ -63,6 +64,14 @@ pub(crate) struct CursorStoreWitness {
     /// `root_blob_id` sits in this epoch before the envelope's end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_message_blob_ids: Option<Vec<String>>,
+    /// The compaction archives (root field 13, oldest first) the root order
+    /// was built from: each archive's messages and summary come before the
+    /// current root's messages. The capture records each archive's blob ahead
+    /// of the root observation that names it. Empty for a conversation that
+    /// never compacted, and in witnesses from before
+    /// `cursor-store-render-v12`, whose keys index the current root alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub compaction_archives: Vec<String>,
     pub started_at: String,
     pub last_activity_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

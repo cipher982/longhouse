@@ -2,9 +2,13 @@
 //!
 //! Cursor's SQLite root changes as a conversation grows. File size, WAL
 //! churn, and root hash changes alone do not prove a new transcript epoch. The
-//! only positive append proof is that the current ordered field-1 message IDs
-//! extend the previously observed order by prefix. Unknown root encodings are
-//! explicitly inconclusive rather than guessed as rewrites.
+//! only positive append proof is that the current conversation order (the
+//! compaction archives' messages and summaries, then the root's field-1
+//! message IDs) extends the previously observed order by prefix. A compaction
+//! usually still fails that test and replays the epoch: each new root carries
+//! a new system prompt and user_info, and most archives leave the old ones
+//! out. Unknown root encodings are explicitly inconclusive rather than guessed
+//! as rewrites.
 
 use anyhow::{Context, Result};
 use chrono::Utc;

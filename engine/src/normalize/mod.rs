@@ -49,7 +49,10 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
 // v11: a store summary blob (`isSummary`) is a compaction row, not a user turn.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v11-compaction";
+// v12: the root order is the whole conversation: each compaction archive's
+// messages and summary (root field 13), then the current root. A compaction
+// or a replay no longer drops what came before it.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v12-compaction-history";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.

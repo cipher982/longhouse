@@ -1339,3 +1339,283 @@ fn cursor_store_hatch_run_is_labelled_and_rebuilds() {
         .iter()
         .all(|envelope| envelope.session.origin_kind.as_deref() == Some("cursor_store")));
 }
+
+// ---- Cursor compaction history ----
+
+/// A Cursor store after compactions: the root lists its messages (field 1)
+/// and every compaction archive (field 13, oldest first). Each archive lists
+/// the messages it summarized away (field 1), repeats the summary text
+/// (field 2), carries a count this reader skips (field 3) and names the
+/// summary message (field 4), as real stores do (2026-12-10).
+fn write_compacted_cursor_store(
+    path: &Path,
+    root_byte: u8,
+    messages: &[(u8, serde_json::Value)],
+    archives: &[(u8, Vec<u8>, u8)],
+) {
+    write_cursor_store(path, root_byte, messages);
+    let store = rusqlite::Connection::open(path).unwrap();
+    let id_field = |field: u8, byte: u8| {
+        let mut out = vec![(field << 3) | 2, 0x20];
+        out.extend_from_slice(&[byte; 32]);
+        out
+    };
+    let mut root: Vec<u8> = messages
+        .iter()
+        .flat_map(|(byte, _)| id_field(1, *byte))
+        .collect();
+    for (archive_byte, archived, summary_byte) in archives {
+        let mut archive: Vec<u8> = archived
+            .iter()
+            .flat_map(|byte| id_field(1, *byte))
+            .collect();
+        archive.extend([0x12, 0x07]);
+        archive.extend(b"Summary");
+        archive.extend([0x18, 0x04]);
+        archive.extend(id_field(4, *summary_byte));
+        store
+            .execute(
+                "INSERT OR IGNORE INTO blobs (id, data) VALUES (?1, ?2)",
+                rusqlite::params![blob_id(*archive_byte), archive],
+            )
+            .unwrap();
+        root.extend(id_field(13, *archive_byte));
+    }
+    store
+        .execute(
+            "INSERT OR REPLACE INTO blobs (id, data) VALUES (?1, ?2)",
+            rusqlite::params![blob_id(root_byte), root],
+        )
+        .unwrap();
+}
+
+fn cursor_system(text: &str) -> serde_json::Value {
+    serde_json::json!({"role":"system","content":text})
+}
+
+fn cursor_user_info(text: &str) -> serde_json::Value {
+    serde_json::json!({"role":"user","content":[{"type":"text","text":format!("<user_info>{text}</user_info>")}]})
+}
+
+fn cursor_summary(text: &str) -> serde_json::Value {
+    serde_json::json!({
+        "role":"user",
+        "content": format!("Your conversation was summarized due to context constraints.\n<summary_content>{text}</summary_content>"),
+        "providerOptions":{"cursor":{"isSummary":true}}
+    })
+}
+
+/// The conversation rows of an epoch in order: every envelope's render rows
+/// but system context and reasoning.
+fn served_rows(envelopes: &[StorageV2Envelope], epoch: &str) -> Vec<(String, String)> {
+    let mut rows: Vec<&StorageV2RenderRecord> = envelopes
+        .iter()
+        .filter(|envelope| envelope.source_epoch == epoch)
+        .filter_map(|envelope| envelope.render.as_ref())
+        .flat_map(|render| render.records.iter())
+        .filter(|record| record.role != "system" || record.item.compaction.is_some())
+        .filter(|record| record.branch_kind.as_deref() != Some("reasoning"))
+        .collect();
+    rows.sort_by_key(|record| {
+        (
+            record.order_time_us,
+            record.source_position,
+            record.event_subordinal,
+        )
+    });
+    rows.into_iter()
+        .map(|record| {
+            let text = record.content_text.clone().unwrap_or_default();
+            if record.item.compaction.is_some() {
+                ("compaction".to_string(), text)
+            } else {
+                (record.role.clone(), text)
+            }
+        })
+        .filter(|(role, text)| !(role == "assistant" && text.is_empty()))
+        .collect()
+}
+
+fn texts(rows: &[(String, String)]) -> Vec<String> {
+    rows.iter()
+        .map(|(role, text)| {
+            if role == "compaction" {
+                let summary = text
+                    .split("<summary_content>")
+                    .nth(1)
+                    .and_then(|rest| rest.split("</summary_content>").next())
+                    .unwrap_or_default();
+                format!("compaction: {summary}")
+            } else {
+                format!("{role}: {text}")
+            }
+        })
+        .collect()
+}
+
+/// Cursor compacts by writing a short new root. The served session must keep
+/// every message from before each compaction, each compaction as its row in
+/// the place Cursor compacted, and a host must rebuild it from the stored
+/// records and the witness alone. A parser revision replay keeps it all too.
+#[test]
+fn cursor_compactions_keep_the_whole_conversation_and_rebuild_on_the_host() {
+    for batch in [u64::MAX / 2, 1] {
+        let _guard = crate::console_adapter::agent_state_guard();
+        let dir = tempfile::tempdir().unwrap();
+        let store_dir = dir
+            .path()
+            .join("cursor/chats/workspace")
+            .join(CURSOR_CONVERSATION);
+        fs::create_dir_all(&store_dir).unwrap();
+        let path = store_dir.join("store.db");
+        let (p1, a1, p2, a2, a3, p3, a4, a5) = (0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18);
+        let (summary_one, summary_two, archive_one, archive_two) = (0x21, 0x22, 0x31, 0x32);
+        temp_env::with_vars(
+            [
+                (
+                    "CURSOR_HOME",
+                    Some(dir.path().join("cursor").into_os_string()),
+                ),
+                (
+                    "XDG_CONFIG_HOME",
+                    Some(dir.path().join("config").into_os_string()),
+                ),
+                (
+                    "LONGHOUSE_HOME",
+                    Some(dir.path().join("longhouse").into_os_string()),
+                ),
+            ],
+            || {
+                let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+                let mut envelopes = Vec::new();
+                // Before any compaction.
+                write_cursor_store(
+                    &path,
+                    0xa1,
+                    &[
+                        (0x01, cursor_system("system one")),
+                        (0x02, cursor_user_info("info one")),
+                        (p1, user("do work")),
+                        (a1, assistant("first answer")),
+                        (p2, user("keep going")),
+                        (a2, assistant("working on it")),
+                    ],
+                );
+                envelopes.extend(ship_cursor(&mut conn, &path, batch));
+                // Compacted mid-turn: the prompt in progress is carried into
+                // the new root ahead of the summary.
+                write_compacted_cursor_store(
+                    &path,
+                    0xa2,
+                    &[
+                        (0x03, cursor_system("system two")),
+                        (0x04, cursor_user_info("info two")),
+                        (p2, user("keep going")),
+                        (summary_one, cursor_summary("first summary")),
+                        (a3, assistant("after the first compaction")),
+                    ],
+                    &[(archive_one, vec![p1, a1, p2, a2], summary_one)],
+                );
+                envelopes.extend(ship_cursor(&mut conn, &path, batch));
+                // Compacted again as a prompt arrived: the prompt follows the
+                // summary in the new root.
+                // a4 answered the third request before the second compaction;
+                // only the archive lists it now.
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute(
+                        "INSERT INTO blobs (id, data) VALUES (?1, ?2)",
+                        rusqlite::params![
+                            blob_id(a4),
+                            serde_json::to_vec(&assistant("third answer")).unwrap()
+                        ],
+                    )
+                    .unwrap();
+                write_compacted_cursor_store(
+                    &path,
+                    0xa3,
+                    &[
+                        (0x05, cursor_system("system three")),
+                        (0x06, cursor_user_info("info three")),
+                        (summary_two, cursor_summary("second summary")),
+                        (p3, user("third request")),
+                        (a5, assistant("after the second compaction")),
+                    ],
+                    &[
+                        (archive_one, vec![p1, a1, p2, a2], summary_one),
+                        (archive_two, vec![p2, a3, p3, a4], summary_two),
+                    ],
+                );
+                envelopes.extend(ship_cursor(&mut conn, &path, batch));
+
+                let expected = vec![
+                    "user: do work",
+                    "assistant: first answer",
+                    "user: keep going",
+                    "assistant: working on it",
+                    "compaction: first summary",
+                    "assistant: after the first compaction",
+                    "user: third request",
+                    "assistant: third answer",
+                    "compaction: second summary",
+                    "assistant: after the second compaction",
+                ];
+                let latest = envelopes.last().unwrap().source_epoch.clone();
+                assert_eq!(
+                    texts(&served_rows(&envelopes, &latest)),
+                    expected,
+                    "batch {batch}: the epoch after two compactions serves the whole conversation"
+                );
+                let mismatches = cursor_rebuild_mismatches(&envelopes);
+                assert!(
+                    mismatches.is_empty(),
+                    "batch {batch}: {}",
+                    mismatches.join("\n")
+                );
+
+                // The archives decide the rebuild: a witness without them
+                // indexes the current root alone and rebuilds differently.
+                let mut stripped = envelopes.clone();
+                for envelope in &mut stripped {
+                    envelope.facts[0].payload["cursor"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("compaction_archives");
+                }
+                assert!(
+                    !cursor_rebuild_mismatches(&stripped).is_empty(),
+                    "batch {batch}: stripping compaction_archives did not change the rebuild"
+                );
+
+                // A parser revision bump replays the store from the start and
+                // still serves every compaction's history.
+                let opaque = cursor_store::cursor_opaque_source_id(CURSOR_CONVERSATION);
+                let epoch = source_epoch::active_source_epoch(&conn, "cursor", &opaque)
+                    .unwrap()
+                    .unwrap();
+                conn.execute(
+                    "UPDATE source_epoch_registry SET source_revision = 'cursor-store-render-old'
+                     WHERE source_epoch = ?1",
+                    [epoch.to_string()],
+                )
+                .unwrap();
+                let replay = ship_cursor(&mut conn, &path, batch);
+                let replayed = replay.last().unwrap().source_epoch.clone();
+                assert_ne!(replayed, epoch.to_string());
+                assert_eq!(
+                    texts(&served_rows(&replay, &replayed)),
+                    expected,
+                    "batch {batch}: a replay serves the whole conversation"
+                );
+                let mut all = envelopes;
+                all.extend(replay);
+                let mismatches = cursor_rebuild_mismatches(&all);
+                assert!(
+                    mismatches.is_empty(),
+                    "batch {batch}: {}",
+                    mismatches.join("\n")
+                );
+            },
+        );
+    }
+}
