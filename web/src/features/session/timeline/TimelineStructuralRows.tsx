@@ -93,19 +93,10 @@ export function ActionRow({ action }: { action: TimelineAction }) {
   );
 }
 
-export function TurnEndRow({
-  turnEnd,
-  livePendingAgents = 0,
-}: {
-  turnEnd: AgentEventTurnEnd | null | undefined;
-  livePendingAgents?: number;
-}) {
+export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | undefined }) {
   if (!turnEnd) return null;
-  const effectiveTurnEnd =
-    livePendingAgents > 0 && !(turnEnd.pending_background_agents && turnEnd.pending_background_agents > 0)
-      ? { ...turnEnd, pending_background_agents: livePendingAgents }
-      : turnEnd;
-  const formatted = formatTurnEndPresentation(effectiveTurnEnd);
+  // The footer is the record of the moment the turn ended; what runs now is the status strip's.
+  const formatted = formatTurnEndPresentation(turnEnd);
   const text = [formatted.label, formatted.doneAt].filter(Boolean).join(" · ");
   const modifier =
     formatted.tone === "error"
@@ -119,7 +110,7 @@ export function TurnEndRow({
     <div
       className={`tl-turn-end${modifier}`}
       data-testid="session-turn-end"
-      data-turn-outcome={effectiveTurnEnd.outcome ?? "completed"}
+      data-turn-outcome={turnEnd.outcome ?? "completed"}
       data-turn-tone={formatted.tone}
     >
       <span className="tl-turn-end__icon" aria-hidden="true">

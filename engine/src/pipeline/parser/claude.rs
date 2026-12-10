@@ -114,6 +114,9 @@ pub(super) struct ParsedTaskNotification {
     /// True when the notice reports an interim pause (e.g. a subagent waiting
     /// on its own background work) rather than a terminal exit.
     interim: bool,
+    /// Further tasks the same notice is about: Claude's resume notice lists
+    /// every task it marked stopped, one `<task-id>` each.
+    also_task_ids: Vec<String>,
 }
 
 pub(super) fn claude_subagent_id_from_label(label: &str) -> Option<String> {
@@ -417,6 +420,24 @@ pub(super) fn claude_verified_task_notification_summary(content: &str) -> Option
     ))
 }
 
+/// Every `<task-id>` in a notice body, without Claude's internal
+/// `__orphan_summary__` scan markers.
+fn claude_task_ids(body: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = body;
+    while let Some((_, after_open)) = rest.split_once("<task-id>") {
+        let Some(end) = after_open.find("</task-id>") else {
+            break;
+        };
+        let id = after_open[..end].trim();
+        if !id.is_empty() && !id.starts_with("__orphan_summary") {
+            ids.push(bounded_text(id, 255));
+        }
+        rest = &after_open[end + "</task-id>".len()..];
+    }
+    ids
+}
+
 fn claude_task_tag_slice<'a>(body: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
@@ -468,10 +489,10 @@ pub(super) fn parse_claude_task_notifications(content: &str) -> Vec<ParsedTaskNo
             .filter(|s| !s.is_empty())
             .map(|s| bounded_text(&decode_xml_entities(s), 2_000));
         let interim = claude_task_notification_is_interim(summary.as_deref(), note.as_deref());
+        let mut task_ids = claude_task_ids(body).into_iter();
         out.push(ParsedTaskNotification {
-            task_id: claude_task_tag_slice(body, "task-id")
-                .filter(|s| !s.is_empty())
-                .map(|s| bounded_text(s, 255)),
+            task_id: task_ids.next(),
+            also_task_ids: task_ids.collect(),
             tool_use_id: claude_task_tag_slice(body, "tool-use-id")
                 .filter(|s| !s.is_empty())
                 .map(|s| bounded_text(s, 255)),
@@ -1073,7 +1094,21 @@ fn emit_claude_task_notification_facts(
     facts: &mut Vec<ParsedProviderFact>,
     _claude: &mut ClaudeParseState,
 ) {
-    let notifications = parse_claude_task_notifications(notif_raw);
+    let notifications = parse_claude_task_notifications(notif_raw)
+        .into_iter()
+        .flat_map(|notif| {
+            // One item per task, so each task's end is its own entry.
+            let also: Vec<ParsedTaskNotification> = notif
+                .also_task_ids
+                .iter()
+                .map(|task_id| ParsedTaskNotification {
+                    task_id: Some(task_id.clone()),
+                    status: notif.status.clone(),
+                    ..ParsedTaskNotification::default()
+                })
+                .collect();
+            std::iter::once(notif).chain(also)
+        });
     let mut seen_in_line = HashSet::new();
     let mut unseen = Vec::new();
     for notif in notifications {
@@ -1131,6 +1166,78 @@ fn emit_claude_task_notification_facts(
         line_offset,
         Value::Object(payload),
     );
+}
+
+/// Background work a Claude tool result started or stopped, as task facts.
+///
+/// A Bash command sent to the background (`run_in_background`, a timeout, or
+/// the user backgrounding it) returns `backgroundTaskId`, and an async Agent
+/// returns `agentId` with `isAsync`. Each is a `delegation.background` start;
+/// its `<task-notification>` is the end. `TaskStop` ends a task without a
+/// notice, so its result is the end. A turn end's sealed count of the work it
+/// left running is folded from these (`background_tasks.pending_at_turn_ends`).
+fn emit_claude_background_task_facts(
+    result: &Value,
+    tool_use_id: Option<&str>,
+    at: DateTime<Utc>,
+    line_offset: u64,
+    facts: &mut Vec<ParsedProviderFact>,
+) {
+    let text = |key: &str| {
+        result
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let start = if let Some(task_id) = text("backgroundTaskId") {
+        Some((task_id, "Bash", None))
+    } else if result.get("isAsync").and_then(Value::as_bool) == Some(true) {
+        text("agentId").map(|agent_id| (agent_id, "Agent", text("description")))
+    } else {
+        None
+    };
+    if let Some((task_id, tool_name, summary)) = start {
+        let mut payload = serde_json::Map::new();
+        payload.insert(
+            "task_id".to_string(),
+            Value::from(bounded_text(task_id, 255)),
+        );
+        payload.insert("tool_name".to_string(), Value::from(tool_name));
+        if let Some(call_id) = tool_use_id {
+            payload.insert(
+                "tool_use_id".to_string(),
+                Value::from(bounded_text(call_id, 255)),
+            );
+        }
+        if let Some(summary) = summary {
+            payload.insert(
+                "summary".to_string(),
+                Value::from(bounded_text(summary, 255)),
+            );
+        }
+        push_claude_fact(
+            facts,
+            "delegation.background",
+            at,
+            line_offset,
+            Value::Object(payload),
+        );
+        return;
+    }
+    if let (Some(task_id), Some(_)) = (text("task_id"), text("task_type")) {
+        push_claude_fact(
+            facts,
+            "delegation.task_notification",
+            at,
+            line_offset,
+            serde_json::json!({
+                "task_id": bounded_text(task_id, 255),
+                "status": "stopped",
+                "source": "claude_task_stop",
+            }),
+        );
+    }
 }
 
 pub(super) fn extract_claude_provider_facts(
@@ -1787,6 +1894,13 @@ pub(super) fn extract_claude_provider_facts(
                             }
                         }
                     }
+                    emit_claude_background_task_facts(
+                        &result_val,
+                        parent_tool_call_id.as_deref(),
+                        at,
+                        line_offset,
+                        facts,
+                    );
                 }
             }
             if claude_user_has_interrupt_marker(obj) {

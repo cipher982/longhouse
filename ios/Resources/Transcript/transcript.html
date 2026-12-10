@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RRDbWnKPhAUbahcToohZ/f0zQLnME03MXnvlJKnZj9s='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-41jDiH8iDcm4/86xJpHIIy4rlg7zm50tYLoc/j9Moo0='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -7026,7 +7026,7 @@ summary:has(> .run-dot) {
 		const failed = outcome === "error" || outcome === "failed";
 		const stopped = failed || outcome === "aborted" || outcome === "interrupted";
 		const pendingAgents = !stopped && typeof turnEnd.pending_background_agents === "number" && Number.isFinite(turnEnd.pending_background_agents) && turnEnd.pending_background_agents > 0 ? Math.round(turnEnd.pending_background_agents) : null;
-		const pendingWork = pendingAgents !== null ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}` : !stopped && (turnEnd.pending_background?.count ?? 0) > 0 ? turnEnd.pending_background?.summary?.trim() || null : null;
+		const pendingWork = stopped ? null : (turnEnd.pending_background?.count ?? 0) > 0 ? turnEnd.pending_background?.summary?.trim() || null : pendingAgents !== null ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}` : null;
 		const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
 		const hook = turnEnd.stop_hook_summary?.trim();
 		const omitZeroDuration = turnEnd.duration_ms <= 0;

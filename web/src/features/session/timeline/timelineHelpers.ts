@@ -1,5 +1,4 @@
-import type { AgentEvent, AgentEventTurnEnd, SessionStateFacts } from "@/shared/api/agents";
-import { delegationEvidenceIsLive } from "@/shared/session/activityEvidence";
+import type { AgentEvent, AgentEventTurnEnd } from "@/shared/api/agents";
 import type { ActivityGroup, SubagentChild, TimelineItem, ToolInteraction } from "@/shared/session/model";
 import {
   describeCompaction,
@@ -361,25 +360,5 @@ export function hasAnyLiteBodies(items: TimelineItem[]): boolean {
       : item.kind === "activity_group"
         ? item.group.interactions.some(hasLiteBodies)
         : false,
-  );
-}
-
-export function countLivePendingAgents(
-  liveDelegation: SessionStateFacts["delegation"] | null | undefined,
-  delegationClockMs: number,
-): number {
-  if (!liveDelegation || liveDelegation.state !== "pending") return 0;
-  if (!delegationEvidenceIsLive(liveDelegation, delegationClockMs)) return 0;
-  const visible = (liveDelegation.items ?? []).filter((item) => !(item as { internal?: boolean | null }).internal);
-  const agentItems = visible.filter((item) => {
-    const k = (item.kind ?? "").trim().toLowerCase();
-    return k === "subagent" || k === "agent" || k === "teammate" || k === "workflow";
-  });
-  if (agentItems.length > 0) return agentItems.length;
-  return (
-    (liveDelegation.kinds?.subagent ?? 0) +
-    (liveDelegation.kinds?.agent ?? 0) +
-    (liveDelegation.kinds?.teammate ?? 0) +
-    (liveDelegation.kinds?.workflow ?? 0)
   );
 }

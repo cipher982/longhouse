@@ -138,11 +138,11 @@ def turn_ends_by_event(
     A turn end is where the main loop stopped, not proof that the session is
     done: background work it started can still be running and wake it again.
     The end says what was still running at that point of the transcript, as
-    the provider counted it (Claude's `pendingBackgroundAgentCount`) or, when
-    the provider writes no count, as catalogd sealed it beside the turn end
-    when it was written (`turn.pending_background`, counted from the
-    transcript's own task starts and ends, Antigravity `task-N`). It records
-    that moment and is never restated from live state.
+    catalogd sealed it beside the turn end when it was written
+    (`turn.pending_background`, from the transcript's own task starts and
+    ends), with the provider's own agent count in place of the sealed one when
+    it writes one (Claude's `pendingBackgroundAgentCount`). It records that
+    moment and is never restated from live state.
     """
     sealed = _sealed_pending_by_position(facts)
     ordered = sorted(
@@ -193,6 +193,7 @@ def turn_ends_by_event(
                 **({"stop_hook_summary": existing["stop_hook_summary"]} if "stop_hook_summary" in existing else {}),
                 **({"source": existing["source"]} if "source" in existing else {}),
             }
+            _set_pending(decorations[anchor], sealed.get(_fact_position(fact)), existing)
         else:
             existing = dict(decorations.get(anchor) or {})
             duration_val = payload.get("duration_ms") if isinstance(payload.get("duration_ms"), int) else existing.get("duration_ms", 0)
@@ -219,10 +220,7 @@ def turn_ends_by_event(
                 entry["source"] = source.strip()
             elif "source" in existing:
                 entry["source"] = existing["source"]
-            if "pending_background_agents" not in entry:
-                pending = sealed.get(_fact_position(fact))
-                if pending is not None:
-                    entry["pending_background"] = pending
+            _set_pending(entry, sealed.get(_fact_position(fact)), existing)
             decorations[anchor] = entry
     return decorations
 
@@ -231,18 +229,35 @@ def _fact_position(fact: Mapping[str, Any]) -> tuple[object, object]:
     return (fact.get("source_epoch"), fact.get("source_position"))
 
 
-def _sealed_pending_by_position(facts: list[dict[str, Any]]) -> dict[tuple[object, object], dict[str, Any]]:
-    """Each sealed `turn.pending_background`, by the position of the turn end it belongs to."""
-    sealed: dict[tuple[object, object], dict[str, Any]] = {}
+def _sealed_pending_by_position(facts: list[dict[str, Any]]) -> dict[tuple[object, object], dict[str, int]]:
+    """Each sealed `turn.pending_background`'s count by kind, by the position of the turn end it belongs to."""
+    sealed: dict[tuple[object, object], dict[str, int]] = {}
     for fact in facts:
         if fact.get("kind") != TURN_PENDING_BACKGROUND:
             continue
         kinds = fact["payload"].get("kinds")
         if isinstance(kinds, Mapping):
-            pending = pending_background({str(kind): int(count) for kind, count in kinds.items() if type(count) is int})
-            if pending is not None:
-                sealed[_fact_position(fact)] = pending
+            sealed[_fact_position(fact)] = {str(kind): int(count) for kind, count in kinds.items() if type(count) is int and count > 0}
     return sealed
+
+
+def _set_pending(entry: dict[str, Any], sealed_kinds: Mapping[str, int] | None, existing: Mapping[str, Any]) -> None:
+    """What the turn end left running: its seal, with the provider's own agent count in place of the sealed one."""
+    if sealed_kinds is None and "pending_background" in existing:
+        entry["pending_background"] = existing["pending_background"]
+        return
+    pending = turn_pending(sealed_kinds, entry.get("pending_background_agents"))
+    if pending is not None:
+        entry["pending_background"] = pending
+
+
+def turn_pending(sealed_kinds: Mapping[str, int] | None, provider_agents: object) -> dict[str, Any] | None:
+    kinds = dict(sealed_kinds or {})
+    if type(provider_agents) is int:
+        kinds.pop("subagent", None)
+        if provider_agents > 0:
+            kinds["subagent"] = provider_agents
+    return pending_background(kinds)
 
 
 def pending_background(kinds: Mapping[str, int]) -> dict[str, Any] | None:
@@ -283,18 +298,20 @@ def last_turn(facts: list[dict[str, Any]], decorations: dict[str, dict[str, Any]
         event_id = next((eid for eid, turn in decorations.items() if turn.get("ended_at") == ended_at), None)
         anchored = decorations.get(event_id, {}) if event_id is not None else {}
         pending_bg = latest_duration["payload"].get("pending_background_agents")
+        pending = turn_pending(_sealed_pending_by_position(facts).get(_fact_position(latest_duration)), pending_bg)
         return {
             "duration_ms": latest_duration["payload"]["duration_ms"],
             "ended_at": ended_at,
             "event_id": event_id,
             "outcome": anchored.get("outcome") or _turn_outcome(latest_duration["payload"]),
             **({"pending_background_agents": pending_bg} if type(pending_bg) is int and pending_bg > 0 else {}),
+            **({"pending_background": pending} if pending is not None else {}),
         }
     assert latest_end is not None
     ended_at = latest_end["at"].isoformat()
     event_id = next((eid for eid, turn in decorations.items() if turn.get("ended_at") == ended_at), None)
     payload = latest_end["payload"]
-    pending = _sealed_pending_by_position(facts).get(_fact_position(latest_end))
+    pending = turn_pending(_sealed_pending_by_position(facts).get(_fact_position(latest_end)), None)
     return {
         "duration_ms": int(payload["duration_ms"]) if isinstance(payload.get("duration_ms"), int) else 0,
         "ended_at": ended_at,

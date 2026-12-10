@@ -602,11 +602,12 @@ def test_export_session_replay_tape_produces_valid_workspace_snapshot_tape(live_
     assert tape["steps"][0]["step"]["subagents"][0]["title"] == "W2: first import experience"
 
 
-def test_claude_console_and_hook_cross_source_stamps_tail_turn_end(live_catalog, live_catalog_client):  # noqa: F811
+def test_claude_console_and_hook_cross_source_live_delegation_leaves_the_turn_end_record_alone(live_catalog, live_catalog_client):  # noqa: F811
     """End-to-end Claude Console + Claude Hook scenario:
     - Console reports nested depth-1/depth-2 agents plus a live monitor.
     - A newer agents-only Hook snapshot does NOT drop the monitor.
-    - Tail stop_hook_summary turn_end gets pending_background_agents=2 (agents only, never monitor).
+    - The tail stop_hook_summary turn_end is a record of the transcript and is
+      never restated from that live state; live work is the status strip's.
     """
     from datetime import UTC
     from datetime import datetime
@@ -785,14 +786,15 @@ def test_claude_console_and_hook_cross_source_stamps_tail_turn_end(live_catalog,
     assert by_id["a-child"]["parent_agent_id"] == "a-root"
     assert by_id["a-child"]["spawn_depth"] == 2
 
-    # Tail turn_end must be stamped with pending_background_agents == 2 (never counting monitor).
+    # The tail turn_end says only what the transcript recorded: nothing was started in it.
     turn_ends = [
         item["event"]["turn_end"]
         for item in ws["projection"]["items"]
         if isinstance(item.get("event"), dict) and item["event"].get("turn_end") is not None
     ]
     assert len(turn_ends) == 1
-    assert turn_ends[0]["pending_background_agents"] == 2
+    assert "pending_background_agents" not in turn_ends[0]
+    assert "pending_background" not in turn_ends[0]
     assert turn_ends[0]["source"] == "stop_hook_summary"
 
 

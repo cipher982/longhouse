@@ -762,36 +762,6 @@ def _workspace_envelope(
     }
 
 
-_LIVE_AGENT_DELEGATION_KINDS = frozenset({"subagent", "agent", "teammate", "workflow"})
-
-
-def _live_pending_agent_count(session: object) -> int:
-    """Count live pending delegated agents (never shells or monitors) on a session."""
-    session_state = getattr(session, "session_state", None)
-    delegation = getattr(session_state, "delegation", None)
-    if delegation is None or getattr(delegation, "state", None) != "pending":
-        return 0
-    items = getattr(delegation, "items", None)
-    if isinstance(items, list):
-        agent_count = sum(
-            1
-            for item in items
-            if not getattr(item, "internal", False) and str(getattr(item, "kind", "") or "").strip().lower() in _LIVE_AGENT_DELEGATION_KINDS
-        )
-        if agent_count > 0:
-            return agent_count
-    kinds = getattr(delegation, "kinds", None)
-    if isinstance(kinds, Mapping):
-        kind_count = sum(
-            int(amount)
-            for kind, amount in kinds.items()
-            if str(kind).strip().lower() in _LIVE_AGENT_DELEGATION_KINDS and isinstance(amount, int) and amount > 0
-        )
-        if kind_count > 0:
-            return kind_count
-    return 0
-
-
 def _notice_item(
     *, session_id: UUID, event_id: str, at: datetime, content_text: str, api_error: dict[str, Any] | None
 ) -> dict[str, object]:
@@ -1072,21 +1042,6 @@ def _page_items(
         or (anchor == "start" and page is not None and page.get("has_more") is False)
     )
     turn_ends = turn_ends_by_event(facts, events, page_is_tail=page_is_tail)
-    if page_is_tail and not is_closed and turn_ends:
-        live_agent_count = _live_pending_agent_count(session)
-        if live_agent_count > 0:
-            # Stamp the tail turn_end when live background agents are still running
-            # so Web and iOS both render the turn-end marker as pending instead of
-            # "Done" on providers (e.g. Claude Console) whose stop_hook_summary
-            # closes the turn without pending_background_agents.
-            for event in reversed(events):
-                ev_id = str(event["event_id"])
-                tail_te = turn_ends.get(ev_id)
-                if tail_te is not None:
-                    existing_pending = tail_te.get("pending_background_agents")
-                    if not (type(existing_pending) is int and existing_pending > 0):
-                        turn_ends = {**turn_ends, ev_id: {**tail_te, "pending_background_agents": live_agent_count}}
-                    break
     facts_by_pos = _index_facts_by_position(facts)
     attached_api_error_positions: set[int] = set()
     projected_with_ts: list[tuple[datetime, int, dict[str, object]]] = []

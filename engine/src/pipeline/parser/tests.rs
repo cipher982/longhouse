@@ -140,6 +140,102 @@ fn claude_orphan_task_summary_is_calm_and_keeps_the_raw_line() {
     );
     assert_eq!(event.raw_type, "claude_task_notification");
     assert_eq!(event.raw_line.as_deref(), Some(raw_line.as_str()));
+    // Each task the notice marked stopped is its own end; the scan marker is not a task.
+    let ends: Vec<(String, String)> = result
+        .provider_facts
+        .iter()
+        .filter(|f| f.kind == "delegation.task_notification")
+        .flat_map(|f| {
+            let mut entries = vec![f.payload.clone()];
+            if let Some(extra) = f.payload.get("additional_items").and_then(Value::as_array) {
+                entries.extend(extra.iter().cloned());
+            }
+            entries
+        })
+        .map(|e| {
+            (
+                e["task_id"].as_str().unwrap().to_string(),
+                e["status"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ends,
+        vec![
+            ("task-a".to_string(), "stopped".to_string()),
+            ("task-b".to_string(), "stopped".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn claude_background_work_starts_and_task_stop_ends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let result_line = |uuid: &str, call: &str, result: Value| {
+        json!({
+            "type": "user",
+            "uuid": uuid,
+            "timestamp": "2026-12-10T12:00:00.000Z",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": call, "content": "ok"}]},
+            "toolUseResult": result,
+        })
+        .to_string()
+    };
+    let shell = result_line(
+        "u1",
+        "toolu_shell",
+        json!({"stdout": "", "stderr": "", "interrupted": false, "backgroundTaskId": "b7yd22m0l"}),
+    );
+    let agent = result_line(
+        "u2",
+        "toolu_agent",
+        json!({"isAsync": true, "status": "async_launched", "agentId": "a3d88a73f7c940152", "description": "Review the branch"}),
+    );
+    let foreground = result_line(
+        "u3",
+        "toolu_fg",
+        json!({"stdout": "done", "stderr": "", "interrupted": false}),
+    );
+    let stop = result_line(
+        "u4",
+        "toolu_stop",
+        json!({"message": "Successfully stopped task: b7yd22m0l (make dev)", "task_id": "b7yd22m0l", "task_type": "local_bash", "command": "make dev"}),
+    );
+    let path = make_jsonl_file(
+        dir.path(),
+        "claude-background-work.jsonl",
+        &[
+            shell.as_str(),
+            agent.as_str(),
+            foreground.as_str(),
+            stop.as_str(),
+        ],
+    );
+
+    let result = parse_session_file(&path, 0).unwrap();
+    let starts: Vec<&Value> = result
+        .provider_facts
+        .iter()
+        .filter(|f| f.kind == "delegation.background")
+        .map(|f| &f.payload)
+        .collect();
+    assert_eq!(
+        starts,
+        vec![
+            &json!({"task_id": "b7yd22m0l", "tool_name": "Bash", "tool_use_id": "toolu_shell"}),
+            &json!({"task_id": "a3d88a73f7c940152", "tool_name": "Agent", "tool_use_id": "toolu_agent", "summary": "Review the branch"}),
+        ]
+    );
+    let ends: Vec<&Value> = result
+        .provider_facts
+        .iter()
+        .filter(|f| f.kind == "delegation.task_notification")
+        .map(|f| &f.payload)
+        .collect();
+    assert_eq!(
+        ends,
+        vec![&json!({"task_id": "b7yd22m0l", "status": "stopped", "source": "claude_task_stop"})]
+    );
 }
 
 #[test]

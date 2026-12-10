@@ -1,5 +1,5 @@
 {
-  "fact_count": 25,
+  "fact_count": 26,
   "facts": [
     {
       "kind": "step.usage",
@@ -74,6 +74,17 @@
             "provider_session_id": "a1b2c3d"
           }
         ]
+      }
+    },
+    {
+      "kind": "delegation.background",
+      "at": "2026-11-14T10:00:05Z",
+      "source_offset": 926,
+      "payload": {
+        "summary": "Audit backend signals",
+        "task_id": "a1b2c3d",
+        "tool_name": "Agent",
+        "tool_use_id": "tu-agent-1"
       }
     },
     {

@@ -1668,6 +1668,8 @@ describe("TimelinePane turn footers", () => {
           ended_at: "2026-12-07T23:34:07Z",
           outcome: "completed",
           source: "stop_hook_summary",
+          // Sealed by catalogd from the transcript's agent starts when the end was written.
+          pending_background: { count: 2, kinds: { subagent: 2 }, summary: "2 agents" },
         },
       },
     };

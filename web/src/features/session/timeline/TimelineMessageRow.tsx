@@ -84,7 +84,6 @@ export const MessageRow = memo(function MessageRow({
   send = null,
   viaLonghouse = false,
   apiErrorRecovered = false,
-  livePendingAgents = 0,
 }: {
   event: Extract<TimelineItem, { kind: "message" }>["event"];
   renderMedia: boolean;
@@ -94,7 +93,6 @@ export const MessageRow = memo(function MessageRow({
   /** The row echoes a Longhouse send the server did not stamp with its origin. */
   viaLonghouse?: boolean;
   apiErrorRecovered?: boolean;
-  livePendingAgents?: number;
 }) {
   const isUser = event.role === "user";
   const imageCount = (isUser && event.input_origin?.attachment_count) || 0;
@@ -250,7 +248,7 @@ export const MessageRow = memo(function MessageRow({
           <span className="tl-api-error__title">{inlineApiError.title}</span>
         </div>
       ) : null}
-      <TurnEndRow turnEnd={event.turn_end} livePendingAgents={livePendingAgents} />
+      <TurnEndRow turnEnd={event.turn_end} />
     </div>
   );
 });

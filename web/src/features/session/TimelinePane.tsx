@@ -1,7 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { EmptyState, Spinner } from "@/shared/ui";
-import { useWallClock } from "@/shared/hooks/useWallClock";
 import {
   TimelineLivenessProvider,
   type TimelineLiveness,
@@ -19,7 +18,6 @@ import {
   buildSubagentTaskMap,
   computeLastProgressIndex,
   computeNarration,
-  countLivePendingAgents,
   filterTimelineItems,
   hasAnyLiteBodies,
   type EventFilter,
@@ -287,13 +285,6 @@ export const TimelinePane = memo(function TimelinePane({
     hasPreviousPage,
   });
 
-  const liveDelegation = liveness?.facts?.delegation;
-  const delegationClockMs = useWallClock(liveDelegation?.state === "pending");
-  const livePendingAgents = useMemo(
-    () => countLivePendingAgents(liveDelegation, delegationClockMs),
-    [liveDelegation, delegationClockMs],
-  );
-
   const showScopedLoading = loading && filteredItems.length === 0;
   const showScopedError = !loading && !!error && filteredItems.length === 0;
 
@@ -429,7 +420,6 @@ export const TimelinePane = memo(function TimelinePane({
                   messageRowKey,
                   foldIdentity,
                   lastProgressIndex,
-                  livePendingAgents,
                   selectedKey,
                   onSelectKey,
                   expandedTools,

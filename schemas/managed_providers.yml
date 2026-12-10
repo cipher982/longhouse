@@ -1264,7 +1264,7 @@ providers:
       trigger: spawn_subagent
     delegation.background:
       disposition: implemented
-      raw_source: system/turn_duration.pendingBackgroundAgentCount
+      raw_source: "system/turn_duration.pendingBackgroundAgentCount (the agents still running at a turn end), plus a task start per toolUseResult.backgroundTaskId (a Bash command sent to the background) and per async Agent (toolUseResult.agentId with isAsync); the task's <task-notification>, a TaskStop result (task_id with task_type) or the resume notice listing every orphaned task id ends it. Catalogd seals what each turn end left running from these"
       entrypoints: [cli]
       first_seen_version: "2.1.259"
       fixture: engine/tests/fixtures/golden/claude/claude_fidelity_signals.jsonl

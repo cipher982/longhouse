@@ -1,11 +1,13 @@
 """Background tasks a session started, joined from its transcript facts.
 
-Antigravity returns a handle (``<conversation>/task-N``) for work it runs in
-the background: the parser records a ``delegation.background`` fact when a
-task starts and a ``delegation.task_notification`` fact when it finishes, is
-cancelled or fires, plus a ``*`` notice when the runtime drops every task at
-once. The transcript read uses this to settle the call that started each
-task; the session state uses it to list the tasks still running.
+A provider that returns a handle for work it runs in the background
+(Antigravity ``<conversation>/task-N``, Claude's ``backgroundTaskId`` for a
+Bash command and ``agentId`` for an async Agent) gets a ``delegation.background``
+fact when the task starts and a ``delegation.task_notification`` fact when it
+finishes, is stopped or fires, plus a ``*`` notice when the runtime drops every
+task at once. The transcript read uses this to settle the call that started
+each task; the session state uses it to list the tasks still running; catalogd
+seals what each turn end left running from it.
 """
 
 from __future__ import annotations
@@ -53,16 +55,18 @@ TASK_STATUS_CALL_STATE = {
 }
 TASK_NOTICE_FILL_KEYS = ("tool_use_id", "summary", "tool_name")
 
-# What each Antigravity tool runs when it backgrounds work, as a delegation
-# kind. Anything else is a plain task, which never makes an idle session read
-# as working. The engine's ACP monitor names live work the same way
-# (`background_call_kind` in engine/src/antigravity_acp.rs).
+# What each tool runs when it backgrounds work, as a delegation kind
+# (Antigravity's tools, then Claude's). Anything else is a plain task, which
+# never makes an idle session read as working. The engine's ACP monitor names
+# live work the same way (`background_call_kind` in engine/src/antigravity_acp.rs).
 TASK_KINDS = {
     "run_command": "shell",
     "invoke_subagent": "subagent",
     "invoke-subagent": "subagent",
     "swarm": "subagent",
     "schedule": "timer",
+    "bash": "shell",
+    "agent": "subagent",
 }
 
 
@@ -75,6 +79,11 @@ def is_timer(start: Mapping[str, Any]) -> bool:
     return str(start.get("tool_name") or "").lower() == "schedule"
 
 
+def is_child_session(start: Mapping[str, Any]) -> bool:
+    """A Claude async Agent runs as a child session with its own transcript and live head."""
+    return str(start.get("tool_name") or "") == "Agent"
+
+
 @dataclass
 class BackgroundTasks:
     """The session's background tasks, joined by task id.
@@ -83,8 +92,8 @@ class BackgroundTasks:
     ``task-N``) records a ``delegation.background`` fact naming the call that
     started the task, and a ``delegation.task_notification`` fact when it
     finishes, is cancelled or fires. The join is by task id, so it does not
-    depend on where either row falls in a page. Claude's
-    ``delegation.background`` (a pending-agent count, no task id) is not a task.
+    depend on where either row falls in a page. The ``delegation.background``
+    Claude writes at a turn end (a pending-agent count, no task id) is not a task.
     """
 
     started: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -206,33 +215,45 @@ def _fact_at(value: object) -> datetime:
 
 
 # The derived fact a turn end's background work is sealed into, at the turn
-# end's own position. Catalogd writes it once, when the turn end is stored.
+# end's own position. Catalogd writes one for every turn end, once, when the
+# turn end is stored: the count by kind, and the open tasks themselves so the
+# next turn end folds on from it instead of from the start of the transcript.
 TURN_PENDING_BACKGROUND = "turn.pending_background"
 TASK_FACT_KINDS = ("delegation.background", "delegation.task_notification")
+# A runtime that never reports some task ends (a process killed hard) must not
+# grow a seal without bound; the newest starts are kept.
+SEALED_OPEN_TASK_LIMIT = 256
 
 
-def pending_at_turn_ends(task_facts: list[tuple[int, str, Mapping[str, Any]]], turn_end_positions: list[int]) -> dict[int, dict[str, int]]:
-    """The background work still running at each turn end, counted by kind.
+def pending_at_turn_ends(
+    task_facts: list[tuple[int, str, Mapping[str, Any]]],
+    turn_end_positions: list[int],
+    *,
+    open_before: Mapping[str, str] | None = None,
+) -> dict[int, dict[str, str]]:
+    """The background tasks still running at each turn end: task id to kind.
 
     ``task_facts`` are (position, kind, payload) for one source, in any order:
-    task starts and task notices. A task runs at a turn end when it started
-    before it and neither its own end nor a stop of every task came before it.
-    Timers count: a timer is set to wake the loop, so a loop that stopped with
-    one set did not stop for good. The walk is one pass in source order, so
-    the answer depends only on what the transcript says before each end.
-    Turn ends with nothing running are left out.
+    task starts and task notices after the point ``open_before`` describes
+    (the tasks open there; empty for the start of the source). A task runs at
+    a turn end when it started before it and neither its own end nor a stop of
+    every task came before it. Timers count: a timer is set to wake the loop,
+    so a loop that stopped with one set did not stop for good. The walk is one
+    pass in source order, so the answer depends only on what the transcript
+    says before each end. Every end gets an entry, empty when nothing ran.
     """
-    open_tasks: dict[str, str] = {}
+    open_tasks: dict[str, str] = dict(open_before or {})
     ends = sorted(set(turn_end_positions))
-    result: dict[int, dict[str, int]] = {}
+    result: dict[int, dict[str, str]] = {}
     next_end = 0
     for position, kind, payload in sorted(task_facts, key=lambda fact: fact[0]):
         while next_end < len(ends) and ends[next_end] <= position:
-            _record_open(result, ends[next_end], open_tasks)
+            result[ends[next_end]] = _newest(open_tasks)
             next_end += 1
         if kind == "delegation.background":
             task_id = str(payload.get("task_id") or "").strip()
             if task_id:
+                open_tasks.pop(task_id, None)
                 open_tasks[task_id] = task_kind(payload)
         elif kind == "delegation.task_notification":
             for entry in task_notification_entries(payload):
@@ -244,13 +265,17 @@ def pending_at_turn_ends(task_facts: list[tuple[int, str, Mapping[str, Any]]], t
                 else:
                     open_tasks.pop(task_id, None)
     for position in ends[next_end:]:
-        _record_open(result, position, open_tasks)
+        result[position] = _newest(open_tasks)
     return result
 
 
-def _record_open(result: dict[int, dict[str, int]], position: int, open_tasks: Mapping[str, str]) -> None:
+def count_by_kind(open_tasks: Mapping[str, str]) -> dict[str, int]:
     kinds: dict[str, int] = {}
     for kind in open_tasks.values():
         kinds[kind] = kinds.get(kind, 0) + 1
-    if kinds:
-        result[position] = kinds
+    return kinds
+
+
+def _newest(open_tasks: Mapping[str, str]) -> dict[str, str]:
+    """The open tasks, oldest start first, capped at the newest ``SEALED_OPEN_TASK_LIMIT``."""
+    return dict(list(open_tasks.items())[-SEALED_OPEN_TASK_LIMIT:])

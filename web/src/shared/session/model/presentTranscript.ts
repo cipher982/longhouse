@@ -288,13 +288,14 @@ export function formatTurnEndPresentation(
       ? Math.round(turnEnd.pending_background_agents)
       : null;
 
-  // What kept running, in counted nouns: the provider's own agent count, or
-  // the server's words for the work the transcript shows still running.
-  const pendingWork =
-    pendingAgents !== null
-      ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}`
-      : !stopped && (turnEnd.pending_background?.count ?? 0) > 0
-        ? turnEnd.pending_background?.summary?.trim() || null
+  // What kept running, in the server's counted nouns: the work the turn end
+  // left running, with the provider's own agent count where it writes one.
+  const pendingWork = stopped
+    ? null
+    : (turnEnd.pending_background?.count ?? 0) > 0
+      ? turnEnd.pending_background?.summary?.trim() || null
+      : pendingAgents !== null
+        ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}`
         : null;
 
   const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";

@@ -42,6 +42,7 @@ from zerg.services.background_tasks import TASK_FACT_KINDS
 from zerg.services.background_tasks import TASK_NOTICE_READ_LIMIT
 from zerg.services.background_tasks import TASK_START_READ_LIMIT
 from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
+from zerg.services.background_tasks import count_by_kind
 from zerg.services.background_tasks import pending_at_turn_ends
 
 # Backoff applied to a "permanent" projection failure, replacing the old
@@ -443,31 +444,54 @@ def _sealed_turn_pending_facts(
     source_epoch: str,
     provider_facts: tuple[dict[str, Any], ...],
 ) -> list[dict[str, Any]]:
-    """``turn.pending_background`` for each turn end in the batch that left work running.
+    """``turn.pending_background`` for the batch's turn ends: the work each left running.
 
-    A provider that counts its own (Claude's ``pending_background_agents``)
-    is not recounted. The rest is the source's task starts and notices before
-    the end: those already stored for this source epoch, then the batch's own.
-    Positions compare only within one epoch, so other epochs are not read.
+    Folded from the source's task starts and notices before the end. The fold
+    starts at the newest seal before the batch's first end, which carries the
+    tasks open there, and reads only the task facts stored since; with no seal
+    yet it reads the source from the start. A seal is written where work was
+    running and where it all stopped, so the newest seal always holds the
+    open set, and a source that never ran background work gets none.
+    Positions compare only within one epoch, so other epochs are not read. A
+    provider's own count (Claude's ``pending_background_agents``) is a
+    separate fact the read merges.
     """
     ends: dict[int, Any] = {}
     for fact in provider_facts:
-        if fact.get("kind") not in _TURN_ENDING_KINDS:
-            continue
-        payload = fact.get("payload")
-        counted = isinstance(payload, Mapping) and type(payload.get("pending_background_agents")) is int
-        if not counted:
+        if fact.get("kind") in _TURN_ENDING_KINDS:
             ends.setdefault(int(fact["source_position"]), fact["at"])
     if not ends:
         return []
     table = SessionProviderFact.__table__
+    in_source = (table.c.session_id == session_id, table.c.source_epoch == source_epoch)
+    base = connection.execute(
+        select(table.c.source_position, table.c.payload_json)
+        .where(*in_source, table.c.kind == TURN_PENDING_BACKGROUND, table.c.source_position < min(ends))
+        .order_by(table.c.source_position.desc())
+        .limit(1)
+    ).first()
+    base_position = -1
+    open_before: dict[str, str] = {}
+    if base is not None:
+        try:
+            sealed_open = json.loads(base.payload_json).get("open")
+        except (TypeError, ValueError, AttributeError):
+            sealed_open = None
+        if isinstance(sealed_open, Mapping):
+            base_position = int(base.source_position)
+            open_before = {str(task_id): str(kind) for task_id, kind in sealed_open.items()}
+    in_range = (*in_source, table.c.source_position >= base_position, table.c.source_position < max(ends))
+    batch_tasks = [
+        (int(fact["source_position"]), str(fact["kind"]), fact["payload"])
+        for fact in provider_facts
+        if fact.get("kind") in TASK_FACT_KINDS and isinstance(fact.get("payload"), Mapping)
+    ]
+    if not open_before and not any(kind == "delegation.background" for _position, kind, _payload in batch_tasks):
+        started = connection.execute(select(table.c.id).where(*in_range, table.c.kind == "delegation.background").limit(1)).first()
+        if started is None:
+            return []
     stored = connection.execute(
-        select(table.c.source_position, table.c.kind, table.c.payload_json).where(
-            table.c.session_id == session_id,
-            table.c.source_epoch == source_epoch,
-            table.c.kind.in_(TASK_FACT_KINDS),
-            table.c.source_position < max(ends),
-        )
+        select(table.c.source_position, table.c.kind, table.c.payload_json).where(*in_range, table.c.kind.in_(TASK_FACT_KINDS))
     ).all()
     task_facts: list[tuple[int, str, Mapping[str, Any]]] = []
     for position, kind, payload_json in stored:
@@ -477,23 +501,22 @@ def _sealed_turn_pending_facts(
             continue
         if isinstance(payload, Mapping):
             task_facts.append((int(position), str(kind), payload))
-    task_facts.extend(
-        (int(fact["source_position"]), str(fact["kind"]), fact["payload"])
-        for fact in provider_facts
-        if fact.get("kind") in TASK_FACT_KINDS and isinstance(fact.get("payload"), Mapping)
-    )
-    if not task_facts:
-        return []
-    sealed = pending_at_turn_ends(task_facts, list(ends))
-    return [
-        {
-            "kind": TURN_PENDING_BACKGROUND,
-            "at": ends[position],
-            "source_position": position,
-            "payload": {"count": sum(kinds.values()), "kinds": kinds},
-        }
-        for position, kinds in sorted(sealed.items())
-    ]
+    task_facts.extend(batch_tasks)
+    sealed_facts = []
+    previous = open_before
+    for position, open_tasks in sorted(pending_at_turn_ends(task_facts, list(ends), open_before=open_before).items()):
+        if open_tasks or previous:
+            kinds = count_by_kind(open_tasks)
+            sealed_facts.append(
+                {
+                    "kind": TURN_PENDING_BACKGROUND,
+                    "at": ends[position],
+                    "source_position": position,
+                    "payload": {"count": sum(kinds.values()), "kinds": kinds, "open": open_tasks},
+                }
+            )
+        previous = open_tasks
+    return sealed_facts
 
 
 def _delegation_metadata_facts(provider_facts: tuple[dict[str, Any], ...]) -> tuple[dict[str, Any], ...]:

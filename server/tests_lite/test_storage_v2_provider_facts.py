@@ -22,6 +22,7 @@ from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.provider_contract.session_title import resolve_title_provenance
+from zerg.services.background_tasks import count_by_kind
 from zerg.services.background_tasks import pending_at_turn_ends
 from zerg.services.session_provider_facts import goal
 from zerg.services.session_provider_facts import last_turn
@@ -279,10 +280,22 @@ def test_each_turn_end_counts_the_work_still_running_before_it_in_source_order()
         _task_notice("*", "stopped", 90),  # agy dropped every task
     ]
     ends = [5, 20, 70, 110]
-    expected = {20: {"shell": 1, "timer": 1}, 70: {"shell": 2}}
+    expected = {
+        5: {},
+        20: {"task-1": "shell", "timer-1": "timer"},
+        70: {"task-2": "shell", "task-3": "shell"},
+        110: {},
+    }
     assert pending_at_turn_ends(task_facts, ends) == expected
     # Order in, same answer out: the walk sorts by source position.
     assert pending_at_turn_ends(list(reversed(task_facts)), list(reversed(ends))) == expected
+    assert count_by_kind(expected[20]) == {"shell": 1, "timer": 1}
+    # Folding on from the seal at 20 reads only what came after it and gives the same answer.
+    later = [fact for fact in task_facts if fact[0] >= 20]
+    assert pending_at_turn_ends(later, [70, 110], open_before=expected[20]) == {70: expected[70], 110: {}}
+    # Claude's background Bash commands and async agents are tasks too.
+    claude = [_task_start("b7yd22m0l", "Bash", 10), _task_start("a3d88a73", "Agent", 11), _task_notice("b7yd22m0l", "stopped", 30)]
+    assert pending_at_turn_ends(claude, [20, 40]) == {20: {"b7yd22m0l": "shell", "a3d88a73": "subagent"}, 40: {"a3d88a73": "subagent"}}
 
 
 def test_a_turn_end_reads_the_count_sealed_at_its_own_position():
@@ -313,11 +326,54 @@ def test_a_turn_end_reads_the_count_sealed_at_its_own_position():
     assert "pending_background" not in turn_ends_by_event([end(20), end(70), {**sealed, "source_epoch": "other"}], events)["a-2"]
 
 
+def test_a_providers_own_agent_count_stands_in_for_the_sealed_one():
+    """Claude counts its own pending agents at `turn_duration`; its shells come
+    only from the seal."""
+    t0 = datetime(2026, 12, 10, 5, 0, 0, tzinfo=UTC)
+    events = [_event("u-1", "user", t0), _event("a-1", "assistant", t0 + timedelta(seconds=20))]
+
+    def seal(position: int, kinds: dict[str, int]) -> dict[str, object]:
+        return {
+            "kind": "turn.pending_background",
+            "at": t0 + timedelta(seconds=position),
+            "source_epoch": "e",
+            "source_position": position,
+            "payload": {"count": sum(kinds.values()), "kinds": kinds},
+        }
+
+    duration = {
+        "kind": "turn.duration",
+        "at": t0 + timedelta(seconds=30),
+        "source_epoch": "e",
+        "source_position": 30,
+        "payload": {"duration_ms": 9000, "pending_background_agents": 3},
+    }
+    facts = [duration, seal(30, {"shell": 1, "subagent": 1})]
+    ends = turn_ends_by_event(facts, events)
+    assert ends["a-1"]["pending_background"] == {"count": 4, "kinds": {"shell": 1, "subagent": 3}, "summary": "3 agents and 1 command"}
+    assert last_turn(facts, ends)["pending_background"]["summary"] == "3 agents and 1 command"
+    # The stop hook's end, written after, has only its seal: two shells and no agent.
+    stop = {
+        "kind": "turn.end",
+        "at": t0 + timedelta(seconds=31),
+        "source_epoch": "e",
+        "source_position": 31,
+        "payload": {"outcome": "stop_hook_summary", "source": "stop_hook_summary"},
+    }
+    # It ends the same turn, so the agents Claude counted still stand beside its seal.
+    ends = turn_ends_by_event([*facts, stop, seal(31, {"shell": 2})], events)
+    assert ends["a-1"]["pending_background"]["summary"] == "3 agents and 2 commands"
+    # A seal that says the shell stopped is the newer record.
+    assert turn_ends_by_event([*facts, stop, seal(31, {})], events)["a-1"]["pending_background"]["summary"] == "3 agents"
+
+
 @pytest.mark.asyncio
 async def test_catalogd_seals_what_a_turn_end_left_running_when_it_writes_it(monkeypatch):
     """Starts shipped in one batch and the turn end in a later one: the seal
-    reads the stored starts, and a provider that counts its own is not
-    recounted."""
+    reads the stored starts. Every end is sealed with the tasks open there, and
+    a later batch folds on from the newest seal. A seal marks where work was
+    running and where it all stopped; ends with nothing running before or
+    after get none."""
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-facts-seal-") as stack:
         tenant_id = get_settings().archive_primary_tenant_id
         session_id = uuid4()
@@ -358,7 +414,43 @@ async def test_catalogd_seals_what_a_turn_end_left_running_when_it_writes_it(mon
             for fact in provider_facts_from_rows(read["provider_facts"])
             if fact["kind"] == "turn.pending_background"
         }
-        assert sealed == {300: {"count": 2, "kinds": {"shell": 2}}, 500: {"count": 1, "kinds": {"shell": 1}}}
+        assert sealed == {
+            300: {"count": 2, "kinds": {"shell": 2}, "open": {"task-1": "shell", "task-2": "shell"}},
+            500: {"count": 1, "kinds": {"shell": 1}, "open": {"task-2": "shell"}},
+            600: {"count": 1, "kinds": {"shell": 1}, "open": {"task-2": "shell"}},
+        }
+        # task-2 started before the seal at 600 and ends after it; a Claude shell starts after.
+        await insert(
+            [
+                fact("delegation.task_notification", 700, {"task_id": "task-2", "status": "completed"}),
+                fact("delegation.background", 750, {"task_id": "b7yd22m0l", "tool_name": "Bash"}),
+                fact("turn.end", 800, {"outcome": "stop_hook_summary", "source": "stop_hook_summary"}),
+            ]
+        )
+        await insert([fact("turn.end", 900, {"outcome": "completed"})])
+        read = await stack.catalog.call("storage.session.read.v2", {"session_id": str(session_id)})
+        sealed = {
+            fact["source_position"]: fact["payload"]["open"]
+            for fact in provider_facts_from_rows(read["provider_facts"])
+            if fact["kind"] == "turn.pending_background"
+        }
+        assert sealed[800] == {"b7yd22m0l": "shell"}
+        assert sealed[900] == {"b7yd22m0l": "shell"}
+        await insert(
+            [
+                fact("delegation.task_notification", 950, {"task_id": "b7yd22m0l", "status": "completed"}),
+                fact("turn.end", 1000, {"outcome": "completed"}),
+                fact("turn.end", 1100, {"outcome": "completed"}),
+            ]
+        )
+        read = await stack.catalog.call("storage.session.read.v2", {"session_id": str(session_id)})
+        sealed = {
+            fact["source_position"]: fact["payload"]["count"]
+            for fact in provider_facts_from_rows(read["provider_facts"])
+            if fact["kind"] == "turn.pending_background"
+        }
+        assert sealed[1000] == 0
+        assert 1100 not in sealed
 
 
 @pytest.mark.asyncio

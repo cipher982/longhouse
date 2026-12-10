@@ -33,6 +33,7 @@ from pydantic import Field
 
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.services.background_tasks import BackgroundTasks
+from zerg.services.background_tasks import is_child_session
 from zerg.services.background_tasks import is_timer
 from zerg.services.background_tasks import task_kind
 from zerg.services.console_control_projection import ConsoleControlProjection
@@ -1663,7 +1664,8 @@ def _with_transcript_background_tasks(
 
     Antigravity's hooks report no task registry: a turn can end while a
     command it started in the background (``task-N``) keeps running, and only
-    the transcript records the start and the end. While the session's process
+    the transcript records the start and the end. Claude's background Bash
+    commands are recorded the same way. While the session's process
     is attached and nothing live claims the delegation axis, those open tasks
     are the background work. A live registry, empty or not, always wins.
     """
@@ -1685,7 +1687,9 @@ def _with_transcript_background_tasks(
             started_at=started_at,
         )
         for task_id, start, started_at in open_tasks
-        if not is_timer(start)
+        # Timers are the schedules list's; Claude's async agents are child
+        # sessions, which project below with their own live progress.
+        if not is_timer(start) and not is_child_session(start)
     ]
     if not items:
         return delegation

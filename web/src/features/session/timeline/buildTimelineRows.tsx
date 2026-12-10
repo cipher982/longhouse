@@ -42,7 +42,6 @@ interface BuildTimelineRowsOptions {
   messageRowKey: (event: AgentEvent) => string | number;
   foldIdentity: (item: TimelineItem) => string;
   lastProgressIndex: number;
-  livePendingAgents: number;
   selectedKey: string | null;
   onSelectKey: (key: string) => void;
   expandedTools: Set<string>;
@@ -82,7 +81,6 @@ export function buildTimelineRows({
   messageRowKey,
   foldIdentity,
   lastProgressIndex,
-  livePendingAgents,
   selectedKey,
   onSelectKey,
   expandedTools,
@@ -131,7 +129,6 @@ export function buildTimelineRows({
     itemIndex: number,
     /** The call whose turn footer its work row already draws. */
     footed: ToolInteraction | null = null,
-    tailPendingAgents = 0,
   ): ReactNode {
     const apiErrorRecovered = itemIndex < lastProgressIndex;
     if (item.kind === "seam") {
@@ -197,7 +194,6 @@ export function buildTimelineRows({
           provider={provider}
           viaLonghouse={typeof key === "string" && key.startsWith("send:")}
           apiErrorRecovered={apiErrorRecovered}
-          livePendingAgents={tailPendingAgents}
         />
       );
     }
@@ -216,7 +212,7 @@ export function buildTimelineRows({
             trail={narration.trail.has(timelineItemIdentity(item))}
           />
           {item.interaction === footed ? null : (
-            <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} livePendingAgents={tailPendingAgents} />
+            <TurnEndRow turnEnd={turnEndForInteraction(item.interaction)} />
           )}
         </Fragment>
       );
@@ -238,7 +234,7 @@ export function buildTimelineRows({
           trail={narration.trail.has(timelineItemIdentity(item))}
         />
         {footed && item.group.interactions.includes(footed) ? null : (
-          <TurnEndRow turnEnd={turnEndForGroup(item.group)} livePendingAgents={tailPendingAgents} />
+          <TurnEndRow turnEnd={turnEndForGroup(item.group)} />
         )}
       </Fragment>
     );
@@ -260,7 +256,6 @@ export function buildTimelineRows({
     const failedFirst = [...stretch.items].sort(
       (a, b) => Number(b.kind === "tool" && isToolInteractionFailed(b.interaction)) - Number(a.kind === "tool" && isToolInteractionFailed(a.interaction)),
     );
-    const tailPending = tail ? livePendingAgents : 0;
     const tailEvent = stretch.items[stretch.items.length - 1];
     const workTurnEnd =
       stretch.calls.length > 0
@@ -280,7 +275,7 @@ export function buildTimelineRows({
         >
           {failedFirst.map((item) => renderTimelineItem(item, bodies.get(item)!, last))}
         </WorkRow>
-        <TurnEndRow turnEnd={workTurnEnd} livePendingAgents={tailPending} />
+        <TurnEndRow turnEnd={workTurnEnd} />
       </Fragment>
     );
   }
@@ -359,7 +354,6 @@ export function buildTimelineRows({
   for (const entry of folded) {
     const item = entry.kind === "work" ? entry.stretch.items[0] : entry.item;
     const idx = entry.index;
-    const isTailEntry = entry === tailEntry;
     const sends = splits.get(idx);
     if (sends) {
       flushTier3Run();
@@ -372,7 +366,7 @@ export function buildTimelineRows({
       tier3Run.push({ item, index: idx });
     } else {
       flushTier3Run();
-      rows.push(renderTimelineItem(item, idx, null, isTailEntry ? livePendingAgents : 0));
+      rows.push(renderTimelineItem(item, idx));
     }
   }
   flushTier3Run();

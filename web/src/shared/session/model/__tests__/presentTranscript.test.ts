@@ -186,6 +186,19 @@ describe("presentTranscript policies", () => {
     })[0].turnEnd;
     expect(stopped?.doneAt).not.toContain("kept running");
   });
+
+  it("names Claude's shells beside the agents it counted itself", () => {
+    // The server merges Claude's own agent count with the sealed shell count.
+    const turnEnd = presentTranscript({
+      items: [ev({ id: 1, role: "assistant", content_text: "Started both.", turn_end: {
+        duration_ms: 9000, ended_at: "2026-12-10T05:09:32Z", outcome: "completed",
+        pending_background_agents: 3,
+        pending_background: { count: 4, kinds: { subagent: 3, shell: 1 }, summary: "3 agents and 1 command" },
+      } })],
+      now: new Date("2026-12-10T12:00:00Z"), locale: "en-US", timeZone: "UTC",
+    })[0].turnEnd;
+    expect(turnEnd?.doneAt).toBe("Turn ended 5:09 AM · 3 agents and 1 command kept running");
+  });
 });
 
 describe("presentTranscript lite pages", () => {
