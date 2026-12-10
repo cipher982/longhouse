@@ -244,10 +244,11 @@ def test_reclaim_tests_each_rows_age_and_keeps_a_fully_retired_current_generatio
     store = CatalogStore(engine)
     cutoff = datetime(2026, 3, 1, tzinfo=UTC)
 
-    pages = [store.reclaim_retired_render_objects(retired_before=cutoff, limit=3)]
+    pages = [_reclaim_page(store, retired_before=cutoff, limit=3)]
     while not pages[-1]["done"]:
         pages.append(
-            store.reclaim_retired_render_objects(
+            _reclaim_page(
+                store,
                 retired_before=cutoff,
                 limit=3,
                 after_revision=int(pages[-1]["next_revision"]),
@@ -261,6 +262,55 @@ def test_reclaim_tests_each_rows_age_and_keeps_a_fully_retired_current_generatio
     with engine.connect() as connection:
         remaining = {row[0] for row in connection.execute(text("SELECT object_id FROM render_objects"))}
     assert remaining == {_hash("young"), _hash("restorable"), _hash("serving-live")}
+
+
+def _reclaim_page(store, *, retired_before, limit, after_revision=None, after_rowid=None):
+    plan = store.plan_retired_render_reclaim(
+        retired_before=retired_before, limit=limit, after_revision=after_revision, after_rowid=after_rowid
+    )
+    deleted = store.delete_retired_render_candidates(object_ids=tuple(plan["candidates"]), retired_before=retired_before)
+    return {**plan, **deleted}
+
+
+def test_reclaim_delete_rechecks_the_keep_rules_the_plan_used(tmp_path):
+    engine = create_catalog_engine(tmp_path / "live.db")
+    initialize_catalog_schema(engine)
+    old = datetime(2026, 1, 1, tzinfo=UTC)
+    session_id, generation_id = str(uuid4()), str(uuid4())
+    with engine.begin() as connection:
+        _insert_render(
+            connection, object_id=_hash("live"), retired_at=None, revision=None, session_id=session_id, generation_id=generation_id
+        )
+        _insert_render(
+            connection, object_id=_hash("retired"), retired_at=old, revision=1, session_id=session_id, generation_id=generation_id
+        )
+        connection.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, provider, machine_id, started_at, last_activity_at,"
+                " current_render_generation, commit_seq, created_at, updated_at)"
+                " VALUES (:s, 't', '42', 'codex', 'cinder', :c, :c, :g, 1, :c, :c)"
+            ),
+            {"s": session_id, "g": generation_id, "c": old},
+        )
+    store = CatalogStore(engine)
+    cutoff = datetime(2026, 3, 1, tzinfo=UTC)
+
+    plan = store.plan_retired_render_reclaim(retired_before=cutoff, limit=10)
+    assert plan["candidates"] == [_hash("retired")]
+    # Between plan and delete the generation loses its last live row, so its
+    # retired rows became restore's evidence; a vanished id is skipped too.
+    with engine.begin() as connection:
+        connection.execute(
+            text("UPDATE render_objects SET retired_at = :t, retirement_revision = 2 WHERE object_id = :o"),
+            {"t": old, "o": _hash("live")},
+        )
+    result = store.delete_retired_render_candidates(object_ids=(_hash("retired"), _hash("gone")), retired_before=cutoff)
+
+    assert result["deleted_rows"] == 0
+    assert result["kept_on_recheck"] == 2
+    with engine.connect() as connection:
+        remaining = {row[0] for row in connection.execute(text("SELECT object_id FROM render_objects"))}
+    assert remaining == {_hash("live"), _hash("retired")}
 
 
 @pytest.mark.asyncio

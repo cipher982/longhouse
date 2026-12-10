@@ -121,7 +121,14 @@ class FilesystemImmutableObjectStore:
             raise ObjectStoreCorruptError("object hash mismatch")
         return data
 
-    def delete_verified(self, *, tenant_id: str, key: str, sha256: str) -> bool:
+    def delete_verified(self, *, tenant_id: str, key: str, sha256: str, sync_directory: bool = True) -> bool:
+        """Delete an object after checking its bytes hash to ``sha256``.
+
+        ``sync_directory=False`` skips the directory fsync, for bulk deletes of
+        objects nothing names: an unlink lost to a crash leaves an orphan that
+        the next sweep removes, and on david010 a fsync per file across 869k
+        deletes slowed the volume the catalog lives on (2026-12-10).
+        """
         _validate_request(tenant_id=tenant_id, key=key, sha256=sha256)
         self._assert_tenant(tenant_id)
         path = self._path_for(key)
@@ -134,7 +141,8 @@ class FilesystemImmutableObjectStore:
         if hashlib.sha256(data).hexdigest() != sha256:
             raise ObjectStoreCorruptError("refusing to delete object with an unexpected hash")
         path.unlink()
-        _fsync_directory(path.parent)
+        if sync_directory:
+            _fsync_directory(path.parent)
         return True
 
     def _path_for(self, key: str) -> Path:

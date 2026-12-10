@@ -425,7 +425,7 @@ class StorageMixin:
                 "commit_seq": str(commit_seq),
             }
 
-    def reclaim_retired_render_objects(
+    def plan_retired_render_reclaim(
         self,
         *,
         retired_before: datetime,
@@ -433,7 +433,7 @@ class StorageMixin:
         after_revision: int | None = None,
         after_rowid: int | None = None,
     ) -> dict[str, Any]:
-        """Delete one page of retired render rows and return the files they named.
+        """Plan one page of retired render rows to delete, in a read snapshot.
 
         A render object is retired when the raw source it was rendered from is
         replaced (source-epoch replacement) or its session is retired. No
@@ -447,15 +447,9 @@ class StorageMixin:
         renders Cursor, so the retired render may be the only rendering of that
         history), and when it belongs to a current generation with no live row
         left (generation restore reads exactly those rows to detect a lost raw
-        source).
-
-        The page is planned in a read snapshot; the writer is held only for
-        the delete itself. Files are named by the hash of their bytes, which
-        include the session, generation, source envelope and epoch, and the
-        hash is the primary key, so no other row can name a deleted row's
-        file. The caller deletes the returned files after this commits: an
-        interruption leaves orphan files, which the orphan sweep finds, never
-        a row naming a missing file.
+        source). ``delete_retired_render_candidates`` applies the same rules
+        again inside its write, so a plan that went stale cannot delete a row
+        the rules now keep.
 
         Pages walk ``(retirement_revision, rowid)``, the order of the
         retirement_revision index; the age test is applied to each row rather
@@ -465,9 +459,7 @@ class StorageMixin:
         if not 1 <= limit <= 5000:
             raise ValueError("limit must be between 1 and 5000")
         render_objects = RenderObject.__table__
-        raw = LiveRawObject.__table__
-        sessions = StorageSession.__table__
-        cutoff = retired_before.replace(tzinfo=UTC) if retired_before.tzinfo is None else retired_before.astimezone(UTC)
+        cutoff = _reclaim_cutoff(retired_before)
         revision = render_objects.c.retirement_revision
         row_id = literal_column("render_objects.rowid")
         cursor_clause = []
@@ -484,9 +476,6 @@ class StorageMixin:
                     select(
                         row_id.label("row_id"),
                         render_objects.c.object_id,
-                        render_objects.c.object_hash,
-                        render_objects.c.object_path,
-                        render_objects.c.compressed_size,
                         render_objects.c.session_id,
                         render_objects.c.generation_id,
                         revision,
@@ -498,70 +487,61 @@ class StorageMixin:
                 ).mappings()
             )
             old = [row for row in rows if (retired_at := _as_aware_utc(row["retired_at"])) is not None and retired_at < cutoff]
-            session_keys = sorted({str(row["session_id"]) for row in old})
-            unrendered: set[str] = set()
-            current: dict[str, str | None] = {}
-            if session_keys:
-                unrendered = {
-                    str(value)
-                    for (value,) in connection.execute(
-                        select(raw.c.session_id)
-                        .where(raw.c.session_id.in_(session_keys), raw.c.retired_at.is_(None), raw.c.render_state != "ready")
-                        .distinct()
-                    )
-                }
-                current = {
-                    str(key): (str(generation) if generation is not None else None)
-                    for key, generation in connection.execute(
-                        select(sessions.c.session_id, sessions.c.current_render_generation).where(sessions.c.session_id.in_(session_keys))
-                    )
-                }
-                current_generations = sorted({generation for generation in current.values() if generation is not None})
-                if current_generations:
-                    served = {
-                        str(value)
-                        for (value,) in connection.execute(
-                            select(render_objects.c.generation_id)
-                            .where(render_objects.c.generation_id.in_(current_generations), render_objects.c.retired_at.is_(None))
-                            .distinct()
-                        )
-                    }
-                    # Only a current generation with no live row is restore's
-                    # evidence of a lost raw source; elsewhere its retired rows go.
-                    current = {key: generation for key, generation in current.items() if generation not in served}
-        skipped_unrendered = 0
-        skipped_current_generation = 0
-        plan: list[Any] = []
-        for row in old:
-            session_key = str(row["session_id"])
-            if session_key in unrendered:
-                skipped_unrendered += 1
-            elif current.get(session_key) == str(row["generation_id"]):
-                skipped_current_generation += 1
-            else:
-                plan.append(row)
-        deleted: list[Any] = []
-        if plan:
-            by_id = {str(row["object_id"]): row for row in plan}
-            with _write_transaction(self.engine) as connection:
-                still_retired = {
-                    str(value)
-                    for (value,) in connection.execute(
-                        select(render_objects.c.object_id).where(
-                            render_objects.c.object_id.in_(list(by_id)), render_objects.c.retired_at.is_not(None)
-                        )
-                    )
-                }
-                if still_retired:
-                    connection.execute(delete(render_objects).where(render_objects.c.object_id.in_(sorted(still_retired))))
-                deleted = [by_id[object_id] for object_id in sorted(still_retired)]
+            candidates, skipped_unrendered, skipped_current_generation = _render_reclaim_candidates(connection, old)
         last = rows[-1] if rows else None
         return {
             "scanned": len(rows),
-            "deleted_rows": len(deleted),
             "skipped_recent": len(rows) - len(old),
             "skipped_unrendered": skipped_unrendered,
             "skipped_current_generation": skipped_current_generation,
+            "candidates": [str(row["object_id"]) for row in candidates],
+            "next_revision": None if last is None else str(last["retirement_revision"]),
+            "next_rowid": None if last is None else int(last["row_id"]),
+            "done": len(rows) < limit,
+        }
+
+    def delete_retired_render_candidates(self, *, object_ids: tuple[str, ...], retired_before: datetime) -> dict[str, Any]:
+        """Delete planned retired render rows that the keep rules still allow, and return their files.
+
+        The rules are applied again inside the write: between the plan and
+        this transaction a row may have been reclaimed, a session may have
+        gained an unrendered raw object, or a generation may have lost its last
+        live row. Files are named by the hash of their bytes, which include the
+        session, generation, source envelope and epoch, and the hash is the
+        primary key, so no other row can name a deleted row's file. The caller
+        deletes the returned files after this commits: an interruption leaves
+        orphan files, which the orphan sweep finds, never a row naming a
+        missing file.
+        """
+
+        if len(object_ids) > 5000:
+            raise ValueError("at most 5000 object ids per delete")
+        render_objects = RenderObject.__table__
+        cutoff = _reclaim_cutoff(retired_before)
+        if not object_ids:
+            return {"deleted_rows": 0, "kept_on_recheck": 0, "objects": []}
+        with _write_transaction(self.engine) as connection:
+            rows = [
+                row
+                for row in connection.execute(
+                    select(
+                        render_objects.c.object_id,
+                        render_objects.c.object_hash,
+                        render_objects.c.object_path,
+                        render_objects.c.compressed_size,
+                        render_objects.c.session_id,
+                        render_objects.c.generation_id,
+                        render_objects.c.retired_at,
+                    ).where(render_objects.c.object_id.in_(sorted(set(object_ids))))
+                ).mappings()
+                if (retired_at := _as_aware_utc(row["retired_at"])) is not None and retired_at < cutoff
+            ]
+            deleted, _unrendered, _current = _render_reclaim_candidates(connection, rows)
+            if deleted:
+                connection.execute(delete(render_objects).where(render_objects.c.object_id.in_([str(row["object_id"]) for row in deleted])))
+        return {
+            "deleted_rows": len(deleted),
+            "kept_on_recheck": len(object_ids) - len(deleted),
             "objects": [
                 {
                     "object_path": str(row["object_path"]),
@@ -570,9 +550,6 @@ class StorageMixin:
                 }
                 for row in deleted
             ],
-            "next_revision": None if last is None else str(last["retirement_revision"]),
-            "next_rowid": None if last is None else int(last["row_id"]),
-            "done": len(rows) < limit,
         }
 
     def render_objects_known_batch(self, *, object_hashes: tuple[str, ...]) -> dict[str, Any]:
@@ -3240,3 +3217,60 @@ def _turn_index_selection(outline) -> tuple[list[str], set[str]]:
         if object_id in decode or (not row.turns_missing and not row.turns_empty):
             wanted.append(object_id)
     return wanted, decode
+
+
+def _reclaim_cutoff(retired_before: datetime) -> datetime:
+    return retired_before.replace(tzinfo=UTC) if retired_before.tzinfo is None else retired_before.astimezone(UTC)
+
+
+def _render_reclaim_candidates(connection: Any, rows: list[Any]) -> tuple[list[Any], int, int]:
+    """Split retired render rows into the ones reclaim may delete and counts of the ones it keeps.
+
+    Kept: rows of a session that still has a live raw object without a render,
+    and rows of a session's current generation when that generation has no
+    live row (generation restore reads them to detect a lost raw source).
+    """
+
+    if not rows:
+        return [], 0, 0
+    render_objects = RenderObject.__table__
+    raw = LiveRawObject.__table__
+    sessions = StorageSession.__table__
+    session_keys = sorted({str(row["session_id"]) for row in rows})
+    unrendered = {
+        str(value)
+        for (value,) in connection.execute(
+            select(raw.c.session_id)
+            .where(raw.c.session_id.in_(session_keys), raw.c.retired_at.is_(None), raw.c.render_state != "ready")
+            .distinct()
+        )
+    }
+    current = {
+        str(key): str(generation)
+        for key, generation in connection.execute(
+            select(sessions.c.session_id, sessions.c.current_render_generation).where(sessions.c.session_id.in_(session_keys))
+        )
+        if generation is not None
+    }
+    if current:
+        served = {
+            str(value)
+            for (value,) in connection.execute(
+                select(render_objects.c.generation_id)
+                .where(render_objects.c.generation_id.in_(sorted(set(current.values()))), render_objects.c.retired_at.is_(None))
+                .distinct()
+            )
+        }
+        current = {key: generation for key, generation in current.items() if generation not in served}
+    keep: list[Any] = []
+    skipped_unrendered = 0
+    skipped_current_generation = 0
+    for row in rows:
+        session_key = str(row["session_id"])
+        if session_key in unrendered:
+            skipped_unrendered += 1
+        elif current.get(session_key) == str(row["generation_id"]):
+            skipped_current_generation += 1
+        else:
+            keep.append(row)
+    return keep, skipped_unrendered, skipped_current_generation

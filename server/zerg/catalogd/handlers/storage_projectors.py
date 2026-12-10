@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -10,6 +11,7 @@ from datetime import datetime
 from typing import Any
 
 from zerg.catalogd.handlers._base import CatalogDaemonError
+from zerg.catalogd.handlers._base import CatalogWriterBusy
 from zerg.catalogd.handlers._base import _DaemonHandlerBase
 from zerg.catalogd.handlers.validators import _STORAGE_PROVIDER_RE
 from zerg.catalogd.handlers.validators import _canonical_uuid
@@ -544,14 +546,37 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
         except (TypeError, ValueError):
             return self._error(request, "invalid_cursor", "after_revision and after_rowid must be integers")
         assert self._store is not None
-        result = await self._run_store(
-            self._store.reclaim_retired_render_objects,
+        # Plan on the read lane, delete on the derived lane: live writes
+        # (heartbeats, runtime events, ingest) go first, and the writer is held
+        # only for the delete. On the primary lane a page held the writer for
+        # up to 32.6 s on david010 (2026-12-10) and runtime event batches got 503s.
+        plan = await self._run_read_store(
+            self._store.plan_retired_render_reclaim,
             retired_before=retired_before,
             limit=limit,
             after_revision=parsed_revision,
             after_rowid=parsed_rowid,
         )
+        deleted = {"deleted_rows": 0, "kept_on_recheck": 0, "objects": []}
+        if plan["candidates"]:
+            deleted = await self._run_derived_write_waiting(
+                self._store.delete_retired_render_candidates,
+                object_ids=tuple(plan["candidates"]),
+                retired_before=retired_before,
+            )
+        result = {key: value for key, value in plan.items() if key != "candidates"}
+        result.update(deleted)
         return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _run_derived_write_waiting(self, operation: Any, **kwargs: Any) -> Any:
+        """A derived-lane write that waits out a full queue for a few seconds instead of failing at once."""
+
+        for _attempt in range(100):
+            try:
+                return await self._run_store(operation, lane=DERIVED, **kwargs)
+            except CatalogWriterBusy:
+                await asyncio.sleep(0.1)
+        return await self._run_store(operation, lane=DERIVED, **kwargs)
 
     async def _render_objects_known_batch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         try:

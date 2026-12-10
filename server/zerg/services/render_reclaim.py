@@ -28,8 +28,9 @@ DEFAULT_MIN_AGE_DAYS = 7
 # An object file is written before the catalog commit that names it, so a
 # fresh file with no row may be a commit in flight. A day is a wide margin.
 ORPHAN_MIN_AGE_SECONDS = 24 * 3600
-PAGE_ROWS = 500
-# The writer is held only for each page's delete; the pause lets ingest in.
+# Each page's delete runs on catalogd's derived lane, behind live writes; a
+# smaller page keeps the one transaction a live write can wait on short.
+PAGE_ROWS = 200
 PAUSE_SECONDS = 0.05
 _KNOWN_BATCH = 1000
 _RENDER_FILE = re.compile(r"\A([0-9a-f]{64})\.zst\Z")
@@ -45,7 +46,7 @@ def _new_totals() -> dict:
 async def _delete_files(store: FilesystemImmutableObjectStore, items: list[tuple[str, str, int]], totals: dict) -> None:
     for key, sha256, size in items:
         try:
-            removed = await asyncio.to_thread(store.delete_verified, tenant_id=_TENANT, key=key, sha256=sha256)
+            removed = await asyncio.to_thread(store.delete_verified, tenant_id=_TENANT, key=key, sha256=sha256, sync_directory=False)
         except ObjectStoreError:
             totals["files_unverifiable"] += 1
             continue
@@ -77,6 +78,7 @@ async def reclaim_retired_render(
         "rows_scanned": 0,
         "skipped_unrendered": 0,
         "skipped_current_generation": 0,
+        "kept_on_recheck": 0,
         **_new_totals(),
         "complete": False,
         "error": None,
@@ -101,6 +103,7 @@ async def reclaim_retired_render(
             totals["rows_scanned"] += int(page["scanned"])
             totals["skipped_unrendered"] += int(page["skipped_unrendered"])
             totals["skipped_current_generation"] += int(page["skipped_current_generation"])
+            totals["kept_on_recheck"] += int(page["kept_on_recheck"])
             await _delete_files(
                 store,
                 [(item["object_path"], item["object_hash"], int(item["compressed_size"])) for item in page["objects"]],
