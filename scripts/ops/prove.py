@@ -9,6 +9,7 @@ A cell is one of:
     ``claude/helm``, ``claude/helm:tool``, ``codex/console:thinking``. Scenarios: long_reply, two_message, thinking,
     tool, subagent, question, question_steer (Claude Helm only: AskUserQuestion answered from Longhouse), slash_command,
     compaction (OpenCode Helm only: /compact and an automatic mid-turn compaction, each served as one compaction),
+    compacting_state (Claude Helm only: /compact from Longhouse reads "Compacting context" until the compaction row lands),
     steer (a steer from Longhouse enters the running turn), repeat_message (the same words sent twice from Longhouse each
     link to their own transcript event). Judged by ``zerg.qa.terminal_truth`` exactly as the Terminal Truth gate judges it.
   * a web cell, ``web/provider/mode`` with an optional ``:scenario`` (thinking, tool or subagent; tool when omitted), for example
@@ -83,6 +84,8 @@ TT_SCENARIOS = (
     "question",
     "question_steer",
     "slash_command",
+    # Claude Helm: /compact from the app reads "Compacting context" until the compaction row lands.
+    "compacting_state",
     "steer",
     # A Console turn's edges: a steer before the provider's first token, a message sent as the turn ends.
     "steer_early",

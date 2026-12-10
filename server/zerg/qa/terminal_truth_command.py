@@ -29,6 +29,12 @@ Cursor's CLI talks only to Cursor's servers, so its cell runs a fake cursor-agen
 scripted model, acting on what it is typed as Cursor's prompt does. That proves Longhouse's half (the exact command typed
 at an idle prompt, the session freed after), not Cursor's own handling of the command (``--real-cursor`` does that).
 
+``compact`` (Claude Helm): after a warm-up message the harness sends ``/compact`` from Longhouse. The scripted model holds
+Claude's summary request behind a gate, so the compaction lasts as long as the harness needs to look: while it is held,
+the session's served state (``presentation.primary``, what the web header, session list and phone read) must say
+"Compacting context" (key ``compacting``), from Claude's own PreCompact hook. Once the gate opens, the compaction row
+(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting.
+
 ``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
 event of its own: text and time cannot tell the two apart (the server leaves a tie unlinked), so only a link by identity
@@ -51,6 +57,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+import urllib.request
 from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -81,13 +88,18 @@ from zerg.qa.terminal_truth_scenarios import build_pass
 from zerg.qa.terminal_truth_scenarios import stop_pass
 from zerg.qa.terminal_truth_verdicts import CellSpec
 
-SCENARIOS = ("slash_command", "repeat_message")
+SCENARIOS = ("slash_command", "repeat_message", "compacting_state")
 CONTRACTS = Path(__file__).resolve().parents[1] / "config" / "managed_provider_contracts.json"
 CONTROL_WAIT_S = 90.0  # launch to the Runtime Host offering send_input
 REPLY_WAIT_S = 60.0  # a message to its scripted reply in the model receipt
 CASE_WAIT_S = 45.0  # a command to a delivered or failed receipt
 EFFECT_WAIT_S = 30.0  # a delivered command to its effect
 CUSTOM_COMMAND = "ttcheck"
+# compacting_state: Claude's own summary instruction, which its compaction request carries and no other request does.
+COMPACT_REQUEST_MATCH = "Your task is to create a detailed summary"
+COMPACT_HOLD_S = 150.0  # the gate's own timeout: the scripted model answers with a 504 after this
+COMPACT_SEEN_WAIT_S = 60.0  # /compact sent to the served state saying compacting
+COMPACT_END_WAIT_S = 90.0  # the gate opened to the compaction row served and the state moved on
 # Console cells: Codex runs a command through the app-server request its TUI sends, as Helm does. The other providers'
 # contract cases are written for Helm (what their terminal reads), so their Console cells are not measured yet.
 CONSOLE_PROVIDERS = frozenset({"codex"})
@@ -151,6 +163,10 @@ class CommandPlan:
         return f"TTCMD{self.nonce}"
 
     @property
+    def compact_gate(self) -> str:
+        return f"compact-{self.nonce}"
+
+    @property
     def literal_marker(self) -> str:
         return f"TTLIT{self.nonce}"
 
@@ -178,6 +194,8 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
     nonce = secrets.token_hex(3)
     if spec.scenario == "repeat_message":
         return plan_repeat_cell(spec, nonce)
+    if spec.scenario == "compacting_state":
+        return plan_compact_cell(spec, nonce)
     if spec.mode == "console" and spec.provider not in CONSOLE_PROVIDERS:
         return CommandPlan(
             spec, nonce, not_measured=f"the slash_command scenario runs Console cells for {', '.join(sorted(CONSOLE_PROVIDERS))} only"
@@ -195,6 +213,133 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
         {"id": f"{spec.key}:warm", "match": f"TTRUTH{nonce}", "match_scope": scope, "reply": f"TTWARMOK{nonce} ready"},
     ]
     return plan
+
+
+def plan_compact_cell(spec: CellSpec, nonce: str) -> CommandPlan:
+    if (spec.provider, spec.mode) != ("claude", "helm"):
+        return CommandPlan(
+            spec,
+            nonce,
+            not_measured="the compact scenario runs Claude Helm only (Claude's PreCompact hook is the signal it measures)",
+        )
+    plan = CommandPlan(spec, nonce)
+    plan.turns = [
+        {"id": f"{spec.key}:end", "match": f"TTEND{nonce}", "match_scope": "latest", "reply": f"TTENDOK{nonce} bye"},
+        {
+            "id": f"{spec.key}:compact",
+            "match": COMPACT_REQUEST_MATCH,
+            "match_scope": "any_text",
+            "wait_gate": plan.compact_gate,
+            "gate_timeout_s": COMPACT_HOLD_S,
+            "reply": f"<analysis>The user sent a warm-up message.</analysis>\n<summary>TTSUM{nonce} The user sent a warm-up "
+            "message and the assistant answered it. Nothing is pending.</summary>",
+        },
+        {"id": f"{spec.key}:warm", "match": f"TTRUTH{nonce}", "match_scope": "latest", "reply": f"TTWARMOK{nonce} ready"},
+    ]
+    return plan
+
+
+def served_view(api: RuntimeApi, sid: str) -> dict[str, Any]:
+    """The workspace a web or iOS client reads: the timeline rows and the served session state."""
+
+    status, body = api.get(f"/api/timeline/sessions/{sid}/workspace", browser=True)
+    if status != 200:
+        return {"http_status": status}
+    with contextlib.suppress(ValueError):
+        value = json.loads(body)
+        return value if isinstance(value, dict) else {}
+    return {}
+
+
+def served_primary(view: dict[str, Any]) -> dict[str, Any]:
+    state = (view.get("session") or {}).get("session_state") or {}
+    return (state.get("presentation") or {}).get("primary") or {}
+
+
+def served_compaction_rows(view: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = []
+    for item in (view.get("projection") or {}).get("items") or []:
+        event = item.get("event") if isinstance(item, dict) else None
+        if isinstance(event, dict) and event.get("interaction_kind") == "compaction_boundary":
+            rows.append(event)
+    return rows
+
+
+def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends: list[dict[str, Any]]) -> list[tuple[str, bool, str]]:
+    """``/compact`` from the app: compacting while Claude waits on its summary, then the row, then not compacting."""
+
+    checks: list[tuple[str, bool, str]] = []
+    turn = f"{plan.spec.key}:compact"
+    request_id = f"tt-{secrets.token_hex(5)}"
+    # Posted without following the receipt: the compaction is held open on purpose, and the receipt may wait for it.
+    status, body = api.post_raw(
+        f"/api/sessions/{sid}/input", {"text": "/compact", "intent": "auto", "client_request_id": request_id}, browser=True
+    )
+    sends.append({"text": "/compact", "client_request_id": request_id, "http_status": status, "response": body[:600]})
+    # The mod reports a command's outcome when it finishes, and this one is held on purpose, so the route may answer
+    # before it does ("delivery_unknown"); the compaction row below says whether it ran.
+    checks.append(("/compact is accepted from the app", status < 300 or '"delivery_unknown"' in body, f"http {status} {body[:200]}"))
+    seen: dict[str, Any] = {}
+    last: dict[str, Any] = {}
+    deadline = time.monotonic() + COMPACT_SEEN_WAIT_S
+    while time.monotonic() < deadline:
+        view = served_view(api, sid)
+        last = served_primary(view)
+        if last.get("key") == "compacting":
+            state = (view.get("session") or {}).get("session_state") or {}
+            seen = {"primary": last, "activity": {k: (state.get("activity") or {}).get(k) for k in ("state", "raw_kind", "source")}}
+            break
+        time.sleep(0.5)
+    checks.append(
+        (
+            "while Claude compacts, the served state says Compacting context",
+            seen.get("primary", {}).get("label") == "Compacting context",
+            json.dumps(seen or {"last_primary": last})[:400],
+        )
+    )
+    opened = 0
+    with contextlib.suppress(OSError):
+        request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{plan.compact_gate}/open", data=b"{}", method="POST")
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback scripted model
+            opened = response.status
+    checks.append(("the harness releases the summary", opened == 200, f"http {opened}"))
+    deadline = time.monotonic() + REPLY_WAIT_S
+    while time.monotonic() < deadline and pas.model.served_requests([turn]) < 1:
+        time.sleep(0.5)
+    served = pas.model.served_requests([turn])
+    checks.append(("Claude's summary request was the one held at the gate", served >= 1, f"{served} request(s)"))
+    rows: list[dict[str, Any]] = []
+    deadline = time.monotonic() + COMPACT_END_WAIT_S
+    while time.monotonic() < deadline:
+        view = served_view(api, sid)
+        rows, last = served_compaction_rows(view), served_primary(view)
+        if rows and last.get("key") != "compacting":
+            break
+        time.sleep(1)
+    checks.append(
+        (
+            "the compaction row lands in the served timeline",
+            bool(rows),
+            json.dumps([{k: row.get(k) for k in ("interaction_kind", "content_text", "compaction")} for row in rows])[:400],
+        )
+    )
+    checks.append(
+        (
+            "after it, the served state no longer says compacting",
+            bool(last) and last.get("key") != "compacting",
+            json.dumps(last)[:300],
+        )
+    )
+    receipt = ""
+    got, rows = api.get(f"/api/sessions/{sid}/inputs?client_request_id={request_id}", browser=True)
+    with contextlib.suppress(ValueError, IndexError, AttributeError):
+        found = json.loads(rows)[0] if got == 200 else {}
+        receipt = str(found.get("delivery_status") or found.get("status") or "")
+    # The mod holds a /compact until the compaction ends, longer than the
+    # engine's outcome grace, so the receipt can stay "delivering" after the
+    # compaction row lands. Only a failed receipt contradicts what happened.
+    checks.append(("the /compact receipt is not marked failed", bool(receipt) and receipt != "failed", receipt or f"http {got}"))
+    return checks
 
 
 def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
@@ -772,6 +917,15 @@ def run_command_cell_in(
         out["session_id"] = sid
         if spec.scenario == "repeat_message":
             checks += repeat_checks(api, sid, plan, sends, pas.home, lambda: pas.model.served_requests([f"{spec.key}:rep"]))
+        elif spec.scenario == "compacting_state":
+            warm = send(sid, plan.warm)
+            sends.append(warm)
+            deadline = time.monotonic() + REPLY_WAIT_S
+            while time.monotonic() < deadline and not model_got("warm", f"TTRUTH{plan.nonce}"):
+                time.sleep(0.5)
+            checks.append(("a message from the app reaches the model", model_got("warm", f"TTRUTH{plan.nonce}"), warm.get("status", "")))
+            time.sleep(3)  # let the warm turn end: /compact runs at an idle prompt
+            checks += compact_checks(api, sid, plan, pas, sends)
         else:
             # A real model takes a bare marker as a task and starts running tools, which stop at Cursor's approval prompt.
             ask = " Reply with the single word OK. Do not use any tools." if real_cursor else ""
