@@ -33,7 +33,9 @@ at an idle prompt, the session freed after), not Cursor's own handling of the co
 Claude's summary request behind a gate, so the compaction lasts as long as the harness needs to look: while it is held,
 the session's served state (``presentation.primary``, what the web header, session list and phone read) must say
 "Compacting context" (key ``compacting``), from Claude's own PreCompact hook. Once the gate opens, the compaction row
-(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting.
+(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting. The send itself is
+answered while the compaction is still held: Claude has the command once it starts compacting, so the route must accept
+it then and its receipt must read delivered, not wait for the compaction to end.
 
 ``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
@@ -271,14 +273,14 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     checks: list[tuple[str, bool, str]] = []
     turn = f"{plan.spec.key}:compact"
     request_id = f"tt-{secrets.token_hex(5)}"
-    # Posted without following the receipt: the compaction is held open on purpose, and the receipt may wait for it.
+    # Posted without following the receipt: the compaction is held open on purpose, so the answer comes while it runs.
     status, body = api.post_raw(
         f"/api/sessions/{sid}/input", {"text": "/compact", "intent": "auto", "client_request_id": request_id}, browser=True
     )
     sends.append({"text": "/compact", "client_request_id": request_id, "http_status": status, "response": body[:600]})
-    # The mod reports a command's outcome when it finishes, and this one is held on purpose, so the route may answer
-    # before it does ("delivery_unknown"); the compaction row below says whether it ran.
-    checks.append(("/compact is accepted from the app", status < 300 or '"delivery_unknown"' in body, f"http {status} {body[:200]}"))
+    # The gate is still closed here, so a 2xx proves delivery did not wait for the compaction to end. Before the fix
+    # the engine gave up after its grace and the route answered 503 "delivery_unknown".
+    checks.append(("/compact is accepted from the app while Claude compacts", status < 300, f"http {status} {body[:200]}"))
     seen: dict[str, Any] = {}
     last: dict[str, Any] = {}
     deadline = time.monotonic() + COMPACT_SEEN_WAIT_S
@@ -335,10 +337,8 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     with contextlib.suppress(ValueError, IndexError, AttributeError):
         found = json.loads(inputs)[0] if got == 200 else {}
         receipt = str(found.get("delivery_status") or found.get("status") or "")
-    # The mod holds a /compact until the compaction ends, longer than the
-    # engine's outcome grace, so the receipt can stay "delivering" after the
-    # compaction row lands. Only a failed receipt contradicts what happened.
-    checks.append(("the /compact receipt is not marked failed", bool(receipt) and receipt != "failed", receipt or f"http {got}"))
+    # Claude took the command and compacted: the receipt says delivered, never "delivering" or failed.
+    checks.append(("the /compact receipt reads delivered", receipt == "delivered", receipt or f"http {got}"))
     return checks
 
 
