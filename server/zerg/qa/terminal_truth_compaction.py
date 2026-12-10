@@ -16,7 +16,8 @@ Each summary call reports its own token counts (input, cache read, output), so t
 the provider's record, not against a constant. The cell reads OpenCode's own rows (``opencode.db``) and the served
 workspace, and checks, per real compaction: one marker row and one summary row sharing the provider's key (the
 requesting message id), the trigger, the numbers, the summary text, and that the mid-turn compaction neither ends the
-user's turn nor shows OpenCode's synthetic continuation as something the person typed.
+user's turn (the session's current turn still starts at the person's prompt once the answer is served) nor shows
+OpenCode's synthetic continuation as something the person typed.
 
 Cursor is not a cell here: its CLI reaches only Cursor's servers, and the fake cursor-agent cannot produce a real
 compaction (its store shape is checked against real stores instead; spec context-compaction.md).
@@ -36,6 +37,7 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -206,8 +208,12 @@ def _brief(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _seconds(stamp: str) -> float:
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
 def compaction_checks(
-    plan: CompactionPlan, raw: dict[str, list[dict[str, Any]]], events: list[dict[str, Any]]
+    plan: CompactionPlan, raw: dict[str, list[dict[str, Any]]], events: list[dict[str, Any]], turn_after_auto: dict[str, Any]
 ) -> list[tuple[str, bool, str]]:
     """What a person should see for each compaction OpenCode recorded, judged from OpenCode's rows and the served events."""
 
@@ -276,18 +282,18 @@ def compaction_checks(
             json.dumps([_brief(e) for e in typed])[:400],
         )
     )
-    # The mid-turn compaction must not end the person's turn: the only turn end from the tool step on is the answer.
-    start = next(
-        (i for i, e in enumerate(events) if e.get("role") == "user" and plan.marker("AUTO") in str(e.get("content_text") or "")), None
+    # The mid-turn compaction must not end the person's turn: once the answer after it is served, the session's current
+    # turn still starts at the person's prompt (a turn end at the summary, or the continuation read as a prompt, moves it).
+    prompt = next((e for e in events if e.get("role") == "user" and plan.marker("AUTO") in str(e.get("content_text") or "")), None)
+    started = turn_after_auto.get("turn_started_at")
+    same = prompt is not None and started is not None and abs(_seconds(started) - _seconds(str(prompt.get("timestamp")))) < 0.5
+    checks.append(
+        (
+            "the automatic compaction does not end the person's turn: the turn still starts at their prompt after the answer",
+            same,
+            json.dumps({"turn_started_at": started, "prompt_at": (prompt or {}).get("timestamp")}),
+        )
     )
-    answer = next((i for i, e in enumerate(events) if plan.marker("CONTOK") in str(e.get("content_text") or "")), None)
-    if start is None or answer is None:
-        checks.append(("the automatic compaction's turn is served (its prompt and its answer)", False, f"prompt={start} answer={answer}"))
-    else:
-        early = [_brief(e) for e in events[start:answer] if e.get("turn_end")]
-        last = [_brief(e) for e in events[answer:] if e.get("turn_end")]
-        checks.append(("the automatic compaction does not end the person's turn early", not early, json.dumps(early)[:600]))
-        checks.append(("the turn ends at the answer after the compaction", bool(last), json.dumps(last[:1])[:300]))
     return checks
 
 
@@ -377,6 +383,17 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
         checks.append(("OpenCode compacts on its own after the nearly full step", wait_for("sum_auto"), f"tool_done={served('tool_done')}"))
         checks.append(("the turn carries on after the automatic compaction", wait_for("cont"), ""))
         settle()
+        # The session's current turn once the answer after the compaction is served, before the next message.
+        turn_after_auto: dict[str, Any] = {}
+        deadline = time.monotonic() + SERVED_WAIT_S
+        while time.monotonic() < deadline:
+            events, session_block = served_events(api, sid)
+            if any(plan.marker("CONTOK") in str(e.get("content_text") or "") for e in events):
+                turn = (session_block.get("session_state") or {}).get("turn") or {}
+                turn_after_auto = {"turn_started_at": turn.get("started_at"), "turn": turn}
+                break
+            time.sleep(1)
+        out["turn_after_auto"] = turn_after_auto
 
         sends.append(send_input(api, sid, f"{plan.marker('END')} last message"))
         checks.append(("a message after the compactions reaches the model", wait_for("end"), sends[-1].get("status", "")))
@@ -394,7 +411,7 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
                 break
             time.sleep(2)
         out["served_events"] = [_brief(e) for e in events]
-        checks += compaction_checks(plan, raw, events)
+        checks += compaction_checks(plan, raw, events, turn_after_auto)
     except Exception as exc:  # noqa: BLE001 - becomes the cell's failure reason
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
