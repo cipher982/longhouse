@@ -4501,3 +4501,16 @@ def test_the_fts_analyze_size_survives_a_restart(tmp_path):
     restarted._maintain_after_publish()
     assert [statement for statement in statements if statement.startswith("ANALYZE events_fts_data")]
     connection.close()
+
+
+def test_read_connections_get_a_search_sized_page_cache(tmp_path):
+    from zerg.searchd.store import READ_CACHE_KIB
+    from zerg.searchd.store import open_search_read_database
+
+    path = tmp_path / "search.db"
+    open_search_database(path).close()
+    connection = open_search_read_database(path)
+    try:
+        assert connection.execute("PRAGMA cache_size").fetchone()[0] == -READ_CACHE_KIB
+    finally:
+        connection.close()

@@ -651,6 +651,15 @@ def _carry_over_embeddings(connection: sqlite3.Connection, previous: Path) -> in
     return copied
 
 
+# A search runs several chunked FTS statements on one connection; with
+# SQLite's 2 MB default each statement re-read the same FTS structure, docsize
+# and session_index pages. Measured on a copy of david010's store (SQLite
+# 3.51.3, real SearchStore.search, 25 results): 64 MB cut bytes read per search
+# by 15-52% (226.7 -> 193.6 MB, 87.8 -> 42.1 MB, 129.3 -> 95.1 MB). searchd
+# opens four read connections, so at most 256 MB, filled only as used.
+READ_CACHE_KIB = 64 * 1024
+
+
 def open_search_read_database(path: Path) -> sqlite3.Connection:
     """Open one read-only WAL connection after the writer has initialized schema."""
 
@@ -661,6 +670,7 @@ def open_search_read_database(path: Path) -> sqlite3.Connection:
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA query_only=ON")
     connection.execute("PRAGMA busy_timeout=5000")
+    connection.execute(f"PRAGMA cache_size=-{READ_CACHE_KIB}")
     return connection
 
 
