@@ -257,7 +257,9 @@ export function startTranscriptPersistence(
       !olderPagesDone.has(sessionId) &&
       !olderPagesRunning.has(sessionId) &&
       query.state.fetchStatus === "idle" &&
-      query.getObserversCount() > 0 &&
+      // An open page, not a background follower's pin (enabled: false): only
+      // a page the reader scrolls needs the older pages back.
+      query.observers.some((observer) => observer.options.enabled !== false) &&
       freshSingleTail(sessionId)
     ) {
       void restoreOlderPages(sessionId);

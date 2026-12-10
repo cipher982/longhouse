@@ -911,6 +911,87 @@ test.describe("Sessions Page", () => {
     // Pushed, not re-read: the list was not fetched again.
     expect(listReads.length).toBe(readsBeforeHide);
   });
+
+  test("Switching back to a session paints rows it wrote while another was open", async ({
+    page,
+    request,
+  }) => {
+    // Switching used to paint the session as it was when last open, then
+    // read and redraw it. A listed session is now followed in the background,
+    // so switching back paints its current rows without reading them.
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    const suffix = randomUUID().slice(0, 8);
+    const project = `rail-follow-${suffix}`;
+    const at = (offsetSeconds: number) => new Date(Date.now() + offsetSeconds * 1000).toISOString();
+    const event = (text: string, timestamp: string) => ({
+      role: "assistant",
+      content_text: text,
+      timestamp,
+      source_path: `/tmp/${project}.jsonl`,
+      source_offset: 0,
+    });
+    const firstText = `follow-a-first-${suffix}`;
+    const laterText = `follow-a-later-${suffix}`;
+    const otherText = `follow-b-${suffix}`;
+    const aId = randomUUID();
+    await ingestSession(request, {
+      id: aId,
+      project,
+      started_at: at(0),
+      ended_at: null,
+      events: [{ ...event(firstText, at(0)), role: "user" }],
+    });
+    const bId = await ingestSession(request, {
+      project,
+      started_at: at(1),
+      ended_at: null,
+      events: [{ ...event(otherText, at(1)), role: "user" }],
+    });
+
+    const railRow = (id: string) =>
+      page.locator(`[data-testid="session-rail-row"][data-session-id="${id}"]`);
+    await page.goto(`/timeline/${aId}`);
+    await expect(page.getByText(firstText).first()).toBeVisible({ timeout: 15_000 });
+    await expect(railRow(bId)).toBeVisible({ timeout: 15_000 });
+    await railRow(bId).click();
+    await expect(page).toHaveURL(new RegExp(`/timeline/${bId}`));
+    await expect(page.getByText(otherText).first()).toBeVisible({ timeout: 15_000 });
+
+    // A writes while B is open. The follower reads it once the rail's stream
+    // reports A's new transcript revision.
+    const backgroundRead = page.waitForResponse(
+      (response) =>
+        response.ok() &&
+        new URL(response.url()).pathname.startsWith(`/api/timeline/sessions/${aId}/`) &&
+        /\/(projection|workspace)$/.test(new URL(response.url()).pathname),
+      { timeout: 20_000 },
+    );
+    await ingestSession(request, {
+      id: aId,
+      project,
+      started_at: at(0),
+      ended_at: null,
+      events: [event(laterText, at(2))],
+    });
+    await backgroundRead;
+    // Let the read's rows land in the cache before switching.
+    await page.waitForTimeout(500);
+
+    const readsAfterSwitch: string[] = [];
+    page.on("request", (pending) => {
+      const url = new URL(pending.url());
+      if (!url.pathname.startsWith(`/api/timeline/sessions/${aId}/`)) return;
+      const transcriptRead =
+        url.pathname.endsWith("/projection") ||
+        (url.pathname.endsWith("/workspace") && url.searchParams.get("include_projection") !== "false");
+      if (transcriptRead) readsAfterSwitch.push(`${url.pathname}${url.search}`);
+    });
+    await railRow(aId).click();
+    await expect(page).toHaveURL(new RegExp(`/timeline/${aId}`));
+    await expect(page.getByText(laterText).first()).toBeVisible({ timeout: 1_000 });
+    await page.waitForTimeout(1_000);
+    expect(readsAfterSwitch).toEqual([]);
+  });
 });
 
 test.describe("Filter Chips and Popover", () => {

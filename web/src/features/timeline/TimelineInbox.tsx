@@ -92,7 +92,9 @@ export function TimelineInbox({
     () => [...layout.shelf, ...layout.history.flatMap((group) => group.sessions)].map((card) => card.head.id),
     [layout],
   );
-  useSessionFollow(followedSessionIds, null);
+  // Search results replace the list in place; keep following the list.
+  const searching = (highlightQuery ?? "").trim().length > 0;
+  useSessionFollow(followedSessionIds, null, { hold: searching });
   useIdlePreloadSessionDetailPage();
 
   const moveShelf = useCallback(
@@ -236,7 +238,6 @@ export function TimelineInbox({
   // user picks it). Tiering it into Open / History by project would bury the
   // best match under weaker ones, so results render flat, in server order, as
   // the iOS search list does.
-  const searching = (highlightQuery ?? "").trim().length > 0;
   if (searching) {
     if (sessions.length === 0) return null;
     return (

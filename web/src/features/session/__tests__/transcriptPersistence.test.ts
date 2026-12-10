@@ -187,6 +187,27 @@ describe("transcript persistence", () => {
     expect(queryFn).toHaveBeenCalledTimes(1);
   });
 
+  it("a background follower's pin does not bring stored pages back; an open page does", async () => {
+    await writeCachedTranscript(SESSION, "pages", {
+      pages: [page(41, 60), page(61, 80), page(81, 100)],
+      pageParams: [{ anchor: "tail", cursor: "c61" }, { anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
+      savedAt: 1,
+    });
+    // A follower (rail/sessionFollower.ts) holds a network-fresh tail and
+    // observes it with enabled: false so it outlives the cache's idle expiry.
+    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
+    const pin = new InfiniteQueryObserver(client, { ...pagesObserver(client, async () => page(81, 100)).options, enabled: false });
+    cleanups.push(pin.subscribe(() => undefined));
+    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(1);
+
+    const open = pagesObserver(client, async () => page(81, 100));
+    cleanups.push(open.subscribe(() => undefined));
+    client.setQueryData<InfiniteData<Page>>(pagesKey, { pages: [page(81, 100)], pageParams: [{ anchor: "tail" }] });
+    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(3));
+  });
+
   it("stored pages from another generation are dropped, not shown", async () => {
     await writeCachedTranscript(SESSION, "pages", {
       pages: [page(61, 80, "old"), page(81, 100, "old")],

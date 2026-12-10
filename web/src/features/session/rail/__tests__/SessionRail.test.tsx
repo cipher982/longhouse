@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentSession, TimelineSessionsListResponse } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import {
@@ -495,6 +495,11 @@ describe("session switcher preview fetching", () => {
   });
 
   it("fetches only the row the highlight rests on, not every row it passes", async () => {
+    // Data Saver turns background following off, so every read here is the switcher's.
+    Object.defineProperty(window.navigator, "connection", { value: { saveData: true }, configurable: true });
+    onTestFinished(() => {
+      delete (window.navigator as { connection?: unknown }).connection;
+    });
     renderRail("a");
     await screen.findAllByTestId("session-rail-row");
     vi.useFakeTimers({ shouldAdvanceTime: false });

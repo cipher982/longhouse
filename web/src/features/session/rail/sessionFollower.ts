@@ -7,6 +7,7 @@ import {
 import {
   agentSessionProjectionPagesOptions,
   agentSessionWorkspaceQueryOptions,
+  heldTranscriptRevision,
   refreshAgentSessionProjectionTail,
 } from "@/shared/api/useAgentSessions";
 import type {
@@ -23,15 +24,17 @@ import type {
  * own stream, and each listed row carries the session's transcript revision.
  * When a followed session's listed revision moves past the one seen at its
  * last read, the follower reads only the rows since its held tail (the same
- * delta read the open page uses), one or two sessions at a time.
+ * delta read the open page uses) and the session header without its
+ * transcript page, one or two sessions at a time.
  *
  * Load, measured on the heaviest dogfood tenant (2026-12-10, every session
  * since Nov 1): at most 18 listed sessions were active in any 5 minutes, the
  * busiest minute produced 100 transcript writes across all of them (1.8 MB of
  * full rows), and the busiest hour 8.8 MB. Delta reads are capped at one per
  * session per FOLLOW_MIN_GAP_MS, so the worst minute costs at most ~100 small
- * reads. FOLLOW_COUNT bounds memory (about 200 rows held per session) and the
- * first warm-up, not bandwidth.
+ * delta reads and as many header reads. FOLLOW_COUNT bounds memory (200 rows
+ * per session, more for one the reader scrolled up through while it was open)
+ * and the first warm-up (one 200-row read per session), not bandwidth.
  *
  * The listed revision and a page's revision are not always the same number
  * (a stitched thread's pages sum every segment's revision; its listed row
@@ -47,6 +50,13 @@ export const FOLLOW_CONCURRENCY = 2;
 export const FOLLOW_MIN_GAP_MS = 1_000;
 /** A failed read backs off from FOLLOW_MIN_GAP_MS doubling up to this. */
 const FOLLOW_MAX_BACKOFF_MS = 30_000;
+/**
+ * How long what is followed stays held after the last list unmounts. A route
+ * change (Timeline to a session) or the compact rail opening unmounts one list
+ * before the next mounts; without this the next one would read every session
+ * again.
+ */
+const FOLLOW_RELEASE_GRACE_MS = 5_000;
 /** The session page's first page: the follower must hold the same cache entries the page reads. */
 export const FOLLOW_PAGE = { limit: 200, branch_mode: "head" } as const;
 
@@ -108,6 +118,8 @@ export class SessionFollower {
   private readonly pins = new Map<string, () => void>();
   private pumpHandle: IdleHandle | null = null;
   private wakeTimer: number | null = null;
+  private wakeAt = 0;
+  private releaseTimer: number | null = null;
   private unsubscribeCache: (() => void) | null = null;
 
   constructor(private readonly queryClient: QueryClient) {}
@@ -131,6 +143,20 @@ export class SessionFollower {
   }
 
   private recompute(): void {
+    if (this.registrations.size === 0) {
+      this.unsubscribeCache?.();
+      this.unsubscribeCache = null;
+      this.cancelPump();
+      if (this.releaseTimer === null) {
+        this.releaseTimer = window.setTimeout(() => {
+          this.releaseTimer = null;
+          if (this.registrations.size === 0) this.follow([], new Set());
+        }, FOLLOW_RELEASE_GRACE_MS);
+      }
+      return;
+    }
+    if (this.releaseTimer !== null) window.clearTimeout(this.releaseTimer);
+    this.releaseTimer = null;
     const ordered: string[] = [];
     const seen = new Set<string>();
     const open = new Set<string>();
@@ -143,32 +169,34 @@ export class SessionFollower {
         }
       }
     }
-    // A session that was open moved while its page followed it: read once
-    // more after it closes so the follower knows where it is.
-    for (const id of this.open) if (!open.has(id)) this.readAt.delete(id);
-    this.open = open;
-    this.followed = ordered.slice(0, FOLLOW_COUNT);
-    const followed = new Set(this.followed);
-    for (const [id, release] of this.pins) {
-      if (!followed.has(id)) {
-        release();
-        this.pins.delete(id);
-        this.readAt.delete(id);
-        this.failures.delete(id);
-        this.lastStart.delete(id);
-      }
-    }
-    if (this.registrations.size === 0) {
-      this.unsubscribeCache?.();
-      this.unsubscribeCache = null;
-      this.cancelPump();
-      return;
-    }
+    // The open session is its page's to follow, and does not take a place.
+    this.follow(ordered.filter((id) => !open.has(id)).slice(0, FOLLOW_COUNT), open);
     this.unsubscribeCache ??= this.queryClient.getQueryCache().subscribe((event) => {
       // A list frame moved a listed revision (or added a row): look again.
       if (event.type === "updated" && event.query.queryKey[0] === "agent-sessions") this.requestPump();
     });
     this.requestPump();
+  }
+
+  private follow(followedIds: string[], open: Set<string>): void {
+    // A session that just closed was kept current by its page: it stands at
+    // the listed revision, and is read again only when that moves.
+    for (const id of this.open) {
+      if (open.has(id)) continue;
+      if (this.holdsPages(id)) this.readAt.set(id, listedTranscriptRevision(this.queryClient, id));
+      else this.readAt.delete(id);
+    }
+    this.open = open;
+    this.followed = followedIds;
+    const followed = new Set(followedIds);
+    for (const [id, release] of this.pins) {
+      if (followed.has(id)) continue;
+      release();
+      this.pins.delete(id);
+    }
+    for (const entries of [this.readAt, this.failures, this.lastStart]) {
+      for (const id of [...entries.keys()]) if (!followed.has(id)) entries.delete(id);
+    }
   }
 
   private holdsPages(sessionId: string): boolean {
@@ -206,6 +234,18 @@ export class SessionFollower {
     this.wakeTimer = null;
   }
 
+  /** Wake for the soonest session still inside its gap; an earlier one replaces a later wake. */
+  private wakeIn(ms: number): void {
+    const at = Date.now() + ms;
+    if (this.wakeTimer !== null && at >= this.wakeAt) return;
+    if (this.wakeTimer !== null) window.clearTimeout(this.wakeTimer);
+    this.wakeAt = at;
+    this.wakeTimer = window.setTimeout(() => {
+      this.wakeTimer = null;
+      this.requestPump();
+    }, ms);
+  }
+
   private pump(): void {
     if (!this.running) return;
     const now = Date.now();
@@ -220,35 +260,69 @@ export class SessionFollower {
       }
       this.start(sessionId);
     }
-    if (soonest !== null && this.wakeTimer === null) {
-      this.wakeTimer = window.setTimeout(() => {
-        this.wakeTimer = null;
-        this.requestPump();
-      }, soonest);
-    }
+    if (soonest !== null) this.wakeIn(soonest);
   }
 
   private start(sessionId: string): void {
     this.inFlight.add(sessionId);
     this.lastStart.set(sessionId, Date.now());
     // Read at start: anything listed later is newer than what this read can miss.
-    this.readAt.set(sessionId, listedTranscriptRevision(this.queryClient, sessionId));
-    const read = this.holdsPages(sessionId)
-      ? refreshAgentSessionProjectionTail(this.queryClient, sessionId)
-      : this.warm(sessionId);
+    const listed = listedTranscriptRevision(this.queryClient, sessionId);
+    this.readAt.set(sessionId, listed);
+    const read = this.holdsPages(sessionId) ? this.catchUp(sessionId) : this.warm(sessionId);
     void read
+      .then((ok) => ok && this.reached(sessionId, listed))
       .catch(() => false)
       .then((ok) => {
         this.inFlight.delete(sessionId);
-        if (ok) {
-          this.failures.delete(sessionId);
-        } else {
-          this.failures.set(sessionId, (this.failures.get(sessionId) ?? 0) + 1);
+        if (!this.followed.includes(sessionId)) {
           this.readAt.delete(sessionId);
+          this.failures.delete(sessionId);
+          this.lastStart.delete(sessionId);
+        } else {
+          if (ok) {
+            this.failures.delete(sessionId);
+          } else {
+            this.failures.set(sessionId, (this.failures.get(sessionId) ?? 0) + 1);
+            this.readAt.delete(sessionId);
+          }
+          this.pin(sessionId);
         }
-        if (this.followed.includes(sessionId)) this.pin(sessionId);
         this.requestPump();
       });
+  }
+
+  /**
+   * Whether the held transcript reached the revision listed when the read
+   * started. A read can succeed and still land on an older snapshot (the
+   * catalog not yet caught up); that counts as a failed read, retried with
+   * backoff, or the session would paint that snapshot on switch-back and then
+   * redraw. A stitched thread's pages sum every segment's revision, so for it
+   * this check is always met: it is a guard for the common case, not a proof.
+   */
+  private reached(sessionId: string, listed: number | null): boolean {
+    if (listed === null || !this.holdsPages(sessionId)) return true;
+    const held = heldTranscriptRevision(this.queryClient, sessionId);
+    return held !== null && held >= listed;
+  }
+
+  /**
+   * The rows since the held tail, and the session header beside them (status,
+   * live reply preview, HUD): a stale header would still change on switch-back.
+   * The header read skips the transcript page, which the delta brings.
+   */
+  private async catchUp(sessionId: string): Promise<boolean> {
+    const header = agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE, this.queryClient);
+    const [tail, head] = await Promise.all([
+      refreshAgentSessionProjectionTail(this.queryClient, sessionId),
+      this.queryClient.getQueryData(header.queryKey) === undefined
+        ? Promise.resolve(true)
+        : this.queryClient.fetchQuery({ ...header, staleTime: 0 }).then(
+            () => true,
+            () => false,
+          ),
+    ]);
+    return tail && head;
   }
 
   /** First read of a session nothing holds: the page's own first read, seeding its pages as the page would. */

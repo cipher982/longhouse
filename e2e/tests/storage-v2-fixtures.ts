@@ -147,7 +147,9 @@ export async function ingestStorageV2Session(
         parser_revision: "e2e-storage-v2",
         ordering_revision: "semantic-order-v2",
         records: options.events.map((event, index) => ({
-          event_id: `${options.sessionId}:${index}`,
+          // Numbered by source position, so a later upload to the same
+          // session (an append) never reuses an earlier row's id.
+          event_id: `${options.sessionId}:${rangeStart + index}`,
           order_time_us: Date.parse(event.timestamp) * 1000 + index,
           source_position: rangeStart + index,
           event_subordinal: 0,

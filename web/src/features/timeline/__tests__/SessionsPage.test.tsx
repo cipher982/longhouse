@@ -40,6 +40,11 @@ vi.mock("@/shared/api/useAgentSessions", async (importOriginal) => ({
   useRecallContext: hookMocks.useRecallContext,
 }));
 
+// Background following has its own tests (rail/sessionFollower.test.tsx).
+vi.mock("@/features/session/rail/useSessionFollow", () => ({
+  useSessionFollow: () => {},
+}));
+
 vi.mock("@/features/machines/useImportStatus", () => ({
   useImportStatus: () => ({ data: undefined }),
 }));
