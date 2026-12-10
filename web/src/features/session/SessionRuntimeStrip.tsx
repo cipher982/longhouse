@@ -364,8 +364,12 @@ export function buildSessionLedgerState(
     typeof input?.command === "string" &&
     !!preview?.tool_name &&
     resolveToolInfo(preview.tool_name).label === "Shell";
+  // A loop waiting on its background work is not running the tool in its
+  // preview: the served label names what it waits on.
+  const waitingOnBackground = facts.presentation.primary?.key === "delegated_work";
   const literalDetail =
     rawProviderWorking &&
+    !waitingOnBackground &&
     preview &&
     !preview.is_stale &&
     typeof inputDetail === "string" &&
@@ -434,7 +438,10 @@ export function buildSessionLedgerState(
   const primaryLabel = primary?.label ?? "Activity unknown";
   const activityLabel = ACTIVITY_STATE_LABELS[facts.activity.state] ?? facts.activity.state;
   // The activity axis only when it says something the served label does not.
-  const providerEvidence = activityLabel === primaryLabel ? primaryLabel : `${primaryLabel} · ${activityLabel}`;
+  // A provider holding its turn open while it waits on background work still
+  // reports thinking; the served label already says what it waits on.
+  const providerEvidence =
+    activityLabel === primaryLabel || waitingOnBackground ? primaryLabel : `${primaryLabel} · ${activityLabel}`;
   return {
     tone,
     headline,

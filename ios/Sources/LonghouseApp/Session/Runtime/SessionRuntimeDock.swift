@@ -417,7 +417,7 @@ struct SessionRuntimeDock: View {
     }
 
     private var elapsedStart: Date? {
-        guard isOpen && detail.isSessionExecuting else { return nil }
+        guard isOpen && detail.isSessionExecuting && !detail.isWaitingOnBackgroundWork else { return nil }
         // A turn older than a day is not this turn (a resumed or quiet
         // session); fall back to the state's own start rather than a blank.
         if let turnStartedAt, turnStartedAt <= Date(), Date().timeIntervalSince(turnStartedAt) < 86_400 {

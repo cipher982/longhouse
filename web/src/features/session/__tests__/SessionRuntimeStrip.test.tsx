@@ -52,6 +52,46 @@ const interaction = {
 };
 
 describe("SessionRuntimeStrip connection presentation", () => {
+  it("says what a waiting loop waits on, not the thinking its provider still reports", () => {
+    // agy holds its prompt open while the model waits on backgrounded commands
+    // and keeps reporting thinking; the server's label is the wait.
+    const facts = makeSessionStateFacts({
+      activity: "thinking",
+      terminalAttached: true,
+      observedAt: "2026-12-10T05:09:32.000Z",
+      activityValidUntil: "2026-12-10T05:10:32.000Z",
+    });
+    const primary = { key: "delegated_work", label: "Waiting on 2 commands", tone: "active", observed_at: "2026-12-10T05:09:32.000Z" };
+    const waiting = {
+      id: "agy-wait",
+      session_state: {
+        ...facts,
+        delegation: {
+          state: "pending",
+          count: 2,
+          kinds: { shell: 2 },
+          blocks_parent: true,
+          valid_until: "2026-12-10T05:10:32.000Z",
+          items: [],
+        },
+        presentation: { ...facts.presentation, primary },
+      },
+      runtime_display: {} as AgentSession["runtime_display"],
+      transcript_preview: {
+        tool_name: "run_command",
+        tool_input_json: { command: "bun run raycast.ts" },
+        is_stale: false,
+      },
+    } as unknown as AgentSession;
+
+    const state = buildSessionLedgerState(waiting, interaction, Date.parse("2026-12-10T05:09:40.000Z"), true);
+
+    expect(state.detail ?? "").not.toContain("bun run raycast.ts");
+    const evidenceFact = state.facts.find((fact) => fact.label === "Provider evidence");
+    expect(evidenceFact?.value).toContain("Waiting on 2 commands");
+    expect(evidenceFact?.value).not.toContain("Thinking");
+  });
+
   it("keeps the work claim during startup grace and reports the socket separately", () => {
     const state = buildSessionLedgerState(
       session("open-work", {

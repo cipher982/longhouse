@@ -233,6 +233,42 @@ struct SessionLiveActivityModelsTests {
         #expect(state.isAttention == false)
     }
 
+    /// agy holds its prompt open and reports thinking while the loop waits on
+    /// backgrounded commands; the island reads the wait, not "Think".
+    @Test
+    func aLoopWaitingOnBackgroundWorkSaysWaitNotThink() throws {
+        let waiting = SessionStateLabel(key: "delegated_work", label: "Waiting on 2 commands", tone: "active", observedAt: nil)
+        let data = try addingSessionStateFacts(
+            makeSessionStateFacts(activity: "thinking", primaryOverride: waiting),
+            to: Self.minimalSessionJSON
+        )
+        let detail = try JSONDecoder.snakeCase.decodeSessionFixture(SessionDetail.self, from: data)
+        #expect(detail.isWaitingOnBackgroundWork)
+        let state = detail.liveActivityContentState(updatedAt: Date(timeIntervalSince1970: 1_777_140_000))
+        #expect(state.presenceState == "waiting")
+        #expect(state.compactStateLabel == "Wait")
+        #expect(state.displayPhase == "Waiting on 2 commands")
+        // Thinking with no wait stays thinking.
+        let thinking = try JSONDecoder.snakeCase.decodeSessionFixture(
+            SessionDetail.self,
+            from: try addingSessionStateFacts(makeSessionStateFacts(activity: "thinking"), to: Self.minimalSessionJSON)
+        )
+        #expect(!thinking.isWaitingOnBackgroundWork)
+        #expect(thinking.liveActivityContentState().presenceState == "thinking")
+    }
+
+    private static let minimalSessionJSON = """
+    {
+      "id": "session-waiting",
+      "provider": "antigravity",
+      "project": "zerg",
+      "cwd": "/Users/example/git/zerg",
+      "summary": "Raycasting",
+      "summary_title": "Raycasting",
+      "last_activity_at": "2026-12-10T05:09:32Z"
+    }
+    """.data(using: .utf8)!
+
     private func contentState(_ presence: String, attention: Bool = false) -> SessionWatchAttributes.ContentState {
         SessionWatchAttributes.ContentState(
             presenceState: presence,
@@ -247,6 +283,7 @@ struct SessionLiveActivityModelsTests {
     /// signal and a real word -- never "?".
     @Test(arguments: [
         ("thinking", TimelineSignal.working, "Think"),
+        ("waiting", TimelineSignal.working, "Wait"),
         ("executing", TimelineSignal.working, "Run"),
         ("quiescent", TimelineSignal.quiet, "Idle"),
         ("blocked", TimelineSignal.attention, "Hold"),

@@ -853,6 +853,11 @@ def prepare_session_live_activity_pushes(
         "executing": "running",
         "quiescent": "idle",
     }.get(state_facts.activity.state, state_facts.activity.state)
+    primary = state_facts.presentation.primary
+    if state_facts.activity.state in {"thinking", "executing"} and primary is not None and primary.key == "delegated_work":
+        # The provider holds its turn open while the loop waits on background
+        # work; it still reports thinking. The app says "Wait", not "Think".
+        presence_state = "waiting"
     # Canonical short label (Shell, Read), never the raw provider tool name.
     active_tool = tool_display_label(state_facts.activity.tool)
     display_phase = (

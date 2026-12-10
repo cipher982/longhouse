@@ -169,6 +169,81 @@ def test_live_activity_push_uses_canonical_session_contract(tmp_path, can_respon
     engine.dispose()
 
 
+def test_live_activity_push_says_wait_while_the_loop_waits_on_background_work(tmp_path):
+    """agy holds its prompt open and reports thinking while the loop waits on
+    backgrounded commands; the Dynamic Island must not read "Think"."""
+    engine, SessionLocal = _make_db(tmp_path)
+    session_id = uuid4()
+    observed_at = datetime.now(timezone.utc).replace(microsecond=0)
+    unavailable = SessionActionAvailability(state="unavailable", reason="control_unknown")
+    session_state = assemble_session_state_facts(
+        mode="console",
+        disposition=SessionDispositionFacts(state="open"),
+        launch=None,
+        run=None,
+        activity=SessionActivityFacts(state="thinking", source="provider_runtime", observed_at=observed_at),
+        delegation=SessionDelegationFacts(
+            state="pending",
+            count=2,
+            kinds={"shell": 2},
+            blocks_parent=True,
+            observed_at=observed_at,
+            valid_until=observed_at + timedelta(minutes=5),
+        ),
+        control=SessionControlFacts(
+            ownership="owned",
+            connection="connected",
+            actions=SessionControlActions(
+                send_input=unavailable,
+                interrupt=unavailable,
+                terminate=unavailable,
+                reattach=unavailable,
+                resume=unavailable,
+            ),
+        ),
+        pending_interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current"),
+        host=SessionHostFacts(state="online", observed_at=observed_at),
+        commit_seq=3,
+    )
+    assert session_state.presentation.primary is not None
+    assert session_state.presentation.primary.key == "delegated_work"
+    canonical_session = SimpleNamespace(
+        id=str(session_id),
+        provider="antigravity",
+        project="longhouse",
+        timeline_title="Raycasting",
+        summary_title=None,
+        session_state=session_state,
+    )
+    with SessionLocal() as db:
+        db.add(User(id=1, email="user@example.com", role="ADMIN"))
+        db.commit()
+        db.add(
+            APNSLiveActivityRegistration(
+                owner_id=1,
+                session_id=str(session_id),
+                activity_id="activity-1",
+                push_token="a" * 64,
+                push_environment="sandbox",
+                app_build_id="0.1.0-dev+aaaa1111",
+            )
+        )
+        db.commit()
+        [push] = prepare_session_live_activity_pushes(
+            db,
+            owner_id=1,
+            session_id=session_id,
+            current_state="thinking",
+            current_tool_name=None,
+            occurred_at=observed_at,
+            canonical_session=canonical_session,
+        )
+        assert push.presence_state == "waiting"
+        assert push.display_phase == "Waiting on 2 commands"
+    engine.dispose()
+
+
 def test_apns_registration_upserts_existing_device(tmp_path):
     engine, SessionLocal = _make_db(tmp_path)
     _seed_user(SessionLocal)

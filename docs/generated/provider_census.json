@@ -893,6 +893,7 @@
     {
       "path": "ios/Tests/LonghouseIOSTests/LiveActivity/SessionLiveActivityModelsTests.swift",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]
@@ -1399,6 +1400,7 @@
     {
       "path": "server/tests_lite/test_apns_notifications.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]

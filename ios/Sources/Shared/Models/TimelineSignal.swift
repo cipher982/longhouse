@@ -62,7 +62,7 @@ enum TimelineSignal {
     /// same mapping, so a state never looks different there than in the app.
     static func forActivityState(_ activityState: String) -> TimelineSignal {
         switch activityState {
-        case "thinking", "executing":
+        case "thinking", "executing", "waiting":
             return .working
         case "blocked", "stalled":
             return .attention

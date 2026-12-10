@@ -375,6 +375,13 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         ["thinking", "executing"].contains(stateFacts.activityState)
     }
 
+    /// The provider holds its turn open while the loop waits on background
+    /// work it started. It still reports thinking, but no turn is running:
+    /// the served label ("Waiting on 2 commands") says what it waits on.
+    var isWaitingOnBackgroundWork: Bool {
+        isSessionExecuting && stateFacts.primary?.key == "delegated_work"
+    }
+
     func replacingTranscriptPreview(_ transcriptPreview: SessionTranscriptPreview?) -> SessionDetail {
         var copy = self
         copy.transcriptPreview = transcriptPreview
