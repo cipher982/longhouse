@@ -54,8 +54,11 @@ async def test_daemon_publishes_private_socket_and_serves_ping_schema(daemon_pat
     client = CatalogClient(socket_path)
     try:
         ping = await client.call("ping.v2")
-        # Its per-label timings are the only nondeterministic field.
+        # Per-label timings and per-operation write bytes are the nondeterministic
+        # fields; write bytes appear only where the OS reports per-thread IO.
         ping["writer_admission"].pop("labels")
+        write_chars = ping["writer_admission"].pop("write_chars_by_op", {})
+        assert all(isinstance(op, str) and isinstance(chars, int) and chars >= 0 for op, chars in write_chars.items())
         schema = await client.call("schema.v2")
         assert ping == {
             "catalog_id": str(metadata.catalog_id),
