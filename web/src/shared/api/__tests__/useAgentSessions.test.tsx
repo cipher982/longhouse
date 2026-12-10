@@ -77,56 +77,6 @@ describe("useAgentSessionProjectionInfinite", () => {
     vi.clearAllMocks();
   });
 
-  it("refetches the newest timeline window from the tail anchor after invalidation", async () => {
-    const initialPage = makeProjectionPage({
-      total: 400,
-      pageOffset: 200,
-      startEventId: 201,
-      count: 200,
-    });
-    const refetchedTailPage = makeProjectionPage({
-      total: 401,
-      pageOffset: 201,
-      startEventId: 202,
-      count: 200,
-    });
-    apiMocks.fetchAgentSessionProjection.mockResolvedValue(refetchedTailPage);
-
-    const queryClient = new QueryClient({
-      defaultOptions: {
-        queries: {
-          retry: false,
-        },
-      },
-    });
-
-    const { result } = renderHook(
-      () => useAgentSessionProjectionInfinite("session-1", { limit: 200, initialPage }),
-      { wrapper: makeWrapper(queryClient) },
-    );
-
-    expect(result.current.data?.pages[0]?.page_offset).toBe(200);
-
-    await act(async () => {
-      await queryClient.invalidateQueries({ queryKey: ["agent-session-projection-infinite", "session-1"] });
-    });
-
-    await waitFor(() => {
-      expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledWith("session-1", {
-        limit: 200,
-        anchor: "tail",
-        offset: undefined,
-        branch_mode: "head",
-        signal: expect.any(AbortSignal),
-      });
-    });
-
-    await waitFor(() => {
-      expect(result.current.data?.pages[0]?.page_offset).toBe(201);
-      expect(result.current.data?.pages[0]?.items[0]?.event?.id).toBe(202);
-    });
-  });
-
   it("loads older projection slices as exact previous pages without overlap", async () => {
     const initialPage = makeProjectionPage({
       total: 401,
@@ -270,6 +220,22 @@ describe("refreshAgentSessionProjectionTail", () => {
     await waitFor(() => expect(eventIds(result.current.data?.pages)).toEqual([1, 2, 3, 4, 5, 6, 7]));
     // Event 6 comes from the fresh page, not the stale one.
     expect(result.current.data?.pages.at(-1)?.items.map((item) => item.event?.id)).toEqual([6, 7]);
+  });
+
+  it("keeps every held page when a server restart invalidates the whole cache", async () => {
+    // A new runtime epoch makes Layout call queryClient.invalidateQueries().
+    // React Query refetches an infinite query from its first page param, here
+    // the oldest page's cursor, and stops there: the page fell back to events
+    // 1-2 and the tail the server still served was gone (dogfood host, 2026-12-10).
+    const { queryClient, result } = await scrolledUpTranscript();
+
+    await act(async () => {
+      await queryClient.invalidateQueries();
+    });
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+
+    expect(eventIds(result.current.data?.pages)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(apiMocks.fetchAgentSessionProjection).not.toHaveBeenCalled();
   });
 
   it("keeps the loaded pages and does not reject when the tail fetch fails", async () => {

@@ -210,12 +210,16 @@ export function useAgentSessionProjectionInfinite(
     // The held tail's transcript_revision decides when to read again
     // (transcript-revision-sync.md): useSessionWorkspace compares it with
     // every revision the server reports and calls
-    // refreshAgentSessionProjectionTail. A built-in refetch would race that
-    // (and restart from the oldest loaded page), so there is none.
+    // refreshAgentSessionProjectionTail. There is no built-in refetch: React
+    // Query refetches an infinite query from its first page param, which is
+    // the oldest page the reader loaded, and stops there, so the page fell
+    // back to that one page and dropped the tail. "static" also makes every
+    // invalidation skip it, including the whole-cache one after a server
+    // restart (Layout), which did exactly that on the dogfood host.
     refetchOnMount: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    staleTime: 10_000,
+    staleTime: "static",
     gcTime: 5 * 60_000,
   });
 }

@@ -33,7 +33,9 @@ export type Step =
     }
   | { kind: "send"; text: string }
   | { kind: "drop-stream" }
-  | { kind: "reconnect" };
+  | { kind: "reconnect" }
+  /** The host restarts: the stream drops and comes back from a new server process (a new runtime epoch). */
+  | { kind: "restart" };
 
 export interface Preview {
   kind: "tool" | "subagent" | "thinking" | "reply";
@@ -61,6 +63,8 @@ export interface Tape {
   dockMayGrow?: boolean;
   /** The sent text, when the tape sends one. */
   sends?: string;
+  /** The host serves the transcript in pages of this many rows; unset serves it whole. */
+  pageSize?: number;
 }
 
 /** Tape time zero. The player shifts every stamp at or after it to the moment it plays. */

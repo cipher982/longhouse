@@ -31,9 +31,11 @@ const INIT = `
   const Native = window.EventSource;
   const all = [];
   let down = false;
+  // Set only by tapes that restart the host: the server process the stream is attached to.
+  const connected = () => ({ session_id: "x", server_now_ms: Date.now(), ...(window.__epoch ? { runtime_epoch: window.__epoch, admission: "open" } : {}) });
   class Mock {
     constructor(url) { this.url = String(url); this.readyState = down ? 0 : 1; this.listeners = new Map(); all.push(this);
-      setTimeout(() => { if (!down) this.emit("connected", { session_id: "x", server_now_ms: Date.now() }); }, 10); }
+      setTimeout(() => { if (!down) this.emit("connected", connected()); }, 10); }
     addEventListener(type, fn) { const s = this.listeners.get(type) || new Set(); s.add(fn); this.listeners.set(type, s); }
     removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
     close() { this.readyState = 2; }
@@ -44,7 +46,8 @@ const INIT = `
   window.__stream = {
     emit(type, payload) { if (down) return; for (const s of all) if (s.readyState === 1) s.emit(type, payload); },
     drop() { down = true; for (const s of all) if (s.readyState === 1) { s.readyState = 0; s.emit("error", {}); } },
-    back() { down = false; for (const s of all) if (s.readyState === 0) { s.readyState = 1; s.emit("connected", { session_id: "x", server_now_ms: Date.now() }); } },
+    back() { down = false; for (const s of all) if (s.readyState === 0) { s.readyState = 1; s.emit("connected", connected()); } },
+    restart(epoch) { this.drop(); window.__epoch = epoch; this.back(); },
   };
   const ids = new WeakMap(); let next = 1; let frames = []; let on = false; let t0 = 0;
   const flat = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
@@ -80,7 +83,7 @@ const INIT = `
   window.__film = { start() { frames = []; t0 = performance.now(); on = true; requestAnimationFrame(tick); }, stop() { on = false; frames.push(read()); return frames; } };
 })();`;
 
-type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void }; __film: { start(): void; stop(): Frame[] } };
+type Win = { __stream: { emit(t: string, p: unknown): void; drop(): void; back(): void; restart(epoch: string): void }; __film: { start(): void; stop(): Frame[] } };
 
 export class Player {
   context!: BrowserContext;
@@ -156,6 +159,7 @@ export class Player {
 
   async open(browser: Browser, baseUrl: string) {
     this.context = await browser.newContext({ viewport: this.viewport, reducedMotion: "reduce" });
+    if (this.tape.steps.some(({ step }) => step.kind === "restart")) await this.context.addInitScript("window.__epoch = 'epoch-1';");
     await this.context.addInitScript(INIT);
     const base = `/api/timeline/sessions/${this.sessionId}`;
     const json = (route: Route, body: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
@@ -166,10 +170,18 @@ export class Player {
       if (p === `${base}/thread`) return json(route, this.fixture.thread);
       if (p === `${base}/workspace` || p === `${base}/projection`) {
         const body = structuredClone(p.endsWith("/workspace") ? this.workspace : this.workspace.projection) as any;
+        const page = p.endsWith("/workspace") ? body.projection : body;
         const cursor = url.searchParams.get("cursor");
+        const tailward = !cursor || url.searchParams.get("anchor") === "tail";
         if (p.endsWith("/projection") && cursor) {
-          const at = body.items.findIndex((item: Item) => (item.event as any)?.cursor === cursor);
-          body.items = url.searchParams.get("anchor") === "tail" ? (at < 0 ? [] : body.items.slice(0, at)) : body.items.slice(at + 1);
+          const at = page.items.findIndex((item: Item) => (item.event as any)?.cursor === cursor);
+          page.items = tailward ? (at < 0 ? [] : page.items.slice(0, at)) : page.items.slice(at + 1);
+        }
+        if (this.tape.pageSize && tailward && page.items.length > this.tape.pageSize) {
+          // The newest pageSize rows before the cursor; the cursor for the page above is its first row.
+          page.items = page.items.slice(-this.tape.pageSize);
+          page.has_more = true;
+          page.next_cursor = (page.items[0].event as any)?.cursor ?? null;
         }
         await sleep(this.fetchMs);
         return json(route, body);
@@ -198,6 +210,16 @@ export class Player {
     }
     await this.page.locator(".session-chat-composer textarea").waitFor({ state: "visible", timeout: 15_000 });
     await sleep(600);
+    if (this.tape.pageSize) {
+      // The reader has been up through the history, so the page holds older pages above the tail, then came back down.
+      const scroll = (top: boolean) => this.page.evaluate((up) => {
+        const list = document.querySelector(".timeline-pane__list");
+        if (list) list.scrollTop = up ? 0 : list.scrollHeight;
+      }, top);
+      for (let i = 0; i < 6; i++) { await scroll(true); await sleep(250); }
+      await scroll(false);
+      await sleep(400);
+    }
     if (this.tape.reader === "away") {
       await this.page.locator(".timeline-pane__list").hover();
       await this.page.mouse.wheel(0, -900);
@@ -253,6 +275,8 @@ export class Player {
       const box = this.page.locator(".session-chat-composer textarea");
       await box.fill(step.text);
       await box.press("Enter");
+    } else if (step.kind === "restart") {
+      await this.page.evaluate(() => (window as unknown as Win).__stream.restart("epoch-2"));
     } else if (step.kind === "drop-stream") {
       await this.page.evaluate(() => (window as unknown as Win).__stream.drop());
     } else {

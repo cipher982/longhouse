@@ -19,6 +19,7 @@ const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>,
  */
 export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   never_served: ["send_then_work", "commentary_between_calls", "thinking_then_tools", "reader_away", "failure_ends_turn"],
+  restart: ["send_then_work", "thinking_then_tools"],
 };
 
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
@@ -31,6 +32,15 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
   reordered: (tape) => ({ ...tape, steps: mapIngest(tape, (step, i, at) => [{ at: i % 2 === 0 ? at + 220 : at, step }]) }),
   /** A resent batch: every commit arrives twice. */
   duplicate: (tape) => ({ ...tape, steps: mapIngest(tape, (step, _i, at) => [{ at, step }, { at: at + 90, step }]) }),
+  /**
+   * 2026-12-10, dogfood host: the host restarts for a deploy after the turn while the page holds older transcript pages
+   * above the tail. The new runtime epoch invalidated the whole query cache, React Query refetched the paged
+   * transcript from its oldest page and stopped there, and the reply the reader was looking at vanished.
+   */
+  restart: (tape) => {
+    const end = tape.steps[tape.steps.length - 1].at;
+    return { ...tape, pageSize: 12, steps: [...tape.steps, { at: end + 300, step: { kind: "restart" } as Step }] };
+  },
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {
     const end = tape.steps[tape.steps.length - 1].at;
