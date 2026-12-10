@@ -330,7 +330,7 @@ async def test_appending_one_object_to_a_large_session_costs_two_catalog_reads(t
         # here.
         assert render_reads == {"storage.session.render_objects.ids.v2": 1, "storage.session.render_objects.read.v2": 1}
         assert counted_search.calls["search.index.objects.reuse.v2"] == 1
-        assert counted_search.calls["search.index.object.v2"] == 1
+        assert counted_search.calls["search.index.objects.v2"] == 1
         assert reader.reads == 1
 
         # The incremental result is exactly what a from-scratch projection of
