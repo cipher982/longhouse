@@ -1010,11 +1010,23 @@ def _compaction_boundary_record(
     role: str,
     raw: Mapping[str, Any] | None,
 ) -> bool:
-    """Return True for full compaction boundaries rendered as timeline dividers."""
+    """Return True for a provider's compaction record: its boundary or the summary it resumed from.
 
-    if role != "system" or raw is None:
+    Every provider records a compaction as a marker, a summary, or both
+    (Claude writes ``compact_boundary`` and then an ``isCompactSummary`` user
+    row). Each one classifies here; clients fold a boundary and its adjacent
+    summary into one row. ``control-plane/docs/specs/context-compaction.md``.
+    """
+
+    if raw is None:
         return False
     row_type = raw.get("type")
+    # Claude's summary row is role user in older renders: it is still the
+    # provider's text, never something the human typed.
+    if provider in {"claude", ""} and raw.get("isCompactSummary") is True and role in {"system", "user"}:
+        return True
+    if role != "system":
+        return False
     if row_type == "summary" and provider in {"claude", ""}:
         return True
     if row_type == "system" and raw.get("subtype") in {"compact_boundary", "microcompact_boundary"} and provider in {"claude", ""}:
@@ -1022,6 +1034,13 @@ def _compaction_boundary_record(
     if row_type == "compacted" and provider in {"codex", ""}:
         return True
     if row_type == "compaction" and provider in {"pi", "omp", ""}:
+        return True
+    if provider in {"pi", "omp"} and row_type == "message":
+        message = raw.get("message")
+        if isinstance(message, Mapping) and message.get("role") == "compactionSummary":
+            return True
+    # Antigravity's resume summary: the checkpoint the conversation continues from.
+    if provider == "antigravity" and row_type == "CHECKPOINT" and raw.get("source") == "SYSTEM":
         return True
     return False
 
@@ -1077,16 +1096,16 @@ def classify_provider_interaction(
     provider_reasoning = provider_reasoning_record(normalized_provider, role=normalized_role, raw_json=raw)
     provider_display_message = provider_display_message_record(normalized_provider, role=normalized_role, raw_json=raw)
     compaction_boundary = _compaction_boundary_record(normalized_provider, role=normalized_role, raw=raw)
-    if claude_system_notification:
+    if compaction_boundary:
+        kind = INTERACTION_COMPACTION_BOUNDARY
+        changes_provider_state = False
+        starts_turn = False
+    elif claude_system_notification:
         kind = INTERACTION_PROVIDER_NOTIFICATION
         changes_provider_state = False
         starts_turn = False
     elif codex_provider_system or claude_provider_system:
         kind = INTERACTION_PROVIDER_SYSTEM
-        changes_provider_state = False
-        starts_turn = False
-    elif compaction_boundary:
-        kind = INTERACTION_COMPACTION_BOUNDARY
         changes_provider_state = False
         starts_turn = False
     elif provider_reasoning:
