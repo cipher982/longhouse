@@ -346,7 +346,10 @@ function SingleNoticeRow({
     const bodyId = `provider-notice-body-${event.id}`;
     const hasDetails = apiNotice.detail !== null;
     const className = `tl-reasoning tl-reasoning--notice tl-api-error${recovered ? " tl-api-error--recovered" : ""}${isSelected ? " is-selected" : ""}${expanded ? " is-expanded" : ""}`;
-    const time = <span className="tl-reasoning__time" title={formatTime(event.timestamp)}>{formatTime(event.timestamp)}</span>;
+    // A reply cut off by sleep shows when it was cut, not when the provider
+    // wrote the error down after waking.
+    const shownAt = apiNotice.cutOffAt ?? event.timestamp;
+    const time = <span className="tl-reasoning__time" title={formatTime(shownAt)}>{formatTime(shownAt)}</span>;
 
     return (
       <div

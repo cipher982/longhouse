@@ -4,7 +4,7 @@ import { openWork } from "./openWork";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { TimelinePane } from "../TimelinePane";
-import { buildTimelineModel, type TimelineItem } from "@/shared/session/model";
+import { buildTimelineModel, formatTime, type TimelineItem } from "@/shared/session/model";
 import { servedShellText } from "@/shared/test/servedCallText";
 
 // Rows of work sit inside their stretch; these tests are about the rows.
@@ -2944,6 +2944,24 @@ describe("TimelinePane cut-off notice", () => {
     } finally {
       window.removeEventListener("longhouse:composer-send-request", listener);
     }
+  });
+
+  it("stamps a cut-off at the moment the machine slept, not when the error was written", () => {
+    const event = cutOff(42);
+    const cut = { ...event, event: { ...event.event, api_error: { ...event.event.api_error, cut_off_at: "2026-12-10T00:24:40Z" } } };
+    renderWith([cut], "sess-1");
+    const notice = screen.getByTestId("session-api-error-notice");
+    expect(notice.querySelector(".tl-reasoning__time")?.getAttribute("title")).toBe(formatTime("2026-12-10T00:24:40Z"));
+  });
+
+  it("keeps Continue tied to the whole session, not what a search shows", async () => {
+    renderWith([cutOff(42), reply(1)], "sess-1");
+    // The search hides the reply; the cut-off is still not the last word.
+    fireEvent.click(screen.getByLabelText("Toggle filters"));
+    fireEvent.change(screen.getByPlaceholderText("Search messages..."), { target: { value: "sleep" } });
+    expect(await screen.findByText(/1 match\b/)).toBeInTheDocument();
+    expect(screen.getAllByTestId("session-api-error-notice")).toHaveLength(1);
+    expect(screen.queryByTestId("session-api-error-continue")).toBeNull();
   });
 
   it("says when the machine was asleep, as one quiet row", () => {

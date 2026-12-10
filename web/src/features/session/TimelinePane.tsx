@@ -212,6 +212,18 @@ export const TimelinePane = memo(function TimelinePane({
     () => filterTimelineItems(items, eventFilter, debouncedSearch),
     [items, eventFilter, debouncedSearch],
   );
+  // The cut-off notice Continue answers: the session's newest item other than
+  // sleep rows, read from every item so a search filter cannot change it.
+  const continueEventId = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const item = items[i];
+      if (item.kind === "provider_notification" && item.event.machine_sleep) continue;
+      return item.kind === "provider_notification" && item.event.api_error?.failure_class === "machine_slept"
+        ? item.event.id
+        : null;
+    }
+    return null;
+  }, [items]);
   // Narrated steps (timeline-reading-experience.md, Change F): a thought leads,
   // and the tool rows that follow it until the next thought or message trail
   // under it as one dim line each. Presentation only: rows keep their own keys
@@ -429,6 +441,7 @@ export const TimelinePane = memo(function TimelinePane({
                   liveness,
                   subagentByTaskKey,
                   onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
+                  continueEventId,
                   narration,
                 })}
               </div>

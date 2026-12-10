@@ -213,3 +213,110 @@ def test_an_overnight_sleep_reads_in_hours():
     slept = datetime(2026, 12, 10, 4, 0, tzinfo=UTC)
     item = _sleep_item(session_id=uuid4(), slept_at=slept, woke_at=slept + timedelta(hours=8, minutes=5), machine="cinder")
     assert item["event"]["content_text"] == "cinder was asleep for 8 h 5 min"
+
+
+def test_a_sleep_explains_a_vague_failure_but_never_hides_a_clear_one():
+    from zerg.services.provider_failure import describe_failure
+
+    vague = describe_failure("stream disconnected before completion", slept=True, provider="claude", machine="cinder")
+    assert vague["failure_class"] == "machine_slept"
+    assert vague["code"] == "machine_slept"
+    # A usage limit hit just before the lid closed is still a usage limit.
+    quota = describe_failure("You've hit your usage limit", slept=True, provider="claude", machine="cinder")
+    assert quota["failure_class"] == "quota"
+    auth = describe_failure("Invalid API key", status_code=401, slept=True, provider="claude", machine="cinder")
+    assert auth["failure_class"] == "auth"
+
+
+def test_a_cut_off_says_when_the_reply_was_cut_not_when_the_error_was_written():
+    t0 = datetime(2026, 12, 10, 0, 24, 26, tzinfo=UTC)
+    slept, woke = datetime(2026, 12, 10, 0, 24, 40, tzinfo=UTC), datetime(2026, 12, 10, 0, 35, 25, tzinfo=UTC)
+    events = [_event("a-1", "assistant", t0, "Checking the canary.", 0)]
+    facts = [
+        {
+            "kind": "step.api_error",
+            "at": woke + timedelta(seconds=20),
+            "source_position": 1,
+            "payload": {"error": "stream disconnected before completion", "terminal": True},
+        }
+    ]
+    items = _envelope(events, facts, [(slept, woke)])["projection"]["items"]
+    notice = next(item["event"] for item in items if item["event"].get("api_error"))
+    assert notice["api_error"]["code"] == "machine_slept"
+    assert datetime.fromisoformat(notice["api_error"]["cut_off_at"]) == slept
+
+
+def test_a_page_that_starts_after_the_sleep_still_shows_it():
+    # The previous page ended with the work before the sleep; this one opens
+    # with what the provider wrote as the machine woke.
+    slept, woke = datetime(2026, 12, 10, 0, 24, 40, tzinfo=UTC), datetime(2026, 12, 10, 0, 35, 25, tzinfo=UTC)
+    events = [
+        _event("a-2", "assistant", woke + timedelta(seconds=20), "API Error: stream disconnected", 5),
+        _event("a-3", "assistant", woke + timedelta(minutes=5), "Back.", 6),
+    ]
+    facts = [{"kind": "step.tool_call", "at": slept - timedelta(minutes=2), "source_position": 3, "payload": {}}]
+    items = _envelope(events, facts, [(slept, woke)])["projection"]["items"]
+    assert [item for item in items if item["event"].get("machine_sleep")]
+    # A page that opens long after the wake does not repeat it.
+    later = [_event("a-9", "assistant", woke + timedelta(hours=1), "Later.", 9)]
+    items = _envelope(later, facts, [(slept, woke)])["projection"]["items"]
+    assert not [item for item in items if item["event"].get("machine_sleep")]
+
+
+@pytest.mark.asyncio
+async def test_the_projection_route_shows_the_same_sleep_as_the_workspace(monkeypatch):
+    from zerg.services import storage_v2_workspace as workspace
+
+    t0 = datetime(2026, 12, 10, 0, 24, 26, tzinfo=UTC)
+    slept, woke = datetime(2026, 12, 10, 0, 24, 40, tzinfo=UTC), datetime(2026, 12, 10, 0, 35, 25, tzinfo=UTC)
+    events = [_event("a-1", "assistant", t0, "Checking the canary.", 0)]
+    facts = [
+        {
+            "kind": "step.api_error",
+            "at": woke + timedelta(seconds=20),
+            "source_position": 1,
+            "payload": {"error": "stream disconnected before completion", "terminal": True},
+        }
+    ]
+    expected = _envelope(events, facts, [(slept, woke)])["projection"]["items"]
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="codex",
+        origin_kind=None,
+        device_id="cinder",
+        started_at=t0,
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    storage = {"commit_seq": "5", "session": {"updated_at": events[-1]["timestamp"]}}
+
+    async def resolve(*_args, **_kwargs):
+        return session_id, session, "5", storage, {}
+
+    async def page(**_kwargs):
+        return {"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None}
+
+    async def provenance(*_args):
+        return [], facts
+
+    async def sleeps(_catalogd, *, owner_id, device_id, since):
+        assert (owner_id, device_id) == (7, "cinder")
+        return [(slept, woke)]
+
+    monkeypatch.setattr(workspace, "_catalogd_or_unavailable", lambda: object())
+    monkeypatch.setattr(workspace, "_resolve_storage_v2_session", resolve)
+    monkeypatch.setattr(workspace, "_continuation_path_info", lambda *_args: ([session_id], None))
+    monkeypatch.setattr(workspace, "read_storage_v2_session_events_page", page)
+    monkeypatch.setattr(workspace, "_session_provenance", provenance)
+    monkeypatch.setattr(workspace, "_machine_sleeps", sleeps)
+    projection = await workspace.build_storage_v2_projection(session_id=session_id, owner_id=7, branch_mode="head", limit=50)
+    assert projection is not None
+
+    def shape(items):
+        return [
+            (item["event"].get("machine_sleep") is not None, (item["event"].get("api_error") or {}).get("failure_class")) for item in items
+        ]
+
+    assert shape(projection["items"]) == shape(expected)
+    assert any(sleep_row for sleep_row, _ in shape(expected))

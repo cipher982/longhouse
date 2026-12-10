@@ -194,6 +194,8 @@ export type ApiErrorSummary = {
   detail: string | null;
   /** The served failure class ("machine_slept", "quota", ...), when there is one. */
   failureClass: string | null;
+  /** When the reply was actually cut off, if that differs from when the error was written. */
+  cutOffAt: string | null;
 };
 
 function formatCompactTokenUnit(tokens: number): string {
@@ -408,6 +410,7 @@ export function summarizeApiError(
   const headline = typeof payload.headline === "string" ? payload.headline.trim() : "";
   const sentence = typeof payload.sentence === "string" && payload.sentence.trim() ? payload.sentence.trim() : null;
   const failureClass = typeof payload.failure_class === "string" ? payload.failure_class : null;
+  const cutOffAt = typeof payload.cut_off_at === "string" && payload.cut_off_at ? payload.cut_off_at : null;
   if (headline && sentence) {
     // The served description says what happened; the provider's words are the detail.
     return {
@@ -416,6 +419,7 @@ export function summarizeApiError(
       sentence,
       detail: detail ? `${rawError}\n\n${detail}` : rawError,
       failureClass,
+      cutOffAt,
     };
   }
   const title = headline && !rawError.startsWith(headline) ? `${headline}: ${rawError}` : rawError;
@@ -426,6 +430,7 @@ export function summarizeApiError(
     sentence: null,
     detail,
     failureClass,
+    cutOffAt,
   };
 }
 

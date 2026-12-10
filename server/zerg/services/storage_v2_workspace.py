@@ -263,12 +263,17 @@ def _fact_tool_intent(pos_facts: Mapping[str, Mapping[str, Any]], tool_call_id: 
 
 
 def _served_api_error(
-    payload: Mapping[str, Any], *, provider: object = None, machine: object = None, slept: bool = False
+    payload: Mapping[str, Any],
+    *,
+    provider: object = None,
+    machine: object = None,
+    slept: tuple[datetime, datetime] | None = None,
 ) -> dict[str, Any]:
     """An API error as a row serves it: a request the provider gave up on also says what kind of failure it was.
 
-    ``slept`` says the machine was asleep when the provider gave up (or had
-    just woken), which decides the class whatever the provider called it.
+    ``slept`` is the machine's sleep the error fell in (or just after). It
+    decides a vague class (server, network, other) but never hides a clear one
+    such as a usage limit or a rejected sign-in.
     """
 
     served = dict(payload)
@@ -279,13 +284,17 @@ def _served_api_error(
         description = describe_failure(
             words,
             status_code=payload.get("status_code"),
-            code="machine_slept" if slept else None,
+            slept=slept is not None,
             provider=provider,
             machine=machine,
         )
         served["failure_class"] = description["failure_class"]
+        served["code"] = description["code"]
         served["headline"] = description["headline"]
         served["sentence"] = description["sentence"]
+        if description["failure_class"] == "machine_slept" and slept is not None:
+            # When the reply was cut, not when the provider wrote it down.
+            served["cut_off_at"] = slept[0].isoformat()
     return served
 
 
@@ -451,7 +460,7 @@ def _event_projection(
                 api_err_fact,
                 provider=provider,
                 machine=machine,
-                slept=_sleep_covering(_parse_ts(event.get("timestamp")), sleeps or []) is not None,
+                slept=_sleep_covering(_parse_ts(event.get("timestamp")), sleeps or []),
             )
             if attached_api_error_positions is not None:
                 attached_api_error_positions.add(pos)
@@ -855,10 +864,11 @@ def _failed_turn_notice(
     failed_at = _parse_ts(receipt.get("updated_at")) or sent_at
     if sent_at is None or failed_at is None:
         return None
-    slept = _sleep_covering(failed_at, sleeps or []) is not None
+    slept = _sleep_covering(failed_at, sleeps or [])
     description = describe_failure(
         error.get("message"),
-        code="machine_slept" if slept else error.get("code"),
+        code=error.get("code"),
+        slept=slept is not None,
         provider=receipt.get("provider"),
         machine=machine,
     )
@@ -868,9 +878,12 @@ def _failed_turn_notice(
     payload = {
         "error": words,
         "failure_class": description["failure_class"],
+        "code": description["code"],
         "headline": description["headline"],
         "sentence": description["sentence"],
     }
+    if description["failure_class"] == "machine_slept" and slept is not None:
+        payload["cut_off_at"] = slept[0].isoformat()
     return sent_at, failed_at, payload, f"{description['headline']}: {words}"
 
 
@@ -1113,25 +1126,31 @@ def _page_items(
                         event_id=event_id,
                         at=fact_at,
                         content_text=_format_api_error_text(
-                            _served_api_error(
-                                payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps) is not None
-                            )
+                            _served_api_error(payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps))
                         ),
-                        api_error=_served_api_error(
-                            payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps) is not None
-                        ),
+                        api_error=_served_api_error(payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps)),
                     ),
                 )
             )
     # The machine slept while this session was working: say so where it
     # happened, so a gap or a cut-off reply has its reason on the page.
     if event_timestamps and sleeps:
+        # The session's own work: this page's events and its recent provider
+        # facts, so a sleep at a page edge still finds the work before it.
+        work_times = [*event_timestamps, *(at for fact in facts if (at := _parse_ts(fact.get("at"))) is not None)]
         for slept_at, woke_at in sleeps:
             if woke_at - slept_at < _SLEEP_MIN_SHOWN:
                 continue
-            if slept_at < min_ts or (not page_is_tail and slept_at > max_ts):
+            # Once: on the page where the sleep began, on the tail when it began
+            # after the newest event, or on the page that opens with what the
+            # machine wrote as it woke (the previous page then ended before it).
+            if not (
+                min_ts <= slept_at <= max_ts
+                or (page_is_tail and slept_at > max_ts)
+                or slept_at < min_ts <= woke_at + _SLEEP_ERROR_AFTER_WAKE
+            ):
                 continue
-            if not any(slept_at - _SLEEP_RECENT_WORK <= ts <= slept_at for ts in event_timestamps):
+            if not any(slept_at - _SLEEP_RECENT_WORK <= ts <= woke_at for ts in work_times):
                 continue
             projected_with_ts.append(
                 (
@@ -1290,10 +1309,11 @@ _GENERIC_HOME_LABELS = frozenset({"On this Mac", "Hosted", "Moved to cloud", "Th
 def _machine_name(session: Any) -> str | None:
     """The machine a session runs on, as its header names it, or None when no machine was recorded."""
 
+    # The recorded device first: it is the identity the machine's sleeps are read by.
     control = getattr(session, "control", None)
     for candidate in (
-        getattr(control, "device_id", None) if control is not None else None,
         getattr(session, "device_id", None),
+        getattr(control, "device_id", None) if control is not None else None,
         getattr(session, "home_label", None),
     ):
         text = str(candidate or "").strip()
@@ -2395,7 +2415,15 @@ async def build_storage_v2_projection(
         if storage is not None
         else None
     )
-    receipts, facts = await _session_provenance(catalogd, session_id, storage)
+    (receipts, facts), machine_sleeps = await asyncio.gather(
+        _session_provenance(catalogd, session_id, storage),
+        _machine_sleeps(
+            catalogd,
+            owner_id=owner_id,
+            device_id=getattr(session, "device_id", None),
+            since=getattr(session, "started_at", None),
+        ),
+    )
     media_refs = storage_result.get("media_refs") if storage is not None and storage_result is not None else None
     items, _turn_ends = _page_items(
         owner_id=owner_id,
@@ -2407,6 +2435,7 @@ async def build_storage_v2_projection(
         receipts=receipts,
         facts=facts,
         media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
+        machine_sleeps=machine_sleeps,
     )
     return _projection(
         session_id=session_id,

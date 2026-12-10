@@ -190,22 +190,32 @@ def failure_advice(cls: str, *, provider: object = None, machine: object = None)
     }.get(cls, f"{agent} stopped with an error before it replied. Send again; if it keeps failing, check the session on its machine.")
 
 
+# Classes a sleep can explain: the provider only saw the connection drop.
+# A usage limit, a rejected sign-in or a missing model stays what it is.
+SLEEP_EXPLAINABLE_CLASSES = frozenset({"server", "network", "crash", "other"})
+
+
 def describe_failure(
     detail: object,
     *,
     status_code: object = None,
     code: object = None,
+    slept: bool = False,
     provider: object = None,
     machine: object = None,
 ) -> dict[str, str]:
     """The one served description of a failure: class, code, headline, advice and the provider's words.
 
     ``code`` (a run end reason or receipt code) wins over the words when it
-    names a class; otherwise the words decide.
+    names a class; otherwise the words decide. ``slept`` (the machine was
+    asleep when the provider gave up, or had just woken) turns a vague class
+    into ``machine_slept``.
     """
 
     words = provider_words(detail)
     cls = failure_class_of_code(code) or classify_provider_failure(detail, status_code=status_code)
+    if slept and cls in SLEEP_EXPLAINABLE_CLASSES:
+        cls = "machine_slept"
     return {
         "failure_class": cls,
         "code": failure_code(cls),

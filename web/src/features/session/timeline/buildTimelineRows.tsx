@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from "react";
-import type { AgentEvent } from "@/shared/api/agents";
+import type { AgentEvent, AgentEventId } from "@/shared/api/agents";
 import type { TimelineItem, ToolInteraction } from "@/shared/session/model";
 import {
   foldWork,
@@ -55,6 +55,8 @@ interface BuildTimelineRowsOptions {
   subagentByTaskKey: ReadonlyMap<string, string>;
   /** Sends "continue" through the composer; absent when the session cannot take a message. */
   onContinue?: () => void;
+  /** The cut-off notice that is still the session's last word, if any. */
+  continueEventId?: AgentEventId | null;
   narration: {
     trail: ReadonlySet<string>;
     thoughtTimes: ReadonlyMap<string, string>;
@@ -92,6 +94,7 @@ export function buildTimelineRows({
   liveness,
   subagentByTaskKey,
   onContinue,
+  continueEventId = null,
   narration,
 }: BuildTimelineRowsOptions): ReactNode[] {
   function renderOutboxEntry(entry: OutboxEntry): ReactNode {
@@ -162,12 +165,10 @@ export function buildTimelineRows({
           recovered={apiErrorRecovered}
           subagentSessionId={subagentSessionId}
           stream={item.stream}
-          // Continue only while the cut-off is still the last thing that happened.
+          // Continue only while the cut-off is still the last thing that
+          // happened in the whole session (not just the filtered view).
           onContinue={
-            tailOutbox.length === 0 &&
-            filteredItems.slice(itemIndex + 1).every((later) => later.kind === "provider_notification" && Boolean(later.event.machine_sleep))
-              ? onContinue
-              : undefined
+            item.event.id === continueEventId && tailOutbox.length === 0 && placedOutbox.length === 0 ? onContinue : undefined
           }
         />
       );

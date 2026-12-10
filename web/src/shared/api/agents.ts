@@ -506,6 +506,8 @@ export interface ApiErrorPayload {
   headline?: string | null;
   /** What happened and what to do, in plain words; the provider's own words stay in `error`. */
   sentence?: string | null;
+  /** For a reply cut off by the machine sleeping: when it went to sleep (the provider writes its error on wake). */
+  cut_off_at?: string | null;
   [key: string]: unknown;
 }
 

@@ -426,7 +426,7 @@ def project_provider_failure(
     was fail.
     """
 
-    from zerg.services.provider_failure import classify_provider_failure
+    from zerg.services.provider_failure import describe_failure
 
     facts = provider_facts_from_rows(provider_facts)
 
@@ -451,7 +451,7 @@ def project_provider_failure(
     return ProviderFailureFacts(
         # The catalog found this error inside a sleep of the session's machine
         # (`machine_sleeps`): that decides it, as on the timeline row.
-        failure_class="machine_slept" if slept else classify_provider_failure(words, status_code=payload.get("status_code")),
+        failure_class=describe_failure(words, status_code=payload.get("status_code"), slept=slept)["failure_class"],
         observed_at=error["at"],
     )
 
