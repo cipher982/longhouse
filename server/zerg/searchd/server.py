@@ -26,6 +26,7 @@ from zerg.catalogd.protocol import read_frame
 from zerg.catalogd.protocol import write_frame
 from zerg.embedding_space import ACTIVE_EMBEDDING_DIMS
 from zerg.embedding_space import ACTIVE_EMBEDDING_MODEL
+from zerg.searchd import io_meter
 from zerg.searchd.dense_index import ResidentEpisodeIndex
 from zerg.searchd.dense_index import ResidentIndexIntegrityError
 from zerg.searchd.store import SearchStore
@@ -131,6 +132,7 @@ class SearchDaemon:
         self._dense_index: ResidentEpisodeIndex | None = None
         self._dense_refresh_task: asyncio.Task[None] | None = None
         self._fts_merge_task: asyncio.Task[None] | None = None
+        self._io_summary_task: asyncio.Task[None] | None = None
         self._dense_refresh_generation = 0
         self._dense_refreshed_generation = 0
         self._dense_refresh_waiters: list[tuple[int, str | None, asyncio.Future[None]]] = []
@@ -169,6 +171,7 @@ class SearchDaemon:
             raise RuntimeError("searchd socket parent is unsafe")
         os.chmod(self.socket_path.parent, 0o700)
         await self._acquire_lock()
+        startup_io = io_meter.thread_io()
         try:
             self._connection = open_search_database(self.database_path)
             self._store = SearchStore(self._connection)
@@ -192,7 +195,7 @@ class SearchDaemon:
             # correct because mutations and snapshot loads share exactly one
             # FIFO executor. Raising this count can publish a snapshot that
             # predates a concurrent committed mutation.
-            self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="searchd-sqlite")
+            self._executor = io_meter.MeteredExecutor(max_workers=1, thread_name_prefix="searchd-sqlite")
             worker_count = min(2, max(1, (os.cpu_count() or 1) // 2))
             self._read_workers = asyncio.Queue(maxsize=worker_count)
             for index in range(worker_count):
@@ -217,6 +220,8 @@ class SearchDaemon:
             self._dense_refresh_generation += 1
             self._dense_refresh_task = asyncio.create_task(self._refresh_dense_snapshots(), name="searchd-dense-refresh")
             self._fts_merge_task = asyncio.create_task(self._merge_fts_postings(), name="searchd-fts-merge")
+            io_meter.METER.record("startup", startup_io, io_meter.thread_io())
+            self._io_summary_task = asyncio.create_task(self._log_io_summaries(), name="searchd-io-summary")
         except BaseException:
             await self.close()
             raise
@@ -254,6 +259,11 @@ class SearchDaemon:
             self._fts_merge_task.cancel()
             await asyncio.gather(self._fts_merge_task, return_exceptions=True)
             self._fts_merge_task = None
+        if self._io_summary_task is not None:
+            self._io_summary_task.cancel()
+            await asyncio.gather(self._io_summary_task, return_exceptions=True)
+            self._io_summary_task = None
+        io_meter.log_summary()
         if self._dense_refresh_task is not None:
             self._dense_refresh_task.cancel()
             await asyncio.gather(self._dense_refresh_task, return_exceptions=True)
@@ -346,6 +356,7 @@ class SearchDaemon:
                 pass
 
     async def _dispatch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        io_meter.current_label.set(request.method)
         if time.monotonic_ns() > int(request.deadline_mono_ns):
             return self._error(request, "deadline_exceeded", "request deadline exceeded", retryable=True)
         if (
@@ -614,6 +625,11 @@ class SearchDaemon:
             logger.exception("searchd operation failed method=%s", request.method)
             return self._error(request, "internal", "searchd operation failed")
 
+    async def _log_io_summaries(self) -> None:
+        while not self._closing:
+            await asyncio.sleep(io_meter.SUMMARY_INTERVAL_SECONDS)
+            io_meter.log_summary()
+
     async def _merge_fts_postings(self) -> None:
         """Keep each FTS index to few segments without rewriting the largest one for nothing.
 
@@ -625,6 +641,7 @@ class SearchDaemon:
         part done in the FTS5 structure, and the next run continues it.
         """
 
+        io_meter.current_label.set("fts_merge")
         while not self._closing and self._store is not None:
             for table in ("events_fts", "searchable_fts"):
                 try:
@@ -747,6 +764,7 @@ class SearchDaemon:
 
     async def _refresh_dense_snapshots(self) -> None:
         assert self._executor is not None
+        io_meter.current_label.set("dense_refresh")
         try:
             while self._dense_refreshed_generation < self._dense_refresh_generation:
                 await asyncio.sleep(_DENSE_REFRESH_COALESCE_SECONDS)
@@ -824,7 +842,7 @@ class SearchDaemon:
         return _ReadWorker(
             connection=connection,
             store=SearchStore(connection),
-            executor=ThreadPoolExecutor(max_workers=1, thread_name_prefix=name),
+            executor=io_meter.MeteredExecutor(max_workers=1, thread_name_prefix=name),
         )
 
     async def _run_interactive_read(self, function, *, deadline_mono_ns: int) -> dict[str, object]:
