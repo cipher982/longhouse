@@ -509,6 +509,55 @@ class AccountsMachinesHandlersMixin(_DaemonHandlerBase):
         result = await self._run_store(self._store.upsert_machine_presence, **params)
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _record_machine_sleeps(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = dict(request.params)
+        if type(params["owner_id"]) is not int or params["owner_id"] <= 0:
+            return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        raw_sleeps = params["sleeps"]
+        if not isinstance(raw_sleeps, list) or not 1 <= len(raw_sleeps) <= 100:
+            return self._error(request, "invalid_request", "sleeps must list 1 to 100 sleeps")
+        try:
+            device_id = bounded_text(params["device_id"], "device_id", 255)
+            received_at = _parse_datetime(params["received_at"], "received_at")
+            sleeps = []
+            for raw in raw_sleeps:
+                if not isinstance(raw, dict):
+                    raise ValueError("each sleep must be an object")
+                slept_at = _parse_datetime(raw.get("slept_at"), "slept_at")
+                woke_at = _parse_datetime(raw.get("woke_at"), "woke_at")
+                if woke_at <= slept_at:
+                    raise ValueError("woke_at must be after slept_at")
+                sleeps.append((slept_at, woke_at))
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        result = await self._run_store(
+            self._store.record_machine_sleeps,
+            owner_id=params["owner_id"],
+            device_id=device_id,
+            sleeps=sleeps,
+            received_at=received_at,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_machine_sleeps(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = dict(request.params)
+        if type(params["owner_id"]) is not int or params["owner_id"] <= 0:
+            return self._error(request, "invalid_request", "owner_id must be a positive integer")
+        limit = params["limit"]
+        if type(limit) is not int or not 1 <= limit <= 500:
+            return self._error(request, "invalid_request", "limit must be between 1 and 500")
+        try:
+            device_id = bounded_text(params["device_id"], "device_id", 255)
+            since = _parse_datetime(params["since"], "since")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        result = await self._run_read_store(
+            self._store.read_machine_sleeps, owner_id=params["owner_id"], device_id=device_id, since=since, limit=limit
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _upsert_apns_device(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         params = dict(request.params)
         if type(params["owner_id"]) is not int or params["owner_id"] <= 0:

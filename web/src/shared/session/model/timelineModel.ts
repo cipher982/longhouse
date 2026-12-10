@@ -799,7 +799,8 @@ function isSystemNotice(event: AgentEvent): boolean {
     event.role === "system" &&
     (Boolean(event.task_notification) ||
       (event.waiting_background_agents != null && event.waiting_background_agents > 0) ||
-      Boolean(event.api_error))
+      Boolean(event.api_error) ||
+      Boolean(event.machine_sleep))
   );
 }
 

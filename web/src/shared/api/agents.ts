@@ -660,6 +660,8 @@ export interface AgentEvent {
   task_notification?: TaskNotificationPayload | null;
   waiting_background_agents?: number | null;
   api_error?: ApiErrorPayload | null;
+  /** This row says the session's machine was asleep from slept_at to woke_at. */
+  machine_sleep?: { machine?: string | null; slept_at: string; woke_at: string } | null;
   timestamp: string;
   in_active_context?: boolean;
   branch_id?: number | null;

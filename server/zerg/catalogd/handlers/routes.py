@@ -108,6 +108,16 @@ CATALOGD_ROUTES: dict[str, _Route] = {
         frozenset({"device_id", "idle_seconds", "measured_at", "owner_id", "received_at", "source", "state"}),
         "machine.presence.upsert.v2 has invalid parameters",
     ),
+    "machine.sleeps.record.v2": _Route(
+        "_record_machine_sleeps",
+        frozenset({"device_id", "owner_id", "received_at", "sleeps"}),
+        "machine.sleeps.record.v2 has invalid parameters",
+    ),
+    "machine.sleeps.read.v2": _Route(
+        "_read_machine_sleeps",
+        frozenset({"device_id", "limit", "owner_id", "since"}),
+        "machine.sleeps.read.v2 has invalid parameters",
+    ),
     "notification.apns.device.upsert.v2": _Route(
         "_upsert_apns_device",
         frozenset({"app_build_id", "device_token", "observed_at", "owner_id", "platform", "push_environment", "registration_id"}),

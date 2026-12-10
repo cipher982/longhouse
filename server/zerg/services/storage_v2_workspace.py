@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import re
 from bisect import bisect_left
 from collections.abc import Mapping
@@ -62,6 +63,8 @@ from zerg.storage_v2.contracts import render_detail_cursor_token
 from zerg.storage_v2.tool_starts import is_tool_start
 from zerg.storage_v2.tool_starts import running_tool_start_call_ids
 from zerg.utils.server_timing import ServerTimingRecorder
+
+logger = logging.getLogger(__name__)
 
 _SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS = 4.25
 _SYNC_WARNING_REASONS = frozenset(
@@ -259,15 +262,27 @@ def _fact_tool_intent(pos_facts: Mapping[str, Mapping[str, Any]], tool_call_id: 
     return intent.strip() if isinstance(intent, str) and intent.strip() else None
 
 
-def _served_api_error(payload: Mapping[str, Any], *, provider: object = None, machine: object = None) -> dict[str, Any]:
-    """An API error as a row serves it: a request the provider gave up on also says what kind of failure it was."""
+def _served_api_error(
+    payload: Mapping[str, Any], *, provider: object = None, machine: object = None, slept: bool = False
+) -> dict[str, Any]:
+    """An API error as a row serves it: a request the provider gave up on also says what kind of failure it was.
+
+    ``slept`` says the machine was asleep when the provider gave up (or had
+    just woken), which decides the class whatever the provider called it.
+    """
 
     served = dict(payload)
     if payload.get("terminal") is True:
         from zerg.services.provider_failure import describe_failure
 
         words = " ".join(str(payload.get(key) or "") for key in ("error", "details", "error_type", "code"))
-        description = describe_failure(words, status_code=payload.get("status_code"), provider=provider, machine=machine)
+        description = describe_failure(
+            words,
+            status_code=payload.get("status_code"),
+            code="machine_slept" if slept else None,
+            provider=provider,
+            machine=machine,
+        )
         served["failure_class"] = description["failure_class"]
         served["headline"] = description["headline"]
         served["sentence"] = description["sentence"]
@@ -344,6 +359,7 @@ def _event_projection(
     tool_outcomes: Mapping[str, str] | None = None,
     background_tasks: BackgroundTasks | None = None,
     machine: str | None = None,
+    sleeps: list[tuple[datetime, datetime]] | None = None,
 ) -> dict[str, object]:
     event_id = str(event["event_id"])
     content_text, input_origin = served_user_text(event, input_origin)
@@ -431,7 +447,12 @@ def _event_projection(
     if subordinal in {0, None} and pos is not None:
         api_err_fact = pos_facts.get("step.api_error")
         if isinstance(api_err_fact, Mapping):
-            api_error = _served_api_error(api_err_fact, provider=provider, machine=machine)
+            api_error = _served_api_error(
+                api_err_fact,
+                provider=provider,
+                machine=machine,
+                slept=_sleep_covering(_parse_ts(event.get("timestamp")), sleeps or []) is not None,
+            )
             if attached_api_error_positions is not None:
                 attached_api_error_positions.add(pos)
             if _is_provider_written_error(event, api_err_fact):
@@ -465,6 +486,7 @@ def _event_projection(
             "task_notification": task_notification,
             "waiting_background_agents": waiting_background_agents,
             "api_error": api_error,
+            "machine_sleep": None,
             "timestamp": event["timestamp"],
             "in_active_context": event.get("branch_kind") != "abandoned",
             "branch_id": None,
@@ -597,6 +619,7 @@ def _workspace_envelope(
     facts: list[dict[str, object]] | None = None,
     media_refs: list[dict[str, object]] | None = None,
     sync_warning: dict[str, object] | None = None,
+    machine_sleeps: list[tuple[datetime, datetime]] | None = None,
 ) -> dict[str, object]:
     """Build one workspace shape; archive readiness only controls its event page."""
 
@@ -612,6 +635,7 @@ def _workspace_envelope(
         receipts=receipts,
         facts=facts,
         media_refs=media_refs,
+        machine_sleeps=machine_sleeps,
     )
     events = page.get("events") if page is not None else []
     latest_event_id = str(events[-1]["event_id"]) if events else None
@@ -735,7 +759,9 @@ def _live_pending_agent_count(session: object) -> int:
     return 0
 
 
-def _notice_item(*, session_id: UUID, event_id: str, at: datetime, content_text: str, api_error: dict[str, Any]) -> dict[str, object]:
+def _notice_item(
+    *, session_id: UUID, event_id: str, at: datetime, content_text: str, api_error: dict[str, Any] | None
+) -> dict[str, object]:
     """A provider notice row the transcript does not hold as an event of its own (an API error fact, a failed turn)."""
 
     iso_ts = at.isoformat()
@@ -765,7 +791,8 @@ def _notice_item(*, session_id: UUID, event_id: str, at: datetime, content_text:
             "reasoning_withheld": False,
             "task_notification": None,
             "waiting_background_agents": None,
-            "api_error": dict(api_error),
+            "api_error": dict(api_error) if api_error is not None else None,
+            "machine_sleep": None,
             "timestamp": iso_ts,
             "in_active_context": True,
             "branch_id": None,
@@ -786,6 +813,22 @@ def _notice_item(*, session_id: UUID, event_id: str, at: datetime, content_text:
         "parent_continuation_kind": None,
         "branched_from_event_id": None,
     }
+
+
+def _sleep_item(*, session_id: UUID, slept_at: datetime, woke_at: datetime, machine: str | None) -> dict[str, object]:
+    """A row saying the session's machine was asleep; clients format the times in local time."""
+
+    minutes = max(1, round((woke_at - slept_at).total_seconds() / 60))
+    name = machine or "The machine"
+    item = _notice_item(
+        session_id=session_id,
+        event_id=f"sleep:{slept_at.isoformat()}",
+        at=slept_at,
+        content_text=f"{name} was asleep for {minutes} min",
+        api_error=None,
+    )
+    item["event"]["machine_sleep"] = {"machine": machine, "slept_at": slept_at.isoformat(), "woke_at": woke_at.isoformat()}
+    return item
 
 
 def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime, dict[str, Any], str] | None:
@@ -926,8 +969,11 @@ def _page_items(
     media_refs: list[dict[str, object]] | None,
     closed_override: bool | None = None,
     api_error_id_prefix: str = "fact:api_error",
+    machine_sleeps: list[tuple[datetime, datetime]] | None = None,
 ) -> tuple[list[dict[str, object]], dict[str, dict[str, object]]]:
     """Project one transcript page into served items, and the turn ends it used."""
+
+    sleeps = machine_sleeps or []
 
     input_origins = input_origins_by_event(receipts, session_id, owner_id)
     media_by_owner = _media_refs_by_owner(media_refs or [], owner_id=owner_id)
@@ -1006,6 +1052,7 @@ def _page_items(
             tool_outcomes=tool_outcomes,
             background_tasks=background_tasks,
             machine=machine,
+            sleeps=sleeps,
         )
         ev_ts = _parse_ts(event.get("timestamp")) or datetime.fromtimestamp(0, tz=UTC)
         projected_with_ts.append((ev_ts, index, projected_item))
@@ -1052,9 +1099,32 @@ def _page_items(
                         session_id=session_id,
                         event_id=event_id,
                         at=fact_at,
-                        content_text=_format_api_error_text(_served_api_error(payload, provider=provider, machine=machine)),
-                        api_error=_served_api_error(payload, provider=provider, machine=machine),
+                        content_text=_format_api_error_text(
+                            _served_api_error(
+                                payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps) is not None
+                            )
+                        ),
+                        api_error=_served_api_error(
+                            payload, provider=provider, machine=machine, slept=_sleep_covering(fact_at, sleeps) is not None
+                        ),
                     ),
+                )
+            )
+    # The machine slept while this session was working: say so where it
+    # happened, so a gap or a cut-off reply has its reason on the page.
+    if event_timestamps and sleeps:
+        for slept_at, woke_at in sleeps:
+            if woke_at - slept_at < _SLEEP_MIN_SHOWN:
+                continue
+            if slept_at < min_ts or (not page_is_tail and slept_at > max_ts):
+                continue
+            if not any(slept_at - _SLEEP_RECENT_WORK <= ts <= slept_at for ts in event_timestamps):
+                continue
+            projected_with_ts.append(
+                (
+                    slept_at,
+                    len(events) + len(facts) + len(receipts) + 1,
+                    _sleep_item(session_id=session_id, slept_at=slept_at, woke_at=woke_at, machine=machine),
                 )
             )
     # A Console turn whose provider failed without writing the failure into its
@@ -2045,6 +2115,60 @@ async def _session_provenance(
     return receipts, facts
 
 
+# Sleeps closer together than this (a dark wake of a few seconds) read as one.
+_SLEEP_MERGE_GAP = timedelta(seconds=60)
+# A sleep shorter than this is not worth a row.
+_SLEEP_MIN_SHOWN = timedelta(seconds=60)
+# A sleep is shown in a session that did something this long before it.
+_SLEEP_RECENT_WORK = timedelta(minutes=15)
+# A provider error this close after a wake happened because of the sleep.
+_SLEEP_ERROR_AFTER_WAKE = timedelta(seconds=120)
+
+
+async def _machine_sleeps(catalogd, *, owner_id: int, device_id: str | None, since: object) -> list[tuple[datetime, datetime]]:
+    """The machine's sleeps since the session started, merged across short dark wakes, oldest first."""
+
+    if catalogd is None or not device_id or not isinstance(since, datetime):
+        return []
+    try:
+        result = await catalogd.call(
+            "machine.sleeps.read.v2",
+            {"owner_id": owner_id, "device_id": device_id, "since": _aware(since).isoformat(), "limit": 200},
+            timeout_seconds=1.0,
+        )
+    except Exception:  # noqa: BLE001 - a page without sleeps still renders
+        logger.warning("Failed to read machine sleeps for %s", device_id, exc_info=True)
+        return []
+    rows = result.get("sleeps") if isinstance(result, dict) else None
+    intervals = sorted(
+        (slept, woke)
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and (slept := _parse_ts(row.get("slept_at"))) is not None
+        and (woke := _parse_ts(row.get("woke_at"))) is not None
+        and woke > slept
+    )
+    merged: list[tuple[datetime, datetime]] = []
+    for slept, woke in intervals:
+        if merged and slept - merged[-1][1] <= _SLEEP_MERGE_GAP:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], woke))
+        else:
+            merged.append((slept, woke))
+    return merged
+
+
+def _sleep_covering(at: datetime | None, sleeps: list[tuple[datetime, datetime]]) -> tuple[datetime, datetime] | None:
+    """The sleep a provider error at ``at`` belongs to: written during it or just after the wake."""
+
+    if at is None:
+        return None
+    return next((sleep for sleep in sleeps if sleep[0] <= at <= sleep[1] + _SLEEP_ERROR_AFTER_WAKE), None)
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def _catalogd_or_unavailable():
     catalogd = get_catalogd_client()
     if catalogd is None and not get_settings().testing:
@@ -2130,10 +2254,16 @@ async def _build_storage_v2_workspace(
             timing=timing,
         )
 
-    page, (receipts, facts), sync_warning = await asyncio.gather(
+    page, (receipts, facts), sync_warning, machine_sleeps = await asyncio.gather(
         _maybe_read_page(),
         _session_provenance(catalogd, session_id, storage),
         asyncio.to_thread(_session_sync_warning, owner_id=owner_id, device_id=getattr(session, "device_id", None)),
+        _machine_sleeps(
+            catalogd if include_projection else None,
+            owner_id=owner_id,
+            device_id=getattr(session, "device_id", None),
+            since=getattr(session, "started_at", None),
+        ),
     )
     # Media rides the same coalesced session read as the facts above; a
     # catalog that predates the key simply has no images to place. Media
@@ -2153,6 +2283,7 @@ async def _build_storage_v2_workspace(
         facts=facts,
         media_refs=media_refs if isinstance(media_refs, list) and page is not None else [],
         sync_warning=sync_warning,
+        machine_sleeps=machine_sleeps,
     )
     fidelity_canary.observe_workspace(envelope)
     return envelope

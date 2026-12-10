@@ -199,6 +199,27 @@ function SingleNoticeRow({
 }) {
   const inRouter = useInRouterContext();
 
+  if (event.machine_sleep) {
+    const { machine, slept_at: sleptAt, woke_at: wokeAt } = event.machine_sleep;
+    const minutes = Math.max(1, Math.round((Date.parse(wokeAt) - Date.parse(sleptAt)) / 60_000));
+    return (
+      <div
+        id={`event-${event.id}`}
+        className={`tl-reasoning tl-reasoning--notice tl-machine-sleep${isSelected ? " is-selected" : ""}`}
+        data-testid="session-machine-sleep"
+        data-row-kind="provider-notification"
+      >
+        <div className="tl-reasoning__head">
+          <span className="tl-reasoning__chev" aria-hidden="true">☾</span>
+          <span className="tl-reasoning__label">
+            {machine?.trim() || "The machine"} was asleep {timeRange(sleptAt, wokeAt)}
+          </span>
+          <span className="tl-reasoning__summary">{minutes} min</span>
+        </div>
+      </div>
+    );
+  }
+
   if (event.waiting_background_agents != null && event.waiting_background_agents > 0) {
     const count = event.waiting_background_agents;
     const label = `Waiting for ${count} background ${count === 1 ? "agent" : "agents"} to finish`;

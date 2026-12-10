@@ -671,6 +671,7 @@ impl DaemonState {
                 wake_gap_ms = gap.as_millis() as u64,
                 "Detected system wake gap"
             );
+            self.machine_sleeps.record(gap, chrono::Utc::now());
             if maybe_start_managed_observation_scan(
                 self.projection_db_path.clone(),
                 &mut self.managed_observation_scan_tasks,
@@ -689,6 +690,8 @@ impl DaemonState {
             }
         }
         self.observe_keep_awake();
+        self.machine_sleeps
+            .tick(&self.client, self.offline.is_offline);
         // A new Runtime Host build (a deploy shows up as a new serving
         // generation) is the event that clears "server is older than this
         // engine"; look again now instead of at the next short interval.

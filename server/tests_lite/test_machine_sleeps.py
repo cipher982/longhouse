@@ -1,0 +1,163 @@
+"""A machine's sleeps reach its sessions' timelines, and a reply cut off by one says so."""
+
+from __future__ import annotations
+
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from zerg.catalogd.client import CatalogClient
+from zerg.catalogd.client import CatalogRemoteError
+from zerg.catalogd.schema import create_catalog_engine
+from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.catalogd.server import CatalogDaemon
+from zerg.services.storage_v2_workspace import _workspace_envelope
+
+
+@pytest.fixture
+def daemon_paths():
+    root = Path("/tmp") / f"lhcd-sleeps-{uuid4().hex[:12]}"
+    root.mkdir(mode=0o700)
+    yield root / "live.db", root / "catalogd.sock"
+    for path in root.iterdir():
+        path.unlink(missing_ok=True)
+    root.rmdir()
+
+
+@pytest.mark.asyncio
+async def test_catalogd_keeps_each_sleep_once_and_reads_them_back(daemon_paths):
+    database_path, socket_path = daemon_paths
+    engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    # 2026-12-09 on cinder: asleep, a five-second dark wake, asleep again.
+    first = {"slept_at": "2026-12-10T00:24:39.988+00:00", "woke_at": "2026-12-10T00:31:44.776+00:00"}
+    second = {"slept_at": "2026-12-10T00:31:49.775+00:00", "woke_at": "2026-12-10T00:35:25.148+00:00"}
+    try:
+        recorded = await client.call(
+            "machine.sleeps.record.v2",
+            {"owner_id": 7, "device_id": "cinder", "sleeps": [first, second], "received_at": "2026-12-10T00:35:30+00:00"},
+        )
+        assert recorded["recorded"] == 2
+        # The engine retries until it hears back; a repeat records nothing new.
+        again = await client.call(
+            "machine.sleeps.record.v2",
+            {"owner_id": 7, "device_id": "cinder", "sleeps": [second], "received_at": "2026-12-10T00:36:30+00:00"},
+        )
+        assert again["recorded"] == 0
+        read = await client.call(
+            "machine.sleeps.read.v2",
+            {"owner_id": 7, "device_id": "cinder", "since": "2026-12-09T17:50:00+00:00", "limit": 50},
+        )
+        assert [datetime.fromisoformat(s["slept_at"]) for s in read["sleeps"]] == [
+            datetime.fromisoformat(first["slept_at"]),
+            datetime.fromisoformat(second["slept_at"]),
+        ]
+        other = await client.call(
+            "machine.sleeps.read.v2", {"owner_id": 7, "device_id": "wisp", "since": "2026-12-09T00:00:00+00:00", "limit": 50}
+        )
+        assert other["sleeps"] == []
+        with pytest.raises(CatalogRemoteError):
+            await client.call(
+                "machine.sleeps.record.v2",
+                {
+                    "owner_id": 7,
+                    "device_id": "cinder",
+                    "sleeps": [{"slept_at": second["woke_at"], "woke_at": second["slept_at"]}],
+                    "received_at": "2026-12-10T00:36:30+00:00",
+                },
+            )
+    finally:
+        await client.close()
+        await daemon.close()
+
+
+def _event(event_id: str, role: str, at: datetime, text: str, pos: int) -> dict:
+    return {
+        "event_id": event_id,
+        "cursor": event_id,
+        "role": role,
+        "content_text": text,
+        "timestamp": at.isoformat(),
+        "raw_locator": {"source_position": pos, "event_subordinal": 0},
+    }
+
+
+def _envelope(events, facts, sleeps):
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="codex",
+        origin_kind=None,
+        device_id="cinder",
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    last = events[-1]["timestamp"]
+    return _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="5",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "5", "session": {"updated_at": last}},
+        page={"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+        receipts=[],
+        facts=facts,
+        machine_sleeps=sleeps,
+    )
+
+
+def test_an_error_inside_a_sleep_is_a_cut_off_and_the_sleep_has_its_row():
+    t0 = datetime(2026, 12, 10, 0, 24, 26, tzinfo=UTC)
+    slept, woke = datetime(2026, 12, 10, 0, 24, 40, tzinfo=UTC), datetime(2026, 12, 10, 0, 35, 25, tzinfo=UTC)
+    failed = woke + timedelta(seconds=20)
+    events = [_event("a-1", "assistant", t0, "Checking the canary.", 0)]
+    facts = [
+        {
+            "kind": "step.api_error",
+            "at": failed,
+            "source_position": 1,
+            # A provider whose own words blame the network, not sleep.
+            "payload": {"error": "stream disconnected before completion", "terminal": True},
+        }
+    ]
+    items = _envelope(events, facts, [(slept, woke)])["projection"]["items"]
+    by_kind = {item["event"]["id"]: item["event"] for item in items}
+    sleep_rows = [event for event in by_kind.values() if event.get("machine_sleep")]
+    assert len(sleep_rows) == 1
+    assert sleep_rows[0]["machine_sleep"]["machine"] == "cinder"
+    assert sleep_rows[0]["content_text"] == "cinder was asleep for 11 min"
+    notice = next(event for event in by_kind.values() if event.get("api_error"))
+    assert notice["api_error"]["failure_class"] == "machine_slept"
+    assert notice["api_error"]["headline"] == "Cut off: cinder went to sleep"
+    order = [item["event"]["id"] for item in items]
+    assert order.index("a-1") < order.index(sleep_rows[0]["id"]) < order.index(notice["id"])
+
+
+def test_a_sleep_long_after_the_last_work_is_not_shown_and_errors_outside_sleep_keep_their_class():
+    t0 = datetime(2026, 12, 10, 0, 0, tzinfo=UTC)
+    events = [_event("a-1", "assistant", t0, "Done.", 0)]
+    facts = [
+        {
+            "kind": "step.api_error",
+            "at": t0 + timedelta(minutes=1),
+            "source_position": 1,
+            "payload": {"error": "stream disconnected before completion", "terminal": True},
+        }
+    ]
+    night = (t0 + timedelta(hours=3), t0 + timedelta(hours=10))
+    items = _envelope(events, facts, [night])["projection"]["items"]
+    assert not [item for item in items if item["event"].get("machine_sleep")]
+    notice = next(item["event"] for item in items if item["event"].get("api_error"))
+    assert notice["api_error"]["failure_class"] == "network"

@@ -1717,6 +1717,10 @@ class EventResponse(UTCBaseModel):
         None,
         description="Provider API error and retry notice metadata when applicable",
     )
+    machine_sleep: Optional[dict[str, Any]] = Field(
+        None,
+        description="When this row says the session's machine was asleep: machine, slept_at, woke_at",
+    )
     timestamp: datetime = Field(..., description="Event timestamp")
     in_active_context: bool = Field(
         True,

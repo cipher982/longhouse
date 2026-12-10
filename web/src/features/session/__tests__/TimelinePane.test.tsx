@@ -2946,6 +2946,28 @@ describe("TimelinePane cut-off notice", () => {
     }
   });
 
+  it("says when the machine was asleep, as one quiet row", () => {
+    const sleep = {
+      kind: "event" as const,
+      session_id: "sess-1",
+      timestamp: "2026-12-10T00:24:40Z",
+      event: {
+        ...messageItem.event,
+        id: "sleep:2026-12-10T00:24:40+00:00",
+        role: "system",
+        content_text: "cinder was asleep for 11 min",
+        interaction_kind: "provider_notification",
+        timestamp: "2026-12-10T00:24:40Z",
+        machine_sleep: { machine: "cinder", slept_at: "2026-12-10T00:24:40Z", woke_at: "2026-12-10T00:35:25Z" },
+      },
+    };
+    renderWith([sleep], "sess-1");
+    const row = screen.getByTestId("session-machine-sleep");
+    expect(row).toHaveTextContent("cinder was asleep");
+    expect(row).toHaveTextContent("11 min");
+    expect(screen.queryByTestId("session-api-error-notice")).toBeNull();
+  });
+
   it("offers Continue only while the cut-off is the last thing and the session can take a message", () => {
     const { unmount } = renderWith([cutOff(42), reply(1)], "sess-1");
     expect(screen.queryByTestId("session-api-error-continue")).toBeNull();

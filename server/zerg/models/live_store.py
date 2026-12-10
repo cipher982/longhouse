@@ -160,6 +160,28 @@ class LiveMachinePresence(LiveBase):
     )
 
 
+class LiveMachineSleep(LiveBase):
+    """One sleep of a machine, as its Machine Agent saw it (wall clock moved, monotonic did not).
+
+    A session's timeline shows the sleeps of its machine, and a turn that failed
+    inside one is described as cut off by sleep rather than as a provider fault.
+    """
+
+    __tablename__ = "machine_sleeps"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    owner_id = Column(Integer, nullable=False)
+    device_id = Column(String(255), nullable=False)
+    slept_at = Column(DateTime(timezone=True), nullable=False)
+    woke_at = Column(DateTime(timezone=True), nullable=False)
+    received_at = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        UniqueConstraint("owner_id", "device_id", "slept_at", name="uq_machine_sleeps_owner_device_slept"),
+        Index("ix_machine_sleeps_owner_device_woke", "owner_id", "device_id", "woke_at"),
+    )
+
+
 class LiveAPNSDeviceRegistration(LiveBase):
     __tablename__ = "apns_device_registrations"
 

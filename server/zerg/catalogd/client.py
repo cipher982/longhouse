@@ -43,6 +43,9 @@ _SAFE_RETRY_METHODS = {
     "machine.heartbeat.apply.v2",
     "machine.presence.policy.v2",
     "machine.presence.upsert.v2",
+    # Upserts on (owner, device, slept_at): a lost response can replay.
+    "machine.sleeps.record.v2",
+    "machine.sleeps.read.v2",
     "machine.workspace.list.v2",
     "notification.presence.upsert.v2",
     "notification.presence.visible.read.v2",

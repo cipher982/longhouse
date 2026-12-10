@@ -31,6 +31,7 @@ from zerg.models.live_store import LiveAPNSDeviceRegistration
 from zerg.models.live_store import LiveAPNSLiveActivityRegistration
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveMachinePresence
+from zerg.models.live_store import LiveMachineSleep
 from zerg.models.live_store import LiveNotificationClientPresence
 from zerg.models.live_store import LiveRefreshSession
 from zerg.models.live_store import LiveUser
@@ -374,6 +375,52 @@ class AccountsMixin:
                 },
                 "commit_seq": str(commit_seq),
             }
+
+    def record_machine_sleeps(
+        self,
+        *,
+        owner_id: int,
+        device_id: str,
+        sleeps: list[tuple[datetime, datetime]],
+        received_at: datetime,
+    ) -> dict[str, Any]:
+        """Keep each reported sleep once; a repeat of the same start updates its wake."""
+
+        table = LiveMachineSleep.__table__
+        recorded = 0
+        with _write_transaction(self.engine) as connection:
+            for slept_at, woke_at in sleeps:
+                where = (table.c.owner_id == owner_id, table.c.device_id == device_id, table.c.slept_at == slept_at)
+                if connection.execute(select(table.c.id).where(*where)).first() is None:
+                    connection.execute(
+                        insert(table).values(
+                            owner_id=owner_id,
+                            device_id=device_id,
+                            slept_at=slept_at,
+                            woke_at=woke_at,
+                            received_at=received_at,
+                        )
+                    )
+                    recorded += 1
+                else:
+                    connection.execute(update(table).where(*where).values(woke_at=woke_at, received_at=received_at))
+            commit_seq = _advance_commit_seq(connection, received_at)
+        return {"recorded": recorded, "commit_seq": str(commit_seq)}
+
+    def read_machine_sleeps(self, *, owner_id: int, device_id: str, since: datetime, limit: int) -> dict[str, Any]:
+        """Sleeps of one machine that ended at or after ``since``, oldest first."""
+
+        table = LiveMachineSleep.__table__
+        with _read_snapshot(self.engine) as connection:
+            rows = connection.execute(
+                select(table.c.slept_at, table.c.woke_at)
+                .where(table.c.owner_id == owner_id, table.c.device_id == device_id, table.c.woke_at >= since)
+                .order_by(table.c.slept_at.desc())
+                .limit(limit)
+            ).all()
+        return {
+            "sleeps": [{"slept_at": _encode_datetime(row.slept_at), "woke_at": _encode_datetime(row.woke_at)} for row in reversed(rows)]
+        }
 
     def upsert_apns_device(
         self,

@@ -57,6 +57,7 @@ mod archive_repair;
 mod discovery_scans;
 mod hot_sources;
 mod keep_awake;
+mod machine_sleeps;
 mod maintenance;
 mod managed_observation;
 mod outbox_lanes;
@@ -847,6 +848,7 @@ struct DaemonState {
     pending_wake_reconciliation: bool,
     wake_gap_detector: WakeGapDetector,
     keep_awake: keep_awake::KeepAwake,
+    machine_sleeps: machine_sleeps::MachineSleeps,
     managed_reconciliation: heartbeat::ProjectionReconciliation,
     heartbeat_transport: heartbeat::HeartbeatTransportStatus,
     last_status_projection: Option<heartbeat::StatusFileProjection>,
@@ -1484,6 +1486,9 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         pending_wake_reconciliation,
         wake_gap_detector,
         keep_awake: keep_awake::KeepAwake::new(),
+        machine_sleeps: machine_sleeps::MachineSleeps::new(
+            &crate::config::get_agent_dir().unwrap_or_else(|_| std::env::temp_dir()),
+        ),
         managed_reconciliation,
         heartbeat_transport,
         last_status_projection,

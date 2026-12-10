@@ -1854,6 +1854,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_machine_sleeps.py",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_machine_status.py",
       "providers": [
         "antigravity",

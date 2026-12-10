@@ -1921,6 +1921,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agents/machine-sleeps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Machine Sleeps
+         * @description When this machine slept, so its sessions' timelines can say so.
+         *
+         *     Not gated by the presence policy: it says when the machine itself was
+         *     asleep, not whether a person was at it.
+         */
+        post: operations["record_machine_sleeps_agents_machine_sleeps_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agents/machines": {
         parameters: {
             query?: never;
@@ -4347,6 +4370,13 @@ export interface components {
                 [key: string]: unknown;
             } | null;
             /**
+             * Machine Sleep
+             * @description When this row says the session's machine was asleep: machine, slept_at, woke_at
+             */
+            machine_sleep?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Timestamp
              * Format: date-time
              * @description Event timestamp
@@ -5567,6 +5597,29 @@ export interface components {
             degraded?: components["schemas"]["MachineSearchLaneFailure"][];
             /** @description Scope and freshness of the lexical index that was searched. A false `complete` means the projector has not finished, so hits and misses are not exhaustive. */
             coverage?: components["schemas"]["MachineSearchCoverage"] | null;
+        };
+        /** MachineSleepIn */
+        MachineSleepIn: {
+            /**
+             * Slept At
+             * Format: date-time
+             */
+            slept_at: string;
+            /**
+             * Woke At
+             * Format: date-time
+             */
+            woke_at: string;
+        };
+        /** MachineSleepsIn */
+        MachineSleepsIn: {
+            /** Sleeps */
+            sleeps: components["schemas"]["MachineSleepIn"][];
+        };
+        /** MachineSleepsResponse */
+        MachineSleepsResponse: {
+            /** Recorded */
+            recorded: number;
         };
         /** MachineStatus */
         MachineStatus: {
@@ -14253,6 +14306,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MachinePresenceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_machine_sleeps_agents_machine_sleeps_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineSleepsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineSleepsResponse"];
                 };
             };
             /** @description Validation Error */

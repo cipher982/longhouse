@@ -172,3 +172,45 @@ async def _catalog_call(method: str, params: dict) -> dict:
         return await client.call(method, params, timeout_seconds=1.0)
     except (CatalogRemoteError, CatalogUnavailable) as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Catalog is unavailable") from exc
+
+
+class MachineSleepIn(UTCBaseModel):
+    slept_at: datetime
+    woke_at: datetime
+
+
+class MachineSleepsIn(UTCBaseModel):
+    sleeps: list[MachineSleepIn] = Field(min_length=1, max_length=100)
+
+
+class MachineSleepsResponse(UTCBaseModel):
+    recorded: int
+
+
+@router.post("/machine-sleeps", response_model=MachineSleepsResponse)
+async def record_machine_sleeps(
+    payload: MachineSleepsIn,
+    request: Request,
+    db: Session | None = Depends(_machine_presence_db_dependency),
+    token: DeviceToken | None = Depends(verify_agents_caller),
+) -> MachineSleepsResponse:
+    """When this machine slept, so its sessions' timelines can say so.
+
+    Not gated by the presence policy: it says when the machine itself was
+    asleep, not whether a person was at it.
+    """
+
+    owner_id, device_id = _machine_presence_identity(db, token, request)
+    now = datetime.now(timezone.utc)
+    sleeps = [
+        {"slept_at": sleep.slept_at.astimezone(timezone.utc).isoformat(), "woke_at": sleep.woke_at.astimezone(timezone.utc).isoformat()}
+        for sleep in payload.sleeps
+        if sleep.woke_at > sleep.slept_at
+    ]
+    if not sleeps:
+        return MachineSleepsResponse(recorded=0)
+    result = await _catalog_call(
+        "machine.sleeps.record.v2",
+        {"owner_id": owner_id, "device_id": device_id, "sleeps": sleeps, "received_at": now.isoformat()},
+    )
+    return MachineSleepsResponse(recorded=int(result.get("recorded") or 0))
