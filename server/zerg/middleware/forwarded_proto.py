@@ -56,5 +56,8 @@ class ForwardedProtoMiddleware:
             forwarded = next((value for name, value in scope.get("headers", ()) if name == b"x-forwarded-proto"), None)
             proto = forwarded.decode("latin-1").split(",")[0].strip().lower() if forwarded else ""
             if proto in schemes:
-                scope = {**scope, "scheme": schemes[proto]}
+                # Mutate in place rather than copying scope: outer middlewares
+                # (notably RequestMetricsMiddleware) read scope["route"] after
+                # self.app returns, and a shallow copy hides the matched route.
+                scope["scheme"] = schemes[proto]
         await self.app(scope, receive, send)

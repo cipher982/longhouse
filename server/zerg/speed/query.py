@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 
+from zerg.speed.slos import ROUTE_METRIC
 from zerg.speed.slos import RouteGroup
 from zerg.speed.slos import SpeedSlo
 
@@ -134,6 +135,26 @@ def slo_result(slo: SpeedSlo, rows: Iterable[Row]) -> dict:
     }
 
 
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH"})
+
+
+def unmatched_write_2xx_count(rows: Iterable[Row]) -> int:
+    """Count 2xx write requests labelled route='unmatched' in the window.
+
+    Static files only answer GET/HEAD, so a 2xx POST/PUT/PATCH should always
+    carry a matched FastAPI route template. A sustained count means middleware
+    hid scope['route'] from RequestMetricsMiddleware (e.g. by copying scope).
+    """
+    return sum(
+        count
+        for row_metric, labels, _buckets, count, _total in rows
+        if row_metric == ROUTE_METRIC
+        and labels.get("route") == "unmatched"
+        and labels.get("status_class") == "2xx"
+        and labels.get("method") in _WRITE_METHODS
+    )
+
+
 def speed_verdict(slos: Iterable[SpeedSlo], rows: list[Row]) -> dict:
     """Selfcheck verdict: a non-diagnostic SLO whose 1 h value is over target with n >= 20 fails."""
 
@@ -143,9 +164,13 @@ def speed_verdict(slos: Iterable[SpeedSlo], rows: list[Row]) -> dict:
         for result in results
         if result["status"] == "fail" and result["n"] >= SELFCHECK_MIN_SAMPLES
     ]
+    unmatched_writes = unmatched_write_2xx_count(rows)
+    if unmatched_writes >= SELFCHECK_MIN_SAMPLES:
+        failures.append({"id": "http_route_labeling", "n": unmatched_writes})
     return {
         "ok": not failures,
         "window": SELFCHECK_WINDOW,
+        "unmatched_write_2xx": unmatched_writes,
         "failures": failures,
         "slos": [
             {

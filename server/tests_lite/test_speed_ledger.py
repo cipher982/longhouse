@@ -340,6 +340,20 @@ def test_selfcheck_verdict_fails_only_non_diagnostic_slos_over_target_with_twent
     assert probe["status"] == "fail" and probe["target_ms"] == _slo().target_ms and probe["value_ms"] > probe["target_ms"]
 
 
+def test_selfcheck_verdict_flags_broken_http_route_labeling_on_unmatched_2xx_writes():
+    # Static files can answer GET 2xx as unmatched, so GET alone must not fail the verdict.
+    get_only = [("http_request_seconds", {"route": "unmatched", "method": "GET", "status_class": "2xx"}, {"0.05": 50}, 50, 2.5)]
+    assert speed_verdict([], get_only)["ok"] is True
+    assert speed_verdict([], get_only)["unmatched_write_2xx"] == 0
+
+    # A 2xx POST/PUT/PATCH labelled unmatched means middleware hid scope["route"].
+    broken = [("http_request_seconds", {"route": "unmatched", "method": "POST", "status_class": "2xx"}, {"0.05": 25}, 25, 1.25)]
+    verdict = speed_verdict([], broken)
+    assert verdict["ok"] is False
+    assert verdict["unmatched_write_2xx"] == 25
+    assert verdict["failures"] == [{"id": "http_route_labeling", "n": 25}]
+
+
 def test_the_shipped_slo_registry_loads_and_names_real_metrics():
     from zerg import metrics
 

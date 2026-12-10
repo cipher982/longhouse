@@ -91,3 +91,25 @@ def test_the_served_app_labels_mounted_api_routes_by_template():
     # Whatever auth decides, the request is attributed to the route template
     # through every middleware in front of the router.
     assert sum(_count("/api/speed", "GET", status) for status in ("2xx", "4xx", "5xx")) == before + 1
+
+
+def test_hosted_proxied_requests_keep_route_template_not_unmatched(monkeypatch):
+    """ForwardedProtoMiddleware must not copy scope and hide route templates from RequestMetricsMiddleware."""
+    import asyncio
+
+    import httpx
+
+    from zerg.main import app
+
+    monkeypatch.setenv("CONTROL_PLANE_URL", "https://control.longhouse.ai")
+    before_matched = sum(_count("/api/speed", "GET", status) for status in ("2xx", "4xx", "5xx"))
+    before_unmatched = sum(_count("unmatched", "GET", status) for status in ("2xx", "4xx", "5xx"))
+
+    async def _send():
+        transport = httpx.ASGITransport(app=app, client=("10.0.19.2", 41234))
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            return await client.get("/api/speed", headers={"X-Forwarded-Proto": "https"})
+
+    asyncio.run(_send())
+    assert sum(_count("/api/speed", "GET", status) for status in ("2xx", "4xx", "5xx")) == before_matched + 1
+    assert sum(_count("unmatched", "GET", status) for status in ("2xx", "4xx", "5xx")) == before_unmatched
