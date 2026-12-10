@@ -20,6 +20,9 @@ from typing import Any
 from uuid import UUID
 
 from zerg.catalogd.client import CatalogClient
+from zerg.services.background_tasks import BackgroundTasks
+from zerg.services.background_tasks import fact_order
+from zerg.services.delegation_words import counted_kinds
 
 logger = logging.getLogger(__name__)
 
@@ -120,7 +123,11 @@ def _event_time(event: dict[str, object]) -> datetime | None:
 
 
 def turn_ends_by_event(
-    facts: list[dict[str, Any]], events: list[dict[str, object]], *, page_is_tail: bool = True
+    facts: list[dict[str, Any]],
+    events: list[dict[str, object]],
+    *,
+    page_is_tail: bool = True,
+    background: BackgroundTasks | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Anchor each turn-ending fact (`turn.duration` / `turn.end`) to its turn's final reply.
 
@@ -129,6 +136,14 @@ def turn_ends_by_event(
     Claude writes `turn_duration` and `stop_hook_summary` (`turn.end`) after
     the turn's final assistant message and Codex's `task_complete` behaves the
     same, so the rule is provider-neutral.
+
+    A turn end is where the main loop stopped, not proof that the session is
+    done: background work it started can still be running and wake it again.
+    The end says what was still running at that point of the transcript, as
+    the provider counted it (Claude's `pendingBackgroundAgentCount`) or, when
+    the provider writes no count, as the transcript's own task starts and ends
+    show it (`background`, Antigravity `task-N`). It records that moment and is
+    never restated from live state.
     """
     ordered = sorted(
         (
@@ -204,8 +219,20 @@ def turn_ends_by_event(
                 entry["source"] = source.strip()
             elif "source" in existing:
                 entry["source"] = existing["source"]
+            if "pending_background_agents" not in entry and background is not None:
+                pending = pending_background(background.running_at(fact_order(fact)))
+                if pending is not None:
+                    entry["pending_background"] = pending
             decorations[anchor] = entry
     return decorations
+
+
+def pending_background(kinds: Mapping[str, int]) -> dict[str, Any] | None:
+    """Work a turn end left running, counted by kind with the words every client shows."""
+    count = sum(kinds.values())
+    if count <= 0:
+        return None
+    return {"count": count, "kinds": dict(kinds), "summary": " and ".join(counted_kinds(kinds))}
 
 
 def _turn_outcome(payload: Mapping[str, Any]) -> str:
@@ -249,11 +276,13 @@ def last_turn(facts: list[dict[str, Any]], decorations: dict[str, dict[str, Any]
     ended_at = latest_end["at"].isoformat()
     event_id = next((eid for eid, turn in decorations.items() if turn.get("ended_at") == ended_at), None)
     payload = latest_end["payload"]
+    pending = (decorations.get(event_id) or {}).get("pending_background") if event_id is not None else None
     return {
         "duration_ms": int(payload["duration_ms"]) if isinstance(payload.get("duration_ms"), int) else 0,
         "ended_at": ended_at,
         "event_id": event_id,
         "outcome": _turn_outcome(payload),
+        **({"pending_background": pending} if pending is not None else {}),
     }
 
 

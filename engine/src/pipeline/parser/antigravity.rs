@@ -345,15 +345,25 @@ fn antigravity_status(obj: &RawLine) -> Option<&str> {
     obj.status.as_ref().and_then(Value::as_str).map(str::trim)
 }
 
-/// Antigravity writes no turn-end record; its planner step says it. agy's loop
-/// calls the model until a response calls no tool, so a finished (`DONE`)
-/// planner with an answer and no tool calls is the turn's last step, and a
-/// planner the user or Longhouse stopped is written `CANCELED`. Across 411 real
-/// transcripts (agy 1.5.x, 2026-12-07) every finished answer-only planner was
-/// followed by idle and then a new input; the three exceptions were older steps
-/// written again, which `max_step` already skips. An empty `DONE` planner is a model output error agy retries, not an end. A
-/// turn that runs out of model retries, or that a Helm interrupt stops after
-/// its tool call, writes nothing that ends it.
+/// Antigravity writes no turn-end record; its planner step says where the
+/// main loop stopped. agy calls the model until a response calls no tool, so a
+/// finished (`DONE`) planner with an answer and no tool calls is where the
+/// loop stopped, and a planner the user or Longhouse stopped is written
+/// `CANCELED`. An empty `DONE` planner is a model output error agy retries,
+/// not an end.
+///
+/// A stopped loop is not a finished session. While a command it backgrounded
+/// (`task-N`) or a worker is still running, agy keeps the turn open and a
+/// message (the task's notice, a timer, a worker) wakes the model again, as
+/// Claude's background agents do. Across 465 real transcripts
+/// (2026-12-10) about 2,800 of 3,950 answer-only planners were followed by
+/// such a wake, not by new input. So this marks the loop stopping; what kept
+/// running is a separate fact the server reads from the task starts and
+/// notices at the same position (`turn_ends_by_event`), and the footer says
+/// it ("2 commands kept running"). A turn that runs out of model retries, or
+/// that a Helm interrupt stops after its tool call, writes nothing that ends
+/// it, and the notices of tasks a cancel stopped are written only when the
+/// next input arrives.
 fn antigravity_turn_end(obj: &RawLine) -> Option<EndReason> {
     match antigravity_status(obj)? {
         "CANCELED" => Some(EndReason::Interrupted),

@@ -33,6 +33,8 @@ from pydantic import Field
 
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.services.background_tasks import BackgroundTasks
+from zerg.services.background_tasks import is_timer
+from zerg.services.background_tasks import task_kind
 from zerg.services.console_control_projection import ConsoleControlProjection
 from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.session_provider_facts import provider_facts_from_rows
@@ -1647,16 +1649,6 @@ def _an_agent_is_seen_working(items: Collection[SessionDelegationTaskResponse], 
     return False
 
 
-# What each Antigravity tool runs when it backgrounds work. Anything else is a
-# plain task, which never makes an idle session read as working.
-_ANTIGRAVITY_TASK_KINDS = {
-    "run_command": "shell",
-    "invoke_subagent": "subagent",
-    "invoke-subagent": "subagent",
-    "swarm": "subagent",
-}
-
-
 def _with_transcript_background_tasks(
     delegation: SessionDelegationFacts,
     *,
@@ -1684,14 +1676,13 @@ def _with_transcript_background_tasks(
     items = [
         SessionDelegationTaskResponse(
             id=task_id,
-            kind=_ANTIGRAVITY_TASK_KINDS.get(str(start.get("tool_name") or "").lower(), "other"),
+            kind=task_kind(start),
             status="running",
             description=_text(start.get("summary")) or _text(start.get("tool_name")),
             started_at=started_at,
         )
         for task_id, start, started_at in open_tasks
-        # A timer is waiting, not working; the session's schedules already list it.
-        if str(start.get("tool_name") or "").lower() != "schedule"
+        if not is_timer(start)
     ]
     if not items:
         return delegation

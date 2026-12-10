@@ -22,6 +22,8 @@ from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.provider_contract.session_title import resolve_title_provenance
+from zerg.services.background_tasks import BackgroundTasks
+from zerg.services.background_tasks import fact_order
 from zerg.services.session_provider_facts import goal
 from zerg.services.session_provider_facts import last_turn
 from zerg.services.session_provider_facts import latest_user_turn_at
@@ -254,6 +256,62 @@ def test_turn_end_never_crosses_a_user_boundary_or_leaves_its_page():
     newest = {"kind": "turn.duration", "at": t0 + timedelta(days=30), "payload": {"duration_ms": 5}}
     assert turn_ends_by_event([newest], old_page, page_is_tail=False) == {}
     assert set(turn_ends_by_event([newest], old_page, page_is_tail=True)) == {"a-1"}
+
+
+def test_an_antigravity_turn_end_says_what_kept_running_at_that_point():
+    """The 2026-12-10 incident: agy answered "Raycasting..." with two commands
+    still running in the background. Its loop had stopped, so the turn ended,
+    but the footer must say what kept running, never "Turn finished"."""
+    t0 = datetime(2026, 12, 10, 5, 0, 0, tzinfo=UTC)
+
+    def at(seconds: int) -> datetime:
+        return t0 + timedelta(seconds=seconds)
+
+    def start(task: str, tool: str, seconds: int) -> dict[str, object]:
+        payload = {"task_id": task, "tool_name": tool, "status": "running", "source": "antigravity_task_started"}
+        return {"kind": "delegation.background", "at": at(seconds), "source_position": seconds, "payload": payload}
+
+    def notice(task: str, status: str, seconds: int) -> dict[str, object]:
+        payload = {"task_id": task, "status": status, "source": "antigravity_task_notice"}
+        return {"kind": "delegation.task_notification", "at": at(seconds), "source_position": seconds, "payload": payload}
+
+    def end(seconds: int) -> dict[str, object]:
+        payload = {"outcome": "completed", "source": "antigravity_planner"}
+        return {"kind": "turn.end", "at": at(seconds), "source_position": seconds, "payload": payload}
+
+    events = [
+        _event("u-1", "user", at(0)),
+        _event("a-1", "assistant", at(20)),
+        _event("n-1", "user", at(30)),  # the task notice that woke the model is not a user turn here
+        _event("a-2", "assistant", at(50)),
+        _event("a-3", "assistant", at(70)),
+        _event("u-2", "user", at(100)),
+        _event("a-4", "assistant", at(110)),
+    ]
+    facts = [
+        start("task-1", "run_command", 10),
+        start("timer-1", "schedule", 11),
+        end(20),  # task-1 running: "1 command kept running"
+        notice("task-1", "completed", 30),
+        start("task-2", "run_command", 40),
+        start("task-3", "run_command", 45),
+        end(70),  # two commands running
+        notice("*", "stopped", 90),  # agy dropped every task
+        end(110),  # nothing left
+    ]
+    background = BackgroundTasks.from_facts(sorted(facts, key=fact_order, reverse=True))
+    ends = turn_ends_by_event(facts, events, background=background)
+    assert ends["a-1"]["pending_background"] == {"count": 1, "kinds": {"shell": 1}, "summary": "1 command"}
+    assert ends["a-3"]["pending_background"] == {"count": 2, "kinds": {"shell": 2}, "summary": "2 commands"}
+    assert "pending_background" not in ends["a-4"]
+    # The session's last turn carries the same words when its end had work left.
+    assert "pending_background" not in last_turn(facts, ends)
+    assert last_turn(facts[:-1], ends)["pending_background"]["summary"] == "2 commands"
+    # A provider's own count wins and nothing is derived beside it.
+    claude_style = {"kind": "turn.duration", "at": at(20), "payload": {"duration_ms": 9, "pending_background_agents": 3}}
+    ends = turn_ends_by_event([claude_style, end(20)], events, background=background)
+    assert ends["a-1"]["pending_background_agents"] == 3
+    assert "pending_background" not in ends["a-1"]
 
 
 @pytest.mark.asyncio

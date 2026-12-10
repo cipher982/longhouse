@@ -3800,7 +3800,7 @@
         },
         "turn.end": {
           "disposition": "implemented",
-          "raw_source": "PLANNER_RESPONSE.status (DONE with an answer and no tool_calls: completed; CANCELED: interrupted). No dedicated record; a turn that runs out of model retries, or a Helm interrupt landing after a tool call, writes no end",
+          "raw_source": "PLANNER_RESPONSE.status (DONE with an answer and no tool_calls: the main loop stopped, completed; CANCELED: interrupted). No dedicated record. Backgrounded tasks still open at that point keep the turn open and their notices wake the model again; the served turn end counts them as pending_background from the delegation.background and task_notification facts at the same position. A turn that runs out of model retries, or a Helm interrupt landing after a tool call, writes no end",
           "fixture": "engine/tests/fixtures/golden/antigravity/native.jsonl",
           "canary": "antigravity_orchestration_signals",
           "trigger": "turn_end"

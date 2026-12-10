@@ -4827,6 +4827,8 @@ export interface components {
              * @description Count of background agents still running when this turn ended, when reported
              */
             pending_background_agents?: number | null;
+            /** @description Background work the transcript shows still running when the last turn ended */
+            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
         };
         /**
          * Lifecycle
@@ -10484,6 +10486,29 @@ export interface components {
          */
         TruthTier: "none" | "stale" | "fresh" | "managed-local";
         /**
+         * TurnEndPendingBackgroundResponse
+         * @description Background work still running at the point the turn ended.
+         */
+        TurnEndPendingBackgroundResponse: {
+            /**
+             * Count
+             * @description How many pieces of background work were still running
+             */
+            count: number;
+            /**
+             * Kinds
+             * @description The same work counted by delegation kind (shell, subagent, ...)
+             */
+            kinds?: {
+                [key: string]: number;
+            };
+            /**
+             * Summary
+             * @description Server-owned counted nouns every client renders verbatim, e.g. '2 commands'
+             */
+            summary: string;
+        };
+        /**
          * TurnEndResponse
          * @description The provider's own accounting for the turn that ended on this event.
          */
@@ -10531,6 +10556,8 @@ export interface components {
              * @description Count of background agents still running when this turn ended, when reported by the provider
              */
             pending_background_agents?: number | null;
+            /** @description Background work the transcript shows still running when the turn ended, when the provider reports no count of its own */
+            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
         };
         /**
          * UnrecognizedShape

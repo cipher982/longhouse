@@ -287,6 +287,15 @@ export function formatTurnEndPresentation(
       ? Math.round(turnEnd.pending_background_agents)
       : null;
 
+  // What kept running, in counted nouns: the provider's own agent count, or
+  // the server's words for the work the transcript shows still running.
+  const pendingWork =
+    pendingAgents !== null
+      ? `${pendingAgents} ${pendingAgents === 1 ? "agent" : "agents"}`
+      : !stopped && (turnEnd.pending_background?.count ?? 0) > 0
+        ? turnEnd.pending_background?.summary?.trim() || null
+        : null;
+
   const verb = failed ? "Failed after" : stopped ? "Interrupted after" : "Worked for";
   const hook = turnEnd.stop_hook_summary?.trim();
   // A turn never takes no time: a zero duration means the producer could not
@@ -296,12 +305,11 @@ export function formatTurnEndPresentation(
     ? ""
     : `${verb} ${formatTurnDuration(turnEnd.duration_ms)}`;
 
-  if (pendingAgents !== null) {
+  if (pendingWork !== null) {
     const endedLabel = doneAt(turnEnd.ended_at, "Turn ended", clock);
-    const agentWord = pendingAgents === 1 ? "agent" : "agents";
     // Past tense: the footer records the moment the turn ended. What is still
     // running now is the status strip's to say, not this line's.
-    const parts = [endedLabel, `${pendingAgents} ${agentWord} kept running`];
+    const parts = [endedLabel, `${pendingWork} kept running`];
     if (hook) parts.push(hook);
     return {
       tone: "pending",

@@ -25,12 +25,19 @@ struct APIMachineSearchLaneFailure: Codable, Hashable, Sendable {
     let reason: String?
 }
 
+struct APITurnEndPendingBackgroundResponse: Codable, Hashable, Sendable {
+    let count: Int
+    let kinds: [String: Int]?
+    let summary: String
+}
+
 struct APILastTurnResponse: Codable, Hashable, Sendable {
     let durationMs: Int
     let endedAt: String
     let eventId: String?
     let outcome: String?
     let pendingBackgroundAgents: Int?
+    let pendingBackground: APITurnEndPendingBackgroundResponse?
 }
 
 struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
@@ -750,6 +757,7 @@ struct APITurnEndResponse: Codable, Hashable, Sendable {
     let stopHookSummary: String?
     let source: String?
     let pendingBackgroundAgents: Int?
+    let pendingBackground: APITurnEndPendingBackgroundResponse?
 }
 
 struct APIEventResponse: Codable, Hashable, Sendable {

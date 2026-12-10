@@ -53,6 +53,26 @@ TASK_STATUS_CALL_STATE = {
 }
 TASK_NOTICE_FILL_KEYS = ("tool_use_id", "summary", "tool_name")
 
+# What each Antigravity tool runs when it backgrounds work, as a delegation
+# kind. Anything else is a plain task, which never makes an idle session read
+# as working. The engine's ACP monitor names live work the same way
+# (`background_call_kind` in engine/src/antigravity_acp.rs).
+TASK_KINDS = {
+    "run_command": "shell",
+    "invoke_subagent": "subagent",
+    "invoke-subagent": "subagent",
+    "swarm": "subagent",
+}
+
+
+def task_kind(start: Mapping[str, Any]) -> str:
+    return TASK_KINDS.get(str(start.get("tool_name") or "").lower(), "other")
+
+
+def is_timer(start: Mapping[str, Any]) -> bool:
+    """A ``schedule`` timer is waiting, not working; the session's schedules list it."""
+    return str(start.get("tool_name") or "").lower() == "schedule"
+
 
 @dataclass
 class BackgroundTasks:
@@ -68,6 +88,8 @@ class BackgroundTasks:
 
     started: dict[str, dict[str, Any]] = field(default_factory=dict)
     terminal: dict[str, str] = field(default_factory=dict)
+    # Where each task's newest terminal notice is, as (at, position).
+    terminal_at: dict[str, tuple[datetime, int]] = field(default_factory=dict)
     # Where each task started and where the runtime dropped every task at once
     # (Antigravity's server-restart notice, task id ``*``), as (at, position).
     started_at: dict[str, tuple[datetime, int]] = field(default_factory=dict)
@@ -109,6 +131,7 @@ class BackgroundTasks:
                         tasks.all_stopped_at.append(fact_order(fact))
                     elif task_id and status in TASK_STATUS_CALL_STATE:
                         tasks.terminal.setdefault(task_id, status)
+                        tasks.terminal_at.setdefault(task_id, fact_order(fact))
         return tasks
 
     def call_state(self, tool_call_id: str | None, *, closed: bool) -> str:
@@ -146,6 +169,32 @@ class BackgroundTasks:
                 continue
             open_ids.append((started_at, task_id))
         return [(task_id, self.started[task_id], started_at[0]) for started_at, task_id in sorted(open_ids)]
+
+    def running_at(self, at: tuple[datetime, int]) -> dict[str, int]:
+        """The background work still running at one point of the transcript, counted by kind.
+
+        A task runs at ``at`` when it started before it and neither its own end
+        nor a stop of every task came before it. Timers are waiting, not
+        running. A task that started before the oldest notice of a full window
+        is left out, as in ``open_tasks``: its end may be in the notices the
+        read did not carry.
+        """
+        horizon = self.oldest_notice_at if self.notice_count >= TASK_NOTICE_READ_LIMIT else None
+        kinds: dict[str, int] = {}
+        for task_id, started_at in self.started_at.items():
+            if started_at >= at or (horizon is not None and started_at < horizon):
+                continue
+            ended_at = self.terminal_at.get(task_id)
+            if ended_at is not None and ended_at <= at:
+                continue
+            if any(started_at < stop <= at for stop in self.all_stopped_at):
+                continue
+            start = self.started[task_id]
+            if is_timer(start):
+                continue
+            kind = task_kind(start)
+            kinds[kind] = kinds.get(kind, 0) + 1
+        return kinds
 
     def enrich(self, notification: dict[str, Any], content_text: object = None) -> dict[str, Any]:
         """Fill a notice's missing call id, summary and tool name from the call that started its task.

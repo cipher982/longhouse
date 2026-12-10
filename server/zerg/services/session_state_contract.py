@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
@@ -31,6 +30,7 @@ from zerg.provider_contract.session_state_vocabulary import _transcript
 from zerg.provider_contract.session_state_vocabulary import project_transcript_facts  # noqa: F401  (re-exported)
 from zerg.services.agents.kernel_capabilities import KernelSessionCapabilities
 from zerg.services.console_control_projection import project_console_control
+from zerg.services.delegation_words import counted_kinds
 from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.provider_failure import failure_headline
 from zerg.services.session_liveness_facts import SessionLivenessFacts
@@ -1109,19 +1109,6 @@ def _working_set(
     return "history"
 
 
-_DELEGATION_NOUNS: dict[str, str] = {
-    "subagent": "agent",
-    "agent": "agent",
-    "shell": "command",
-    "workflow": "workflow",
-    "teammate": "teammate",
-    "monitor": "monitor",
-    "mcp_task": "MCP task",
-    "cloud_session": "cloud session",
-}
-
-
-_DELEGATION_KIND_ORDER = ("subagent", "shell", "monitor", "workflow", "teammate", "cloud_session", "mcp_task", "other")
 _OWNING_AGENT_KINDS = frozenset({"subagent", "agent", "teammate"})
 
 
@@ -1130,21 +1117,6 @@ def _agent_key(value: str | None) -> str | None:
     if not text:
         return None
     return text.removeprefix("agent-")
-
-
-def _counted_kinds(kinds: Mapping[str, int]) -> list[str]:
-    parts = []
-    for kind in _DELEGATION_KIND_ORDER:
-        if kind == "subagent":
-            count = kinds.get("subagent", 0) + kinds.get("agent", 0)
-        elif kind == "other":
-            count = sum(amount for name, amount in kinds.items() if name not in _DELEGATION_NOUNS)
-        else:
-            count = kinds.get(kind, 0)
-        if count:
-            noun = _DELEGATION_NOUNS.get(kind, "task")
-            parts.append(f"{count} {noun}{'' if count == 1 else 's'}")
-    return parts
 
 
 def _fold_delegation(delegation: SessionDelegationFacts) -> tuple[dict[str, int], str]:
@@ -1212,7 +1184,7 @@ def _fold_delegation(delegation: SessionDelegationFacts) -> tuple[dict[str, int]
 def _delegation_phrase(delegation: SessionDelegationFacts) -> tuple[str, str]:
     """The background work as counted nouns, and a note on whose it is (`_fold_delegation`)."""
     kinds, note = _fold_delegation(delegation)
-    parts = _counted_kinds(kinds)
+    parts = counted_kinds(kinds)
     count = sum(kinds.values()) if delegation.items is not None else delegation.count
     return (" · ".join(parts) if parts else f"{count} background {'task' if count == 1 else 'tasks'}"), note
 

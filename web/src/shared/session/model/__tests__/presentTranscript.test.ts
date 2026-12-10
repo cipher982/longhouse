@@ -163,6 +163,29 @@ describe("presentTranscript policies", () => {
     expect(end("interrupted")?.label).toBe("Interrupted after 1m 5s");
     expect(end("interrupted")?.doneAt).toMatch(/^stopped 10:02/);
   });
+
+  it("says what kept running when the loop stopped with background work left", () => {
+    // Antigravity writes no count: the server reads it from the transcript's tasks.
+    const turnEnd = presentTranscript({
+      items: [ev({ id: 1, role: "assistant", content_text: "Raycasting.", turn_end: {
+        duration_ms: 0, ended_at: "2026-12-10T05:09:32Z", outcome: "completed",
+        pending_background: { count: 2, kinds: { shell: 2 }, summary: "2 commands" },
+      } })],
+      now: new Date("2026-12-10T12:00:00Z"), locale: "en-US", timeZone: "UTC",
+    })[0].turnEnd;
+    expect(turnEnd?.tone).toBe("pending");
+    expect(turnEnd?.doneAt).toBe("Turn ended 5:09 AM · 2 commands kept running");
+    expect(turnEnd?.doneAt).not.toContain("Turn finished");
+    // An interrupted turn kept nothing running, whatever was counted.
+    const stopped = presentTranscript({
+      items: [ev({ id: 1, role: "assistant", content_text: "x", turn_end: {
+        duration_ms: 0, ended_at: "2026-12-10T05:09:32Z", outcome: "interrupted",
+        pending_background: { count: 2, kinds: { shell: 2 }, summary: "2 commands" },
+      } })],
+      now: new Date("2026-12-10T12:00:00Z"), locale: "en-US", timeZone: "UTC",
+    })[0].turnEnd;
+    expect(stopped?.doneAt).not.toContain("kept running");
+  });
 });
 
 describe("presentTranscript lite pages", () => {

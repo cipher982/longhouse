@@ -1193,6 +1193,26 @@ struct AcpStream {
     session_id: Option<String>,
     /// `elicitation/create` requests read since the monitor last drained them.
     elicitations: Vec<Value>,
+    /// Tool calls with no terminal update yet, oldest first.
+    open_calls: Vec<OpenCall>,
+}
+
+/// A tool call agy reported `in_progress` and has not yet finished or failed.
+///
+/// agy keeps a `run_command` in the foreground for at most `WaitMsBeforeAsync`
+/// (10 s at most), then hands the model a task handle and goes on. ACP says
+/// nothing at that moment: the call simply stays open, and its terminal update
+/// arrives when the command ends, however long that is. A model step after the
+/// call (a thought or a reply) is what shows the model moved on, so from then
+/// on the call is background work, not the tool the turn is running. Calls a
+/// single step makes together open before any output and stay foreground.
+#[derive(Debug, Clone)]
+struct OpenCall {
+    id: String,
+    name: String,
+    command: String,
+    opened_at: chrono::DateTime<Utc>,
+    backgrounded: bool,
 }
 
 impl AcpStream {
@@ -1326,6 +1346,17 @@ impl AcpStream {
                     })
                     .unwrap_or_default()
                     .to_string();
+                if completed {
+                    self.open_calls.retain(|call| call.id != call_id);
+                } else if !self.open_calls.iter().any(|call| call.id == call_id) {
+                    self.open_calls.push(OpenCall {
+                        id: call_id.to_string(),
+                        name: name.to_string(),
+                        command: command.clone(),
+                        opened_at: Utc::now(),
+                        backgrounded: false,
+                    });
+                }
                 self.seq += 1;
                 signals.push(LiveSignal::Tool {
                     item_id: format!("{}:tool:{call_id}", self.run_id),
@@ -1342,11 +1373,38 @@ impl AcpStream {
             // otherwise a turn of several replies is one preview that matches none
             // of them. Session metadata (`session_info_update` carries the
             // generated title, mid-reply) is not a step and must not split one.
-            Some("usage_update") | Some("agent_thought_chunk") | Some("user_message_chunk") => {
+            Some("agent_thought_chunk") => {
+                self.model_moved_on();
                 self.close_message(signals)
             }
+            Some("usage_update") | Some("user_message_chunk") => self.close_message(signals),
             _ => {}
         }
+        if update.get("sessionUpdate").and_then(Value::as_str) == Some("agent_message_chunk") {
+            self.model_moved_on();
+        }
+    }
+
+    /// The model produced a new step: every call still open is now background.
+    fn model_moved_on(&mut self) {
+        for call in &mut self.open_calls {
+            call.backgrounded = true;
+        }
+    }
+
+    /// A call the model is waiting on in the foreground.
+    fn foreground_call_open(&self) -> bool {
+        self.open_calls.iter().any(|call| !call.backgrounded)
+    }
+
+    /// Background calls the turn waits on, oldest first. A subagent's call is
+    /// left to the subagent scan, which knows when the worker is done.
+    fn background_calls(&self) -> Vec<OpenCall> {
+        self.open_calls
+            .iter()
+            .filter(|call| call.backgrounded && background_call_kind(&call.name).is_some())
+            .cloned()
+            .collect()
     }
 
     /// Apply complete stdout lines. Of consecutive text signals for one message
@@ -1448,8 +1506,8 @@ fn cancel_request(run_id: &str) -> Option<String> {
         .and_then(|claim| claim.cancel_requested_at)
 }
 
-/// How long the model must be silent, with no tool running, before an open
-/// turn reads as waiting on its workers rather than thinking.
+/// How long the model must be silent, with no foreground tool running, before
+/// an open turn reads as waiting on its background work rather than thinking.
 const WORKER_WAIT_QUIET: Duration = Duration::from_secs(3);
 /// How often the parent's worker records are re-read while it waits.
 const WORKER_SCAN_INTERVAL: Duration = Duration::from_secs(3);
@@ -1459,19 +1517,35 @@ const WORKER_STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 /// monitor stops restating it.
 const WORKER_RESTATE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// The delegation kind of a backgrounded call, as the server names the same
+/// work when it reads it from the transcript (`_ANTIGRAVITY_TASK_KINDS`).
+/// `None` for a subagent call: the worker scan reports those, with their
+/// records, and knows when they are done.
+fn background_call_kind(tool_name: &str) -> Option<&'static str> {
+    match tool_name.to_ascii_lowercase().as_str() {
+        "invoke_subagent" | "invoke-subagent" | "swarm" => None,
+        "run_command" => Some("shell"),
+        _ => Some("other"),
+    }
+}
+
 /// What an open Console turn is waiting on.
 ///
-/// `agy` keeps a prompt open until every worker it spawned has reported back,
-/// and says nothing on the wire meanwhile: no tool runs, no text streams. The
-/// workers' own records say who is still at work. While the model is silent
-/// and workers are at work, the turn is waiting on them, not thinking, and
-/// the delegation snapshot says so (`blocks_parent`). Model output ends that.
+/// `agy` keeps a prompt open until every worker it spawned has reported back
+/// and every command it backgrounded has ended, and says nothing on the wire
+/// meanwhile: no tool runs, no text streams. The workers' own records say who
+/// is still at work; the stream's open calls say which commands are. While the
+/// model is silent, no foreground tool runs and any of that is at work, the
+/// turn is waiting on it, not thinking, and the delegation snapshot says so
+/// (`blocks_parent`). Model output ends that; the work it names stays listed.
 struct ParentWait {
     last_model_at: Instant,
     scanned_at: Option<Instant>,
     posted_at: Option<Instant>,
-    /// The workers last posted, and whether that post said the parent waits.
-    posted: Option<(Vec<String>, bool)>,
+    /// The subagents found at work by the last scan.
+    working: Vec<crate::antigravity_subagents::WorkingChild>,
+    /// The items last posted, and whether that post said the parent waits.
+    posted: Option<(Vec<Value>, bool)>,
 }
 
 impl Default for ParentWait {
@@ -1480,57 +1554,69 @@ impl Default for ParentWait {
             last_model_at: Instant::now(),
             scanned_at: None,
             posted_at: None,
+            working: Vec::new(),
             posted: None,
         }
     }
 }
 
 impl ParentWait {
-    /// The model produced output. A posted wait is withdrawn; the workers stay.
+    /// The model produced output. A posted wait is withdrawn; the work stays.
     fn model_spoke(&mut self) -> Option<Value> {
         self.last_model_at = Instant::now();
         self.scanned_at = None;
-        let (ids, true) = self.posted.clone()? else {
+        let (items, true) = self.posted.clone()? else {
             return None;
         };
-        self.posted = Some((ids.clone(), false));
+        self.posted = Some((items.clone(), false));
         self.posted_at = Some(Instant::now());
-        Some(workers_snapshot(&ids, &[], false))
+        Some(delegation_snapshot(items, false))
     }
 
-    /// A tick with no tool running. Posts when the set of waited-on workers
-    /// changes, and restates a standing wait so it does not lapse.
-    fn observe(&mut self, parent: Option<&str>) -> Option<Value> {
-        if self.last_model_at.elapsed() < WORKER_WAIT_QUIET
-            || self
-                .scanned_at
-                .is_some_and(|at| at.elapsed() < WORKER_SCAN_INTERVAL)
-        {
+    /// A tick with no foreground tool running. Rescans the workers on their
+    /// interval, then posts when the set of waited-on work changes, and
+    /// restates a standing wait so it does not lapse.
+    fn observe(&mut self, parent: Option<&str>, calls: Vec<OpenCall>) -> Option<Value> {
+        if self.last_model_at.elapsed() < WORKER_WAIT_QUIET {
             return None;
         }
-        self.scanned_at = Some(Instant::now());
-        let brain = antigravity_brain_root()?;
-        let working = crate::antigravity_subagents::working_children(
-            &brain,
-            parent?,
-            std::time::SystemTime::now(),
-            WORKER_STALE_AFTER,
-        );
-        self.record(working)
+        if self
+            .scanned_at
+            .is_none_or(|at| at.elapsed() >= WORKER_SCAN_INTERVAL)
+        {
+            self.scanned_at = Some(Instant::now());
+            self.working = match (antigravity_brain_root(), parent) {
+                (Some(brain), Some(parent)) => crate::antigravity_subagents::working_children(
+                    &brain,
+                    parent,
+                    std::time::SystemTime::now(),
+                    WORKER_STALE_AFTER,
+                ),
+                _ => Vec::new(),
+            };
+        }
+        let working = self.working.clone();
+        self.record(working, calls)
     }
 
-    /// Fold one scan's working set into what has been posted.
+    /// Fold the working subagents and background calls into what has been posted.
     fn record(
         &mut self,
         working: Vec<crate::antigravity_subagents::WorkingChild>,
+        calls: Vec<OpenCall>,
     ) -> Option<Value> {
-        let ids: Vec<String> = working
+        let items: Vec<Value> = working
             .iter()
-            .map(|child| child.conversation_id.clone())
+            .map(child_item)
+            .chain(calls.iter().filter_map(call_item))
             .collect();
-        let waiting = !ids.is_empty();
-        let unchanged = self.posted.as_ref() == Some(&(ids.clone(), waiting))
-            || (self.posted.is_none() && !waiting);
+        let waiting = !items.is_empty();
+        let ids = |items: &[Value]| -> Vec<Value> {
+            items.iter().map(|item| item["id"].clone()).collect()
+        };
+        let unchanged = self.posted.as_ref().is_some_and(|(posted, was_waiting)| {
+            *was_waiting == waiting && ids(posted) == ids(&items)
+        }) || (self.posted.is_none() && !waiting);
         let due = waiting
             && self
                 .posted_at
@@ -1538,50 +1624,57 @@ impl ParentWait {
         if unchanged && !due {
             return None;
         }
-        self.posted = Some((ids.clone(), waiting));
+        self.posted = Some((items.clone(), waiting));
         self.posted_at = Some(Instant::now());
-        Some(workers_snapshot(&ids, &working, waiting))
+        Some(delegation_snapshot(items, waiting))
     }
 
     /// The turn ended: clear anything posted.
     fn turn_ended(&mut self) -> Option<Value> {
-        let (ids, _) = self.posted.take()?;
-        (!ids.is_empty()).then(|| workers_snapshot(&[], &[], false))
+        let (items, _) = self.posted.take()?;
+        (!items.is_empty()).then(|| delegation_snapshot(Vec::new(), false))
     }
 }
 
-/// A delegation snapshot naming the workers at work. `working` carries their
-/// records when known; a withdrawal restates only their ids.
-fn workers_snapshot(
-    ids: &[String],
-    working: &[crate::antigravity_subagents::WorkingChild],
-    blocks_parent: bool,
-) -> Value {
-    let items: Vec<Value> = ids
-        .iter()
-        .map(|id| {
-            let record = working
-                .iter()
-                .find(|child| &child.conversation_id == id)
-                .map(|child| &child.record);
-            let mut item = json!({
-                "id": id,
-                "kind": "subagent",
-                "status": "running",
-                "native_child_id": id,
-            });
-            if let Some(role) = record.and_then(|record| record.role.as_deref()) {
-                item["description"] = Value::from(role);
-            }
-            if let Some(agent_type) = record.and_then(|record| record.agent_type()) {
-                item["agent_type"] = Value::from(agent_type);
-            }
-            item
-        })
-        .collect();
+fn child_item(child: &crate::antigravity_subagents::WorkingChild) -> Value {
+    let id = &child.conversation_id;
+    let mut item = json!({
+        "id": id,
+        "kind": "subagent",
+        "status": "running",
+        "native_child_id": id,
+    });
+    if let Some(role) = child.record.role.as_deref() {
+        item["description"] = Value::from(role);
+    }
+    if let Some(agent_type) = child.record.agent_type() {
+        item["agent_type"] = Value::from(agent_type);
+    }
+    item
+}
+
+fn call_item(call: &OpenCall) -> Option<Value> {
+    let kind = background_call_kind(&call.name)?;
+    Some(json!({
+        "id": call.id,
+        "kind": kind,
+        "status": "running",
+        "description": call.command,
+        "started_at": call.opened_at.to_rfc3339(),
+    }))
+}
+
+/// A delegation snapshot naming the work at work.
+fn delegation_snapshot(items: Vec<Value>, blocks_parent: bool) -> Value {
+    let mut kinds = serde_json::Map::new();
+    for item in &items {
+        let kind = item["kind"].as_str().unwrap_or("other").to_string();
+        let count = kinds.get(&kind).and_then(Value::as_u64).unwrap_or(0);
+        kinds.insert(kind, Value::from(count + 1));
+    }
     json!({
         "count": items.len(),
-        "kinds": if items.is_empty() { json!({}) } else { json!({"subagent": items.len()}) },
+        "kinds": kinds,
         "items": items,
         "blocks_parent": blocks_parent,
         "freshness_ms": (2 * WORKER_RESTATE_INTERVAL).as_millis() as u64,
@@ -1733,9 +1826,11 @@ async fn monitor_acp_turn(
                 sink.post_phase(current_phase, current_tool.clone()).await;
                 last_phase_at = Instant::now();
             }
-            if current_tool.is_none() {
+            if !stream.foreground_call_open() {
                 let parent = stream.session_id.clone();
-                if let Some(snapshot) = workers.observe(parent.as_deref()) {
+                if let Some(snapshot) =
+                    workers.observe(parent.as_deref(), stream.background_calls())
+                {
                     sink.post_workers(snapshot);
                 }
             }
@@ -2636,13 +2731,13 @@ mod tests {
     fn a_quiet_turn_with_workers_at_work_says_it_waits_and_model_output_withdraws_it() {
         let mut wait = ParentWait::default();
         // Nothing at work: nothing to say.
-        assert_eq!(wait.record(Vec::new()), None);
+        assert_eq!(wait.record(Vec::new(), Vec::new()), None);
 
         let waiting = wait
-            .record(vec![
-                worker("w1", "Doc auditor"),
-                worker("w2", "Nav auditor"),
-            ])
+            .record(
+                vec![worker("w1", "Doc auditor"), worker("w2", "Nav auditor")],
+                Vec::new(),
+            )
             .expect("a new wait is posted");
         assert_eq!(waiting["blocks_parent"], true);
         assert_eq!(waiting["count"], 2);
@@ -2652,21 +2747,24 @@ mod tests {
         assert_eq!(waiting["items"][0]["native_child_id"], "w1");
         // The same set inside the restate interval is not reposted.
         assert_eq!(
-            wait.record(vec![
-                worker("w1", "Doc auditor"),
-                worker("w2", "Nav auditor")
-            ]),
+            wait.record(
+                vec![worker("w1", "Doc auditor"), worker("w2", "Nav auditor")],
+                Vec::new()
+            ),
             None
         );
         // One worker finished: the set changed.
-        let fewer = wait.record(vec![worker("w2", "Nav auditor")]).unwrap();
+        let fewer = wait
+            .record(vec![worker("w2", "Nav auditor")], Vec::new())
+            .unwrap();
         assert_eq!(fewer["count"], 1);
         assert_eq!(fewer["blocks_parent"], true);
 
-        // The model spoke: still one worker, no longer a wait.
+        // The model spoke: still one worker, no longer a wait, still named.
         let spoke = wait.model_spoke().expect("a standing wait is withdrawn");
         assert_eq!(spoke["blocks_parent"], false);
         assert_eq!(spoke["count"], 1);
+        assert_eq!(spoke["items"][0]["description"], "Nav auditor");
         assert_eq!(wait.model_spoke(), None, "withdrawn once");
 
         // The turn ended: an empty registry clears it.
@@ -2674,6 +2772,149 @@ mod tests {
         assert_eq!(ended["count"], 0);
         assert_eq!(ended["items"], json!([]));
         assert_eq!(wait.turn_ended(), None);
+    }
+
+    fn session_update(sid: &str, update: Value) -> Value {
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": update}})
+    }
+
+    fn call(id: &str, name: &str, status: &str) -> Value {
+        session_update(
+            "s",
+            json!({
+                "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
+                "toolCallId": id,
+                "name": name,
+                "status": status,
+                "args": {"CommandLine": format!("probe {id}")},
+            }),
+        )
+    }
+
+    fn fold(stream: &mut AcpStream, frames: &[Value]) {
+        let lines: Vec<Vec<u8>> = frames
+            .iter()
+            .map(|frame| serde_json::to_vec(frame).unwrap())
+            .collect();
+        stream.apply_lines(&lines);
+    }
+
+    /// The 2026-12-10 incident, frame for frame: two commands agy backgrounded,
+    /// a reply, then nothing for ten hours with the prompt open.
+    #[test]
+    fn a_call_the_model_moved_on_from_is_background_work_not_the_running_tool() {
+        let mut stream = AcpStream::new("run");
+        let thought = session_update(
+            "s",
+            json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "hm"}}),
+        );
+        let usage = session_update(
+            "s",
+            json!({"sessionUpdate": "usage_update", "used": 1, "size": 2}),
+        );
+        let reply = session_update(
+            "s",
+            json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Raycasting."}}),
+        );
+
+        // One step makes two calls at once: both run in the foreground.
+        fold(
+            &mut stream,
+            &[
+                thought.clone(),
+                usage.clone(),
+                call("a", "read_file", "in_progress"),
+                call("b", "run_command", "in_progress"),
+            ],
+        );
+        assert!(stream.foreground_call_open());
+        assert!(stream.background_calls().is_empty());
+        fold(
+            &mut stream,
+            &[
+                call("a", "read_file", "completed"),
+                call("b", "run_command", "completed"),
+            ],
+        );
+        assert!(!stream.foreground_call_open());
+
+        // A command outlives its step: the model thinks again while it runs.
+        fold(
+            &mut stream,
+            &[
+                call("c", "run_command", "in_progress"),
+                thought.clone(),
+                usage.clone(),
+            ],
+        );
+        assert!(!stream.foreground_call_open());
+        assert_eq!(stream.background_calls().len(), 1);
+        // Another, then a subagent call the worker scan owns, then the reply.
+        fold(
+            &mut stream,
+            &[
+                call("d", "run_command", "in_progress"),
+                call("e", "invoke_subagent", "in_progress"),
+                reply,
+                usage,
+            ],
+        );
+        let background = stream.background_calls();
+        assert_eq!(
+            background
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c", "d"]
+        );
+        assert_eq!(background[0].command, "probe c");
+        assert!(!stream.foreground_call_open());
+
+        // The wait names both commands as shell work the parent is blocked on.
+        let mut wait = ParentWait {
+            last_model_at: Instant::now() - WORKER_WAIT_QUIET,
+            ..ParentWait::default()
+        };
+        let waiting = wait
+            .record(Vec::new(), background)
+            .expect("a wait is posted");
+        assert_eq!(waiting["blocks_parent"], true);
+        assert_eq!(waiting["kinds"], json!({"shell": 2}));
+        assert_eq!(waiting["items"][1]["description"], "probe d");
+        assert!(waiting["items"][0]["started_at"].is_string());
+
+        // Killing them ends both calls; nothing is left to wait on.
+        fold(
+            &mut stream,
+            &[
+                call("c", "run_command", "failed"),
+                call("d", "run_command", "failed"),
+            ],
+        );
+        assert!(stream.background_calls().is_empty());
+        let cleared = wait
+            .record(Vec::new(), stream.background_calls())
+            .expect("the change is posted");
+        assert_eq!(cleared["count"], 0);
+        assert_eq!(cleared["blocks_parent"], false);
+    }
+
+    #[test]
+    fn workers_and_commands_wait_together() {
+        let mut wait = ParentWait::default();
+        let command = OpenCall {
+            id: "c".to_string(),
+            name: "run_command".to_string(),
+            command: "bun test".to_string(),
+            opened_at: Utc::now(),
+            backgrounded: true,
+        };
+        let waiting = wait
+            .record(vec![worker("w1", "Doc auditor")], vec![command])
+            .unwrap();
+        assert_eq!(waiting["count"], 2);
+        assert_eq!(waiting["kinds"], json!({"subagent": 1, "shell": 1}));
+        assert_eq!(waiting["blocks_parent"], true);
     }
 
     fn golden_antigravity_sink(

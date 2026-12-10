@@ -786,6 +786,14 @@ class TimelineCardPresentationResponse(UTCBaseModel):
     border_tone: str = Field("inactive", description="Stable tone token for the card edge/outline")
 
 
+class TurnEndPendingBackgroundResponse(BaseModel):
+    """Background work still running at the point the turn ended."""
+
+    count: int = Field(..., description="How many pieces of background work were still running")
+    kinds: dict[str, int] = Field(default_factory=dict, description="The same work counted by delegation kind (shell, subagent, ...)")
+    summary: str = Field(..., description="Server-owned counted nouns every client renders verbatim, e.g. '2 commands'")
+
+
 class TurnEndResponse(BaseModel):
     """The provider's own accounting for the turn that ended on this event."""
 
@@ -802,6 +810,10 @@ class TurnEndResponse(BaseModel):
     pending_background_agents: Optional[int] = Field(
         None,
         description="Count of background agents still running when this turn ended, when reported by the provider",
+    )
+    pending_background: Optional[TurnEndPendingBackgroundResponse] = Field(
+        None,
+        description="Background work the transcript shows still running when the turn ended, when the provider reports no count of its own",
     )
 
 
@@ -931,6 +943,10 @@ class LastTurnResponse(BaseModel):
     pending_background_agents: Optional[int] = Field(
         None,
         description="Count of background agents still running when this turn ended, when reported",
+    )
+    pending_background: Optional[TurnEndPendingBackgroundResponse] = Field(
+        None,
+        description="Background work the transcript shows still running when the last turn ended",
     )
 
 

@@ -522,6 +522,15 @@ export interface AgentEventTurnEnd {
   source?: string | null;
   /** Background agents still running when this turn ended, when reported. */
   pending_background_agents?: number | null;
+  /** Background work the transcript shows still running when the turn ended. */
+  pending_background?: AgentTurnPendingBackground | null;
+}
+
+/** Background work a turn end left running; `summary` is server-owned copy ("2 commands"). */
+export interface AgentTurnPendingBackground {
+  count: number;
+  kinds?: Record<string, number>;
+  summary: string;
 }
 
 export interface AgentSessionLastTurn {
@@ -531,6 +540,7 @@ export interface AgentSessionLastTurn {
   outcome?: "completed" | "aborted" | "interrupted" | "error" | (string & {});
   stop_hook_summary?: string | null;
   pending_background_agents?: number | null;
+  pending_background?: AgentTurnPendingBackground | null;
 }
 
 export interface AgentEventInputOrigin {
