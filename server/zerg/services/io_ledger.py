@@ -14,6 +14,7 @@ Each sample appends one JSON row to ``<data>/.longhouse-metrics/io-ledger.jsonl`
 - ``catalog_ops``: bytes each catalogd writer operation wrote (WAL appends), and
   the maintenance thread's checkpoints;
 - ``ingest``: transcript bytes received and stored since the API process started;
+- ``memory``/``pressure``: page-cache residency (limit hits, refaults) and IO/memory stall time;
 - ``files``: size and, hourly, btrfs extent count of the databases.
 
 Counters are cumulative per process; ``longhouse-server db io-report`` turns rows
@@ -81,6 +82,40 @@ def _read_cgroup_io() -> dict[str, int] | None:
             if value.isdigit():
                 totals[key] = totals.get(key, 0) + int(value)
     return totals
+
+
+def _read_cgroup_memory() -> dict[str, int] | None:
+    """Page-cache residency of the tenant: limit hits and refaults say whether hot pages were pushed out."""
+    root = Path("/sys/fs/cgroup")
+    out: dict[str, int] = {}
+    try:
+        for line in (root / "memory.events").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key in ("high", "max", "oom_kill"):
+                out[f"events_{key}"] = int(value)
+        for line in (root / "memory.stat").read_text().splitlines():
+            key, _, value = line.partition(" ")
+            if key in ("anon", "file", "workingset_refault_file"):
+                out[key] = int(value)
+        out["current"] = int((root / "memory.current").read_text().strip())
+    except (OSError, ValueError):
+        return out or None
+    return out
+
+
+def _read_pressure(name: str) -> dict[str, int] | None:
+    """Cumulative microseconds some/all tasks in the tenant stalled on ``name`` (io, memory)."""
+    try:
+        text = Path(f"/sys/fs/cgroup/{name}.pressure").read_text()
+    except OSError:
+        return None
+    out: dict[str, int] = {}
+    for line in text.splitlines():
+        kind, *fields = line.split()
+        for field in fields:
+            if field.startswith("total="):
+                out[f"{kind}_total_us"] = int(field[6:])
+    return out
 
 
 def _proc_io(pid: str) -> dict[str, int] | None:
@@ -193,6 +228,8 @@ async def take_sample(data_root: Path, *, extents: bool) -> dict:
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "api_pid": os.getpid(),
         "cgroup": _read_cgroup_io(),
+        "memory": _read_cgroup_memory(),
+        "pressure": {"io": _read_pressure("io"), "memory": _read_pressure("memory")},
         "processes": await asyncio.to_thread(_process_io),
         "ingest": ingest_snapshot(),
         "catalog": await _catalog_ops(),
@@ -263,6 +300,15 @@ def _delta(new: int | None, old: int | None) -> int | None:
     return new - old if new >= old else None  # backwards: a restart, not negative IO
 
 
+def _dig(row: dict, path: tuple[str, ...]) -> int | None:
+    value: object = row
+    for key in path:
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value if isinstance(value, int) else None
+
+
 def summarize(rows: list[dict]) -> dict:
     """Totals over consecutive same-process row pairs; a restart starts a new segment."""
     totals: dict = {
@@ -290,6 +336,15 @@ def summarize(rows: list[dict]) -> dict:
             delta = _delta(new_cg.get(key), old_cg.get(key))
             if delta is not None:
                 totals[out] += delta
+        for out, path in (
+            ("io_full_stall_us", ("pressure", "io", "full_total_us")),
+            ("memory_full_stall_us", ("pressure", "memory", "full_total_us")),
+            ("workingset_refault_file", ("memory", "workingset_refault_file")),
+            ("memory_max_events", ("memory", "events_max")),
+        ):
+            delta = _delta(_dig(new, path), _dig(old, path))
+            if delta is not None:
+                totals[out] = totals.get(out, 0) + delta
         for key, out in (
             ("source_bytes", "transcript_source_bytes"),
             ("stored_bytes", "stored_bytes"),

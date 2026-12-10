@@ -81,3 +81,16 @@ def test_writer_stats_report_write_chars_per_operation() -> None:
     stats.record_write_chars("ignored", None)
 
     assert stats.snapshot()["write_chars_by_op"] == {"commit_raw_object": 12288, "maintenance:checkpoint_passive": 100}
+
+
+def test_summary_reports_stall_time_and_refaults() -> None:
+    first = _row("2026-12-10T00:00:00+00:00", pid=1, wbytes=0, source=0, catalogd_write=0, op_chars=0)
+    second = _row("2026-12-10T00:10:00+00:00", pid=1, wbytes=0, source=0, catalogd_write=0, op_chars=0)
+    first |= {"pressure": {"io": {"full_total_us": 1_000}}, "memory": {"workingset_refault_file": 5, "events_max": 0}}
+    second |= {"pressure": {"io": {"full_total_us": 41_000}}, "memory": {"workingset_refault_file": 9, "events_max": 2}}
+
+    summary = io_ledger.summarize([first, second])
+
+    assert summary["io_full_stall_us"] == 40_000
+    assert summary["workingset_refault_file"] == 4
+    assert summary["memory_max_events"] == 2
