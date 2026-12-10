@@ -257,17 +257,57 @@ struct SessionLiveActivityModelsTests {
         #expect(thinking.liveActivityContentState().presenceState == "thinking")
     }
 
+    /// The same session the stale-progress case decodes, so only the state facts differ.
     private static let minimalSessionJSON = """
-    {
-      "id": "session-waiting",
-      "provider": "antigravity",
-      "project": "zerg",
-      "cwd": "/Users/example/git/zerg",
-      "summary": "Raycasting",
-      "summary_title": "Raycasting",
-      "last_activity_at": "2026-12-10T05:09:32Z"
-    }
-    """.data(using: .utf8)!
+        {
+          "id": "session-waiting",
+          "provider": "codex",
+          "project": "zerg",
+          "cwd": "/Users/example/git/zerg",
+          "git_branch": "main",
+          "summary": "Stale progress",
+          "summary_title": "Stale Progress",
+          "presence_state": "running",
+          "presence_tool": "bash",
+          "user_state": "active",
+          "status": "working",
+          "last_activity_at": "2026-04-25T20:00:00Z",
+          "display_phase": "Running bash",
+          "active_tool": "bash",
+          "home_label": "On this Mac",
+          "origin_label": "On this Mac",
+          "capabilities": {
+            "live_control_available": false,
+            "host_reattach_available": true,
+            "reply_to_live_session_available": false,
+            "display_label": "Managed",
+            "display_detail": "Control path is offline.",
+            "display_tone": "neutral"
+          },
+          "runtime_display": {
+            "truth_tier": "managed-local",
+            "signal_tier": "phase_signal",
+            "state": null,
+            "tone": "inactive",
+            "headline": "Not connected",
+            "detail": null,
+            "phase_label": "Inactive",
+            "compact_tool_label": null,
+            "is_live": false,
+            "is_executing": false,
+            "needs_attention": false,
+            "is_idle": false,
+            "is_stalled": false,
+            "is_managed_local_truth": true,
+            "has_signal": true,
+            "control_path": "managed",
+            "activity_recency": "live",
+            "lifecycle": "open",
+            "host_state": "online",
+            "terminal_reason": null
+          }
+        }
+        """.data(using: .utf8)!
 
     private func contentState(_ presence: String, attention: Bool = false) -> SessionWatchAttributes.ContentState {
         SessionWatchAttributes.ContentState(

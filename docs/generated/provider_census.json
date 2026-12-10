@@ -893,7 +893,6 @@
     {
       "path": "ios/Tests/LonghouseIOSTests/LiveActivity/SessionLiveActivityModelsTests.swift",
       "providers": [
-        "antigravity",
         "claude",
         "codex"
       ]
