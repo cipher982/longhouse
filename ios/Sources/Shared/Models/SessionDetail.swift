@@ -382,6 +382,13 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         isSessionExecuting && stateFacts.primary?.key == "delegated_work"
     }
 
+    /// The provider said it started compacting its context. It still reports
+    /// thinking; the served label ("Compacting context") says what the
+    /// silence is, and the last tool call is not what is happening now.
+    var isCompactingContext: Bool {
+        isSessionExecuting && stateFacts.primary?.key == "compacting"
+    }
+
     func replacingTranscriptPreview(_ transcriptPreview: SessionTranscriptPreview?) -> SessionDetail {
         var copy = self
         copy.transcriptPreview = transcriptPreview

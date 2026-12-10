@@ -27,6 +27,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from zerg.managed_phase_contract import is_known_raw_phase
 from zerg.managed_phase_contract import phase_freshness_seconds
 from zerg.managed_phase_contract import raw_phases
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.metrics import managed_codex_bridge_freshness_total
 from zerg.metrics import managed_codex_runtime_observations_total
 from zerg.models.agents import AgentSession
@@ -83,7 +84,7 @@ EXPLICIT_CLOSED_TERMINAL_STATES = {"user_closed"}
 RUN_END_TERMINAL_STATES = {"session_ended", "process_gone"}
 RUN_TERMINAL_STATES = {"run_completed", "run_failed", "run_cancelled"}
 UNVERIFIED_TERMINAL_STATES = {"host_expired"}
-LIVE_EXECUTION_PHASES = {"thinking", "running"}
+LIVE_EXECUTION_PHASES = set(working_raw_phases())
 ATTENTION_PHASES = {"blocked"}
 # Derived, not restated. This set was a hand-maintained copy of the contract and
 # had no way to notice when the two diverged.
@@ -319,6 +320,8 @@ def _display_phase_for_state(
         return f"Running {active_tool}" if active_tool else "Running"
     if phase == "thinking":
         return "Thinking"
+    if phase == "compacting":
+        return "Compacting context"
     if phase == "needs_user":
         return "Idle"
     if phase == "blocked":

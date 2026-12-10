@@ -866,6 +866,8 @@ fn configure_claude_hooks(claude_dir: Option<PathBuf>) -> anyhow::Result<()> {
         "PermissionRequest",
         "Notification",
         "CwdChanged",
+        "PreCompact",
+        "PostCompact",
     ] {
         let entries = hooks
             .entry(event)
@@ -7943,6 +7945,8 @@ mod tests {
             "PermissionRequest",
             "Notification",
             "CwdChanged",
+            "PreCompact",
+            "PostCompact",
         ] {
             assert!(
                 hooks[event].to_string().contains("claude-lifecycle-hook"),

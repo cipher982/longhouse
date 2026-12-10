@@ -16,6 +16,7 @@ from sqlalchemy import union
 from sqlalchemy.sql.elements import BindParameter
 
 from zerg.catalogd.store_mixins._common import _CONSOLE_TURN_FRESHNESS
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.models.live_store import LiveConsoleTurn
 from zerg.models.live_store import LiveInteractionRequest
 from zerg.models.live_store import LiveSessionCatalog
@@ -66,7 +67,7 @@ def _run_bound_activity_is_live(*, session_id, thread_id, observed_at: datetime,
             run.c.ended_at.is_(None),
             state.c.activity_run_id == run.c.id,
             state.c.activity_valid_until > observed_at,
-            state.c.activity_kind.in_(("thinking", "running")),
+            state.c.activity_kind.in_(tuple(sorted(working_raw_phases()))),
         )
         .exists()
     )
@@ -426,7 +427,7 @@ def _timeline_possibly_open_session_ids(
         select(activity.c.session_id).where(
             only(activity),
             activity.c.activity_valid_until > observed_at,
-            activity.c.activity_kind.in_(("thinking", "running")),
+            activity.c.activity_kind.in_(tuple(sorted(working_raw_phases()))),
         ),
         select(control_thread.c.session_id)
         .select_from(

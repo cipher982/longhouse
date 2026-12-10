@@ -113,6 +113,24 @@ describe("Pi coordination child-session fence", () => {
   });
 });
 
+describe("compaction", () => {
+  it("is observed without changing it: the handlers never cancel or replace Pi's own compaction", async () => {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+    registerExtension({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(name, handler),
+      registerTool: () => undefined,
+    } as never);
+    const ctx = {
+      sessionManager: { getSessionFile: () => join(channelDir, "sessions", "compact.jsonl"), getSessionId: () => "pi-native-compact" },
+      isIdle: () => false,
+    };
+    for (const name of ["session_before_compact", "session_compact", "session_compact_failed"]) {
+      expect(handlers.has(name)).toBe(true);
+      expect(await handlers.get(name)!({ reason: "threshold", willRetry: false }, ctx)).toBeUndefined();
+    }
+  });
+});
+
 describe("tool frames for the live preview", () => {
   it("keeps small object arguments and drops large or non-object ones", () => {
     expect(toolArgumentsOf({ args: { command: "ls" } })).toEqual({ command: "ls" });

@@ -92,6 +92,47 @@ describe("SessionRuntimeStrip connection presentation", () => {
     expect(evidenceFact?.value).not.toContain("Thinking");
   });
 
+  it("says the loop is compacting its context, not the call before it or Thinking", () => {
+    // Claude's PreCompact: the activity axis stays thinking, the served label
+    // says what the minute or two of silence is.
+    const facts = makeSessionStateFacts({
+      activity: "thinking",
+      terminalAttached: true,
+      observedAt: "2026-12-10T05:09:32.000Z",
+      activityValidUntil: "2026-12-10T05:19:32.000Z",
+    });
+    const primary = {
+      key: "compacting",
+      label: "Compacting context",
+      tone: "thinking",
+      observed_at: "2026-12-10T05:09:32.000Z",
+      main_label: "Compacting context",
+    };
+    const compacting = {
+      id: "claude-compact",
+      session_state: {
+        ...facts,
+        activity: { ...facts.activity, raw_kind: "compacting" },
+        presentation: { ...facts.presentation, primary },
+      },
+      runtime_display: {} as AgentSession["runtime_display"],
+      transcript_preview: {
+        tool_name: "Bash",
+        tool_input_json: { command: "cargo test --workspace" },
+        is_stale: false,
+      },
+    } as unknown as AgentSession;
+
+    const state = buildSessionLedgerState(compacting, interaction, Date.parse("2026-12-10T05:10:40.000Z"), true);
+
+    expect(state.tone).toBe("working");
+    expect(state.headline).toContain("Compacting context");
+    expect(state.detail ?? "").not.toContain("cargo test");
+    const evidenceFact = state.facts.find((fact) => fact.label === "Provider evidence");
+    expect(evidenceFact?.value).toContain("Compacting context");
+    expect(evidenceFact?.value).not.toContain("Thinking");
+  });
+
   it("keeps the work claim during startup grace and reports the socket separately", () => {
     const state = buildSessionLedgerState(
       session("open-work", {

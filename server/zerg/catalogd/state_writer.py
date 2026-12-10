@@ -48,6 +48,7 @@ from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import canonical_value_json
 from zerg.machine_evidence import machine_evidence_bytes
 from zerg.machine_evidence import validate_machine_evidence_identities
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.models.live_store import LiveResumeContract
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
@@ -64,7 +65,7 @@ MAX_HEADS_PER_FAMILY = 2_048
 
 _MAX_SOURCE_CLIPS = 4
 _MAX_DELEGATION_EDGES = 256
-_ACTIVITY_RUNNING_KINDS = frozenset({"thinking", "running"})
+_ACTIVITY_RUNNING_KINDS = working_raw_phases()
 
 # Heartbeat families stored on served live state tables.
 # `run` terminal facts are still validated and acted on by

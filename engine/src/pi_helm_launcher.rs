@@ -568,8 +568,12 @@ impl PiHelmServer {
                         return;
                     }
                     let previous_phase = guard.state.phase.as_str();
-                    let was_active = matches!(previous_phase, "running" | "thinking" | "authority");
-                    let is_active = matches!(phase, "running" | "thinking" | "authority");
+                    let was_active = matches!(
+                        previous_phase,
+                        "running" | "thinking" | "compacting" | "authority"
+                    );
+                    let is_active =
+                        matches!(phase, "running" | "thinking" | "compacting" | "authority");
                     let became_active = !was_active && is_active;
                     let became_idle = was_active && phase == "idle";
                     let became_authority = previous_phase != "authority" && phase == "authority";

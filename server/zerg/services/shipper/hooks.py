@@ -9,7 +9,8 @@ events.
 Claude hooks (via settings.json):
 
 - **native ``longhouse-engine claude-lifecycle-hook``** (SessionStart, Stop,
-  UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification):
+  UserPromptSubmit, PreToolUse, PostToolUse, PermissionRequest, Notification,
+  PreCompact, PostCompact, ...):
   writes presence events to a local outbox directory
   (``~/.longhouse/agent/outbox/``) as small JSON files (<2ms, no network or
   SQLite).
@@ -322,6 +323,10 @@ def install_hooks(
         "PermissionRequest",
         "Notification",
         "CwdChanged",
+        # A compaction starts and ends: the live state says "Compacting
+        # context" between them instead of a minute of silent "Thinking".
+        "PreCompact",
+        "PostCompact",
     ):
         raw = hooks_obj.get(event, [])
         event_list = raw if isinstance(raw, list) else []
@@ -353,7 +358,7 @@ def install_hooks(
     actions.append(
         f"Updated {settings_path} with SessionStart, SessionEnd, Stop, StopFailure, SubagentStart, "
         "SubagentStop, TaskCreated, TaskCompleted, UserPromptSubmit, PreToolUse, "
-        "PostToolUse, PostToolUseFailure, PermissionRequest, Notification, and CwdChanged hooks"
+        "PostToolUse, PostToolUseFailure, PermissionRequest, Notification, CwdChanged, PreCompact, and PostCompact hooks"
     )
 
     logger.info("Installed Longhouse hooks in %s", config_dir)

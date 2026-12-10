@@ -71,7 +71,8 @@ extension SessionDetail {
     /// So only a `command` reads as a shell line with `$ `; a summary such as
     /// "Stop task-22740" is shown plainly.
     var runtimeTailLine: String? {
-        guard isSessionExecuting, !isWaitingOnBackgroundWork, let preview = transcriptPreview, preview.isStale != true else {
+        guard isSessionExecuting, !isWaitingOnBackgroundWork, !isCompactingContext,
+              let preview = transcriptPreview, preview.isStale != true else {
             return nil
         }
         if let toolName = preview.toolName, !toolName.isEmpty {

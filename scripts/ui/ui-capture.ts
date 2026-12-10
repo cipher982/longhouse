@@ -48,6 +48,7 @@
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-claude-narration --viewport=2000x1200   # Claude commentary leading its tool calls
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-agy-image-result   # Antigravity tool-result screenshots, one present and one unavailable
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-running-call   # a long Bash call on a fresh work claim (…-uncertain: expired)
+ *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-compacting   # Claude compacting its context mid-turn
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-omp-goal   # OMP goal mode mid-turn: goal strip, live plan, announced tool starts
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-input-outbox --viewport=mobile
  *   bunx tsx scripts/ui/ui-capture.ts session-detail --scene=session-remote-image-outbox --viewport=mobile
@@ -89,6 +90,7 @@ import {
   buildSessionClaudeNarrationFixture,
   buildSessionAgyImageResultFixture,
   buildSessionRunningCallFixture,
+  buildSessionCompactingFixture,
   buildSessionOmpGoalFixture,
   buildSessionUnrecordedInputsFixture,
   buildRailSessionsFixture,
@@ -187,6 +189,7 @@ const SCENES = [
   "session-agy-image-result",
   "session-running-call",
   "session-running-call-uncertain",
+  "session-compacting",
   "session-omp-goal",
   "session-console",
   "session-console-running",
@@ -302,6 +305,7 @@ const SESSION_DETAIL_SCENES: readonly SceneName[] = [
   "session-agy-image-result",
   "session-running-call",
   "session-running-call-uncertain",
+  "session-compacting",
   "session-omp-goal",
   "session-console",
   "session-console-running",
@@ -504,6 +508,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === "session-agy-image-result" ||
     scene === "session-running-call" ||
     scene === "session-running-call-uncertain" ||
+    scene === "session-compacting" ||
     scene === "session-omp-goal" ||
     scene === "session-console" ||
     scene === "session-console-running" ||
@@ -698,6 +703,8 @@ export async function installSceneMocks(
           ? buildSessionAgyImageResultFixture()
         : scene === "session-running-call" || scene === "session-running-call-uncertain"
           ? buildSessionRunningCallFixture(scene === "session-running-call-uncertain")
+        : scene === "session-compacting"
+          ? buildSessionCompactingFixture()
         : scene === "session-omp-goal"
           ? buildSessionOmpGoalFixture()
         : scene === "session-console"

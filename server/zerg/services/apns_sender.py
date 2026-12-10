@@ -858,6 +858,9 @@ def prepare_session_live_activity_pushes(
         # The provider holds its turn open while the loop waits on background
         # work; it still reports thinking. The app says "Wait", not "Think".
         presence_state = "waiting"
+    elif state_facts.activity.state == "thinking" and primary is not None and primary.key == "compacting":
+        # The provider is compacting its context; the app says "Compact".
+        presence_state = "compacting"
     # Canonical short label (Shell, Read), never the raw provider tool name.
     active_tool = tool_display_label(state_facts.activity.tool)
     display_phase = (
@@ -1296,6 +1299,8 @@ def _live_activity_display_phase(presence_state: str, active_tool: str | None) -
             return f"Running {active_tool}" if active_tool else "Running"
         case "thinking":
             return "Thinking"
+        case "compacting":
+            return "Compacting context"
         case "needs_user":
             return "Idle"
         case "blocked":

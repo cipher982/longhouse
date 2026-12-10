@@ -85,6 +85,13 @@ def raw_phases() -> tuple[str, ...]:
     return tuple(item.normalized_raw_phase for item in managed_phase_definitions())
 
 
+@lru_cache(maxsize=1)
+def working_raw_phases() -> frozenset[str]:
+    """Phases in which the provider's own loop is doing the work (thinking,
+    running a tool, compacting its context): the contract's `working` attention."""
+    return frozenset(item.normalized_raw_phase for item in managed_phase_definitions() if item.attention == "working")
+
+
 def phase_freshness_seconds() -> dict[str, int]:
     """Freshness window per phase a producer may ship.
 

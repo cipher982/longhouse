@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 from zerg.auth.client_ip import get_client_ip
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.metrics import managed_turn_wait_seconds
 from zerg.metrics import managed_turn_wait_total
 from zerg.models.device_token import DeviceToken
@@ -59,7 +60,7 @@ SLASH_COMMAND_IDLE_GRACE_SECS = 6.0
 MANAGED_LOCAL_POST_TERMINAL_SYNC_GRACE_SECS = 10.0
 MANAGED_LOCAL_POST_DURABLE_TERMINAL_GRACE_SECS = 0.5
 MANAGED_LOCAL_TURN_ARCHIVE_ACK_TIMEOUT_SECS = 0.25
-_MANAGED_LOCAL_ACTIVE_PHASES = frozenset({"thinking", "running"})
+_MANAGED_LOCAL_ACTIVE_PHASES = working_raw_phases()
 _MANAGED_LOCAL_TERMINAL_PHASES = frozenset({"idle", "needs_user", "blocked"})
 _MANAGED_LOCAL_TURN_TIMEOUT_MESSAGE = "".join(
     [

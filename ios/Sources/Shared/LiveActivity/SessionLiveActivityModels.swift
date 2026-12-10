@@ -44,6 +44,7 @@ extension SessionWatchAttributes.ContentState {
         switch activityState {
         case "thinking": return "Think"
         case "waiting": return "Wait"
+        case "compacting": return "Compact"
         case "executing": return "Run"
         case "blocked": return "Hold"
         case "stalled": return "Stall"
@@ -56,7 +57,9 @@ extension SessionWatchAttributes.ContentState {
 extension SessionDetail {
     func liveActivityContentState(updatedAt: Date = Date()) -> SessionWatchAttributes.ContentState {
         SessionWatchAttributes.ContentState(
-            presenceState: isWaitingOnBackgroundWork ? "waiting" : stateFacts.activityState,
+            presenceState: isWaitingOnBackgroundWork
+                ? "waiting"
+                : isCompactingContext ? "compacting" : stateFacts.activityState,
             displayPhase: stateFacts.primary?.label ?? "",
             activeTool: stateFacts.activityTool,
             updatedAt: Int(updatedAt.timeIntervalSince1970),

@@ -257,6 +257,26 @@ struct SessionLiveActivityModelsTests {
         #expect(thinking.liveActivityContentState().presenceState == "thinking")
     }
 
+    /// A provider compacting its context still reports thinking; the island
+    /// and the runtime tail say what the silence is, not the last tool call.
+    @Test
+    func aLoopCompactingItsContextSaysCompactNotThink() throws {
+        let compacting = SessionStateLabel(key: "compacting", label: "Compacting context", tone: "thinking", observedAt: nil)
+        let data = try addingSessionStateFacts(
+            makeSessionStateFacts(activity: "thinking", primaryOverride: compacting),
+            to: Self.minimalSessionJSON
+        )
+        let detail = try JSONDecoder.snakeCase.decodeSessionFixture(SessionDetail.self, from: data)
+        #expect(detail.isCompactingContext)
+        #expect(!detail.isWaitingOnBackgroundWork)
+        #expect(detail.runtimeTailLine == nil)
+        let state = detail.liveActivityContentState(updatedAt: Date(timeIntervalSince1970: 1_777_140_000))
+        #expect(state.presenceState == "compacting")
+        #expect(state.compactStateLabel == "Compact")
+        #expect(state.signal == .working)
+        #expect(state.displayPhase == "Compacting context")
+    }
+
     /// The same session the stale-progress case decodes, so only the state facts differ.
     private static let minimalSessionJSON = """
         {
@@ -324,6 +344,7 @@ struct SessionLiveActivityModelsTests {
     @Test(arguments: [
         ("thinking", TimelineSignal.working, "Think"),
         ("waiting", TimelineSignal.working, "Wait"),
+        ("compacting", TimelineSignal.working, "Compact"),
         ("executing", TimelineSignal.working, "Run"),
         ("quiescent", TimelineSignal.quiet, "Idle"),
         ("blocked", TimelineSignal.attention, "Hold"),

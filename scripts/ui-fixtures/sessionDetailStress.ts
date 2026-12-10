@@ -2962,6 +2962,54 @@ export function buildSessionRunningCallFixture(expired: boolean): SessionDetailF
 }
 
 /**
+ * The same Claude session after its Bash call returned, while Claude compacts
+ * its context mid-turn (PreCompact seen, PostCompact not yet): the live state
+ * says "Compacting context", not a silent "Thinking", and the finished
+ * call's preview is not offered as what is happening now.
+ */
+export function buildSessionCompactingFixture(): SessionDetailFixture {
+  const fixture = buildSessionRunningCallFixture(false);
+  const sessionId = fixture.session.id;
+  const observedAt = "2026-04-15T16:11:20Z";
+  const validUntil = "2026-04-15T16:21:20Z";
+  fixture.session.session_state = makeSessionState({
+    working_set: "open",
+    activity: { state: "thinking", raw_kind: "compacting", source: "claude_hook", observed_at: observedAt, valid_until: validUntil },
+    // The Bash call returned before Claude started compacting: no call runs.
+    turn: { started_at: "2026-04-15T15:24:00Z", active_call_count: 0, lead_call: null },
+    presentation: {
+      primary: {
+        key: "compacting",
+        label: "Compacting context",
+        tone: "thinking",
+        observed_at: observedAt,
+        main_label: "Compacting context",
+      },
+      access: { key: "live_control", label: "Live control", tone: "live", observed_at: observedAt },
+      transcript: null,
+    },
+  });
+  const items = fixture.projection.items.map((item) =>
+    item.event?.tool_call_id === "running-bash-1" ? { ...item, event: { ...item.event, tool_call_state: "completed" } } : item,
+  );
+  items.push(
+    projectionEvent(
+      makeEvent(8100, "tool", "2026-04-15T16:11:02Z", {
+        tool_name: "Bash",
+        tool_output_text: "top 20 bases written to runs/round4/nand.json\nreal 41m02s",
+        tool_call_id: "running-bash-1",
+      }),
+      sessionId,
+    ),
+  );
+  fixture.projection = { ...fixture.projection, items, total: items.length };
+  fixture.workspace = { ...fixture.workspace, session: fixture.session, projection: fixture.projection };
+  fixture.thread = { ...fixture.thread, sessions: [fixture.session] };
+  fixture.workspace.thread = fixture.thread;
+  return fixture;
+}
+
+/**
  * OMP in goal mode on a Cursor model, mid-turn: the turn's message is not
  * written yet, so its tools are the provisional starts OMP records as each
  * begins (`item.kind = tool_start`); the plan arrives live and the goal sits

@@ -104,6 +104,8 @@ def test_install_registers_all_14_passive_claude_hooks_and_excludes_worktree_ove
         "PermissionRequest",
         "Notification",
         "CwdChanged",
+        "PreCompact",
+        "PostCompact",
     )
     for event in expected:
         assert event in hooks, f"Missing {event} in installed Claude hooks"

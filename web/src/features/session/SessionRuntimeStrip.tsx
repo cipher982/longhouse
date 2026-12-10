@@ -367,9 +367,12 @@ export function buildSessionLedgerState(
   // A loop waiting on its background work is not running the tool in its
   // preview: the served label names what it waits on.
   const waitingOnBackground = facts.presentation.primary?.key === "delegated_work";
+  // Nor is a loop compacting its context: the preview is the call before it.
+  const compacting = facts.presentation.primary?.key === "compacting";
   const literalDetail =
     rawProviderWorking &&
     !waitingOnBackground &&
+    !compacting &&
     preview &&
     !preview.is_stale &&
     typeof inputDetail === "string" &&
@@ -438,10 +441,13 @@ export function buildSessionLedgerState(
   const primaryLabel = primary?.label ?? "Activity unknown";
   const activityLabel = ACTIVITY_STATE_LABELS[facts.activity.state] ?? facts.activity.state;
   // The activity axis only when it says something the served label does not.
-  // A provider holding its turn open while it waits on background work still
-  // reports thinking; the served label already says what it waits on.
+  // A provider holding its turn open while it waits on background work, or
+  // compacting its context, still reports thinking; the served label already
+  // says which.
   const providerEvidence =
-    activityLabel === primaryLabel || waitingOnBackground ? primaryLabel : `${primaryLabel} · ${activityLabel}`;
+    activityLabel === primaryLabel || waitingOnBackground || compacting
+      ? primaryLabel
+      : `${primaryLabel} · ${activityLabel}`;
   return {
     tone,
     headline,

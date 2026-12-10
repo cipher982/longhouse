@@ -34,6 +34,7 @@ from zerg.catalogd.store_mixins._common import _sanitize_runtime_failure
 from zerg.catalogd.store_mixins._storage_render import _opaque_source_ids_for_path
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.machine_evidence import canonical_value_json
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
@@ -67,7 +68,7 @@ def _runtime_activity_facts(
             continue
         phase = str(event.phase or "").strip().lower()
         freshness_ms = event.freshness_ms if event.freshness_ms is not None else phase_freshness_ms(phase)
-        if phase not in {"thinking", "running", "blocked", "stalled", "needs_user", "idle"} or freshness_ms is None:
+        if phase not in {*working_raw_phases(), "blocked", "stalled", "needs_user", "idle"} or freshness_ms is None:
             continue
         session_id = str(event.session_id)
         run_id = str(event.run_id)
@@ -144,7 +145,7 @@ def _subagent_native_variants(value: Any) -> set[str]:
     return variants
 
 
-_LIVE_ACTIVITY_RUNNING_STATES = frozenset({"thinking", "running", "executing"})
+_LIVE_ACTIVITY_RUNNING_STATES = frozenset({*working_raw_phases(), "executing"})
 
 _LIVE_ACTIVITY_WAITING_STATES = frozenset({"waiting", "blocked", "needs_user", "stalled"})
 

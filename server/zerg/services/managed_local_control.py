@@ -17,6 +17,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.models.agents import AgentEvent
 from zerg.models.agents import AgentSession
 from zerg.models.agents import SessionObservation
@@ -60,7 +61,7 @@ _MANAGED_LOCAL_RUNTIME_PHASE_SOURCES = frozenset(
         "opencode_event",
     }
 )
-_MANAGED_LOCAL_ACTIVE_HOOK_PHASES = frozenset({"thinking", "running"})
+_MANAGED_LOCAL_ACTIVE_HOOK_PHASES = working_raw_phases()
 
 
 def _managed_local_action_available(db: Session, session: AgentSession, action: str) -> bool:

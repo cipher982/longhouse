@@ -21,6 +21,7 @@ from typing import Literal
 from pydantic import Field
 from pydantic import model_validator
 
+from zerg.managed_phase_contract import working_raw_phases
 from zerg.provider_contract.session_state_vocabulary import FrozenModel
 from zerg.provider_contract.session_state_vocabulary import SessionHostFacts  # noqa: F401  (re-exported)
 from zerg.provider_contract.session_state_vocabulary import SessionTranscriptFacts
@@ -50,6 +51,7 @@ PRIMARY_PRESENTATION_KEYS: tuple[str, ...] = (
     "starting",
     "needs_answer",
     "needs_approval",
+    "compacting",
     "thinking",
     "executing",
     "stalled",
@@ -118,10 +120,11 @@ WorkingSet = Literal["open", "history"]
 # would claim an uninterrupted span nobody observed, and the older
 # "No recent activity (last: idle)" leaked this raw enum into a sentence that
 # said nothing a reader could act on.
-_WORKING_RAW_KINDS = frozenset({"thinking", "running"})
+_WORKING_RAW_KINDS = working_raw_phases()
 _LAST_SEEN_LABEL: dict[str, str] = {
     "thinking": "Last observed thinking",
     "running": "Last observed running a tool",
+    "compacting": "Last observed compacting context",
     "idle": "Last observed idle",
     "needs_user": "Last observed idle",
     "blocked": "Last observed blocked",
@@ -137,6 +140,9 @@ _ENDED_RUNTIME_STATES = {"session_ended", "process_gone", *RUN_TERMINAL_STATES}
 _ACTIVITY_MAP: dict[str, ActivityState] = {
     "thinking": "thinking",
     "running": "executing",
+    # The provider is summarising its own context, inside the turn: the loop is
+    # working and steerable as when thinking. Only the label says which.
+    "compacting": "thinking",
     "idle": "quiescent",
     "needs_user": "quiescent",
     # See `_ACTIVITY_STATE` in the live projector: a block states that the
@@ -521,10 +527,19 @@ def _activity(runtime_view: SessionRuntimeView | None) -> SessionActivityFacts:
 
 # Turn phases a managed Helm session leaves only through an event Longhouse
 # observes (the next hook, tool result, or Stop).
-_HELM_LEASE_HELD_KINDS = frozenset({"thinking", "running"})
+_HELM_LEASE_HELD_KINDS = working_raw_phases()
 # Transcript lines are stamped by the provider and the phase by the engine, so a
 # line newer than the phase by less than this is the same moment, not progress.
 _PHASE_SUPERSEDED_SKEW = timedelta(seconds=30)
+
+
+def _phase_superseded(activity: SessionActivityFacts, transcript_last_at: datetime | None) -> bool:
+    """A transcript that advanced past the moment the phase was observed."""
+    return (
+        activity.observed_at is not None
+        and transcript_last_at is not None
+        and transcript_last_at > activity.observed_at + _PHASE_SUPERSEDED_SKEW
+    )
 
 
 def helm_activity_held_by_lease(
@@ -550,11 +565,7 @@ def helm_activity_held_by_lease(
     OMP session read "Thinking for 2 hours" with its terminal idle). Such a
     phase is superseded, so the hold does not apply and it reads unknown.
     """
-    if (
-        activity.observed_at is not None
-        and transcript_last_at is not None
-        and transcript_last_at > activity.observed_at + _PHASE_SUPERSEDED_SKEW
-    ):
+    if _phase_superseded(activity, transcript_last_at):
         return activity
     if (
         mode != "helm"
@@ -1381,6 +1392,19 @@ def _primary(
             label="Needs approval",
             tone="blocked",
             observed_at=interaction.opened_at,
+        )
+    # The provider said it started compacting its context (Claude's PreCompact,
+    # an OMP or Pi compaction event, ...): a minute or two with no output that
+    # would otherwise read as a hung "Thinking". It ends with the provider's
+    # own next phase, or once transcript rows land after it: the compaction's
+    # own row, or the turn moving on without the end signal reaching us.
+    if activity.state == "thinking" and activity.raw_kind == "compacting" and not _phase_superseded(activity, transcript.last_append_at):
+        return SessionPresentationLabel(
+            key="compacting",
+            label=_with_background("Compacting context", delegation),
+            tone="thinking",
+            observed_at=activity.observed_at,
+            main_label=_main_label("Compacting context", delegation),
         )
     # An open turn whose model has gone quiet because it is waiting on its
     # workers is not thinking. Only a producer that says its loop is blocked

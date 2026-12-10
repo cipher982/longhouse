@@ -1274,6 +1274,16 @@ fn pi_phase_from_event(event: &Value) -> Option<(&'static str, Option<String>)> 
                 .map(str::to_string),
         )),
         Some("tool_execution_end") => Some(("thinking", None)),
+        // A compaction blocks the loop (Pi has no background compaction): a
+        // manual one returns to the prompt, an automatic one to the turn.
+        Some("compaction_start") => Some(("compacting", None)),
+        Some("compaction_end") => Some(
+            if event.get("reason").and_then(Value::as_str) == Some("manual") {
+                ("idle", None)
+            } else {
+                ("thinking", None)
+            },
+        ),
         Some("agent_settled") => Some(("idle", None)),
         _ => None,
     }
@@ -1595,6 +1605,18 @@ fn validate_uuid(value: &str, label: &str) -> Result<()> {
 #[allow(clippy::await_holding_lock)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_compaction_reads_as_compacting_until_it_ends() {
+        let start = serde_json::json!({"type": "compaction_start", "reason": "threshold"});
+        assert_eq!(pi_phase_from_event(&start), Some(("compacting", None)));
+        let auto_end =
+            serde_json::json!({"type": "compaction_end", "reason": "overflow", "willRetry": true});
+        assert_eq!(pi_phase_from_event(&auto_end), Some(("thinking", None)));
+        let manual_end =
+            serde_json::json!({"type": "compaction_end", "reason": "manual", "aborted": false});
+        assert_eq!(pi_phase_from_event(&manual_end), Some(("idle", None)));
+    }
 
     #[test]
     fn a_command_pi_handled_without_the_model_settles_the_turn() {

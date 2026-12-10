@@ -244,6 +244,74 @@ def test_live_activity_push_says_wait_while_the_loop_waits_on_background_work(tm
     engine.dispose()
 
 
+def test_live_activity_push_says_compact_while_the_provider_compacts_its_context(tmp_path):
+    """Claude's PreCompact: the activity axis stays thinking, the Dynamic
+    Island reads "Compact" and the phase "Compacting context"."""
+    engine, SessionLocal = _make_db(tmp_path)
+    session_id = uuid4()
+    observed_at = datetime.now(timezone.utc).replace(microsecond=0)
+    unavailable = SessionActionAvailability(state="unavailable", reason="control_unknown")
+    session_state = assemble_session_state_facts(
+        mode="console",
+        disposition=SessionDispositionFacts(state="open"),
+        launch=None,
+        run=None,
+        activity=SessionActivityFacts(state="thinking", raw_kind="compacting", source="claude_hook", observed_at=observed_at),
+        delegation=SessionDelegationFacts(),
+        control=SessionControlFacts(
+            ownership="owned",
+            connection="connected",
+            actions=SessionControlActions(
+                send_input=unavailable,
+                interrupt=unavailable,
+                terminate=unavailable,
+                reattach=unavailable,
+                resume=unavailable,
+            ),
+        ),
+        pending_interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current"),
+        host=SessionHostFacts(state="online", observed_at=observed_at),
+        commit_seq=3,
+    )
+    assert session_state.presentation.primary is not None
+    assert session_state.presentation.primary.key == "compacting"
+    canonical_session = SimpleNamespace(
+        id=str(session_id),
+        provider="claude",
+        project="longhouse",
+        timeline_title="Compaction",
+        summary_title=None,
+        session_state=session_state,
+    )
+    with SessionLocal() as db:
+        db.add(User(id=1, email="user@example.com", role="ADMIN"))
+        db.commit()
+        db.add(
+            APNSLiveActivityRegistration(
+                owner_id=1,
+                session_id=str(session_id),
+                activity_id="activity-1",
+                push_token="a" * 64,
+                push_environment="sandbox",
+                app_build_id="0.1.0-dev+aaaa1111",
+            )
+        )
+        db.commit()
+        [push] = prepare_session_live_activity_pushes(
+            db,
+            owner_id=1,
+            session_id=session_id,
+            current_state="compacting",
+            current_tool_name=None,
+            occurred_at=observed_at,
+            canonical_session=canonical_session,
+        )
+        assert push.presence_state == "compacting"
+        assert push.display_phase == "Compacting context"
+    engine.dispose()
+
+
 def test_apns_registration_upserts_existing_device(tmp_path):
     engine, SessionLocal = _make_db(tmp_path)
     _seed_user(SessionLocal)

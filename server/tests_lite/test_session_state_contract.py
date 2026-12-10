@@ -2321,3 +2321,107 @@ def test_a_console_session_whose_turn_ended_still_says_what_background_work_it_l
     assert facts.presentation.primary.key == "no_recent_activity"
     assert facts.presentation.primary.label == "Last observed: 1 command running"
     assert facts.presentation.primary.observed_at == report_at
+
+
+def test_a_provider_compacting_its_context_reads_as_compacting_not_thinking():
+    """Claude's PreCompact, OMP's auto_compaction_start: a minute or two with no
+    output that used to read as a hung "Thinking"."""
+
+    facts = _facts(runtime=_runtime(phase="compacting", source="claude_hook"))
+
+    # Working and steerable exactly as when thinking; only the label differs.
+    assert facts.activity.state == "thinking"
+    assert facts.activity.raw_kind == "compacting"
+    primary = facts.presentation.primary
+    assert primary is not None
+    assert (primary.key, primary.label, primary.tone) == ("compacting", "Compacting context", "thinking")
+    assert primary.observed_at == facts.activity.observed_at
+    assert facts.presentation.signal is not None and facts.presentation.signal.state == "working"
+
+
+@pytest.mark.parametrize("blocks_parent", [True, False])
+def test_compacting_names_the_loop_and_background_work_rides_along(blocks_parent):
+    delegation = SessionDelegationFacts(
+        state="pending",
+        count=2,
+        kinds={"shell": 2},
+        blocks_parent=blocks_parent,
+        observed_at=NOW - timedelta(seconds=5),
+        valid_until=NOW + timedelta(minutes=2),
+    )
+    facts = _facts(runtime=_runtime(phase="compacting", source="claude_hook"), delegation=delegation)
+
+    # The loop compacting is not the loop waiting on its workers.
+    primary = facts.presentation.primary
+    assert primary is not None
+    assert primary.key == "compacting"
+    assert primary.label == "Compacting context · 2 commands"
+    assert primary.main_label == "Compacting context"
+
+
+def test_compacting_ends_once_transcript_rows_land_after_it():
+    """The compaction's own row (or the turn moving on) supersedes the phase
+    when the provider's end signal never reached us."""
+
+    from zerg.services.session_state_contract import _primary
+
+    facts = _facts(runtime=_runtime(phase="compacting", source="claude_hook"))
+    observed = facts.activity.observed_at
+    assert observed is not None
+
+    def primary_with(last_append_at):
+        return _primary(
+            mode=facts.mode,
+            disposition=facts.disposition,
+            launch=facts.launch,
+            run=facts.run,
+            activity=facts.activity,
+            delegation=facts.delegation,
+            control=facts.control,
+            interaction=None,
+            transcript=facts.transcript.model_copy(update={"last_append_at": last_append_at}),
+        )
+
+    # A row sealed in the same moment (shipping lag) is not the turn moving on.
+    assert primary_with(observed + timedelta(seconds=10)).key == "compacting"
+    assert primary_with(observed + timedelta(seconds=45)).key == "thinking"
+
+
+def test_a_helm_compaction_outlives_its_window_while_the_control_lease_is_live():
+    lease_until = NOW + timedelta(minutes=5)
+    facts = _facts(
+        runtime=_runtime(phase="compacting", confidence="stale", source="claude_hook"),
+        liveness=_liveness(expires_at=lease_until),
+    )
+
+    assert facts.mode == "helm"
+    assert facts.activity.state == "thinking"
+    assert facts.activity.valid_until == lease_until
+    assert facts.presentation.primary is not None
+    assert facts.presentation.primary.label == "Compacting context"
+
+
+def test_a_stale_compaction_says_what_was_last_observed():
+    # Past its window, with the transcript moved on, so the lease holds nothing.
+    facts = _facts(
+        runtime=_runtime(phase="compacting", confidence="stale", source="claude_hook"),
+        liveness=_liveness(expires_at=NOW + timedelta(minutes=5)),
+        last_activity_at=NOW + timedelta(minutes=1),
+        now=NOW + timedelta(minutes=1),
+    )
+
+    assert facts.activity.state == "unknown"
+    assert facts.presentation.primary is not None
+    assert facts.presentation.primary.label == "Last observed compacting context"
+
+
+def test_the_phase_contract_counts_compacting_as_working():
+    from zerg.managed_phase_contract import definition_for_raw_phase
+    from zerg.managed_phase_contract import working_raw_phases
+
+    assert working_raw_phases() == {"thinking", "running", "compacting"}
+    compacting = definition_for_raw_phase("compacting")
+    assert compacting is not None
+    # Real Claude compactions ran up to 242 s (cube-ws transcripts, 2026-12-10);
+    # the window must outlast the longest one with margin.
+    assert compacting.freshness_seconds >= 2 * 242

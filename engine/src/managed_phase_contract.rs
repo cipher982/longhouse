@@ -10,6 +10,8 @@
 pub const PHASE_THINKING: &str = "thinking";
 /// `running` -- attention: working (wire).
 pub const PHASE_RUNNING: &str = "running";
+/// `compacting` -- attention: working (wire).
+pub const PHASE_COMPACTING: &str = "compacting";
 /// `blocked` -- attention: blocked (wire).
 pub const PHASE_BLOCKED: &str = "blocked";
 /// `needs_user` -- attention: idle (wire).
@@ -25,6 +27,7 @@ pub const PHASE_FINISHED: &str = "finished";
 pub const WIRE_PHASES: &[&str] = &[
     PHASE_THINKING,
     PHASE_RUNNING,
+    PHASE_COMPACTING,
     PHASE_BLOCKED,
     PHASE_NEEDS_USER,
     PHASE_STALLED,
@@ -46,6 +49,7 @@ pub fn is_wire_phase(value: &str) -> bool {
 pub const PHASE_FRESHNESS_SECONDS: &[(&str, i64)] = &[
     (PHASE_THINKING, 90),
     (PHASE_RUNNING, 600),
+    (PHASE_COMPACTING, 600),
     (PHASE_BLOCKED, 90),
     (PHASE_NEEDS_USER, 600),
     (PHASE_STALLED, 600),

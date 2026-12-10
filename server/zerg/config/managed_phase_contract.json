@@ -14,6 +14,12 @@
       "freshness_seconds": 600
     },
     {
+      "raw_phase": "compacting",
+      "display_label": "compacting context",
+      "attention": "working",
+      "freshness_seconds": 600
+    },
+    {
       "raw_phase": "blocked",
       "display_label": "needs permission",
       "tool_display_format": "blocked on {tool_name}",

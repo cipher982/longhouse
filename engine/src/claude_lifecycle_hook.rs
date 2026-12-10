@@ -187,6 +187,71 @@ const PERMISSION_HOLD_TTL_SECS: i64 = 10 * 60;
 /// notifying; a second of slack covers hook process start-up on both ends.
 const PERMISSION_PROMPT_MIN_AGE_MS: i64 = 5_000;
 
+fn is_manual_compaction(input: &Value) -> bool {
+    string(input, "trigger").as_deref() == Some("manual")
+}
+
+/// The marker that a turn of this session is open: the last phase this hook
+/// reported for the main loop was a working one.
+fn turn_marker_path(home: &Path, session_id: &str) -> PathBuf {
+    let digest = Sha256::digest(session_id.as_bytes());
+    home.join("agent")
+        .join("claude-open-turns")
+        .join(format!("{digest:x}"))
+}
+
+fn turn_is_open(home: &Path, session_id: &str) -> bool {
+    turn_marker_path(home, session_id).exists()
+}
+
+/// Keep the open-turn marker in step with the phase this event reports.
+fn track_open_turn(home: &Path, session_id: &str, event: &str, status: Option<&str>) {
+    let path = turn_marker_path(home, session_id);
+    match status {
+        Some("thinking" | "running" | "compacting") => {
+            if !path.exists() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&path, b"");
+            }
+        }
+        Some("idle") => {
+            let _ = std::fs::remove_file(&path);
+        }
+        _ if event == "SessionEnd" => {
+            let _ = std::fs::remove_file(&path);
+        }
+        _ => {}
+    }
+}
+
+/// Drop an automatic compaction no turn is waiting on.
+///
+/// Claude also compacts on its own while the prompt is idle or after a turn
+/// ("precomputed" compaction: 35 of 110 auto compactions in the author's
+/// transcripts on 2026-12-10), and fires the same `PreCompact` for it, with
+/// `trigger: auto` and nothing else to tell it apart. Reporting that as the
+/// session's phase would make an idle session read "Compacting context"
+/// until the next prompt, so an automatic compaction counts only inside an
+/// open turn, and its `PostCompact` claims nothing outside one. A manual
+/// `/compact` is always the loop's own work.
+///
+/// Claude can precompute beside a running turn too; that `PreCompact` still
+/// reads as compacting until the next hook event or transcript row (the
+/// server supersedes the phase once rows land after it).
+fn compaction_status_in_turn(
+    event: &str,
+    input: &Value,
+    status: Option<&'static str>,
+    turn_open: bool,
+) -> Option<&'static str> {
+    if matches!(event, "PreCompact" | "PostCompact") && !is_manual_compaction(input) && !turn_open {
+        return None;
+    }
+    status
+}
+
 fn permission_hold_dir(home: &Path, session_id: &str) -> PathBuf {
     let digest = Sha256::digest(session_id.as_bytes());
     home.join("agent")
@@ -319,7 +384,7 @@ fn evaluate_input_outcome(
     try_tty: bool,
 ) -> (Option<Value>, anyhow::Result<()>) {
     let event = string(input, "hook_event_name").unwrap_or_default();
-    let observation = observation_for_event(&event, input);
+    let mut observation = observation_for_event(&event, input);
     let occurred_at = Utc::now().to_rfc3339();
     let cwd = if event == "CwdChanged" {
         string(input, "new_cwd").or_else(|| string(input, "cwd"))
@@ -333,6 +398,18 @@ fn evaluate_input_outcome(
     let session_id = managed_session_id
         .clone()
         .or_else(|| provider_session_id.clone());
+    // A subagent's events never move the parent's phase (see `child_origin`).
+    if string(input, "agent_id").is_none() {
+        if let (Ok(home), Some(sid)) = (longhouse_home(), session_id.as_deref()) {
+            observation.status = compaction_status_in_turn(
+                &event,
+                input,
+                observation.status,
+                turn_is_open(&home, sid),
+            );
+            track_open_turn(&home, sid, &event, observation.status);
+        }
+    }
     // Stop and SubagentStop carry a complete registry scoped to the parent
     // session. ClaudeModState only carries a complete registry when the sender
     // explicitly includes `background_tasks`; otherwise `$.agent.list()` covers
@@ -2134,6 +2211,15 @@ fn observation_for_event(event: &str, input: &Value) -> HookObservation {
     let tool_input = input.get("tool_input").cloned().unwrap_or(Value::Null);
     let is_pause_tool = tool_name.as_deref() == Some(PAUSE_TOOL_NAME);
     match event {
+        // Claude fires SessionStart (`source: compact`) right after a
+        // compaction, in the middle of a turn when the compaction was
+        // automatic. PostCompact already said what follows it.
+        "SessionStart" if string(input, "source").as_deref() == Some("compact") => {
+            HookObservation {
+                status: None,
+                edge: None,
+            }
+        }
         // `StopFailure` replaces `Stop` when the turn ended on an API error:
         // Claude is back at its prompt either way.
         "SessionStart" | "Stop" | "StopFailure" => HookObservation {
@@ -2142,6 +2228,23 @@ fn observation_for_event(event: &str, input: &Value) -> HookObservation {
         },
         "UserPromptSubmit" => HookObservation {
             status: Some("thinking"),
+            edge: None,
+        },
+        // A compaction takes Claude 40 s to several minutes with no output.
+        // `compaction_status_in_turn` drops the ones Claude runs beside an
+        // idle prompt.
+        "PreCompact" => HookObservation {
+            status: Some("compacting"),
+            edge: None,
+        },
+        // A manual `/compact` runs at the prompt and returns to it; an
+        // automatic one carries on with the turn it interrupted.
+        "PostCompact" => HookObservation {
+            status: Some(if is_manual_compaction(input) {
+                "idle"
+            } else {
+                "thinking"
+            }),
             edge: None,
         },
         "PreToolUse" => HookObservation {
@@ -3869,6 +3972,143 @@ mod tests {
                 }
             },
         );
+    }
+
+    /// The `state` each event below wrote to the presence outbox, `None`
+    /// where it wrote no phase (or nothing at all).
+    fn phases_written(home: &std::path::Path, inputs: &[Value]) -> Vec<Option<String>> {
+        let outbox_dir = home.join("agent").join("outbox");
+        with_home(home, || {
+            inputs
+                .iter()
+                .map(|input| {
+                    let before: HashSet<String> = outbox_files(home).into_iter().collect();
+                    handle_input(input).unwrap();
+                    outbox_files(home)
+                        .into_iter()
+                        .filter(|name| !before.contains(name))
+                        .filter_map(|name| {
+                            let payload: Value =
+                                serde_json::from_slice(&std::fs::read(outbox_dir.join(name)).ok()?)
+                                    .ok()?;
+                            payload["state"].as_str().map(str::to_string)
+                        })
+                        .last()
+                })
+                .collect()
+        })
+    }
+
+    fn compaction_event(event: &str, extra: Value) -> Value {
+        let mut payload = json!({
+            "hook_event_name": event,
+            "session_id": "sess-compact",
+            "cwd": "/tmp",
+        });
+        if let Value::Object(extra) = extra {
+            for (key, value) in extra {
+                payload[key] = value;
+            }
+        }
+        payload
+    }
+
+    #[test]
+    fn an_automatic_compaction_inside_a_turn_reads_as_compacting_until_it_ends() {
+        let home = tempfile::tempdir().unwrap();
+        let phases = phases_written(
+            home.path(),
+            &[
+                compaction_event("UserPromptSubmit", json!({"prompt": "go on"})),
+                compaction_event(
+                    "PreCompact",
+                    json!({"trigger": "auto", "custom_instructions": null}),
+                ),
+                compaction_event(
+                    "PostCompact",
+                    json!({"trigger": "auto", "compact_summary": "..."}),
+                ),
+                // Fired right after the compaction, in the middle of the turn:
+                // it must not read as the turn ending.
+                compaction_event("SessionStart", json!({"source": "compact"})),
+                compaction_event("Stop", json!({})),
+            ],
+        );
+        assert_eq!(
+            phases,
+            vec![
+                Some("thinking".to_string()),
+                Some("compacting".to_string()),
+                Some("thinking".to_string()),
+                None,
+                Some("idle".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_compaction_claude_precomputes_at_an_idle_prompt_claims_no_phase() {
+        // Claude compacts ahead of time while the prompt is idle, or after a
+        // turn, and fires the same PreCompact (trigger auto) for it. An idle
+        // session must not start reading "Compacting context".
+        let home = tempfile::tempdir().unwrap();
+        let phases = phases_written(
+            home.path(),
+            &[
+                compaction_event("PreCompact", json!({"trigger": "auto"})),
+                compaction_event("PostCompact", json!({"trigger": "auto"})),
+                compaction_event("UserPromptSubmit", json!({"prompt": "next"})),
+                compaction_event("Stop", json!({})),
+                compaction_event("PreCompact", json!({"trigger": "auto"})),
+            ],
+        );
+        assert_eq!(
+            phases,
+            vec![
+                None,
+                None,
+                Some("thinking".to_string()),
+                Some("idle".to_string()),
+                None,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_manual_compact_reads_as_compacting_and_returns_to_the_prompt() {
+        let home = tempfile::tempdir().unwrap();
+        let phases = phases_written(
+            home.path(),
+            &[
+                compaction_event("PreCompact", json!({"trigger": "manual"})),
+                compaction_event("PostCompact", json!({"trigger": "manual"})),
+                compaction_event("SessionStart", json!({"source": "compact"})),
+            ],
+        );
+        assert_eq!(
+            phases,
+            vec![
+                Some("compacting".to_string()),
+                Some("idle".to_string()),
+                None
+            ]
+        );
+    }
+
+    #[test]
+    fn a_subagent_compacting_its_own_context_is_not_the_parents_phase() {
+        let home = tempfile::tempdir().unwrap();
+        let phases = phases_written(
+            home.path(),
+            &[
+                compaction_event("UserPromptSubmit", json!({"prompt": "go"})),
+                compaction_event(
+                    "PreCompact",
+                    json!({"trigger": "auto", "agent_id": "a1", "agent_type": "Explore"}),
+                ),
+            ],
+        );
+        assert_eq!(phases, vec![Some("thinking".to_string()), None]);
     }
 
     #[test]

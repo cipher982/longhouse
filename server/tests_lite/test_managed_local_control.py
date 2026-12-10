@@ -997,7 +997,7 @@ def test_send_text_to_managed_local_session_can_require_active_hook_phase_for_co
         assert db_bind is not None
         assert timeout_secs == 2.5
         assert after_observation_id >= 0
-        assert phases == {"thinking", "running"}
+        assert phases == {"thinking", "running", "compacting"}
         return ManagedLocalPhaseUpdate(
             observation_id=after_observation_id + 1,
             phase="thinking",
@@ -1077,7 +1077,7 @@ def test_send_text_to_managed_local_session_verifies_codex_via_hook_activity(mon
         assert db_bind is not None
         assert timeout_secs == 2.5
         assert after_observation_id >= 0
-        assert phases == {"thinking", "running"}
+        assert phases == {"thinking", "running", "compacting"}
         return ManagedLocalPhaseUpdate(
             observation_id=after_observation_id + 1,
             phase="thinking",

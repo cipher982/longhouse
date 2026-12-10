@@ -2365,6 +2365,17 @@ fn claude_phase_from_event(event: &Value) -> Option<(&'static str, Option<String
             }
         }
         Some("user") => Some(("thinking", None)),
+        // Claude reports `status: compacting` when the loop starts waiting on
+        // a compaction (and every 30 s while it waits), never for one it
+        // precomputes beside the turn; the boundary row is written when it
+        // ends and the turn carries on.
+        Some("system") => match event.get("subtype").and_then(Value::as_str) {
+            Some("status") if event.get("status").and_then(Value::as_str) == Some("compacting") => {
+                Some(("compacting", None))
+            }
+            Some("compact_boundary") => Some(("thinking", None)),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -5184,6 +5195,31 @@ for _ in sys.stdin:
             claude_phase_from_event(&main_call),
             Some(("running", Some("Bash".to_string())))
         );
+    }
+
+    #[test]
+    fn a_compaction_the_loop_waits_on_reads_as_compacting_until_its_boundary() {
+        let compacting = json!({"type": "system", "subtype": "status", "status": "compacting"});
+        assert_eq!(
+            claude_phase_from_event(&compacting),
+            Some(("compacting", None))
+        );
+        // Claude's status after the compaction is "requesting" or null: not a
+        // phase on its own.
+        let requesting = json!({"type": "system", "subtype": "status", "status": "requesting"});
+        assert_eq!(claude_phase_from_event(&requesting), None);
+        let cleared = json!({"type": "system", "subtype": "status", "status": null});
+        assert_eq!(claude_phase_from_event(&cleared), None);
+        let boundary = json!({
+            "type": "system",
+            "subtype": "compact_boundary",
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 170000}
+        });
+        assert_eq!(claude_phase_from_event(&boundary), Some(("thinking", None)));
+        // A subagent compacting its own context is not the main loop.
+        let mut subagent = compacting.clone();
+        subagent["parent_tool_use_id"] = json!("toolu_parent");
+        assert_eq!(claude_phase_from_event(&subagent), None);
     }
     #[test]
     fn persist_local_phase_survives_locked_sqlite_db_without_stalling() {

@@ -53,6 +53,7 @@ presentation:
     - starting
     - needs_answer
     - needs_approval
+    - compacting
     - thinking
     - executing
     - stalled

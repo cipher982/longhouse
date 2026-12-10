@@ -3,7 +3,7 @@
 // Regenerate: make generate-phase-contract
 
 // Phases an adapter may put on the wire; presence posts carry these.
-export const WIRE_PRESENCE_STATES = ["thinking", "running", "blocked", "needs_user", "stalled", "idle"] as const;
+export const WIRE_PRESENCE_STATES = ["thinking", "running", "compacting", "blocked", "needs_user", "stalled", "idle"] as const;
 
 export type WirePresenceState = (typeof WIRE_PRESENCE_STATES)[number];
 

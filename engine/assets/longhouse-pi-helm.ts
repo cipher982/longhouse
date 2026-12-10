@@ -1394,6 +1394,19 @@ export default function (pi: ExtensionAPI) {
       );
     }
   });
+  // A compaction is a model call of its own with no output for a minute or
+  // more; the session says "Compacting context" until it ends. The handlers
+  // return nothing, so Pi compacts exactly as it would have.
+  pi.on("session_before_compact", async (_event, ctx) => {
+    if (isChildSession(ctx)) return;
+    emitActivity("compacting", undefined, ctx);
+  });
+  const compactionOver = async (_event: unknown, ctx: ExtensionContext) => {
+    if (isChildSession(ctx)) return;
+    emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx);
+  };
+  pi.on("session_compact", compactionOver);
+  pi.on("session_compact_failed", compactionOver);
   pi.on("ui_prompt_start", async (_event, ctx) => emitActivity("authority", undefined, ctx));
   pi.on("ui_prompt_end", async (_event, ctx) => emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx));
   // agent_end may precede retries, compaction or queued follow-ups.

@@ -502,7 +502,7 @@ fn authority_rank(family: &str, authority_class: &str) -> Option<u8> {
 
 fn activity_state_from_kind(kind: &str) -> &'static str {
     match kind {
-        "thinking" => "thinking",
+        "thinking" | "compacting" => "thinking",
         "running" => "executing",
         "idle" | "needs_user" | "blocked" => "quiescent",
         "stalled" => "stalled",
@@ -1144,10 +1144,27 @@ fn delegation_has_active_agent(d: &SessionDelegationFacts) -> bool {
     }
 }
 
+/// A transcript that advanced past the moment the phase was observed.
+fn phase_superseded(observed_at: Option<&str>, transcript_last_at: Option<&str>) -> bool {
+    let parse = |s: &str| {
+        DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|d| d.with_timezone(&Utc))
+    };
+    match (
+        observed_at.and_then(parse),
+        transcript_last_at.and_then(parse),
+    ) {
+        (Some(ao), Some(tl)) => tl > ao + Duration::seconds(PHASE_SUPERSEDED_SKEW_SECONDS),
+        _ => false,
+    }
+}
+
 fn last_seen_label(raw_kind: &str) -> Option<&'static str> {
     Some(match raw_kind {
         "thinking" => "Last observed thinking",
         "running" => "Last observed running a tool",
+        "compacting" => "Last observed compacting context",
         "idle" | "needs_user" => "Last observed idle",
         "blocked" => "Last observed blocked",
         "stalled" => "Last observed stalled",
@@ -1795,7 +1812,10 @@ pub fn project_catalog_session_facts(
     if !superseded
         && mode == "helm"
         && activity.state == "unknown"
-        && matches!(activity.raw_kind.as_deref(), Some("thinking" | "running"))
+        && matches!(
+            activity.raw_kind.as_deref(),
+            Some("thinking" | "running" | "compacting")
+        )
         && !matches!(activity.source.as_deref(), Some("fallback" | "progress"))
         && matches!(served_control.connection.as_str(), "connected" | "degraded")
         && control_valid_dt.is_some_and(|cv| cv > now)
@@ -2329,6 +2349,19 @@ fn assemble_presentation(
             ))
         }
     } else if activity.state == "thinking"
+        && activity.raw_kind.as_deref() == Some("compacting")
+        && !phase_superseded(
+            activity.observed_at.as_deref(),
+            transcript.last_append_at.as_deref(),
+        )
+    {
+        Some(badge(
+            "compacting",
+            with_background("Compacting context", delegation),
+            "thinking",
+            activity.observed_at.clone(),
+        ))
+    } else if activity.state == "thinking"
         && delegation.state == "pending"
         && delegation.count > 0
         && delegation.blocks_parent
@@ -2861,5 +2894,58 @@ mod tests {
         });
         let proj = project_catalog_session_facts(&row, 100, "2026-12-04T02:14:10Z");
         assert_eq!(proj.session_state.activity.state, "executing");
+    }
+
+    #[test]
+    fn a_compaction_reads_as_compacting_context_not_thinking() {
+        let row = json!({
+            "facts": {
+                "catalog": {
+                    "session_id": "s-4",
+                    "provider": "claude",
+                    "origin_kind": "console",
+                    "started_at": "2026-12-04T00:00:00Z",
+                    "last_activity_at": "2026-12-04T02:00:00Z"
+                },
+                "latest_run": {
+                    "id": "run-1",
+                    "started_at": "2026-12-04T01:00:00Z",
+                    "ended_at": null
+                },
+                "runtime": {
+                    "last_asserted_at": "2026-12-04T02:00:30Z"
+                }
+            },
+            "heads": [
+                {
+                    "family": "activity",
+                    "session_id": "s-4",
+                    "subject_key": "run:run-1",
+                    "source": "claude_hook",
+                    "source_epoch": "run-1",
+                    "evidence_hash": "abc",
+                    "received_at": "2026-12-04T02:00:00Z",
+                    "valid_until": "2026-12-04T02:10:00Z",
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "kind": "compacting",
+                        "observed_at": "2026-12-04T02:00:00Z",
+                        "provider": "claude",
+                        "raw_kind": "compacting",
+                        "run_id": "run-1",
+                        "session_id": "s-4",
+                        "source": "claude_hook",
+                        "valid_until": "2026-12-04T02:10:00Z"
+                    }
+                }
+            ],
+            "heads_truncated": false
+        });
+        let proj = project_catalog_session_facts(&row, 101, "2026-12-04T02:00:40Z");
+        assert_eq!(proj.session_state.activity.state, "thinking");
+        let primary = proj.session_state.presentation.primary.expect("primary");
+        assert_eq!(primary.key, "compacting");
+        assert_eq!(primary.label, "Compacting context");
+        assert_eq!(primary.tone, "thinking");
     }
 }
