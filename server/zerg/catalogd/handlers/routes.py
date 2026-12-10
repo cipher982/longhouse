@@ -526,6 +526,11 @@ CATALOGD_ROUTES: dict[str, _Route] = {
         frozenset({"observed_at", "session_id", "twin_session_id", "window_seconds"}),
         "storage.session.legacy_twin.retire.v2 has invalid parameters",
     ),
+    "storage.render.retired.reclaim.v2": _Route(
+        "_reclaim_retired_render_objects",
+        frozenset({"after_revision", "after_rowid", "limit", "retired_before"}),
+        "storage.render.retired.reclaim.v2 has invalid parameters",
+    ),
     "storage.session.render_generation.restore.v2": _Route(
         "_restore_storage_render_generation",
         frozenset({"generation_id", "observed_at", "session_id"}),

@@ -18,6 +18,7 @@ from sqlalchemy import case
 from sqlalchemy import delete
 from sqlalchemy import func
 from sqlalchemy import insert
+from sqlalchemy import literal_column
 from sqlalchemy import or_
 from sqlalchemy import select
 from sqlalchemy import tuple_
@@ -419,6 +420,107 @@ class StorageMixin:
                 "retired_render_objects": retired_render,
                 "retired_render_generations": retired_generations,
                 "commit_seq": str(commit_seq),
+            }
+
+    def reclaim_retired_render_objects(
+        self,
+        *,
+        retired_before: datetime,
+        limit: int,
+        after_revision: int | None = None,
+        after_rowid: int | None = None,
+    ) -> dict[str, Any]:
+        """Delete one page of retired render rows and return the files they named.
+
+        A render object is retired when the raw source it was rendered from is
+        replaced (source-epoch replacement) or its generation is superseded.
+        Nothing serves a retired row: every read filters ``retired_at IS NULL``
+        and generation restore refuses a target with retired rows. Render is
+        derived from raw, and the raw rows stay. So a retired render row is
+        reclaimable bytes, and on david010 it was 920k rows and 10.8 GB
+        (2026-12-09) because nothing ever removed one.
+
+        Files are content-addressed by ``object_hash`` and the sealed bytes
+        include the source envelope, epoch and generation, so no live row can
+        name a retired row's file. The page still skips any row whose hash a
+        live row carries, which costs one index probe. The caller deletes the
+        returned files after this commits; a crash in between leaves orphan
+        files, never a row naming a missing file.
+
+        Pages walk ``(retirement_revision, rowid)``, the order of the
+        retirement_revision index, so a page is an index range read with no
+        sort while the writer is held, and skipped rows are not read again.
+        Revisions are commit sequence numbers, so the first row retired after
+        the cutoff ends the walk: every later row is newer still.
+        """
+
+        if not 1 <= limit <= 5000:
+            raise ValueError("limit must be between 1 and 5000")
+        render_objects = RenderObject.__table__
+        live = render_objects.alias("live_render")
+        cutoff = _as_aware_utc(retired_before)
+        revision = render_objects.c.retirement_revision
+        row_id = literal_column("render_objects.rowid")
+        cursor_clause = []
+        if after_revision is not None:
+            cursor_clause.append(
+                or_(
+                    revision > int(after_revision),
+                    and_(revision == int(after_revision), row_id > int(after_rowid or 0)),
+                )
+            )
+        with _write_transaction(self.engine) as connection:
+            rows = list(
+                connection.execute(
+                    select(
+                        row_id.label("row_id"),
+                        render_objects.c.object_id,
+                        render_objects.c.object_hash,
+                        render_objects.c.object_path,
+                        render_objects.c.compressed_size,
+                        revision,
+                        render_objects.c.retired_at,
+                    )
+                    .where(revision.is_not(None), *cursor_clause)
+                    .order_by(revision, row_id)
+                    .limit(limit)
+                ).mappings()
+            )
+            reclaimable: list[Any] = []
+            skipped_shared = 0
+            reached_cutoff = False
+            walked: list[Any] = []
+            for row in rows:
+                retired_at = row["retired_at"]
+                if retired_at is None or _as_aware_utc(retired_at) >= cutoff:
+                    reached_cutoff = True
+                    break
+                walked.append(row)
+                shared = connection.execute(
+                    select(live.c.object_id).where(live.c.object_hash == row["object_hash"], live.c.retired_at.is_(None)).limit(1)
+                ).first()
+                if shared is not None:
+                    skipped_shared += 1
+                    continue
+                reclaimable.append(row)
+            if reclaimable:
+                connection.execute(delete(render_objects).where(render_objects.c.object_id.in_([row["object_id"] for row in reclaimable])))
+            last = walked[-1] if walked else None
+            return {
+                "scanned": len(walked),
+                "deleted_rows": len(reclaimable),
+                "skipped_shared": skipped_shared,
+                "objects": [
+                    {
+                        "object_path": str(row["object_path"]),
+                        "object_hash": str(row["object_hash"]),
+                        "compressed_size": int(row["compressed_size"]),
+                    }
+                    for row in reclaimable
+                ],
+                "next_revision": None if last is None else str(last["retirement_revision"]),
+                "next_rowid": None if last is None else int(last["row_id"]),
+                "done": reached_cutoff or len(rows) < limit,
             }
 
     def restore_storage_render_generation(

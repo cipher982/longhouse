@@ -523,6 +523,36 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
             )
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _reclaim_retired_render_objects(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = request.params
+        if not isinstance(params["retired_before"], str):
+            return self._error(request, "invalid_request", "retired_before must be an ISO-8601 timestamp")
+        try:
+            retired_before = _parse_datetime(params["retired_before"], "retired_before")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        limit = params["limit"]
+        after_revision = params["after_revision"]
+        after_rowid = params["after_rowid"]
+        if type(limit) is not int or not 1 <= limit <= 5000:
+            return self._error(request, "invalid_request", "limit must be an integer between 1 and 5000")
+        if (after_revision is None) != (after_rowid is None):
+            return self._error(request, "invalid_cursor", "after_revision and after_rowid must both be null or both be set")
+        try:
+            parsed_revision = None if after_revision is None else int(after_revision)
+            parsed_rowid = None if after_rowid is None else int(after_rowid)
+        except (TypeError, ValueError):
+            return self._error(request, "invalid_cursor", "after_revision and after_rowid must be integers")
+        assert self._store is not None
+        result = await self._run_store(
+            self._store.reclaim_retired_render_objects,
+            retired_before=retired_before,
+            limit=limit,
+            after_revision=parsed_revision,
+            after_rowid=parsed_rowid,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _restore_storage_render_generation(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         try:
             session_id = _canonical_uuid(request.params["session_id"], "session_id")

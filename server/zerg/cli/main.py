@@ -301,6 +301,46 @@ def db_doctor(
         typer.echo(f"    warnings: {', '.join(live_store['warnings'])}")
 
 
+@db_app.command(name="reclaim-retired-render")
+def db_reclaim_retired_render(
+    min_age_days: int = typer.Option(7, "--min-age-days", min=1, help="Only rows retired at least this many days ago."),
+    max_rows: int | None = typer.Option(None, "--max-rows", min=1, help="Stop after this many rows (default: all)."),
+) -> None:
+    """Delete render objects a source-epoch replacement retired, rows then files.
+
+    Render is derived from raw, and raw is untouched. Runs against the live
+    catalogd. Prints totals as JSON; exits 1 if a file failed its hash check.
+    """
+
+    import asyncio
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+
+    from zerg.catalogd.client import CatalogClient
+    from zerg.services.catalogd_supervisor import catalogd_paths
+    from zerg.services.raw_object_workers import storage_v2_root
+    from zerg.services.render_reclaim import reclaim_retired_render
+    from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
+
+    _, socket_path = catalogd_paths()
+    catalog = CatalogClient(socket_path)
+    store = FilesystemImmutableObjectStore(storage_v2_root())
+    retired_before = datetime.now(UTC) - timedelta(days=min_age_days)
+
+    async def execute() -> dict:
+        try:
+            return await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=max_rows)
+        finally:
+            await catalog.close()
+
+    result = asyncio.run(execute())
+    result["retired_before"] = retired_before.isoformat()
+    typer.echo(json.dumps(result, indent=2, sort_keys=True))
+    if result["files_unverifiable"]:
+        raise typer.Exit(code=1)
+
+
 @db_app.command(name="sample-table-bytes")
 def db_sample_table_bytes(
     database_url: str | None = typer.Option(
