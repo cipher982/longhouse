@@ -594,7 +594,7 @@ class StorageMixin:
             while gathered < max_objects:
                 query = select(*identity).distinct().order_by(*identity).limit(200)
                 if cursor is not None:
-                    query = query.where(tuple_(*identity) > tuple_(*cursor))
+                    query = query.where(tuple_(*identity) > tuple(cursor))
                 batch = [tuple(str(value) for value in row) for row in connection.execute(query)]
                 if not batch:
                     done = True
