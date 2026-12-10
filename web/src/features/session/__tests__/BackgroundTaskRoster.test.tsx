@@ -162,6 +162,23 @@ describe("BackgroundWorkLine", () => {
     expect(toggle).toHaveTextContent("no update since");
   });
 
+  it("shows the server's count, so the line and the session's label agree", () => {
+    const leftover = { ...shell, id: "b2rtflt7z", parent_agent_id: "agent-root" } as Task;
+    renderLine({
+      delegation: delegation([shell, agentRoot, leftover], {
+        state: "unknown",
+        summary: "2 commands running (1 left by a finished agent)",
+        observed_at: "2026-04-15T15:30:00Z",
+        valid_until: "2026-04-15T16:00:00Z",
+      }),
+    });
+    const toggle = screen.getByTestId("session-background-work-toggle");
+    expect(screen.getByTestId("session-background-work-summary")).toHaveTextContent(
+      /^2 commands running \(1 left by a finished agent\) · no update since/,
+    );
+    expect(toggle.className).toContain("is-stale");
+  });
+
   it("asks once before stopping background work, and offers it only when given a way to stop", () => {
     const onStopAll = vi.fn();
     const { rerender } = renderLine({ delegation: delegation([agentNested]), onStopAll });

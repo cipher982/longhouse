@@ -776,10 +776,11 @@ def test_served_projector_keeps_a_stale_helm_idle_observation_plain_idle():
 
 
 def test_served_projector_holds_helm_delegation_on_control_lease_until_lease_expires():
-    """Background subagents and shells on a live Helm session often run longer
-    than the 30-minute unmanaged delegation horizon. While the Helm control
-    lease renews, active delegated work stays pending; when the lease expires
-    or the registry is empty, delegation decays to unknown."""
+    """Background subagents on a live Helm session often run longer than one
+    30-minute registry report. While the Helm control lease renews and an agent
+    in the registry is still seen working (its own tool hooks), active delegated
+    work stays pending; when the lease expires or the registry is empty,
+    delegation decays to unknown."""
 
     delegation_head = _head(
         family="delegation",
@@ -799,6 +800,8 @@ def test_served_projector_holds_helm_delegation_on_control_lease_until_lease_exp
                     "status": "running",
                     "description": "Rebasing worktree and rerunning make validate",
                     "first_observed_at": NOW.isoformat(),
+                    # Its last tool hook, two minutes before `later`.
+                    "native_progress": {"status": "running", "observed_at": (NOW + timedelta(minutes=43)).isoformat()},
                 },
                 {
                     "id": "shell-1",
@@ -901,6 +904,107 @@ def test_served_projector_holds_helm_delegation_on_control_lease_until_lease_exp
         now=later,
     )
     assert empty_served.delegation.state == "unknown"
+
+
+def _claude_registry_head(items: list[dict], *, observed_at: datetime) -> dict:
+    return _head(
+        family="delegation",
+        source="claude_hook",
+        source_epoch="run-1",
+        value={
+            "authority_class": "provider_runtime",
+            "provider": "claude",
+            "session_id": "session-1",
+            "run_id": "run-1",
+            "count": len(items),
+            "kinds": {},
+            "items": items,
+            "source": "claude_hook",
+            "observed_at": observed_at.isoformat(),
+            "valid_until": (observed_at + timedelta(minutes=30)).isoformat(),
+        },
+    )
+
+
+# The 2026-12-09 registry (session 235db108 on david010): the parent's own deploy
+# poll, and a finished subagent's leftover `until grep ...` loop, which Claude
+# keeps the subagent waiting on. The engine links the loop to its subagent.
+_FINISHED_AGENT_LEFTOVER_ITEMS = [
+    {
+        "id": "bwhj8exnh",
+        "kind": "shell",
+        "status": "running",
+        "description": "Poll the deploy",
+        "first_observed_at": NOW.isoformat(),
+    },
+    {
+        "id": "af72a2198e4c13cf7",
+        "kind": "subagent",
+        "status": "waiting",
+        "description": "Tenant metrics token and deploy feed",
+        "first_observed_at": NOW.isoformat(),
+        "native_progress": {"status": "waiting", "observed_at": NOW.isoformat()},
+    },
+    {
+        "id": "b2rtflt7z",
+        "kind": "shell",
+        "status": "running",
+        "description": "Wait for the public health line",
+        "parent_agent_id": "af72a2198e4c13cf7",
+        "first_observed_at": NOW.isoformat(),
+    },
+]
+
+
+def _served_claude_helm(items: list[dict], *, now: datetime, observed_at: datetime = NOW):
+    return project_served_session_state_facts(
+        session_id="session-1",
+        commit_seq=86,
+        catalog_facts=BOUND_CONTROL_CATALOG_FACTS,
+        heads=[
+            _activity(observed_at=observed_at, valid_until=observed_at + timedelta(seconds=15), kind="idle"),
+            _claude_registry_head(items, observed_at=observed_at),
+            _control(observed_at=now - timedelta(seconds=10), grants=["interrupt", "send_input"]),
+        ],
+        supported_operations={"send_input", "interrupt"},
+        pending_interaction=None,
+        transcript=SessionTranscriptFacts(convergence="current", last_append_at=observed_at),
+        host=SessionHostFacts(state="online", observed_at=now),
+        now=now,
+    )
+
+
+def test_a_finished_agents_leftover_command_is_counted_once():
+    served = _served_claude_helm(_FINISHED_AGENT_LEFTOVER_ITEMS, now=NOW + timedelta(minutes=5))
+
+    assert served.delegation.state == "pending"
+    assert served.delegation.summary == "2 commands running (1 left by a finished agent)"
+    assert served.presentation.primary is not None
+    assert served.presentation.primary.key == "delegated_work"
+    assert served.presentation.primary.label == "2 commands still running (1 left by a finished agent)"
+
+
+def test_background_work_past_its_report_window_is_last_observed_not_running():
+    """Nothing reports on a finished agent's leftover command, and a live Helm
+    lease does not change that: past the report's window the server says what
+    it last saw, and when, instead of "still running"."""
+
+    later = NOW + timedelta(minutes=45)
+    served = _served_claude_helm(_FINISHED_AGENT_LEFTOVER_ITEMS, now=later)
+
+    assert served.control.connection == "connected"
+    assert served.delegation.state == "unknown"
+    assert served.delegation.observed_at == NOW
+    assert served.delegation.valid_until == NOW + timedelta(minutes=30)
+    assert [item.id for item in served.delegation.items or []] == ["bwhj8exnh", "af72a2198e4c13cf7", "b2rtflt7z"]
+    assert served.delegation.summary == "2 commands running (1 left by a finished agent)"
+    primary = served.presentation.primary
+    assert primary is not None
+    assert primary.key == "no_recent_activity"
+    assert primary.label == "Last observed: 2 commands running (1 left by a finished agent)"
+    assert primary.observed_at == NOW
+    assert "still running" not in primary.label
+    assert served.presentation.signal.state == "unknown"
 
 
 def test_served_projector_without_control_head_fails_actions_closed():

@@ -102,6 +102,7 @@ fn persist_presence_and_edges(
         record_monitor_invocation(home, session_id, input);
     } else if event == "SessionEnd" {
         clear_monitor_ledger(home, session_id);
+        clear_background_owner_cache(home, session_id);
     }
     if (!child_origin && observation.status.is_some())
         || payload.get("delegation").is_some()
@@ -353,6 +354,11 @@ fn evaluate_input_outcome(
     } else {
         None
     };
+    if let (Some(snapshot), Ok(home), Some(sid)) =
+        (registry.as_mut(), longhouse_home(), session_id.as_deref())
+    {
+        attach_background_owners(&home, sid, input, snapshot);
+    }
     if event == "SessionEnd" && registry.is_none() {
         registry = Some(empty_delegation_snapshot(&occurred_at));
     }
@@ -830,6 +836,29 @@ struct AgentMeta {
     finished: Option<bool>,
 }
 
+/// The `subagents/` folder beside the parent transcript the hook names, when
+/// that transcript is a real absolute `.jsonl` file.
+fn subagents_dir(input: &Value) -> Option<PathBuf> {
+    let transcript_path = input
+        .get("transcript_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(Path::new)?;
+    if !transcript_path.is_absolute()
+        || transcript_path
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        || transcript_path.extension().and_then(|value| value.to_str()) != Some("jsonl")
+        || !std::fs::metadata(transcript_path)
+            .map(|metadata| metadata.is_file())
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    Some(transcript_path.with_extension("").join("subagents"))
+}
+
 /// Read only the exact provider sidecar named by a lifecycle or child tool
 /// event (`Stop`, `SubagentStart`, `SubagentStop`, `PreToolUse`,
 /// `PostToolUse`, `PostToolUseFailure`, or `ClaudeModState`).
@@ -849,25 +878,7 @@ fn read_agent_meta(input: &Value, task_id: &str) -> Option<AgentMeta> {
     {
         return None;
     }
-    let transcript_path = input
-        .get("transcript_path")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(Path::new)?;
-    if !transcript_path.is_absolute()
-        || transcript_path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir))
-        || transcript_path.extension().and_then(|value| value.to_str()) != Some("jsonl")
-        || !std::fs::metadata(transcript_path)
-            .map(|metadata| metadata.is_file())
-            .unwrap_or(false)
-    {
-        return None;
-    }
-    let parent_stem = transcript_path.with_extension("");
-    let subagents = parent_stem.join("subagents");
+    let subagents = subagents_dir(input)?;
     let sidecar = subagents.join(format!("agent-{task_id}.meta.json"));
     let sidecar_metadata = std::fs::metadata(&sidecar).ok()?;
     if !sidecar_metadata.is_file() || sidecar_metadata.len() > DELEGATION_SIDECAR_MAX_BYTES {
@@ -1416,6 +1427,219 @@ fn load_monitor_descriptions(home: &Path, session_id: &str) -> HashSet<String> {
 
 fn clear_monitor_ledger(home: &Path, session_id: &str) {
     let _ = std::fs::remove_file(monitor_ledger_path(home, session_id));
+}
+
+/// Which subagent started each background command.
+///
+/// Claude's registry (`background_tasks[]` on Stop and SubagentStop) names a
+/// command by id, status and description, never by who started it. A command a
+/// subagent started belongs to that subagent: after the subagent finishes, that
+/// command is what it is still waiting on, and counting it again as one of the
+/// session's own commands counts one piece of work twice. The transcripts say
+/// who started it: the tool result that launched or backgrounded the command
+/// carries `"backgroundTaskId":"<id>"` in the transcript of the loop that ran
+/// it. Only subagent transcripts (`subagents/agent-<id>.jsonl`) are read; a
+/// command found in none of them keeps no owner (it is the parent's own, or its
+/// row is not written yet).
+///
+/// The hook runs on every Stop, so the scan is incremental: a per-session cache
+/// keeps the byte offset already read in each subagent transcript and the
+/// owners found so far, and one call reads at most
+/// `BACKGROUND_OWNER_SCAN_BUDGET` new bytes.
+const BACKGROUND_OWNER_SCAN_BUDGET: u64 = 32 * 1024 * 1024;
+const BACKGROUND_OWNER_CACHE_LIMIT: usize = 4096;
+const BACKGROUND_TASK_ID_KEY: &[u8] = b"\"backgroundTaskId\":";
+const BACKGROUND_TASK_ID_MAX_CHARS: usize = 64;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct BackgroundOwnerCache {
+    /// The subagents folder the offsets were read from; another folder (the
+    /// same managed session on a new provider transcript) starts over.
+    #[serde(default)]
+    subagents: String,
+    /// `agent-<id>.jsonl` -> bytes already scanned.
+    #[serde(default)]
+    offsets: std::collections::BTreeMap<String, u64>,
+    /// Background task id -> the subagent id whose transcript started it.
+    #[serde(default)]
+    owners: std::collections::BTreeMap<String, String>,
+}
+
+fn background_owner_cache_path(home: &Path, session_id: &str) -> PathBuf {
+    let digest = Sha256::digest(session_id.as_bytes());
+    home.join("agent")
+        .join("background-owners")
+        .join(format!("{digest:x}.json"))
+}
+
+fn clear_background_owner_cache(home: &Path, session_id: &str) {
+    let _ = std::fs::remove_file(background_owner_cache_path(home, session_id));
+}
+
+/// Every `"backgroundTaskId":"<id>"` in `bytes`.
+fn background_task_ids(bytes: &[u8]) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut rest = bytes;
+    while let Some(at) = rest
+        .windows(BACKGROUND_TASK_ID_KEY.len())
+        .position(|window| window == BACKGROUND_TASK_ID_KEY)
+    {
+        rest = &rest[at + BACKGROUND_TASK_ID_KEY.len()..];
+        let value = rest.trim_ascii_start();
+        let Some(value) = value.strip_prefix(b"\"") else {
+            continue;
+        };
+        let Some(end) = value.iter().position(|byte| *byte == b'"') else {
+            break;
+        };
+        if let Ok(id) = std::str::from_utf8(&value[..end]) {
+            if id.len() <= BACKGROUND_TASK_ID_MAX_CHARS && safe_task_path_component(id) {
+                ids.push(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+/// Read what each subagent transcript gained since the last scan.
+fn scan_background_owners(subagents: &Path, cache: &mut BackgroundOwnerCache) {
+    use std::io::{Seek, SeekFrom};
+    let Ok(entries) = std::fs::read_dir(subagents) else {
+        return;
+    };
+    let mut transcripts: Vec<(String, String, u64)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let agent_id = name.strip_prefix("agent-")?.strip_suffix(".jsonl")?;
+            if !safe_task_path_component(agent_id) {
+                return None;
+            }
+            let metadata = entry.metadata().ok()?;
+            metadata
+                .is_file()
+                .then(|| (name.clone(), agent_id.to_owned(), metadata.len()))
+        })
+        .collect();
+    transcripts.sort();
+    let mut budget = BACKGROUND_OWNER_SCAN_BUDGET;
+    for (name, agent_id, len) in transcripts {
+        if budget == 0 {
+            break;
+        }
+        let offset = cache
+            .offsets
+            .get(&name)
+            .copied()
+            .filter(|offset| *offset <= len)
+            .unwrap_or(0);
+        if offset == len {
+            cache.offsets.insert(name, offset);
+            continue;
+        }
+        let want = (len - offset).min(budget);
+        let Ok(mut file) = std::fs::File::open(subagents.join(&name)) else {
+            continue;
+        };
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            continue;
+        }
+        let mut chunk = Vec::with_capacity(want as usize);
+        if file.take(want).read_to_end(&mut chunk).is_err() {
+            continue;
+        }
+        budget = budget.saturating_sub(chunk.len() as u64);
+        // Stop at the last complete line: the line being written is read
+        // whole next time. A chunk cut by the budget with no newline at all
+        // is one enormous line, and is skipped rather than read forever.
+        let consumed = match chunk.iter().rposition(|byte| *byte == b'\n') {
+            Some(index) => index + 1,
+            None if (chunk.len() as u64) < len - offset => chunk.len(),
+            None => 0,
+        };
+        for id in background_task_ids(&chunk[..consumed]) {
+            cache.owners.insert(id, agent_id.clone());
+        }
+        cache.offsets.insert(name, offset + consumed as u64);
+    }
+}
+
+/// Give each command in a complete registry the subagent that started it, when
+/// a subagent did (`parent_agent_id`, as a nested subagent carries its parent).
+fn attach_background_owners(home: &Path, session_id: &str, input: &Value, snapshot: &mut Value) {
+    let Some(items) = snapshot.get_mut("items").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let unowned: Vec<usize> = items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            matches!(
+                item.get("kind").and_then(Value::as_str),
+                Some("shell" | "monitor")
+            ) && item.get("parent_agent_id").is_none()
+        })
+        .map(|(index, _)| index)
+        .collect();
+    if unowned.is_empty() {
+        return;
+    }
+    let Some(subagents) = subagents_dir(input).filter(|dir| dir.is_dir()) else {
+        return;
+    };
+    let folder = subagents.to_string_lossy().into_owned();
+    let cache_path = background_owner_cache_path(home, session_id);
+    let mut cache: BackgroundOwnerCache = std::fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|cache: &BackgroundOwnerCache| cache.subagents == folder)
+        .unwrap_or_else(|| BackgroundOwnerCache {
+            subagents: folder,
+            ..BackgroundOwnerCache::default()
+        });
+    let task_id_of = |item: &Value| item.get("id").and_then(Value::as_str).map(str::to_owned);
+    // A registry id may carry a `shell-` prefix the transcript's id does not.
+    let owner_of = |cache: &BackgroundOwnerCache, id: &str| {
+        cache
+            .owners
+            .get(id)
+            .or_else(|| {
+                id.strip_prefix("shell-")
+                    .and_then(|bare| cache.owners.get(bare))
+            })
+            .cloned()
+    };
+    if unowned
+        .iter()
+        .any(|index| task_id_of(&items[*index]).is_some_and(|id| owner_of(&cache, &id).is_none()))
+    {
+        scan_background_owners(&subagents, &mut cache);
+        if cache.owners.len() > BACKGROUND_OWNER_CACHE_LIMIT {
+            let live: HashSet<String> = items.iter().filter_map(task_id_of).collect();
+            cache
+                .owners
+                .retain(|id, _| live.contains(id) || live.contains(&format!("shell-{id}")));
+        }
+        if let Some(parent) = cache_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let staging = cache_path.with_extension(format!("{}.tmp", std::process::id()));
+        if let Ok(bytes) = serde_json::to_vec(&cache) {
+            if std::fs::write(&staging, bytes).is_ok()
+                && std::fs::rename(&staging, &cache_path).is_err()
+            {
+                let _ = std::fs::remove_file(&staging);
+            }
+        }
+    }
+    for index in unowned {
+        let Some(id) = task_id_of(&items[index]) else {
+            continue;
+        };
+        if let Some(owner) = owner_of(&cache, &id) {
+            items[index]["parent_agent_id"] = json!(owner);
+        }
+    }
 }
 
 fn normalize_agent_status(raw: &str) -> &'static str {
@@ -2911,6 +3135,84 @@ mod tests {
             snapshot["items"][0]["parent_tool_call_id"],
             "toolu_parent_proof"
         );
+    }
+
+    /// The 2026-12-09 case: the parent has one background command of its own,
+    /// and a subagent left one behind (Claude moved a slow `until grep ...`
+    /// loop to the background). The registry names both commands the same way;
+    /// only the subagent's transcript says the second one is the subagent's.
+    #[test]
+    fn a_command_a_subagent_started_belongs_to_that_subagent() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let transcript = root.path().join("parent.jsonl");
+        std::fs::write(
+            &transcript,
+            concat!(
+                r#"{"type":"user","toolUseResult":{"stdout":"","backgroundTaskId":"bwhj8exnh"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let subagents = transcript.with_extension("").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        let agent_transcript = subagents.join("agent-af72a2198e4c13cf7.jsonl");
+        std::fs::write(
+            &agent_transcript,
+            concat!(
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_01LmXrfWkkga9kppfu84W4Rb","name":"Bash"}]}}"#,
+                "\n",
+                r#"{"type":"user","toolUseResult":{"stdout":"","backgroundTaskId":"b2rtflt7z","timedOutAfterMs":180000,"subagentCapApplied":true}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let stop = |tasks: Value| {
+            json!({
+                "hook_event_name": "Stop",
+                "transcript_path": transcript,
+                "background_tasks": tasks,
+            })
+        };
+        let input = stop(json!([
+            {"id": "bwhj8exnh", "type": "shell", "status": "running", "description": "Wait for the deploy"},
+            {"id": "af72a2198e4c13cf7", "type": "subagent", "status": "running", "description": "Tenant metrics token and deploy feed"},
+            {"id": "b2rtflt7z", "type": "shell", "status": "running", "description": "until grep -qE ..."},
+        ]));
+        let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:23:00Z").unwrap();
+        attach_background_owners(&home, "session-1", &input, &mut snapshot);
+
+        let items = snapshot["items"].as_array().unwrap();
+        assert!(items[0].get("parent_agent_id").is_none(), "{items:?}");
+        assert_eq!(items[2]["parent_agent_id"], "af72a2198e4c13cf7");
+
+        // The next Stop reads only what the transcript gained since.
+        let cache_path = background_owner_cache_path(&home, "session-1");
+        let cache: BackgroundOwnerCache =
+            serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+        let scanned = std::fs::metadata(&agent_transcript).unwrap().len();
+        assert_eq!(cache.offsets["agent-af72a2198e4c13cf7.jsonl"], scanned);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&agent_transcript)
+            .unwrap();
+        use std::io::Write;
+        file.write_all(br#"{"type":"user","toolUseResult":{"backgroundTaskId": "bsecond01"}}"#)
+            .unwrap();
+        // Half a line is not read yet; the whole line is.
+        let input = stop(json!([
+            {"id": "shell-bsecond01", "type": "shell", "status": "running"},
+        ]));
+        let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:24:00Z").unwrap();
+        attach_background_owners(&home, "session-1", &input, &mut snapshot);
+        assert!(snapshot["items"][0].get("parent_agent_id").is_none());
+        file.write_all(b"\n").unwrap();
+        let mut snapshot = delegation_snapshot(&input, "2026-12-09T19:25:00Z").unwrap();
+        attach_background_owners(&home, "session-1", &input, &mut snapshot);
+        assert_eq!(snapshot["items"][0]["parent_agent_id"], "af72a2198e4c13cf7");
+
+        clear_background_owner_cache(&home, "session-1");
+        assert!(!cache_path.exists());
     }
 
     #[test]

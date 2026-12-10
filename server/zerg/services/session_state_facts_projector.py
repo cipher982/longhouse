@@ -40,6 +40,7 @@ from zerg.services.session_runtime import DELIBERATE_SIGNALS
 from zerg.services.session_runtime import FAILED_RUN_END_REASONS
 from zerg.services.session_runtime import RUN_END_TERMINAL_STATES
 from zerg.services.session_runtime import RUN_TERMINAL_STATES
+from zerg.services.session_state_contract import PASSIVE_DELEGATION_STATUSES
 from zerg.services.session_state_contract import STATE_CONTRACT_VERSION
 from zerg.services.session_state_contract import TERMINAL_DELEGATION_STATUSES
 from zerg.services.session_state_contract import ProviderFailureFacts
@@ -1526,10 +1527,15 @@ def _project_delegation(
 
     An expired observation is not a claim that nothing is running - it is the
     absence of a claim. It keeps its timestamps so a client can render the age,
-    but it never asserts `pending` or `none`. On a connected Helm session, a
-    live control lease holds active delegated work (`count > 0`) just as it
-    holds `thinking` / `running`, because the owning process is still attached
-    and reports subagent/task exits through its hooks.
+    but it never asserts `pending` or `none`.
+
+    On a connected Helm session (a live control lease) the report outlives its
+    own window only while an agent in it is still seen working: a subagent's
+    tool hooks stamp its progress, and the next Stop brings a fresh registry.
+    Without that, nothing is reporting on the work (a command a finished
+    subagent left behind, or one that outlived every hook), so it is `unknown`,
+    and the last report's items stay so every client can say what was last
+    seen running and when.
     """
     if winner is None:
         return SessionDelegationFacts()
@@ -1593,6 +1599,19 @@ def _project_delegation(
             observed_at=observed_at,
             valid_until=valid_until,
         )
+    held = valid_until <= now and items is not None and _an_agent_is_seen_working(items, now=now)
+    if valid_until <= now and not held:
+        # The last report, served as unknown: what was seen, not what runs.
+        return SessionDelegationFacts(
+            state="unknown",
+            count=count,
+            kinds=kinds,
+            items=items,
+            recent_items=recent_items,
+            source=source,
+            observed_at=observed_at,
+            valid_until=valid_until,
+        )
     effective_valid_until = (
         max(valid_until, lease_valid_until) if count > 0 and lease_active and lease_valid_until is not None else valid_until
     )
@@ -1607,6 +1626,26 @@ def _project_delegation(
         observed_at=observed_at,
         valid_until=effective_valid_until,
     )
+
+
+#: How long an agent's own progress (a tool hook from inside it) vouches for
+#: the registry it is in. The same window as one registry report
+#: (catalogd's `_DELEGATION_DEFAULT_FRESHNESS_MS`).
+_AGENT_PROGRESS_VOUCHES_FOR = timedelta(minutes=30)
+
+
+def _an_agent_is_seen_working(items: Collection[SessionDelegationTaskResponse], *, now: datetime) -> bool:
+    for item in items:
+        if item.internal or item.kind not in _AGENT_DELEGATION_KINDS:
+            continue
+        if item.status.strip().lower() in PASSIVE_DELEGATION_STATUSES:
+            continue
+        progress_at = item.native_progress.observed_at if item.native_progress is not None else None
+        if progress_at is not None and progress_at.tzinfo is None:
+            progress_at = progress_at.replace(tzinfo=UTC)
+        if progress_at is not None and now - progress_at < _AGENT_PROGRESS_VOUCHES_FOR:
+            return True
+    return False
 
 
 # What each Antigravity tool runs when it backgrounds work. Anything else is a

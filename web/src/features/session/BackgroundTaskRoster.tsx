@@ -382,12 +382,16 @@ export function BackgroundWorkLine({
   if (active.length === 0 && pending <= 0 && aggregateCount <= 0) return null;
 
   const live = delegationEvidenceIsLive(delegation, nowMs);
+  // The server counts the work (each piece once, a finished agent's leftover
+  // command as a command) and writes the line, so it matches the session's
+  // label everywhere; the local count is for a delegation without one.
   const running =
-    active.length > 0
+    delegation?.summary?.trim() ||
+    (active.length > 0
       ? summarizeRunningWork(active, pending)
       : pending > 0
         ? summarizeRunningWork([], pending)
-        : summarizeAggregate(delegation!);
+        : summarizeAggregate(delegation!));
   const done = finished.filter((item) => taskStatusTone(item) === "done").length;
   const failedItems = [...active, ...finished].filter((item) => taskStatusTone(item) === "failed");
   const lastSeen = formatClock(delegation?.observed_at);

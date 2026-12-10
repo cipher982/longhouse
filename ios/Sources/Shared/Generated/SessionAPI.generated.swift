@@ -341,6 +341,7 @@ struct APISessionDelegationFacts: Codable, Hashable, Sendable {
     let source: String?
     let observedAt: String?
     let validUntil: String?
+    let summary: String?
 }
 
 struct APISessionDispositionFacts: Codable, Hashable, Sendable {

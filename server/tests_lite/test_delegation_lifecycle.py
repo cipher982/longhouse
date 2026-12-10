@@ -1991,3 +1991,42 @@ def test_a_snapshot_that_says_the_loop_is_blocked_is_served_as_blocking_until_wi
     served = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
     assert served["delegation"]["count"] == 2
     assert served["delegation"]["blocks_parent"] is False
+
+
+def test_a_command_linked_to_its_finished_subagent_is_served_once(live_catalog, live_catalog_client):
+    """The 2026-12-09 registry as the engine now ships it: the subagent's
+    leftover command carries `parent_agent_id`, which the reducer keeps, so the
+    served line counts it once."""
+
+    email = "delegation-owned-command@example.test"
+    owner = live_catalog.create_user(email)
+    token = live_catalog.create_device_token(owner_id=owner, device_id=DEVICE_ID)
+    session_id, _, run_id = _seed_running_session(live_catalog, owner_id=owner)
+    observed = datetime.now(UTC) - timedelta(seconds=5)
+    leftover = _task("b2rtflt7z", "shell", "running", "Wait for the public health line")
+    leftover["parent_agent_id"] = "af72a2198e4c13cf7"
+    response = live_catalog_client.post(
+        "/agents/presence",
+        headers={"X-Agents-Token": token},
+        json={
+            "session_id": str(session_id),
+            "provider": PROVIDER,
+            "run_id": run_id,
+            "state": "idle",
+            "occurred_at": observed.isoformat(),
+            "delegation": {
+                "observed_at": observed.isoformat(),
+                "items": [
+                    _task("bwhj8exnh", "shell", "running", "Poll the deploy"),
+                    _task("af72a2198e4c13cf7", "subagent", "waiting", "Tenant metrics token and deploy feed"),
+                    leftover,
+                ],
+            },
+        },
+    )
+    assert response.status_code == 204, response.text
+
+    delegation = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)["delegation"]
+    assert delegation["state"] == "pending"
+    assert {item["id"]: item.get("parent_agent_id") for item in delegation["items"]}["b2rtflt7z"] == "af72a2198e4c13cf7"
+    assert delegation["summary"] == "2 commands running (1 left by a finished agent)"

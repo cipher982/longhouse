@@ -7371,6 +7371,8 @@ export interface components {
             observed_at?: string | null;
             /** Valid Until */
             valid_until?: string | null;
+            /** Summary */
+            summary?: string | null;
         };
         /**
          * SessionDelegationProgress

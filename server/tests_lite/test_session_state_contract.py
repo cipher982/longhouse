@@ -2180,3 +2180,48 @@ def test_a_turn_whose_requests_keep_failing_reads_as_the_failure_not_thinking():
     retrying = primary_with(ProviderFailureFacts(failure_class="quota", observed_at=NOW))
     assert retrying is not None and (retrying.key, retrying.label) == ("provider_error", "Usage limit reached")
     assert primary_with(None).key == "thinking"
+
+
+def _task(task_id: str, kind: str, status: str = "running", parent: str | None = None) -> SessionDelegationTaskResponse:
+    return SessionDelegationTaskResponse(id=task_id, kind=kind, status=status, parent_agent_id=parent)
+
+
+@pytest.mark.parametrize(
+    ("items", "label", "summary"),
+    [
+        # A working agent's own command is part of the agent's work.
+        (
+            [_task("ag-1", "subagent"), _task("sh-1", "shell", parent="ag-1"), _task("sh-2", "shell")],
+            "1 agent · 1 command still running",
+            "1 agent · 1 command running",
+        ),
+        # A finished agent's leftover command is what is left running; the agent is not counted again.
+        (
+            [_task("sh-main", "shell"), _task("ag-done", "subagent", "waiting"), _task("sh-left", "shell", parent="ag-done")],
+            "2 commands still running (1 left by a finished agent)",
+            "2 commands running (1 left by a finished agent)",
+        ),
+        # An agent waiting on work nobody can name still counts, and says why.
+        (
+            [_task("ag-wait", "subagent", "waiting"), _task("sh-1", "shell")],
+            "1 agent · 1 command still running (1 waiting on its own work)",
+            "1 agent · 1 command running (1 waiting on its own work)",
+        ),
+    ],
+)
+def test_background_work_counts_each_piece_once(items, label, summary):
+    facts = _facts(
+        runtime=_runtime(phase="idle", confidence="live"),
+        delegation=SessionDelegationFacts(
+            state="pending",
+            count=len(items),
+            items=items,
+            observed_at=NOW - timedelta(seconds=5),
+            valid_until=NOW + timedelta(minutes=5),
+        ),
+    )
+
+    assert facts.presentation.primary is not None
+    assert facts.presentation.primary.key == "delegated_work"
+    assert facts.presentation.primary.label == label
+    assert facts.delegation.summary == summary
