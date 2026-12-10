@@ -753,6 +753,41 @@ fn golden_antigravity_background_tasks() {
     }
 }
 
+/// Antigravity: a message the user sends while a step is still running is
+/// stamped when it is sent but written at the next step_index, after that
+/// step's results. Served order is (time, source position); it must be the
+/// provider's step order, with the steer after the results before it.
+#[test]
+fn golden_antigravity_steer_sorts_at_its_step() {
+    let base = fixtures_dir().join("golden").join("antigravity");
+    run_golden_test(&base.join("steer.jsonl"), &base.join("steer.expected.json"));
+    let events = dump_events(&base.join("steer.jsonl"), None);
+    let key = |event: &Value| {
+        (
+            event["timestamp"].as_str().unwrap_or_default().to_string(),
+            event["source_offset"].as_u64().unwrap_or_default(),
+        )
+    };
+    let mut served = events.iter().collect::<Vec<_>>();
+    served.sort_by_key(|event| key(event));
+    let order = |rows: &[&Value]| {
+        rows.iter()
+            .map(|event| event["uuid"].as_str().unwrap_or_default().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(&served),
+        order(&events.iter().collect::<Vec<_>>()),
+        "served order must be step order"
+    );
+    let steer = events
+        .iter()
+        .find(|event| event["uuid"] == "antigravity-step-4-user")
+        .expect("the steer is a user row");
+    // Timed at the step the provider put ahead of it, not before it.
+    assert_eq!(steer["timestamp"], "2026-12-10T16:20:55Z");
+}
+
 #[test]
 fn golden_claude_fidelity_signals() {
     let base = fixtures_dir().join("golden").join("claude");

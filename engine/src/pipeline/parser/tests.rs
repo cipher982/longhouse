@@ -4935,6 +4935,48 @@ fn test_antigravity_split_at_every_record_boundary_pairs_like_an_unsplit_parse()
     }
 }
 
+/// A steer sent while a step runs is stamped before that step's results but
+/// written after them. Every row is timed no earlier than the step before it,
+/// so time order is step order, and a parse resumed at any record boundary
+/// (the shipper's and the host's envelopes) times every row as a whole parse
+/// does.
+#[test]
+fn test_antigravity_steer_is_timed_in_step_order_across_every_split() {
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden/antigravity/steer.jsonl");
+    let raw = std::fs::read_to_string(&fixture).unwrap();
+    let lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let conversation_id = "66666666-6666-4666-8666-666666666666";
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_antigravity_transcript(dir.path(), conversation_id, &lines);
+    let timed = |events: &[ParsedEvent]| {
+        events
+            .iter()
+            .map(|event| (event.uuid.clone(), event.timestamp))
+            .collect::<Vec<_>>()
+    };
+    let whole = timed(&parse_session_file(&path, 0).unwrap().events);
+    assert!(
+        whole.windows(2).all(|pair| pair[0].1 <= pair[1].1),
+        "rows must be timed in step order: {whole:?}"
+    );
+    let steer = whole
+        .iter()
+        .find(|(uuid, _)| uuid == "antigravity-step-4-user")
+        .expect("steer row");
+    assert_eq!(steer.1.to_rfc3339(), "2026-12-10T16:20:55+00:00");
+
+    let mut offset = 0u64;
+    for k in 1..lines.len() {
+        offset += lines[k - 1].len() as u64 + 1;
+        let head_dir = tempfile::tempdir().unwrap();
+        let head_path = write_antigravity_transcript(head_dir.path(), conversation_id, &lines[..k]);
+        let mut combined = timed(&parse_session_file(&head_path, 0).unwrap().events);
+        combined.extend(timed(&parse_session_file(&path, offset).unwrap().events));
+        assert_eq!(combined, whole, "split after record {k} (byte {offset})");
+    }
+}
+
 #[test]
 fn test_antigravity_result_header_is_stripped_and_background_form_survives() {
     let dir = tempfile::tempdir().unwrap();

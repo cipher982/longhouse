@@ -37,7 +37,9 @@ pub(crate) mod render;
 // carry `item.outcome`.
 // v9: every compaction record carries `item.compaction` (key, part, the
 // provider's numbers); Claude markers drop their `[trigger=…]` label text.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v9";
+// v10: an Antigravity step is never timed before the step the provider put
+// ahead of it, so a message sent mid-turn sorts at its step_index.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v10";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

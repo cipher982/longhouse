@@ -149,6 +149,9 @@ pub(super) fn seed_antigravity_pending(
             Some(last) if is_antigravity_line(last) => {}
             _ => return AntigravityPending::default(),
         }
+        // The step clock only has to reach back past the step that ran while
+        // the user typed; the window covers it many times over.
+        let step_clock = antigravity_step_clock(&records);
         let planner = records.iter().rposition(|obj| {
             is_antigravity_line(obj) && obj.tool_calls.as_ref().is_some_and(|c| !c.is_empty())
         });
@@ -163,10 +166,14 @@ pub(super) fn seed_antigravity_pending(
                 events.clear();
                 facts.clear();
             }
+            pending.step_clock = pending.step_clock.max(step_clock);
             return pending;
         }
         if start == 0 || window_size >= SEED_MAX_WINDOW_BYTES {
-            return AntigravityPending::default();
+            return AntigravityPending {
+                step_clock,
+                ..AntigravityPending::default()
+            };
         }
         window_size *= 2;
     }
@@ -655,6 +662,10 @@ pub(super) struct AntigravityPending {
     /// later; the copy is not a new result. Steps otherwise only increase (200
     /// transcripts surveyed 2026-12-02).
     max_step: Option<u64>,
+
+    /// The time given to the highest step handled; see
+    /// `extract_antigravity_events`.
+    step_clock: Option<DateTime<Utc>>,
 }
 
 fn antigravity_unwrap_quoted_str(raw: &str) -> String {
@@ -854,36 +865,67 @@ pub(super) fn extract_antigravity_events(
     facts: &mut Vec<ParsedProviderFact>,
     pending: &mut AntigravityPending,
 ) {
-    let max_step = pending.max_step;
+    let (max_step, step_clock) = (pending.max_step, pending.step_clock);
     if let (Some(step), Some(max)) = (obj.step_index, max_step) {
         if step <= max {
             return;
         }
     }
+    // The timeline orders rows by time, and step_index is the provider's own
+    // order. The two disagree for a message the user sends mid-turn:
+    // Antigravity stamps it when it is sent but appends it at the next step,
+    // after the steps that were still running, which carry later times. So a
+    // step takes the newest time of the steps before it when its own is
+    // earlier, and rows sort in step order. No step's time moves earlier.
+    let own_time = antigravity_timestamp(obj);
+    let timestamp = step_clock.map_or(own_time, |clock| own_time.max(clock));
     extract_antigravity_record(
         obj,
         session_id,
         line_offset,
         raw_line,
+        timestamp,
         events,
         facts,
         pending,
     );
     pending.max_step = obj.step_index.max(max_step);
+    pending.step_clock = Some(timestamp);
 }
 
+/// The time the highest step in `records` takes, by the rule
+/// `extract_antigravity_events` applies, counting only the steps it keeps.
+fn antigravity_step_clock(records: &[RawLine]) -> Option<DateTime<Utc>> {
+    let mut max_step = None;
+    let mut clock = None;
+    for obj in records.iter().filter(|obj| is_antigravity_line(obj)) {
+        if obj.step_index <= max_step {
+            continue;
+        }
+        max_step = obj.step_index;
+        let at = obj
+            .created_at
+            .as_deref()
+            .or(obj.timestamp.as_deref())
+            .and_then(parse_timestamp);
+        clock = clock.max(at);
+    }
+    clock
+}
+
+#[allow(clippy::too_many_arguments)]
 fn extract_antigravity_record(
     obj: &RawLine,
     session_id: &str,
     line_offset: u64,
     raw_line: &str,
+    timestamp: DateTime<Utc>,
     events: &mut Vec<ParsedEvent>,
     facts: &mut Vec<ParsedProviderFact>,
     pending: &mut AntigravityPending,
 ) {
     let event_type = obj.r#type.as_deref().unwrap_or("");
     let source = obj.source.as_deref().unwrap_or("");
-    let timestamp = antigravity_timestamp(obj);
     let mut emitted_raw_line = false;
 
     if event_type == "USER_INPUT" {
