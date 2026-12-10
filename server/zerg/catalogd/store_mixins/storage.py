@@ -467,7 +467,7 @@ class StorageMixin:
         render_objects = RenderObject.__table__
         raw = LiveRawObject.__table__
         sessions = StorageSession.__table__
-        cutoff = _as_aware_utc(retired_before)
+        cutoff = retired_before.replace(tzinfo=UTC) if retired_before.tzinfo is None else retired_before.astimezone(UTC)
         revision = render_objects.c.retirement_revision
         row_id = literal_column("render_objects.rowid")
         cursor_clause = []
@@ -497,7 +497,7 @@ class StorageMixin:
                     .limit(limit)
                 ).mappings()
             )
-            old = [row for row in rows if row["retired_at"] is not None and _as_aware_utc(row["retired_at"]) < cutoff]
+            old = [row for row in rows if (retired_at := _as_aware_utc(row["retired_at"])) is not None and retired_at < cutoff]
             session_keys = sorted({str(row["session_id"]) for row in old})
             unrendered: set[str] = set()
             current: dict[str, str | None] = {}
