@@ -2532,6 +2532,29 @@
    "retryable": false
   }
  },
+ "storage.render.objects.known.batch.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "object_hashes must contain at most 1000 lowercase SHA-256 values",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.render.objects.known.batch.v2 requires object_hashes",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.render.objects.known.batch.v2 requires object_hashes",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "storage.render.retired.reclaim.v2": {
   "declared_nulls": {
    "code": "invalid_request",

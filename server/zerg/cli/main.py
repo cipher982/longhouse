@@ -305,11 +305,14 @@ def db_doctor(
 def db_reclaim_retired_render(
     min_age_days: int = typer.Option(7, "--min-age-days", min=1, help="Only rows retired at least this many days ago."),
     max_rows: int | None = typer.Option(None, "--max-rows", min=1, help="Stop after this many rows (default: all)."),
+    skip_orphans: bool = typer.Option(False, "--skip-orphans", help="Do not sweep render files no row names."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Count orphan render files only; delete nothing."),
 ) -> None:
-    """Delete render objects a source-epoch replacement retired, rows then files.
+    """Delete retired render objects (rows, then files), then render files no row names.
 
     Render is derived from raw, and raw is untouched. Runs against the live
-    catalogd. Prints totals as JSON; exits 1 if a file failed its hash check.
+    catalogd. Prints totals as JSON; exits 1 on an error or a file that failed
+    its hash check.
     """
 
     import asyncio
@@ -321,23 +324,30 @@ def db_reclaim_retired_render(
     from zerg.services.catalogd_supervisor import catalogd_paths
     from zerg.services.raw_object_workers import storage_v2_root
     from zerg.services.render_reclaim import reclaim_retired_render
+    from zerg.services.render_reclaim import sweep_orphan_render_files
     from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
 
     _, socket_path = catalogd_paths()
     catalog = CatalogClient(socket_path)
-    store = FilesystemImmutableObjectStore(storage_v2_root())
+    root = storage_v2_root()
+    store = FilesystemImmutableObjectStore(root)
     retired_before = datetime.now(UTC) - timedelta(days=min_age_days)
 
     async def execute() -> dict:
+        result: dict = {"retired_before": retired_before.isoformat()}
         try:
-            return await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=max_rows)
+            if not dry_run:
+                result["retired"] = await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=max_rows)
+            if not skip_orphans and max_rows is None:
+                result["orphans"] = await sweep_orphan_render_files(catalog, store, root=root, dry_run=dry_run)
         finally:
             await catalog.close()
+        return result
 
     result = asyncio.run(execute())
-    result["retired_before"] = retired_before.isoformat()
     typer.echo(json.dumps(result, indent=2, sort_keys=True))
-    if result["files_unverifiable"]:
+    parts = [part for key in ("retired", "orphans") if (part := result.get(key))]
+    if any(part.get("error") or part.get("files_unverifiable") for part in parts):
         raise typer.Exit(code=1)
 
 

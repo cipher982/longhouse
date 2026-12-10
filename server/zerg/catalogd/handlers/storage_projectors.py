@@ -553,6 +553,15 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _render_objects_known_batch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        try:
+            object_hashes = _validate_hash_batch(request.params["object_hashes"], field="object_hashes")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        result = await self._run_read_store(self._store.render_objects_known_batch, object_hashes=object_hashes)
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _restore_storage_render_generation(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         try:
             session_id = _canonical_uuid(request.params["session_id"], "session_id")

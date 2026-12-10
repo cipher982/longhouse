@@ -118,6 +118,7 @@ _SAFE_RETRY_METHODS = {
     "storage.source_epoch.precheck.v2",
     "storage.source_resume.read.v2",
     "storage.raw_object.exists.batch.v2",
+    "storage.render.objects.known.batch.v2",
     "storage.session.read.v2",
     "storage.session.projector.read.v2",
     "storage.session.canary.lookup.v2",

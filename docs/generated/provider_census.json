@@ -2153,6 +2153,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_reclaim_retired_render.py",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_render_shadow.py",
       "providers": [
         "claude",

@@ -8,6 +8,8 @@ reclaim deletes retired render rows older than a cutoff and then their files.
 from __future__ import annotations
 
 import hashlib
+import os
+import time
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -27,6 +29,7 @@ from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.server import CatalogDaemon
 from zerg.catalogd.store import CatalogStore
 from zerg.services.render_reclaim import reclaim_retired_render
+from zerg.services.render_reclaim import sweep_orphan_render_files
 from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
 
 
@@ -157,20 +160,28 @@ async def test_reclaim_rejects_a_half_cursor(daemon_paths):  # noqa: F811
         await daemon.close()
 
 
-def _insert_render(connection, *, object_id: str, object_hash: str, retired_at: datetime | None, revision: int | None) -> None:
+def _insert_render(
+    connection,
+    *,
+    object_id: str,
+    retired_at: datetime | None,
+    revision: int | None,
+    session_id: str | None = None,
+    generation_id: str | None = None,
+) -> None:
+    # As sealed: the object id is the hash of the file bytes.
     connection.execute(
         text(
             "INSERT INTO render_objects (object_id, generation_id, session_id, source_envelope_id, object_hash, payload_hash,"
             " object_path, uncompressed_size, compressed_size, event_count, commit_seq, created_at, retired_at,"
-            " retirement_revision) VALUES (:o, :g, :s, :e, :h, :h, :p, 10, 8, 1, 1, :c, :r, :v)"
+            " retirement_revision) VALUES (:o, :g, :s, :e, :o, :o, :p, 10, 8, 1, 1, :c, :r, :v)"
         ),
         {
             "o": object_id,
-            "g": str(uuid4()),
-            "s": str(uuid4()),
+            "g": generation_id or str(uuid4()),
+            "s": session_id or str(uuid4()),
             "e": hashlib.sha256(object_id.encode()).hexdigest(),
-            "h": object_hash,
-            "p": f"render/v2/{object_hash[:2]}/{object_hash}.zst",
+            "p": f"render/v2/{object_id[:2]}/{object_id}.zst",
             "c": datetime(2026, 1, 1, tzinfo=UTC),
             "r": retired_at,
             "v": revision,
@@ -178,25 +189,62 @@ def _insert_render(connection, *, object_id: str, object_hash: str, retired_at: 
     )
 
 
-def test_reclaim_pages_in_revision_order_skips_shared_hashes_and_stops_at_the_cutoff(tmp_path):
+def _hash(label: str) -> str:
+    return hashlib.sha256(label.encode()).hexdigest()
+
+
+def test_reclaim_tests_each_rows_age_and_keeps_a_fully_retired_current_generation(tmp_path):
     engine = create_catalog_engine(tmp_path / "live.db")
     initialize_catalog_schema(engine)
     old = datetime(2026, 1, 1, tzinfo=UTC)
-    shared_hash = "a" * 64
+    young = datetime(2026, 6, 1, tzinfo=UTC)
+    restorable_session, restorable_generation = str(uuid4()), str(uuid4())
+    serving_session, serving_generation = str(uuid4()), str(uuid4())
     with engine.begin() as connection:
-        _insert_render(connection, object_id="live", object_hash=shared_hash, retired_at=None, revision=None)
-        _insert_render(connection, object_id="shared", object_hash=shared_hash, retired_at=old, revision=1)
-        for index in range(5):
-            _insert_render(connection, object_id=f"old-{index}", object_hash=f"{index:064x}", retired_at=old, revision=2 + index)
-        _insert_render(connection, object_id="young", object_hash="b" * 64, retired_at=datetime(2026, 6, 1, tzinfo=UTC), revision=99)
+        for index in range(4):
+            _insert_render(connection, object_id=_hash(f"old-{index}"), retired_at=old, revision=1 + index)
+        _insert_render(connection, object_id=_hash("young"), retired_at=young, revision=10)
+        # A row retired with a backdated time after a younger one is still reclaimed.
+        _insert_render(connection, object_id=_hash("backdated"), retired_at=old, revision=11)
+        # Every row of this current generation is retired: restore's evidence, kept.
+        _insert_render(
+            connection,
+            object_id=_hash("restorable"),
+            retired_at=old,
+            revision=12,
+            session_id=restorable_session,
+            generation_id=restorable_generation,
+        )
+        # This current generation still serves a live row: its retired row goes.
+        _insert_render(
+            connection,
+            object_id=_hash("serving-live"),
+            retired_at=None,
+            revision=None,
+            session_id=serving_session,
+            generation_id=serving_generation,
+        )
+        _insert_render(
+            connection,
+            object_id=_hash("serving-retired"),
+            retired_at=old,
+            revision=13,
+            session_id=serving_session,
+            generation_id=serving_generation,
+        )
+        for session_id, generation_id in ((restorable_session, restorable_generation), (serving_session, serving_generation)):
+            connection.execute(
+                text(
+                    "INSERT INTO sessions (session_id, tenant_id, owner_id, provider, machine_id, started_at, last_activity_at,"
+                    " current_render_generation, commit_seq, created_at, updated_at)"
+                    " VALUES (:s, 't', '42', 'codex', 'cinder', :c, :c, :g, 1, :c, :c)"
+                ),
+                {"s": session_id, "g": generation_id, "c": old},
+            )
     store = CatalogStore(engine)
     cutoff = datetime(2026, 3, 1, tzinfo=UTC)
 
-    first = store.reclaim_retired_render_objects(retired_before=cutoff, limit=3)
-    assert first["skipped_shared"] == 1
-    assert first["deleted_rows"] == 2
-    assert first["done"] is False
-    pages = [first]
+    pages = [store.reclaim_retired_render_objects(retired_before=cutoff, limit=3)]
     while not pages[-1]["done"]:
         pages.append(
             store.reclaim_retired_render_objects(
@@ -206,12 +254,56 @@ def test_reclaim_pages_in_revision_order_skips_shared_hashes_and_stops_at_the_cu
                 after_rowid=int(pages[-1]["next_rowid"]),
             )
         )
-    assert sum(page["deleted_rows"] for page in pages) == 5
-    # The shared row is not read again once the cursor passes it.
-    assert sum(page["skipped_shared"] for page in pages) == 1
+
+    assert sum(page["deleted_rows"] for page in pages) == 6
+    assert sum(page["skipped_recent"] for page in pages) == 1
+    assert sum(page["skipped_current_generation"] for page in pages) == 1
     with engine.connect() as connection:
         remaining = {row[0] for row in connection.execute(text("SELECT object_id FROM render_objects"))}
-    assert remaining == {"live", "shared", "young"}
+    assert remaining == {_hash("young"), _hash("restorable"), _hash("serving-live")}
+
+
+@pytest.mark.asyncio
+async def test_orphan_sweep_deletes_old_unnamed_render_files_only(daemon_paths, tmp_path):  # noqa: F811
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = _catalog_client(socket_path)
+    store_root = tmp_path / "objects-v2"
+    try:
+        _old, new = await _replace_one_epoch(client, now=now)
+        named = new["render_manifest"]
+        named_path = store_root / named["object_path"]
+        named_path.parent.mkdir(parents=True, exist_ok=True)
+        named_path.write_bytes(b"named")
+        orphan_bytes = b"orphan"
+        orphan_hash = hashlib.sha256(orphan_bytes).hexdigest()
+        orphan_path = store_root / f"render/v2/{orphan_hash[:2]}/{orphan_hash}.zst"
+        _write_object(store_root, orphan_path.relative_to(store_root).as_posix(), orphan_bytes)
+        fresh_bytes = b"fresh"
+        fresh_hash = hashlib.sha256(fresh_bytes).hexdigest()
+        fresh_path = store_root / f"render/v2/{fresh_hash[:2]}/{fresh_hash}.zst"
+        _write_object(store_root, fresh_path.relative_to(store_root).as_posix(), fresh_bytes)
+        day_ago = time.time() - 2 * 86400
+        for path in (named_path, orphan_path):
+            os.utime(path, (day_ago, day_ago))
+        store = FilesystemImmutableObjectStore(store_root)
+
+        counted = await sweep_orphan_render_files(client, store, root=store_root, dry_run=True)
+        assert counted["orphans"] == 1 and counted["files_deleted"] == 0
+        assert orphan_path.exists()
+
+        swept = await sweep_orphan_render_files(client, store, root=store_root)
+        assert swept["files_checked"] == 2
+        assert swept["files_deleted"] == 1
+        assert not orphan_path.exists()
+        # Named by a row, or too young to rule out a commit in flight: kept.
+        assert named_path.exists()
+        assert fresh_path.exists()
+    finally:
+        await client.close()
+        await daemon.close()
 
 
 @pytest.mark.asyncio
