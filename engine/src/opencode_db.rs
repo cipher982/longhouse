@@ -23,7 +23,8 @@ use crate::media_redaction::{
     redact_inline_image_data_url, redact_source_line_with_media, InlineImageRedaction,
 };
 use crate::pipeline::items::{
-    description_intent, phase_from_stop_reason, EndReason, ItemFacts, Visibility,
+    description_intent, phase_from_stop_reason, CompactionFacts, CompactionPart, CompactionSummary,
+    EndReason, ItemFacts, Visibility,
 };
 use crate::pipeline::parser::{
     ParseResult, ParsedEvent, ParsedMediaObject, ParsedSourceLine, Role, SessionMetadata,
@@ -721,7 +722,7 @@ fn parse_rows_with_context(
             });
         }
         if part_data.get("type").and_then(Value::as_str) == Some("text") {
-            if let Some(payload) = opencode_compaction_fact(&message_data, role) {
+            if let Some(payload) = opencode_compaction_fact(message, &message_data, role) {
                 push_opencode_fact(
                     &mut provider_facts,
                     "context.compaction",
@@ -1821,7 +1822,6 @@ fn opencode_turn_end(
     None
 }
 
-#[allow(clippy::too_many_arguments)]
 /// OpenCode marks the summary its compaction agent writes with `summary: true`
 /// (and `mode: "compaction"` on builds that name the agent).
 fn opencode_is_compaction_summary(message_data: &Value, role: &str) -> bool {
@@ -1830,27 +1830,57 @@ fn opencode_is_compaction_summary(message_data: &Value, role: &str) -> bool {
             || message_data.get("mode").and_then(Value::as_str) == Some("compaction"))
 }
 
-/// What the compaction call read (the conversation it summarised) and wrote
-/// (the summary), from the summary message's own token counts.
-fn opencode_compaction_fact(message_data: &Value, role: &str) -> Option<Value> {
+/// The summary message's compaction: paired with the message that asked for
+/// it through OpenCode's `parentID`. Its tokens are the compaction call's:
+/// the whole prompt it read (input plus cache reads and writes) and the
+/// summary it wrote.
+fn opencode_summary_compaction(
+    message: &OpenCodeMessageRow,
+    message_data: &Value,
+) -> CompactionFacts {
+    let key = message_data
+        .get("parentID")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(message.id.as_str());
+    let mut facts = CompactionFacts::new(key, CompactionPart::Summary);
+    facts.summary = Some(CompactionSummary::Text);
+    if let Some(tokens) = message_data.get("tokens") {
+        let count = |pointer: &str| tokens.pointer(pointer).and_then(Value::as_u64);
+        if let Some(input) = count("/input") {
+            facts.pre_tokens = Some(
+                input + count("/cache/read").unwrap_or(0) + count("/cache/write").unwrap_or(0),
+            );
+            facts.derived.push("pre_tokens".to_string());
+        }
+        facts.summary_tokens = count("/output").filter(|output| *output > 0);
+    }
+    facts
+}
+
+/// The same numbers as a `context.compaction` provider fact.
+fn opencode_compaction_fact(
+    message: &OpenCodeMessageRow,
+    message_data: &Value,
+    role: &str,
+) -> Option<Value> {
     if !opencode_is_compaction_summary(message_data, role) {
         return None;
     }
-    let tokens = message_data.get("tokens")?;
-    let count = |value: Option<&Value>| value.and_then(Value::as_u64);
-    let input = count(tokens.get("input"));
-    let cache_read = count(tokens.pointer("/cache/read")).unwrap_or(0);
-    let output = count(tokens.get("output"));
+    let facts = opencode_summary_compaction(message, message_data);
     let mut payload = serde_json::Map::new();
-    if let Some(input) = input {
-        payload.insert("pre_tokens".to_string(), Value::from(input + cache_read));
+    if let Some(pre) = facts.pre_tokens {
+        payload.insert("pre_tokens".to_string(), Value::from(pre));
     }
-    if let Some(output) = output.filter(|output| *output > 0) {
-        payload.insert("post_tokens".to_string(), Value::from(output));
+    if let Some(summary) = facts.summary_tokens {
+        payload.insert("summary_tokens".to_string(), Value::from(summary));
     }
-    (!payload.is_empty()).then_some(Value::Object(payload))
+    payload
+        .contains_key("pre_tokens")
+        .then_some(Value::Object(payload))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_events_from_part(
     provider_session_id: &str,
     longhouse_session_id: &str,
@@ -1873,7 +1903,7 @@ fn extract_events_from_part(
                 // The summary OpenCode's compaction agent wrote; the session
                 // continues from it. Not an answer to anyone.
                 events.push(ParsedEvent {
-                    item: ItemFacts::compaction(),
+                    item: ItemFacts::compaction(opencode_summary_compaction(message, message_data)),
                     uuid: stable_event_uuid(provider_session_id, &part.id, "text"),
                     parent_uuid: None,
                     session_id: longhouse_session_id.to_string(),
@@ -2041,8 +2071,13 @@ fn extract_events_from_part(
             // The marker on the message that asked for a compaction (`auto`
             // when OpenCode hit its context limit, else `/compact`). It has
             // no text; the summary follows as its own message.
+            let mut facts = CompactionFacts::new(message.id.as_str(), CompactionPart::Marker);
+            facts.trigger = part_data
+                .get("auto")
+                .and_then(Value::as_bool)
+                .map(|auto| if auto { "auto" } else { "manual" }.to_string());
             events.push(ParsedEvent {
-                item: ItemFacts::compaction(),
+                item: ItemFacts::compaction(facts),
                 uuid: stable_event_uuid(provider_session_id, &part.id, "compaction"),
                 parent_uuid: None,
                 session_id: longhouse_session_id.to_string(),
@@ -3354,7 +3389,9 @@ mod tests {
             .find(|event| event.raw_type == "opencode_compaction")
             .expect("compaction marker row");
         assert_eq!(marker.role, Role::System);
-        assert_eq!(marker.item, ItemFacts::compaction());
+        let mut expected_marker = CompactionFacts::new("msg_c1", CompactionPart::Marker);
+        expected_marker.trigger = Some("auto".to_string());
+        assert_eq!(marker.item, ItemFacts::compaction(expected_marker));
 
         let summary = result
             .events
@@ -3362,7 +3399,14 @@ mod tests {
             .find(|event| event.raw_type == "opencode_compaction_summary")
             .expect("compaction summary row");
         assert_eq!(summary.role, Role::System);
-        assert_eq!(summary.item, ItemFacts::compaction());
+        // Paired with the requesting message through `parentID`; the prompt
+        // the compaction read is input plus cache reads and writes.
+        let mut expected_summary = CompactionFacts::new("msg_c1", CompactionPart::Summary);
+        expected_summary.summary = Some(CompactionSummary::Text);
+        expected_summary.pre_tokens = Some(151_200);
+        expected_summary.derived = vec!["pre_tokens".to_string()];
+        expected_summary.summary_tokens = Some(900);
+        assert_eq!(summary.item, ItemFacts::compaction(expected_summary));
         assert!(summary
             .content_text
             .as_deref()
@@ -3387,7 +3431,7 @@ mod tests {
         assert_eq!(fact.source_offset, summary.source_offset);
         assert_eq!(
             fact.payload,
-            serde_json::json!({"pre_tokens": 151_200, "post_tokens": 900})
+            serde_json::json!({"pre_tokens": 151_200, "summary_tokens": 900})
         );
     }
 

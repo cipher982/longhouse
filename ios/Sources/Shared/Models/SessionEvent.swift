@@ -65,6 +65,9 @@ struct SessionEvent: Codable, Identifiable, Sendable {
     let taskNotification: [String: JSONValue]?
     let waitingBackgroundAgents: Int?
     let apiError: [String: JSONValue]?
+    /// On a compaction row, the compaction it records (key, part, the
+    /// provider's numbers); the shared presentation model folds rows by key.
+    let compaction: APICompactionResponse?
     /// Canonical item facts (phase, reasoning visibility, intent, turn end) the
     /// host asserted; the shared presentation model reads them.
     let item: APIItemFactsResponse?
@@ -104,6 +107,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         taskNotification: [String: JSONValue]? = nil,
         waitingBackgroundAgents: Int? = nil,
         apiError: [String: JSONValue]? = nil,
+        compaction: APICompactionResponse? = nil,
         item: APIItemFactsResponse? = nil
     ) {
         self.id = id
@@ -121,6 +125,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         self.taskNotification = taskNotification
         self.waitingBackgroundAgents = waitingBackgroundAgents
         self.apiError = apiError
+        self.compaction = compaction
         self.orderTimeUs = orderTimeUs
         self.threadId = threadId
         self.branchKind = branchKind
@@ -176,6 +181,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         taskNotification: [String: JSONValue]? = nil,
         waitingBackgroundAgents: Int? = nil,
         apiError: [String: JSONValue]? = nil,
+        compaction: APICompactionResponse? = nil,
         item: APIItemFactsResponse? = nil
     ) {
         self.init(
@@ -209,6 +215,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
             taskNotification: taskNotification,
             waitingBackgroundAgents: waitingBackgroundAgents,
             apiError: apiError,
+            compaction: compaction,
             item: item
         )
     }
@@ -262,6 +269,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         taskNotification = try container.decodeIfPresent([String: JSONValue].self, forKey: .taskNotification)
         waitingBackgroundAgents = try container.decodeIfPresent(Int.self, forKey: .waitingBackgroundAgents)
         apiError = try container.decodeIfPresent([String: JSONValue].self, forKey: .apiError)
+        compaction = try container.decodeIfPresent(APICompactionResponse.self, forKey: .compaction)
         item = try container.decodeIfPresent(APIItemFactsResponse.self, forKey: .item)
     }
 
@@ -300,6 +308,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         try container.encodeIfPresent(taskNotification, forKey: .taskNotification)
         try container.encodeIfPresent(waitingBackgroundAgents, forKey: .waitingBackgroundAgents)
         try container.encodeIfPresent(apiError, forKey: .apiError)
+        try container.encodeIfPresent(compaction, forKey: .compaction)
         try container.encodeIfPresent(item, forKey: .item)
     }
 
@@ -338,6 +347,7 @@ struct SessionEvent: Codable, Identifiable, Sendable {
         case taskNotification
         case waitingBackgroundAgents
         case apiError
+        case compaction
         case item
     }
 

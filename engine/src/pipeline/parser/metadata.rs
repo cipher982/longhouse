@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use serde_json::value::RawValue;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -457,26 +456,12 @@ pub(super) fn extract_compaction_metadata_event(
                 return None;
             }
 
-            let mut content = obj
-                .content
-                .as_ref()
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    if subtype == "microcompact_boundary" {
-                        "Context microcompacted".to_string()
-                    } else {
-                        "Conversation compacted".to_string()
-                    }
-                });
-
-            if let Some(hint) = compact_metadata_hint(if subtype == "microcompact_boundary" {
-                obj.microcompact_metadata.as_deref()
+            // The compaction pass sets the label and the structured numbers.
+            let content = if subtype == "microcompact_boundary" {
+                "Context microcompacted".to_string()
             } else {
-                obj.compact_metadata.as_deref()
-            }) {
-                content = format!("{} [{}]", content, hint);
-            }
+                "Conversation compacted".to_string()
+            };
 
             Some(ParsedEvent {
                 item: Default::default(),
@@ -603,30 +588,4 @@ fn metadata_timestamp(obj: &RawLine) -> DateTime<Utc> {
                 .and_then(parse_timestamp)
         })
         .map_or_else(carried_clock, observed_clock)
-}
-
-fn compact_metadata_hint(raw: Option<&RawValue>) -> Option<String> {
-    let raw = raw?;
-    let value: serde_json::Value = serde_json::from_str(raw.get()).ok()?;
-    let mut parts: Vec<String> = Vec::new();
-
-    if let Some(trigger) = value.get("trigger").and_then(|v| v.as_str()) {
-        if !trigger.trim().is_empty() {
-            parts.push(format!("trigger={}", trigger));
-        }
-    }
-
-    if let Some(pre_tokens) = value.get("preTokens").and_then(|v| v.as_i64()) {
-        parts.push(format!("pre_tokens={}", pre_tokens));
-    }
-
-    if let Some(tokens_saved) = value.get("tokensSaved").and_then(|v| v.as_i64()) {
-        parts.push(format!("tokens_saved={}", tokens_saved));
-    }
-
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" "))
-    }
 }

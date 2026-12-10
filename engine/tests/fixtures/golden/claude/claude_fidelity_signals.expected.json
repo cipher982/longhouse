@@ -107,7 +107,17 @@
       "kind": "event",
       "role": "system",
       "raw_type": "microcompact_boundary",
-      "content_text": "Context microcompacted [trigger=auto tokens_saved=14200]"
+      "content_text": "Context microcompacted",
+      "item": {
+        "compaction": {
+          "key": "sys-mc",
+          "kind": "micro",
+          "part": "marker",
+          "tokens_saved": 14200,
+          "trigger": "auto"
+        },
+        "kind": "compaction"
+      }
     },
     {
       "kind": "event",

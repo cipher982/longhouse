@@ -24,7 +24,7 @@ import {
   type ToolTier,
 } from "./toolTiers.generated";
 import { isReasoningEvent, stripLegacyReasoningPrefix } from "./thoughtProse";
-import { isCompactionSummaryText } from "./compaction";
+import { compactionAliases, compactionKey } from "./compaction";
 import { classifyShellCommand, isShellTool, type ShellSalience } from "./shellSalience";
 import { formatFinalAnswer } from "./finalAnswer";
 import { childrenForToolCall } from "./subagents";
@@ -877,22 +877,12 @@ function taskStreamKey(event: AgentEvent): string | null {
 type CompactionItem = Extract<TimelineItem, { kind: "compaction" }>;
 
 /**
- * One compaction, one row: a provider that writes a boundary and then the
- * summary it resumed from (Claude) gets both folded together. The boundary
- * stays the row's event (it carries the served numbers); the summary rides
- * along. Two boundaries, two summaries or a microcompact never fold.
+ * One compaction, one row: records that share the provider's key (Claude's
+ * boundary and the summary it resumed from) fold into the first one's row,
+ * every record kept in order.
  */
-function foldCompaction(previous: TimelineItem | undefined, event: AgentEvent): CompactionItem | null {
-  if (previous?.kind !== "compaction" || previous.summary) return null;
-  if (previous.event.compaction?.micro || event.compaction?.micro) return null;
-  const previousIsSummary = isCompactionSummaryText(previous.event.content_text);
-  const eventIsSummary = isCompactionSummaryText(event.content_text);
-  if (previousIsSummary === eventIsSummary) return null;
-  const boundaryText = previousIsSummary ? event.content_text : previous.event.content_text;
-  if (/microcompact/i.test(boundaryText ?? "")) return null;
-  return previousIsSummary
-    ? { kind: "compaction", event, summary: previous.event }
-    : { kind: "compaction", event: previous.event, summary: event };
+function foldCompaction(item: CompactionItem, event: AgentEvent): CompactionItem {
+  return { ...item, parts: [...(item.parts ?? []), event] };
 }
 
 function groupTaskStreams(items: TimelineItem[], eventIdToSelectionKey: Map<AgentEventId, string>): TimelineItem[] {
@@ -1012,6 +1002,10 @@ export function buildTimelineModel(
 
   // Pass 2: flatten projection into a linear timeline of individual items.
   const items: TimelineItem[] = [];
+  const aliases = compactionAliases(
+    projectionItems.flatMap((projectionItem) => (projectionItem.kind === "event" && projectionItem.event ? [projectionItem.event] : [])),
+  );
+  const compactionAt = new Map<string, number>();
   const toolItems: ToolInteraction[] = [];
 
   for (const projectionItem of projectionItems) {
@@ -1042,14 +1036,18 @@ export function buildTimelineModel(
       continue;
     }
     if (event.interaction_kind === "compaction_boundary") {
-      const folded = foldCompaction(items[items.length - 1], event);
-      if (folded) {
-        items[items.length - 1] = folded;
-        const absorbed = folded.summary ?? event;
-        eventIdToSelectionKey.set(absorbed.id, `compaction:${folded.event.id}`);
-      } else {
+      const key = compactionKey(event, aliases);
+      const at = key == null ? undefined : compactionAt.get(key);
+      if (at === undefined) {
+        if (key != null) compactionAt.set(key, items.length);
         items.push({ kind: "compaction", event });
+        continue;
       }
+      const item = items[at] as CompactionItem;
+      const folded = foldCompaction(item, event);
+      items[at] = folded;
+      // Every record of the compaction opens its one row.
+      eventIdToSelectionKey.set(event.id, `compaction:${folded.event.id}`);
       continue;
     }
     if (event.interaction_kind === "provider_notification") {

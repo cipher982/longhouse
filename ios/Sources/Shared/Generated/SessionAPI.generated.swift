@@ -637,6 +637,22 @@ struct APISessionThreadResponse: Codable, Hashable, Sendable {
     let sessions: [APISessionResponse]
 }
 
+struct APICompactionResponse: Codable, Hashable, Sendable {
+    let key: String
+    let part: String
+    let kind: String?
+    let trigger: String?
+    let preTokens: Int?
+    let postTokens: Int?
+    let summaryTokens: Int?
+    let tokensSaved: Int?
+    let durationMs: Int?
+    let summary: String?
+    let derived: [String]?
+    let covers: [String]?
+    let legacy: Bool?
+}
+
 struct APIEventMediaRefResponse: Codable, Hashable, Sendable {
     let sha256: String
     let mediaState: String
@@ -787,7 +803,7 @@ struct APIEventResponse: Codable, Hashable, Sendable {
     let taskNotification: [String: JSONValue]?
     let waitingBackgroundAgents: Int?
     let apiError: [String: JSONValue]?
-    let compaction: [String: JSONValue]?
+    let compaction: APICompactionResponse?
     let machineSleep: [String: JSONValue]?
     let timestamp: String
     let inActiveContext: Bool?

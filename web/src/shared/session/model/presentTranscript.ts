@@ -794,7 +794,7 @@ function mapItem(
     }
     case "compaction": {
       row = baseRow(id, "compaction");
-      const compaction = describeCompaction(item.event, item.summary);
+      const compaction = describeCompaction(item.event, item.parts);
       row.title = compaction.title;
       setIf(row, "subtitle", compaction.detail);
       setIf(row, "body", compaction.summary);

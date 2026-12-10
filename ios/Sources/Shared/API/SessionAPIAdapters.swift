@@ -415,6 +415,7 @@ extension APIEventResponse {
             taskNotification: taskNotification,
             waitingBackgroundAgents: waitingBackgroundAgents,
             apiError: apiError,
+            compaction: compaction,
             item: item
         )
     }

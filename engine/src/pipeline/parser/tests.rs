@@ -1977,8 +1977,20 @@ fn test_emit_compaction_metadata_types() {
     assert_eq!(result.events[2].raw_type, "compact_boundary");
     assert_eq!(
         result.events[2].content_text.as_deref(),
-        Some("Conversation compacted [trigger=auto pre_tokens=155708]")
+        Some("Conversation compacted")
     );
+    // The numbers ride on the row's compaction facts, not in its text.
+    let facts = result.events[2]
+        .item
+        .compaction
+        .as_ref()
+        .expect("compaction facts");
+    assert_eq!(facts.part, crate::pipeline::items::CompactionPart::Marker);
+    assert_eq!(facts.trigger.as_deref(), Some("auto"));
+    assert_eq!(facts.pre_tokens, Some(155_708));
+    assert_eq!(facts.key, result.events[2].uuid);
+    // A `summary` line is Claude's title, not a compaction.
+    assert!(result.events[0].item.compaction.is_none());
 
     // progress stays skipped (high-volume hook noise)
     assert_eq!(result.events[3].role, Role::User);
@@ -5488,4 +5500,223 @@ fn the_skipped_record_stand_in_is_one_notice_for_every_provider() {
             Some("A transcript record too large to sync (3.0 MiB) was skipped. The rest of this session synced normally.")
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Context compaction (spec: context-compaction.md)
+// ---------------------------------------------------------------------------
+
+/// Claude's real shape (441 compactions, 2026-12-10): the marker, then
+/// attachment rows chained under it by `parentUuid`, then the summary.
+const CLAUDE_COMPACTION: &[&str] = &[
+    r#"{"type":"user","uuid":"u0","parentUuid":null,"timestamp":"2026-12-10T10:00:00Z","message":{"role":"user","content":"start"}}"#,
+    r#"{"type":"system","subtype":"compact_boundary","uuid":"m1","parentUuid":null,"logicalParentUuid":"u0","content":"Conversation compacted","timestamp":"2026-12-10T10:00:01Z","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":9100,"durationMs":41000}}"#,
+    r#"{"type":"attachment","uuid":"a1","parentUuid":"m1","timestamp":"2026-12-10T10:00:01Z","attachment":{"type":"date"}}"#,
+    r#"{"type":"attachment","uuid":"a2","parentUuid":"a1","timestamp":"2026-12-10T10:00:01Z","attachment":{"type":"session_context"}}"#,
+    r#"{"type":"attachment","uuid":"a3","parentUuid":"a2","timestamp":"2026-12-10T10:00:01Z","attachment":{"type":"instructions"}}"#,
+    r#"{"type":"user","uuid":"s1","parentUuid":"a3","isCompactSummary":true,"isVisibleInTranscriptOnly":true,"timestamp":"2026-12-10T10:00:02Z","message":{"role":"user","content":"This session is being continued from a previous conversation that ran out of context.\n\nSummary: fix the queue."}}"#,
+    r#"{"type":"user","uuid":"u2","parentUuid":"s1","timestamp":"2026-12-10T10:00:03Z","message":{"role":"user","content":"carry on"}}"#,
+];
+
+fn compaction_rows(
+    result: &ParseResult,
+) -> Vec<(&ParsedEvent, &crate::pipeline::items::CompactionFacts)> {
+    result
+        .events
+        .iter()
+        .filter_map(|event| event.item.compaction.as_ref().map(|facts| (event, facts)))
+        .collect()
+}
+
+#[test]
+fn claude_compaction_pairs_marker_and_summary_by_parent_chain() {
+    use crate::pipeline::items::{CompactionPart, CompactionSummary, ItemKind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(dir.path(), "claude-compaction.jsonl", CLAUDE_COMPACTION);
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 2, "marker and summary");
+    let (marker, marker_facts) = rows[0];
+    let (summary, summary_facts) = rows[1];
+    assert_eq!(marker.item.kind, Some(ItemKind::Compaction));
+    assert_eq!(
+        marker.content_text.as_deref(),
+        Some("Conversation compacted")
+    );
+    assert_eq!(marker_facts.key, "m1");
+    assert_eq!(marker_facts.part, CompactionPart::Marker);
+    assert_eq!(marker_facts.trigger.as_deref(), Some("auto"));
+    assert_eq!(marker_facts.pre_tokens, Some(167_000));
+    assert_eq!(marker_facts.post_tokens, Some(9_100));
+    assert_eq!(marker_facts.duration_ms, Some(41_000));
+    assert!(
+        marker_facts.covers.is_empty(),
+        "paired in this parse: nothing to carry"
+    );
+    assert_eq!(summary.role, Role::System);
+    assert_eq!(summary_facts.key, "m1");
+    assert_eq!(summary_facts.part, CompactionPart::Summary);
+    assert_eq!(summary_facts.summary, Some(CompactionSummary::Text));
+    assert!(summary
+        .content_text
+        .as_deref()
+        .unwrap()
+        .contains("fix the queue"));
+}
+
+/// The shipper parses a growing file in chunks; a chunk can end anywhere
+/// between the marker and its summary. Every split still pairs exactly: the
+/// summary names the marker, or an ancestor the marker lists in `covers`.
+#[test]
+fn claude_compaction_pairs_across_every_chunk_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(dir.path(), "claude-compaction.jsonl", CLAUDE_COMPACTION);
+    let bytes = std::fs::read(&path).unwrap();
+    let line_starts: Vec<u64> = std::iter::once(0)
+        .chain(
+            bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| **byte == b'\n')
+                .map(|(index, _)| index as u64 + 1),
+        )
+        .filter(|offset| (*offset as usize) < bytes.len())
+        .collect();
+    // Splits after the marker line and before the summary line.
+    for &split in &line_starts[2..=5] {
+        let first = parse_session_file_bounded(&path, 0, Some(split), None).unwrap();
+        let second = parse_session_file_bounded(&path, split, None, None).unwrap();
+        let marker = compaction_rows(&first)
+            .into_iter()
+            .find(|(_, facts)| facts.part == crate::pipeline::items::CompactionPart::Marker)
+            .expect("marker in the first chunk")
+            .1
+            .clone();
+        let summary = compaction_rows(&second)
+            .into_iter()
+            .find(|(_, facts)| facts.part == crate::pipeline::items::CompactionPart::Summary)
+            .expect("summary in the second chunk")
+            .1
+            .clone();
+        assert!(
+            summary.key == marker.key || marker.covers.contains(&summary.key),
+            "split at {split}: summary key {} not reachable from marker {:?}",
+            summary.key,
+            marker
+        );
+    }
+}
+
+#[test]
+fn codex_compaction_reads_its_own_usage_and_marks_an_encrypted_summary() {
+    use crate::pipeline::items::{CompactionPart, CompactionSummary};
+    let dir = tempfile::tempdir().unwrap();
+    // The real 0.15x shape (2026-12-06): no plaintext message, the summary
+    // is an encrypted `compaction` item, and the usage that triggered the
+    // compaction is on the same record.
+    let path = make_jsonl_file(
+        dir.path(),
+        "rollout-2026-12-06T00-00-00-01a24c18-5821-74a0-9dc9-f7818a6ace41.jsonl",
+        &[
+            r#"{"timestamp":"2026-12-06T18:10:30.537Z","type":"session_meta","payload":{"id":"01a24c18-5821-74a0-9dc9-f7818a6ace41","cwd":"/w"}}"#,
+            r#"{"timestamp":"2026-12-06T18:10:30.537Z","ordinal":2390,"type":"compacted","payload":{"message":"","compaction_response_id":"resp_abc","window_number":1,"latest_token_usage_record":{"usage":{"input_tokens":450348,"cached_input_tokens":450176}},"replacement_history":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"compaction","id":"cmp_1","encrypted_content":"gAAAA"}]}}"#,
+        ],
+    );
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 1);
+    let (event, facts) = rows[0];
+    assert_eq!(facts.key, "resp_abc");
+    assert_eq!(facts.part, CompactionPart::Whole);
+    assert_eq!(facts.pre_tokens, Some(450_348));
+    assert_eq!(facts.summary, Some(CompactionSummary::Encrypted));
+    assert_eq!(
+        event.content_text.as_deref(),
+        Some("Conversation compacted")
+    );
+}
+
+#[test]
+fn antigravity_checkpoint_is_one_whole_compaction_with_its_call_tokens() {
+    use crate::pipeline::items::{CompactionPart, CompactionSummary};
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(
+        dir.path(),
+        "transcript_full.jsonl",
+        &[
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T16:19:51Z","content":"<USER_REQUEST>\nplan it\n</USER_REQUEST>"}"#,
+            r##"{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-10T16:19:52Z","input_tokens":7463,"cache_read_tokens":508582,"output_tokens":6243,"content":"# Resuming from a compaction\n\nYou are continuing work on the task."}"##,
+        ],
+    );
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 1);
+    let (event, facts) = rows[0];
+    assert_eq!(event.role, Role::System);
+    assert_eq!(facts.part, CompactionPart::Whole);
+    assert_eq!(facts.pre_tokens, Some(516_045));
+    assert_eq!(facts.derived, vec!["pre_tokens".to_string()]);
+    assert_eq!(facts.summary_tokens, Some(6_243));
+    assert_eq!(
+        facts.post_tokens, None,
+        "Antigravity records no context size after"
+    );
+    assert_eq!(facts.summary, Some(CompactionSummary::Text));
+    assert!(event
+        .content_text
+        .as_deref()
+        .unwrap()
+        .starts_with("# Resuming"));
+}
+
+/// Rows other than attachments in the chain, JSON with spaces after colons,
+/// and blank provider ids: the pairing still follows `parentUuid`, and every
+/// key the server would refuse falls back to the row's own id.
+#[test]
+fn claude_compaction_chain_survives_other_rows_spacing_and_blank_ids() {
+    use crate::pipeline::items::CompactionPart;
+    let lines: &[&str] = &[
+        r#"{"type":"system","subtype":"compact_boundary","uuid":"m1","parentUuid":null,"content":"Conversation compacted","timestamp":"2026-12-10T10:00:01Z","compactMetadata":{"trigger":"an-unusually-long-trigger-name-from-somewhere","preTokens":5}}"#,
+        r#"{"type": "attachment", "uuid": "a1", "parentUuid": "m1", "timestamp": "2026-12-10T10:00:01Z", "attachment": {"type": "date"}}"#,
+        r#"{"type":"progress","uuid":"p1","parentUuid":"a1","timestamp":"2026-12-10T10:00:01Z","data":{"type":"hook_progress"}}"#,
+        r#"{"type":"user","uuid":"s1","parentUuid":"p1","isCompactSummary":true,"timestamp":"2026-12-10T10:00:02Z","message":{"role":"user","content":"This session is being continued.\n\nSummary: x."}}"#,
+        r#"{"type":"system","subtype":"compact_boundary","uuid":"  ","parentUuid":null,"content":"Conversation compacted","timestamp":"2026-12-10T10:00:05Z"}"#,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(dir.path(), "claude-compaction-odd.jsonl", lines);
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].1.key, "m1");
+    assert_eq!(
+        rows[0].1.trigger, None,
+        "a trigger over the server's limit is left out"
+    );
+    assert_eq!(
+        (rows[1].1.part, rows[1].1.key.as_str()),
+        (CompactionPart::Summary, "m1")
+    );
+    assert!(
+        !rows[2].1.key.trim().is_empty(),
+        "blank uuid falls back to the row id"
+    );
+    assert_ne!(rows[2].1.key, "m1");
+}
+
+/// A microcompact has no summary, so it lists nothing in `covers` even when
+/// the conversation that follows chains to it.
+#[test]
+fn microcompact_lists_no_covers() {
+    let lines: &[&str] = &[
+        r#"{"type":"system","subtype":"microcompact_boundary","uuid":"mc","parentUuid":null,"content":"Context microcompacted","timestamp":"2026-12-10T10:00:01Z","microcompactMetadata":{"trigger":"auto","tokensSaved":1200}}"#,
+        r#"{"type":"user","uuid":"u1","parentUuid":"mc","timestamp":"2026-12-10T10:00:02Z","message":{"role":"user","content":"go on"}}"#,
+        r#"{"type":"attachment","uuid":"a1","parentUuid":"u1","timestamp":"2026-12-10T10:00:02Z","attachment":{"type":"date"}}"#,
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(dir.path(), "claude-microcompact.jsonl", lines);
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].1.covers.is_empty());
+    assert_eq!(rows[0].1.tokens_saved, Some(1_200));
 }

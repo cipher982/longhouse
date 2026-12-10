@@ -87,7 +87,21 @@
       "kind": "event",
       "role": "system",
       "raw_type": "antigravity_system",
-      "content_text": "# Resuming from a compaction\n\nYou are continuing work on the task described above."
+      "content_text": "# Resuming from a compaction\n\nYou are continuing work on the task described above.",
+      "item": {
+        "compaction": {
+          "derived": [
+            "pre_tokens"
+          ],
+          "key": "antigravity-step-10-content",
+          "kind": "full",
+          "part": "whole",
+          "pre_tokens": 13100,
+          "summary": "text",
+          "summary_tokens": 700
+        },
+        "kind": "compaction"
+      }
     },
     {
       "kind": "event",

@@ -29,12 +29,12 @@ export const SeamRow = memo(function SeamRow({ seam }: { seam: TimelineSeam }) {
  */
 export const CompactionRow = memo(function CompactionRow({
   event,
-  summary: summaryEvent,
+  parts,
 }: {
   event: AgentEvent;
-  summary?: AgentEvent;
+  parts?: AgentEvent[];
 }) {
-  const { title, detail, micro, summary } = describeCompaction(event, summaryEvent);
+  const { title, detail, derivedNote, micro, summary } = describeCompaction(event, parts);
   const [open, setOpen] = useState(false);
   const bodyId = `compaction-summary-${event.id}`;
   return (
@@ -47,7 +47,12 @@ export const CompactionRow = memo(function CompactionRow({
       <div className={micro ? "tl-compaction__body" : "tl-seam__body"}>
         <span className={`tl-seam__label${micro ? " tl-compaction__label" : ""}`}>{title}</span>
         {detail ? (
-          <span className={`tl-seam__description${micro ? " tl-compaction__detail" : ""}`}>{detail}</span>
+          <span
+            className={`tl-seam__description${micro ? " tl-compaction__detail" : ""}`}
+            title={derivedNote ?? undefined}
+          >
+            {detail}
+          </span>
         ) : null}
         {summary ? (
           <button

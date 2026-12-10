@@ -35,11 +35,14 @@ pub(crate) mod render;
 // v6: Antigravity hook injections are system rows, task notices are their own
 // rows with background-task facts, and failed or backgrounded tool results
 // carry `item.outcome`.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v8";
+// v9: every compaction record carries `item.compaction` (key, part, the
+// provider's numbers); Claude markers drop their `[trigger=…]` label text.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v9";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v10-clocks";
+// v11: a store summary blob (`isSummary`) is a compaction row, not a user turn.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v11-compaction";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.

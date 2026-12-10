@@ -16,6 +16,7 @@
 mod antigravity;
 mod claude;
 mod codex;
+mod compaction;
 mod content;
 mod cursor;
 mod gemini;
@@ -477,6 +478,7 @@ fn parse_source_clocked(
             native_flavor,
         )?
     };
+    compaction::annotate_compactions(&mut result, native_flavor);
     if let Some((started_at, last_activity_at)) = cursor_timestamps {
         result.metadata.started_at = Some(
             result

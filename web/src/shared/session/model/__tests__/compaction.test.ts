@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSessionProjectionItem } from "@/shared/api/agents";
-import { describeCompaction, isCompactionSummaryText } from "../compaction";
+import { describeCompaction } from "../compaction";
 import { presentTranscript } from "../presentTranscript";
 import { buildTimelineModel } from "../timelineModel";
 
@@ -23,111 +23,115 @@ function event(id: number, fields: Partial<AgentEvent>): AgentSessionProjectionI
   };
 }
 
+const RESUME = "# Resuming from a compaction\n\nYou are continuing work on the task described above.";
+
 describe("describeCompaction", () => {
-  it("reads the served fact: trigger, tokens before and after, duration", () => {
+  it("reads the served object: trigger, tokens before and after, duration", () => {
     const described = describeCompaction({
       content_text: "Conversation compacted",
-      compaction: { trigger: "auto", pre_tokens: 516_045, post_tokens: 6_243, duration_ms: 41_000, micro: false },
+      compaction: { key: "m1", part: "marker", trigger: "auto", pre_tokens: 516_045, post_tokens: 6_243, duration_ms: 41_000 },
     });
     expect(described).toEqual({
       title: "Context compacted",
       detail: "Auto · 516k → 6.2k tokens · 41s",
+      derivedNote: null,
       micro: false,
       summary: null,
     });
   });
 
-  it("keeps reading the numbers older rows carry in their label", () => {
-    expect(describeCompaction({ content_text: "Conversation compacted [trigger=auto pre_tokens=155708]" })).toMatchObject({
+  it("serves the row's text as the summary only when the server says it is one", () => {
+    const whole = { key: "c1", part: "whole" as const, pre_tokens: 516_045, summary_tokens: 900, summary: "text" as const, derived: ["pre_tokens"] };
+    expect(describeCompaction({ content_text: RESUME, compaction: whole })).toEqual({
       title: "Context compacted",
-      detail: "Auto · 155.7k tokens",
+      detail: "516k tokens · 900-token summary",
+      derivedNote: "Computed from several provider counts: tokens before",
       micro: false,
+      summary: RESUME,
     });
+    // A marker's text is a label, however long.
+    expect(describeCompaction({ content_text: SUMMARY, compaction: { key: "m", part: "marker" } }).summary).toBeNull();
+  });
+
+  it("says so when the provider stored the summary encrypted", () => {
+    const described = describeCompaction({
+      content_text: "Conversation compacted",
+      compaction: { key: "resp_1", part: "whole", pre_tokens: 240_000, summary: "encrypted" },
+    });
+    expect(described.detail).toBe("240k tokens · summary encrypted by the provider");
+    expect(described.summary).toBeNull();
+  });
+
+  it("reads a microcompact", () => {
     expect(
-      describeCompaction({ content_text: "Microcompacted tool outputs [trigger=auto pre_tokens=180000 tokens_saved=42000]" }),
-    ).toMatchObject({ title: "Context microcompacted", detail: "Auto · 180k tokens · 42k saved", micro: true });
+      describeCompaction({ content_text: "Context microcompacted", compaction: { key: "u", part: "marker", kind: "micro", tokens_saved: 42_000 } }),
+    ).toMatchObject({ title: "Context microcompacted", detail: "42k saved", micro: true });
   });
 
-  it("serves a provider's own summary as the summary, not as the detail line", () => {
-    const resume = "# Resuming from a compaction\n\nYou are continuing work on the task described above.";
-    expect(describeCompaction({ content_text: resume, compaction: { pre_tokens: 516_045, post_tokens: 6_243 } })).toEqual({
+  it("draws a row with no served object as a bare divider", () => {
+    expect(describeCompaction({ content_text: "Conversation compacted [trigger=auto pre_tokens=155708]" })).toEqual({
       title: "Context compacted",
-      detail: "516k → 6.2k tokens",
+      detail: null,
+      derivedNote: null,
       micro: false,
-      summary: resume,
-    });
-  });
-
-  it("takes the summary from a folded summary row", () => {
-    expect(describeCompaction({ content_text: "Conversation compacted" }, { content_text: SUMMARY }).summary).toBe(SUMMARY);
-  });
-
-  it("treats a short one-line note as a detail, not a summary", () => {
-    expect(isCompactionSummaryText("Conversation compacted at checkpoint")).toBe(false);
-    expect(describeCompaction({ content_text: "Conversation compacted at checkpoint" })).toMatchObject({
-      detail: "Conversation compacted at checkpoint",
       summary: null,
     });
   });
 });
 
 describe("compaction rows in the timeline", () => {
-  it("folds Claude's boundary and its summary row into one item", () => {
-    const model = buildTimelineModel([
-      event(1, {
-        interaction_kind: "compaction_boundary",
-        content_text: "Conversation compacted",
-        compaction: { trigger: "manual", pre_tokens: 167_000, micro: false },
-      }),
-      event(2, { role: "user", interaction_kind: "compaction_boundary", content_text: SUMMARY }),
-    ]);
+  const marker = (id: number, extra: Record<string, unknown> = {}) =>
+    event(id, {
+      interaction_kind: "compaction_boundary",
+      content_text: "Conversation compacted",
+      compaction: { key: "m1", part: "marker", trigger: "manual", pre_tokens: 167_000, ...extra },
+    });
+  const summary = (id: number, key = "m1") =>
+    event(id, { role: "user", interaction_kind: "compaction_boundary", content_text: SUMMARY, compaction: { key, part: "summary", summary: "text" } });
+
+  it("folds records that share a key into one item", () => {
+    const model = buildTimelineModel([marker(1), event(2, { role: "assistant", content_text: "ok" }), summary(3)]);
     const compactions = model.items.filter((item) => item.kind === "compaction");
     expect(compactions).toHaveLength(1);
     const [item] = compactions;
     expect(item.kind === "compaction" && item.event.id).toBe(1);
-    expect(item.kind === "compaction" && item.summary?.id).toBe(2);
-    expect(model.eventIdToSelectionKey.get(2)).toBe("compaction:1");
+    expect(item.kind === "compaction" && item.parts?.map((part) => part.id)).toEqual([3]);
+    expect(model.eventIdToSelectionKey.get(3)).toBe("compaction:1");
+  });
+
+  it("joins a summary keyed by an ancestor the marker covers", () => {
+    const model = buildTimelineModel([marker(1, { covers: ["att-1", "att-2"] }), summary(2, "att-2")]);
+    expect(model.items.filter((item) => item.kind === "compaction")).toHaveLength(1);
   });
 
   it("keeps the numbers when they sit on the summary row (OpenCode)", () => {
     const items = [
-      event(1, { interaction_kind: "compaction_boundary", content_text: "Conversation compacted" }),
+      event(1, { interaction_kind: "compaction_boundary", content_text: "Conversation compacted", compaction: { key: "msg_c1", part: "marker", trigger: "auto" } }),
       event(2, {
         interaction_kind: "compaction_boundary",
         content_text: SUMMARY,
-        compaction: { pre_tokens: 151_200, post_tokens: 900, micro: false },
+        compaction: { key: "msg_c1", part: "summary", summary: "text", pre_tokens: 151_200, summary_tokens: 900, derived: ["pre_tokens"] },
       }),
     ];
     const rows = presentTranscript({ items }).filter((row) => row.kind === "compaction");
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ subtitle: "151.2k → 900 tokens", body: SUMMARY });
+    expect(rows[0]).toMatchObject({ subtitle: "Auto · 151.2k tokens · 900-token summary", body: SUMMARY });
   });
 
-  it("keeps two separate compactions as two rows", () => {
-    const model = buildTimelineModel([
-      event(1, { interaction_kind: "compaction_boundary", content_text: SUMMARY }),
-      event(2, { interaction_kind: "compaction_boundary", content_text: SUMMARY }),
-    ]);
-    expect(model.items.filter((item) => item.kind === "compaction")).toHaveLength(2);
+  it("keeps every summary record of one compaction", () => {
+    const second = event(4, { role: "user", interaction_kind: "compaction_boundary", content_text: "Second block.", compaction: { key: "m1", part: "summary", summary: "text" } });
+    const rows = presentTranscript({ items: [marker(1), summary(3), second] }).filter((row) => row.kind === "compaction");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ body: `${SUMMARY}\n\nSecond block.` });
   });
 
-  it("never folds a microcompact into a full compaction", () => {
-    const model = buildTimelineModel([
-      event(1, { interaction_kind: "compaction_boundary", content_text: "Context microcompacted", compaction: { micro: true, tokens_saved: 9_000 } }),
-      event(2, { interaction_kind: "compaction_boundary", content_text: SUMMARY }),
-    ]);
+  it("keeps compactions with different keys apart, adjacent or not", () => {
+    const model = buildTimelineModel([marker(1), summary(2, "m2")]);
     expect(model.items.filter((item) => item.kind === "compaction")).toHaveLength(2);
   });
 
   it("hands iOS the same title, detail and summary", () => {
-    const items = [
-      event(1, {
-        interaction_kind: "compaction_boundary",
-        content_text: "Conversation compacted",
-        compaction: { trigger: "auto", pre_tokens: 167_000, post_tokens: 9_000, micro: false },
-      }),
-      event(2, { role: "user", interaction_kind: "compaction_boundary", content_text: SUMMARY }),
-    ];
+    const items = [marker(1, { trigger: "auto", post_tokens: 9_000 }), summary(2)];
     const rows = presentTranscript({ items }).filter((row) => row.kind === "compaction");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ title: "Context compacted", subtitle: "Auto · 167k → 9k tokens", body: SUMMARY });

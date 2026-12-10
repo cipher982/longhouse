@@ -13,6 +13,7 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import zstandard
@@ -81,7 +82,7 @@ class RenderRecord:
     # Canonical item facts (engine/src/pipeline/items.rs): phase and its
     # source, reasoning visibility, tool intent, turn end, tool outcome. None when the parser
     # asserts nothing, which keeps such records byte-identical.
-    item: dict[str, str] | None = None
+    item: dict[str, Any] | None = None
 
 
 # The item facts a parser may assert and the values each may take.
@@ -99,7 +100,17 @@ ITEM_FACT_VALUES: dict[str, frozenset[str] | None] = {
     # The Longhouse send a user row is (its client_request_id), where the
     # provider recorded the id with the text: a steer delivered by a hook.
     "input_id": None,
+    # A context compaction record: an object, checked by _validate_compaction.
+    "compaction": None,
 }
+# engine/src/pipeline/items.rs CompactionFacts.
+COMPACTION_PARTS = frozenset({"marker", "summary", "whole"})
+COMPACTION_KINDS = frozenset({"full", "micro"})
+COMPACTION_SUMMARIES = frozenset({"text", "encrypted"})
+COMPACTION_COUNTS = ("pre_tokens", "post_tokens", "summary_tokens", "tokens_saved", "duration_ms")
+_COMPACTION_KEYS = frozenset({"key", "part", "kind", "trigger", "summary", "derived", "covers", *COMPACTION_COUNTS})
+MAX_COMPACTION_ID_BYTES = 255
+MAX_COMPACTION_COVERS = 256
 MAX_INTENT_BYTES = 2048
 # Any client_request_id the server accepts (at most 64 bytes; wake ids carry `:`).
 _INPUT_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._:-]{0,127}")
@@ -235,10 +246,39 @@ def _record_payload(record: RenderRecord) -> dict[str, object]:
     return payload
 
 
+def _is_compaction_id(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and len(value.encode("utf-8")) <= MAX_COMPACTION_ID_BYTES
+
+
+def _validate_compaction(value: object) -> None:
+    if not isinstance(value, dict) or not set(value) <= _COMPACTION_KEYS:
+        raise RenderObjectValidationError("render item compaction is not a known shape")
+    if not _is_compaction_id(value.get("key")):
+        raise RenderObjectValidationError("render item compaction needs a key")
+    if value.get("part") not in COMPACTION_PARTS or value.get("kind") not in COMPACTION_KINDS:
+        raise RenderObjectValidationError("render item compaction part or kind is not a known value")
+    if "summary" in value and value["summary"] not in COMPACTION_SUMMARIES:
+        raise RenderObjectValidationError("render item compaction summary is not a known value")
+    if "trigger" in value and not (isinstance(value["trigger"], str) and 0 < len(value["trigger"]) <= 32):
+        raise RenderObjectValidationError("render item compaction trigger is not a short string")
+    for field in COMPACTION_COUNTS:
+        if field in value and (type(value[field]) is not int or value[field] < 0):
+            raise RenderObjectValidationError(f"render item compaction {field} is not a count")
+    derived = value.get("derived", [])
+    if not isinstance(derived, list) or not all(field in COMPACTION_COUNTS for field in derived):
+        raise RenderObjectValidationError("render item compaction derived names an unknown count")
+    covers = value.get("covers", [])
+    if not isinstance(covers, list) or len(covers) > MAX_COMPACTION_COVERS or not all(_is_compaction_id(c) for c in covers):
+        raise RenderObjectValidationError("render item compaction covers is not a bounded id list")
+
+
 def _validate_item(item: object) -> None:
     if not isinstance(item, dict) or not item or not set(item) <= set(ITEM_FACT_VALUES):
         raise RenderObjectValidationError("render item facts are not a known shape")
     for field, value in item.items():
+        if field == "compaction":
+            _validate_compaction(value)
+            continue
         allowed = ITEM_FACT_VALUES[field]
         if not isinstance(value, str) or (allowed is not None and value not in allowed):
             raise RenderObjectValidationError(f"render item {field} is not a known value")

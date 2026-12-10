@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   summarizeApiError,
-  summarizeCompactionNotice,
   summarizeProviderNotice,
   summarizeTaskNotification,
 } from "../providerNotice";
@@ -78,44 +77,6 @@ describe("summarizeProviderNotice", () => {
     for (const empty of [null, undefined, "", " \n "]) {
       expect(summarizeProviderNotice(empty)).toEqual({ title: "Provider update", hint: null, body: null });
     }
-  });
-});
-
-describe("summarizeCompactionNotice", () => {
-  it("formats Claude compact metadata hints concisely", () => {
-    expect(summarizeCompactionNotice("Conversation compacted [trigger=auto pre_tokens=155708]")).toEqual({
-      title: "Context compacted",
-      detail: "Auto · 155.7k tokens",
-    });
-  });
-
-  it("handles bare default compaction text without extra chrome", () => {
-    expect(summarizeCompactionNotice("Conversation compacted")).toEqual({
-      title: "Context compacted",
-      detail: null,
-    });
-    expect(summarizeCompactionNotice(null)).toEqual({
-      title: "Context compacted",
-      detail: null,
-    });
-  });
-
-  it("preserves provider-authored compaction summary text", () => {
-    expect(summarizeCompactionNotice("Earlier work focused on parser migration.\nSecond line.")).toEqual({
-      title: "Context compacted",
-      detail: "Earlier work focused on parser migration.",
-    });
-  });
-
-  it("formats Claude microcompact boundaries", () => {
-    expect(summarizeCompactionNotice("Context microcompacted [trigger=auto tokens_saved=14200]")).toEqual({
-      title: "Context microcompacted",
-      detail: "Auto · 14.2k saved",
-    });
-    expect(summarizeCompactionNotice("Context microcompacted")).toEqual({
-      title: "Context microcompacted",
-      detail: null,
-    });
   });
 });
 

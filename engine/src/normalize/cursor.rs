@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::pipeline::items::{
-    description_intent, EndReason, ItemFacts, Phase, PhaseSource, Visibility,
+    description_intent, CompactionFacts, CompactionPart, CompactionSummary, EndReason, ItemFacts,
+    Phase, PhaseSource, Visibility,
 };
 
 pub(crate) fn cursor_message_blocks(message: &Value) -> Vec<Value> {
@@ -251,7 +252,11 @@ pub(crate) fn render_cursor_records(
                 ),
             };
             let item = if is_compaction_summary && kind == "text" {
-                ItemFacts::compaction()
+                // One record is the whole compaction; the store keeps no
+                // token counts for it.
+                let mut facts = CompactionFacts::new(blob_id.as_str(), CompactionPart::Whole);
+                facts.summary = Some(CompactionSummary::Text);
+                ItemFacts::compaction(facts)
             } else {
                 cursor_block_item(kind, &event_role, block, &phase)
             };
@@ -553,7 +558,9 @@ mod compaction_tests {
             summary.interaction_kind.as_deref(),
             Some("compaction_boundary")
         );
-        assert_eq!(summary.item, ItemFacts::compaction());
+        let mut expected = CompactionFacts::new("b-summary", CompactionPart::Whole);
+        expected.summary = Some(CompactionSummary::Text);
+        assert_eq!(summary.item, ItemFacts::compaction(expected));
         assert!(summary
             .content_text
             .as_deref()

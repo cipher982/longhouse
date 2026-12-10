@@ -81,8 +81,8 @@ export type TimelineItem =
   | {
       kind: "compaction";
       event: AgentEvent;
-      /** The provider's separate summary row folded into this boundary (Claude's isCompactSummary). */
-      summary?: AgentEvent;
+      /** The compaction's other records (Claude's summary row), folded in by key, in order. */
+      parts?: AgentEvent[];
     }
   | {
       kind: "provider_notification";

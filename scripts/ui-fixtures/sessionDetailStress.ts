@@ -54,6 +54,7 @@ type AgentEvent = {
   tool_call_id: string | null;
   tool_call_state?: "running" | "completed" | "dropped" | null;
   tool_presentation?: JsonObject | null;
+  compaction?: JsonObject | null;
   timestamp: string;
   in_active_context?: boolean;
   branch_id?: number | null;
@@ -1633,8 +1634,16 @@ export function buildSessionBackgroundNoticesFixture(): SessionDetailFixture {
     notice(3014, "2026-04-15T16:04:10Z", PROVIDER_NOTICE_TEXT.OMP_SHORT),
     makeEvent(3015, "system", "2026-04-15T16:04:30Z", {
       interaction_kind: "compaction_boundary",
-      content_text: "Conversation compacted [trigger=auto pre_tokens=155708]",
-    }),
+      content_text: "Conversation compacted",
+      compaction: { key: "cb-3015", part: "marker", kind: "full", trigger: "auto", pre_tokens: 155_708, post_tokens: 9_412, duration_ms: 41_000 },
+    } as Partial<AgentEvent>),
+    makeEvent(3017, "system", "2026-04-15T16:04:31Z", {
+      interaction_kind: "compaction_boundary",
+      content_text:
+        "This session is being continued from a previous conversation that ran out of context.\n\n" +
+        "Summary:\n1. Primary request: find out why three alerting jobs stopped paging.\n2. Checked the registry and the factory deploy; both healthy.",
+      compaction: { key: "cb-3015", part: "summary", kind: "full", summary: "text" },
+    } as Partial<AgentEvent>),
     makeEvent(3016, "assistant", "2026-04-15T16:05:00Z", {
       content_text: "None of the three alerting jobs is broken: the registry is healthy and the factory deploy finished green.",
       turn_end: { duration_ms: 300_000, ended_at: "2026-04-15T16:05:01Z", message_count: 14 },
@@ -3333,8 +3342,9 @@ export function buildSessionClaudeFidelityFixture(): SessionDetailFixture {
     } as Partial<AgentEvent>),
     makeEvent(nextId++, "system", at("16:10:15"), {
       interaction_kind: "compaction_boundary",
-      content_text: "Context microcompacted [trigger=auto tokens_saved=14200]",
-    }),
+      content_text: "Context microcompacted",
+      compaction: { key: "mc-1", part: "marker", kind: "micro", trigger: "auto", tokens_saved: 14_200 },
+    } as Partial<AgentEvent>),
     makeEvent(nextId++, "assistant", at("16:11:40"), {
       content_text: "All 3 background workers report clean parity; waiting on final bench log stream.",
       message_phase: "final_answer",

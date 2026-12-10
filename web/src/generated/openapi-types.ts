@@ -3825,6 +3825,86 @@ export interface components {
             password: string;
         };
         /**
+         * CompactionResponse
+         * @description One context compaction record, as the provider wrote it.
+         *
+         *     Rows that share ``key`` are parts of one compaction; a marker's ``covers``
+         *     lists the other keys its summary may carry. Every count is one the
+         *     provider recorded, except those named in ``derived``. Spec:
+         *     control-plane/docs/specs/context-compaction.md.
+         */
+        CompactionResponse: {
+            /**
+             * Key
+             * @description The provider's own id for the compaction
+             */
+            key: string;
+            /**
+             * Part
+             * @description marker (the boundary), summary (the text the agent resumed from), or whole (both in one record)
+             * @enum {string}
+             */
+            part: "marker" | "summary" | "whole";
+            /**
+             * Kind
+             * @description full (the conversation replaced by a summary) or micro (old tool output cleared, conversation kept)
+             * @default full
+             * @enum {string}
+             */
+            kind: "full" | "micro";
+            /**
+             * Trigger
+             * @description auto or manual, as the provider named it
+             */
+            trigger?: string | null;
+            /**
+             * Pre Tokens
+             * @description Context tokens before the compaction
+             */
+            pre_tokens?: number | null;
+            /**
+             * Post Tokens
+             * @description Context tokens after the compaction
+             */
+            post_tokens?: number | null;
+            /**
+             * Summary Tokens
+             * @description Tokens the provider spent writing the summary
+             */
+            summary_tokens?: number | null;
+            /**
+             * Tokens Saved
+             * @description Tokens a microcompact cleared
+             */
+            tokens_saved?: number | null;
+            /**
+             * Duration Ms
+             * @description How long the compaction took
+             */
+            duration_ms?: number | null;
+            /**
+             * Summary
+             * @description text when this row's content_text is the summary; encrypted when the provider stored it unreadable
+             */
+            summary?: ("text" | "encrypted") | null;
+            /**
+             * Derived
+             * @description Counts computed from several provider fields rather than recorded
+             */
+            derived?: string[];
+            /**
+             * Covers
+             * @description Other keys that name this same compaction
+             */
+            covers?: string[];
+            /**
+             * Legacy
+             * @description Read from a render made before the engine recorded compactions; key is the row's own
+             * @default false
+             */
+            legacy: boolean;
+        };
+        /**
          * ConfigureTestSessionRuntimeRequest
          * @description Test-only session runtime override for Playwright coverage.
          */
@@ -4369,13 +4449,8 @@ export interface components {
             api_error?: {
                 [key: string]: unknown;
             } | null;
-            /**
-             * Compaction
-             * @description On a compaction_boundary row, what the provider reported about the compaction: trigger (auto|manual), pre_tokens, post_tokens, tokens_saved, duration_ms, replacement_items, and micro (old tool output cleared rather than the conversation summarized). Keys the provider did not report are absent.
-             */
-            compaction?: {
-                [key: string]: unknown;
-            } | null;
+            /** @description On a compaction_boundary row, the compaction this row records (or is part of) */
+            compaction?: components["schemas"]["CompactionResponse"] | null;
             /**
              * Machine Sleep
              * @description When this row says the session's machine was asleep: machine, slept_at, woke_at
@@ -4767,9 +4842,9 @@ export interface components {
         ItemFactsResponse: {
             /**
              * Kind
-             * @description reasoning, turn_end, or tool_start (a provisional tool call its complete call row replaces); absent for ordinary rows
+             * @description reasoning, turn_end, tool_start (a provisional tool call its complete call row replaces), or compaction (the event's compaction object describes it); absent for ordinary rows
              */
-            kind?: ("reasoning" | "turn_end" | "tool_start") | null;
+            kind?: ("reasoning" | "turn_end" | "tool_start" | "compaction") | null;
             /**
              * Phase
              * @description Assistant text: narration inside a turn, or its answer

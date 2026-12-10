@@ -75,8 +75,8 @@
       "at": "2026-11-14T22:03:01Z",
       "source_offset": 2613,
       "payload": {
-        "post_tokens": 700,
-        "pre_tokens": 13100
+        "pre_tokens": 13100,
+        "summary_tokens": 700
       }
     },
     {

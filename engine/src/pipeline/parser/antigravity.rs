@@ -953,14 +953,14 @@ fn extract_antigravity_record(
         let count = |value: &Option<Value>| value.as_ref().and_then(Value::as_u64);
         let pre = count(&obj.input_tokens)
             .map(|input| input + count(&obj.cache_read_tokens).unwrap_or(0));
-        let post = count(&obj.output_tokens);
-        if pre.is_some() || post.is_some() {
+        let summary = count(&obj.output_tokens);
+        if pre.is_some() {
             let mut payload = serde_json::Map::new();
             if let Some(pre) = pre {
                 payload.insert("pre_tokens".to_string(), json!(pre));
             }
-            if let Some(post) = post {
-                payload.insert("post_tokens".to_string(), json!(post));
+            if let Some(summary) = summary {
+                payload.insert("summary_tokens".to_string(), json!(summary));
             }
             push_bounded_provider_fact(
                 facts,

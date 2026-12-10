@@ -192,11 +192,12 @@ async def recover_render_interaction_kinds(
 
 
 def _parser_asserted_kind(record: Any) -> bool:
-    """A row whose item facts name it reasoning or a turn end was classified by
-    the parser from its own raw record; raw replay cannot improve on that."""
+    """A row whose item facts name it reasoning, a turn end or a compaction was
+    classified by the parser from its own raw record; raw replay cannot improve
+    on that."""
 
     item = getattr(record, "item", None)
-    return isinstance(item, Mapping) and item.get("kind") in {"reasoning", "turn_end"}
+    return isinstance(item, Mapping) and item.get("kind") in {"reasoning", "turn_end", "compaction"}
 
 
 def _claude_sequence_candidate_ordinals(*, raw_records: tuple[object, ...], records: tuple[object, ...]) -> set[int]:

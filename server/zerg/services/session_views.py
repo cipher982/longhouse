@@ -1617,12 +1617,45 @@ class ToolPresentationResponse(UTCBaseModel):
     shell_summary: Optional[ShellCommandSummaryResponse] = None
 
 
+class CompactionResponse(UTCBaseModel):
+    """One context compaction record, as the provider wrote it.
+
+    Rows that share ``key`` are parts of one compaction; a marker's ``covers``
+    lists the other keys its summary may carry. Every count is one the
+    provider recorded, except those named in ``derived``. Spec:
+    control-plane/docs/specs/context-compaction.md.
+    """
+
+    key: str = Field(..., description="The provider's own id for the compaction")
+    part: Literal["marker", "summary", "whole"] = Field(
+        ..., description="marker (the boundary), summary (the text the agent resumed from), or whole (both in one record)"
+    )
+    kind: Literal["full", "micro"] = Field(
+        "full", description="full (the conversation replaced by a summary) or micro (old tool output cleared, conversation kept)"
+    )
+    trigger: Optional[str] = Field(None, description="auto or manual, as the provider named it")
+    pre_tokens: Optional[int] = Field(None, description="Context tokens before the compaction")
+    post_tokens: Optional[int] = Field(None, description="Context tokens after the compaction")
+    summary_tokens: Optional[int] = Field(None, description="Tokens the provider spent writing the summary")
+    tokens_saved: Optional[int] = Field(None, description="Tokens a microcompact cleared")
+    duration_ms: Optional[int] = Field(None, description="How long the compaction took")
+    summary: Optional[Literal["text", "encrypted"]] = Field(
+        None, description="text when this row's content_text is the summary; encrypted when the provider stored it unreadable"
+    )
+    derived: List[str] = Field(default_factory=list, description="Counts computed from several provider fields rather than recorded")
+    covers: List[str] = Field(default_factory=list, description="Other keys that name this same compaction")
+    legacy: bool = Field(False, description="Read from a render made before the engine recorded compactions; key is the row's own")
+
+
 class ItemFactsResponse(UTCBaseModel):
     """Canonical item facts the host normalizer asserted for one row."""
 
-    kind: Optional[Literal["reasoning", "turn_end", "tool_start"]] = Field(
+    kind: Optional[Literal["reasoning", "turn_end", "tool_start", "compaction"]] = Field(
         None,
-        description="reasoning, turn_end, or tool_start (a provisional tool call its complete call row replaces); absent for ordinary rows",
+        description=(
+            "reasoning, turn_end, tool_start (a provisional tool call its complete call row replaces), "
+            "or compaction (the event's compaction object describes it); absent for ordinary rows"
+        ),
     )
     phase: Optional[Literal["commentary", "final"]] = Field(None, description="Assistant text: narration inside a turn, or its answer")
     phase_source: Optional[Literal["native", "derived"]] = Field(
@@ -1733,14 +1766,9 @@ class EventResponse(UTCBaseModel):
         None,
         description="Provider API error and retry notice metadata when applicable",
     )
-    compaction: Optional[dict[str, Any]] = Field(
+    compaction: Optional[CompactionResponse] = Field(
         None,
-        description=(
-            "On a compaction_boundary row, what the provider reported about the compaction: "
-            "trigger (auto|manual), pre_tokens, post_tokens, tokens_saved, duration_ms, replacement_items, "
-            "and micro (old tool output cleared rather than the conversation summarized). Keys the provider "
-            "did not report are absent."
-        ),
+        description="On a compaction_boundary row, the compaction this row records (or is part of)",
     )
     machine_sleep: Optional[dict[str, Any]] = Field(
         None,

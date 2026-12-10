@@ -2837,11 +2837,11 @@
         },
         "context.compaction": {
           "disposition": "implemented",
-          "raw_source": "opencode.db part type compaction (the marker) + assistant message summary: true (the summary; its tokens give pre/post)",
+          "raw_source": "opencode.db part type compaction (the marker) + assistant message summary: true (the summary, keyed by its parentID; its input plus cache tokens give pre_tokens, derived, and its output tokens the summary size)",
           "fixture": "engine/tests/fixtures/golden/opencode/compaction.json",
           "canary": "opencode_transcript_signals",
           "trigger": "slash_compact",
-          "owner_action": "shapes from the SDK types (CompactionPart, AssistantMessage.summary); confirm on the first real compaction and add a golden fixture"
+          "owner_action": "shapes from the SDK types (CompactionPart, AssistantMessage.summary); confirm against the first real opencode.db compaction"
         },
         "input.queue": {
           "disposition": "upstream_absent",

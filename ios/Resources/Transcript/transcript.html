@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-41jDiH8iDcm4/86xJpHIIy4rlg7zm50tYLoc/j9Moo0='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9oM257E5Nwxa1nILTDFmew9ExQ5LvCDMymceYrUgt+w='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2191,57 +2191,6 @@ summary:has(> .run-dot) {
 			title: header,
 			hint: first !== null && more > 0 ? `${first} … ${more} more line${more === 1 ? "" : "s"}` : first,
 			body: rest.join("\n").replace(/^(?:[ \t]*\n)+/, "").trimEnd()
-		};
-	}
-	function formatCompactTokenCount(rawCount) {
-		const value = Number(rawCount);
-		if (!Number.isFinite(value) || value <= 0) return `${rawCount} tokens`;
-		if (value >= 1e3) return `${(value / 1e3).toFixed(1).replace(/\.0$/, "")}k tokens`;
-		return `${Math.round(value)} tokens`;
-	}
-	function summarizeCompactionNotice(text) {
-		const trimmed = (text ?? "").trim();
-		if (!trimmed || trimmed === "Conversation compacted") return {
-			title: "Context compacted",
-			detail: null
-		};
-		const microMatch = trimmed.match(/^(?:Context microcompacted|Microcompacted(?:\s+[^[]+?)?)\s*(?:\[(.+)\])?$/i);
-		if (microMatch) {
-			const tokens = [];
-			for (const part of (microMatch[1] ?? "").split(/\s+/)) {
-				const [key, rawValue] = part.split("=", 2);
-				if (!rawValue) continue;
-				if (key === "trigger") tokens.push(rawValue.charAt(0).toUpperCase() + rawValue.slice(1));
-				else if (key === "tokens_saved" || key === "tokensSaved") tokens.push(`${formatCompactTokenCount(rawValue).replace(/\s+tokens$/, "")} saved`);
-				else if (key === "pre_tokens") tokens.push(formatCompactTokenCount(rawValue));
-				else if (key === "duration_ms") tokens.push(`${rawValue}ms`);
-				else tokens.push(`${key}=${rawValue}`);
-			}
-			return {
-				title: "Context microcompacted",
-				detail: tokens.length > 0 ? tokens.join(" · ") : null
-			};
-		}
-		const bracketMatch = trimmed.match(/^Conversation compacted\s+\[(.+)\]$/i);
-		if (bracketMatch) {
-			const tokens = [];
-			for (const part of bracketMatch[1].split(/\s+/)) {
-				const [key, rawValue] = part.split("=", 2);
-				if (!rawValue) continue;
-				if (key === "trigger") tokens.push(rawValue.charAt(0).toUpperCase() + rawValue.slice(1));
-				else if (key === "pre_tokens") tokens.push(formatCompactTokenCount(rawValue));
-				else if (key === "duration_ms") tokens.push(`${rawValue}ms`);
-				else tokens.push(`${key}=${rawValue}`);
-			}
-			return {
-				title: "Context compacted",
-				detail: tokens.length > 0 ? tokens.join(" · ") : null
-			};
-		}
-		const firstLine = trimmed.replace(/\r\n?/g, "\n").split("\n").map((line) => line.trim()).find((line) => line.length > 0);
-		return {
-			title: "Context compacted",
-			detail: firstLine ? ellipsize(firstLine, TITLE_MAX_CHARS) : null
 		};
 	}
 	function formatCompactTokenUnit(tokens) {
@@ -5204,42 +5153,78 @@ summary:has(> .run-dot) {
 	};
 	//#endregion
 	//#region src/shared/session/model/compaction.ts
-	/** A boundary marker's own text: a stock label, optionally with legacy `[key=value]` hints. */
-	var STOCK_LABEL = /^(?:conversation compacted|context compacted|context microcompacted|microcompacted[^\n[]*)\s*(?:\[[^\]\n]*\])?$/i;
-	/** Shorter single-line text is a one-line note (Claude's `summary` title row), not a resumable summary. */
-	var SUMMARY_MIN_CHARS = 200;
-	/** True when the row's text is the summary the agent resumed from rather than a label. */
-	function isCompactionSummaryText(text) {
-		const trimmed = (text ?? "").trim();
-		if (!trimmed || STOCK_LABEL.test(trimmed)) return false;
-		return trimmed.includes("\n") || trimmed.length >= SUMMARY_MIN_CHARS;
+	var COUNT_LABELS = {
+		pre_tokens: "tokens before",
+		post_tokens: "tokens after",
+		summary_tokens: "summary tokens",
+		tokens_saved: "tokens saved",
+		duration_ms: "duration"
+	};
+	/** The compaction a record belongs to, with a marker's `covers` resolved. */
+	function compactionKey(event, aliases) {
+		const key = event.compaction?.key;
+		if (!key) return null;
+		return aliases.get(key) ?? key;
+	}
+	/** Keys a marker says name the same compaction (Claude summaries parsed in a later chunk). */
+	function compactionAliases(events) {
+		const aliases = /* @__PURE__ */ new Map();
+		for (const event of events) {
+			const compaction = event.compaction;
+			if (!compaction?.covers) continue;
+			for (const covered of compaction.covers) aliases.set(covered, compaction.key);
+		}
+		return aliases;
 	}
 	function capitalize(value) {
 		return value.charAt(0).toUpperCase() + value.slice(1);
 	}
-	function structuredDetail(facts) {
+	/** The records' facts as one: a count comes from the first record that has it. */
+	function merged(records) {
+		const out = {
+			...records[0],
+			derived: []
+		};
+		for (const field of Object.keys(COUNT_LABELS)) {
+			const source = records.find((record) => record[field] != null);
+			out[field] = source ? source[field] : null;
+			if (source?.derived?.includes(field)) out.derived.push(field);
+		}
+		out.trigger = records.find((record) => record.trigger)?.trigger ?? null;
+		out.kind = records.some((record) => record.kind === "micro") ? "micro" : "full";
+		out.summary = records.find((record) => record.summary === "text")?.summary ?? records.find((record) => record.summary)?.summary ?? null;
+		return out;
+	}
+	function detailLine(facts) {
 		const parts = [];
 		if (facts.trigger) parts.push(capitalize(facts.trigger));
 		const pre = facts.pre_tokens;
 		const post = facts.post_tokens;
 		if (pre != null && post != null) parts.push(`${formatCompactTokens(pre)} → ${formatCompactTokens(post)} tokens`);
 		else if (pre != null) parts.push(`${formatCompactTokens(pre)} tokens`);
+		if (facts.summary_tokens != null) parts.push(`${formatCompactTokens(facts.summary_tokens)}-token summary`);
 		if (facts.tokens_saved != null) parts.push(`${formatCompactTokens(facts.tokens_saved)} saved`);
 		if (facts.duration_ms != null && facts.duration_ms > 0) parts.push(formatTurnDuration(facts.duration_ms));
+		if (facts.summary === "encrypted") parts.push("summary encrypted by the provider");
 		return parts.length > 0 ? parts.join(" · ") : null;
 	}
-	function describeCompaction(event, summaryEvent) {
-		const ownText = event.content_text ?? "";
-		const ownIsSummary = isCompactionSummaryText(ownText);
-		const summarySource = ownIsSummary ? ownText : summaryEvent?.content_text;
-		const summary = isCompactionSummaryText(summarySource) ? (summarySource ?? "").trim() : null;
-		const legacy = ownIsSummary ? null : summarizeCompactionNotice(ownText);
-		const facts = event.compaction ?? summaryEvent?.compaction ?? null;
-		const micro = facts?.micro ?? legacy?.title === "Context microcompacted";
-		const detail = (facts ? structuredDetail(facts) : null) ?? legacy?.detail ?? null;
+	function describeCompaction(event, parts) {
+		const rows = [event, ...parts ?? []];
+		const records = rows.map((row) => row.compaction).filter((record) => record != null);
+		if (records.length === 0) return {
+			title: "Context compacted",
+			detail: null,
+			derivedNote: null,
+			micro: false,
+			summary: null
+		};
+		const facts = merged(records);
+		const summary = rows.filter((row) => row.compaction?.summary === "text").map((row) => row.content_text?.trim() ?? "").filter(Boolean).join("\n\n") || null;
+		const micro = facts.kind === "micro";
 		return {
 			title: micro ? "Context microcompacted" : "Context compacted",
-			detail,
+			detail: detailLine(facts),
+			derivedNote: facts.derived.length > 0 ? `Computed from several provider counts: ${facts.derived.map((field) => COUNT_LABELS[field] ?? field).join(", ")}` : null,
 			micro,
 			summary
 		};
@@ -6126,26 +6111,14 @@ summary:has(> .run-dot) {
 		return taskId;
 	}
 	/**
-	* One compaction, one row: a provider that writes a boundary and then the
-	* summary it resumed from (Claude) gets both folded together. The boundary
-	* stays the row's event (it carries the served numbers); the summary rides
-	* along. Two boundaries, two summaries or a microcompact never fold.
+	* One compaction, one row: records that share the provider's key (Claude's
+	* boundary and the summary it resumed from) fold into the first one's row,
+	* every record kept in order.
 	*/
-	function foldCompaction(previous, event) {
-		if (previous?.kind !== "compaction" || previous.summary) return null;
-		if (previous.event.compaction?.micro || event.compaction?.micro) return null;
-		const previousIsSummary = isCompactionSummaryText(previous.event.content_text);
-		if (previousIsSummary === isCompactionSummaryText(event.content_text)) return null;
-		const boundaryText = previousIsSummary ? event.content_text : previous.event.content_text;
-		if (/microcompact/i.test(boundaryText ?? "")) return null;
-		return previousIsSummary ? {
-			kind: "compaction",
-			event,
-			summary: previous.event
-		} : {
-			kind: "compaction",
-			event: previous.event,
-			summary: event
+	function foldCompaction(item, event) {
+		return {
+			...item,
+			parts: [...item.parts ?? [], event]
 		};
 	}
 	function groupTaskStreams(items, eventIdToSelectionKey) {
@@ -6240,6 +6213,8 @@ summary:has(> .run-dot) {
 			else eventIdToSelectionKey.set(event.id, `message:${event.id}`);
 		}
 		const items = [];
+		const aliases = compactionAliases(projectionItems.flatMap((projectionItem) => projectionItem.kind === "event" && projectionItem.event ? [projectionItem.event] : []));
+		const compactionAt = /* @__PURE__ */ new Map();
 		const toolItems = [];
 		for (const projectionItem of projectionItems) {
 			if (projectionItem.kind === "seam") {
@@ -6271,15 +6246,20 @@ summary:has(> .run-dot) {
 				continue;
 			}
 			if (event.interaction_kind === "compaction_boundary") {
-				const folded = foldCompaction(items[items.length - 1], event);
-				if (folded) {
-					items[items.length - 1] = folded;
-					const absorbed = folded.summary ?? event;
-					eventIdToSelectionKey.set(absorbed.id, `compaction:${folded.event.id}`);
-				} else items.push({
-					kind: "compaction",
-					event
-				});
+				const key = compactionKey(event, aliases);
+				const at = key == null ? void 0 : compactionAt.get(key);
+				if (at === void 0) {
+					if (key != null) compactionAt.set(key, items.length);
+					items.push({
+						kind: "compaction",
+						event
+					});
+					continue;
+				}
+				const item = items[at];
+				const folded = foldCompaction(item, event);
+				items[at] = folded;
+				eventIdToSelectionKey.set(event.id, `compaction:${folded.event.id}`);
 				continue;
 			}
 			if (event.interaction_kind === "provider_notification") {
@@ -7452,7 +7432,7 @@ summary:has(> .run-dot) {
 				return row;
 			case "compaction": {
 				row = baseRow(id, "compaction");
-				const compaction = describeCompaction(item.event, item.summary);
+				const compaction = describeCompaction(item.event, item.parts);
 				row.title = compaction.title;
 				setIf(row, "subtitle", compaction.detail);
 				setIf(row, "body", compaction.summary);

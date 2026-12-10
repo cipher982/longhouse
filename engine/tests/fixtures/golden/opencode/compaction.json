@@ -1,7 +1,13 @@
 {
  "comment": "OpenCode compaction: the CompactionPart marker on the user message that asked for it, then the assistant message with summary: true that the session continues from. Shapes from @opencode-ai/sdk v1.18.35 types (CompactionPart, AssistantMessage.summary); no local session had compacted as of 2026-12-10. Spec: control-plane/docs/specs/context-compaction.md.",
  "messages": [
-  {"id": "msg_c1", "time": 1779000000400, "data": {"role": "user"}},
+  {
+   "id": "msg_c1",
+   "time": 1779000000400,
+   "data": {
+    "role": "user"
+   }
+  },
   {
    "id": "msg_c2",
    "time": 1779000000500,
@@ -10,12 +16,38 @@
     "summary": true,
     "mode": "compaction",
     "finish": "stop",
-    "tokens": {"input": 1200, "output": 900, "reasoning": 0, "cache": {"read": 150000, "write": 0}}
+    "tokens": {
+     "input": 1200,
+     "output": 900,
+     "reasoning": 0,
+     "cache": {
+      "read": 150000,
+      "write": 0
+     }
+    },
+    "parentID": "msg_c1"
    }
   }
  ],
  "parts": [
-  {"id": "prt_c1", "message": "msg_c1", "time": 1779000000401, "data": {"type": "compaction", "auto": true, "overflow": false}},
-  {"id": "prt_c2", "message": "msg_c2", "time": 1779000000501, "data": {"type": "text", "text": "## Summary\nWe fixed the queue and were about to ship."}}
+  {
+   "id": "prt_c1",
+   "message": "msg_c1",
+   "time": 1779000000401,
+   "data": {
+    "type": "compaction",
+    "auto": true,
+    "overflow": false
+   }
+  },
+  {
+   "id": "prt_c2",
+   "message": "msg_c2",
+   "time": 1779000000501,
+   "data": {
+    "type": "text",
+    "text": "## Summary\nWe fixed the queue and were about to ship."
+   }
+  }
  ]
 }

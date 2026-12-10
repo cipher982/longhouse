@@ -2420,8 +2420,9 @@ describe("TimelinePane outbox", () => {
         ...messageItem.event,
         id: 88,
         role: "system",
-        content_text: "Conversation compacted [trigger=auto pre_tokens=155708]",
+        content_text: "Conversation compacted",
         interaction_kind: "compaction_boundary",
+        compaction: { key: "m1", part: "marker", trigger: "auto", pre_tokens: 155_708 },
         timestamp: "2026-03-19T16:49:00Z",
       },
     };

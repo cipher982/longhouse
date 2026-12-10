@@ -102,6 +102,98 @@ pub struct ItemFacts {
     /// provider recorded it with the text: a steer a hook delivered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_id: Option<String>,
+    /// This row is (part of) a context compaction; `kind` is `Compaction`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<CompactionFacts>,
+}
+
+/// Which records of one compaction a row is. A provider writes a compaction
+/// as one record (`Whole`) or as a marker plus the summary it resumed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionPart {
+    Marker,
+    Summary,
+    Whole,
+}
+
+/// What became of the conversation: replaced by a summary (`Full`), or only
+/// old tool output cleared with the conversation kept (Claude's microcompact).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionKind {
+    Full,
+    Micro,
+}
+
+/// The summary the agent continued from, as the provider recorded it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionSummary {
+    /// The row's `content_text` is the summary.
+    Text,
+    /// The provider stored it encrypted (Codex); nobody can show it.
+    Encrypted,
+}
+
+/// One compaction as the provider recorded it. Every number is the
+/// provider's, or computed from several of its fields (named in `derived`);
+/// a number the provider did not record is absent, never estimated. Rows
+/// sharing `key` are one compaction. Spec: context-compaction.md.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionFacts {
+    /// The provider's own id for the compaction (Claude's marker uuid,
+    /// OpenCode's requesting message, Codex's compaction response).
+    pub key: String,
+    pub part: CompactionPart,
+    pub kind: CompactionKind,
+    /// `auto` or `manual`, as the provider named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    /// Context size before the compaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_tokens: Option<u64>,
+    /// Context size after it, where the provider measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post_tokens: Option<u64>,
+    /// Size of the summary the compaction wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_tokens: Option<u64>,
+    /// Tokens a microcompact cleared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_saved: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<CompactionSummary>,
+    /// Numbers computed from several provider fields (for example input plus
+    /// cached tokens), by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<String>,
+    /// A marker's own descendants in this parse (Claude attachment rows).
+    /// A summary parsed in a later chunk names the first ancestor it could
+    /// not see; the host pairs it through this list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub covers: Vec<String>,
+}
+
+impl CompactionFacts {
+    pub fn new(key: impl Into<String>, part: CompactionPart) -> Self {
+        Self {
+            key: key.into(),
+            part,
+            kind: CompactionKind::Full,
+            trigger: None,
+            pre_tokens: None,
+            post_tokens: None,
+            summary_tokens: None,
+            tokens_saved: None,
+            duration_ms: None,
+            summary: None,
+            derived: Vec::new(),
+            covers: Vec::new(),
+        }
+    }
 }
 
 impl ItemFacts {
@@ -109,9 +201,10 @@ impl ItemFacts {
         *self == Self::default()
     }
 
-    pub fn compaction() -> Self {
+    pub fn compaction(facts: CompactionFacts) -> Self {
         Self {
             kind: Some(ItemKind::Compaction),
+            compaction: Some(facts),
             ..Self::default()
         }
     }

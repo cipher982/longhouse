@@ -35,6 +35,8 @@ from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_heartbeats
 from zerg.services.catalog_read_gateway import resolve_session_alias
 from zerg.services.catalogd_supervisor import get_catalogd_client
+from zerg.services.compaction_view import assign_legacy_keys
+from zerg.services.compaction_view import served_compaction
 from zerg.services.fidelity_canary import canary as fidelity_canary
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.session_input_links import input_origins_by_event
@@ -299,24 +301,10 @@ def _served_api_error(
     return served
 
 
-_COMPACTION_COUNT_KEYS = ("pre_tokens", "post_tokens", "tokens_saved", "duration_ms", "replacement_items")
-
-
-def served_compaction(fact: object) -> dict[str, Any] | None:
-    """The ``context.compaction`` fact at a compaction row's position, as clients read it.
-
-    ``micro`` is Claude's microcompact (old tool output cleared, conversation
-    kept); every other compaction replaces the conversation with a summary.
-    """
-
-    if not isinstance(fact, Mapping):
-        return None
-    served: dict[str, Any] = {key: fact[key] for key in _COMPACTION_COUNT_KEYS if type(fact.get(key)) is int}
-    trigger = fact.get("trigger")
-    if isinstance(trigger, str) and trigger.strip():
-        served["trigger"] = trigger.strip().lower()
-    served["micro"] = fact.get("boundary_kind") == "microcompact"
-    return served
+def _served_item(item: object) -> object:
+    if isinstance(item, Mapping) and "compaction" in item:
+        return {key: value for key, value in item.items() if key != "compaction"}
+    return item
 
 
 def _is_provider_written_error(event: Mapping[str, object], api_error: Mapping[str, Any]) -> bool:
@@ -471,11 +459,15 @@ def _event_projection(
             if match is not None:
                 waiting_background_agents = int(match.group(1))
 
-    compaction = served_compaction(pos_facts.get("context.compaction")) if event.get("interaction_kind") == "compaction_boundary" else None
+    compaction = served_compaction(event, event_id, pos_facts.get("context.compaction"), provider or "")
 
     api_error: dict[str, Any] | None = None
     role = event["role"]
     interaction_kind = event.get("interaction_kind")
+    if interaction_kind == "compaction_boundary" and compaction is None:
+        # An old render's Claude session title (`type: summary`), which old
+        # classifiers called a compaction: provider context, not a boundary.
+        interaction_kind = "provider_system"
     if subordinal in {0, None} and pos is not None:
         api_err_fact = pos_facts.get("step.api_error")
         if isinstance(api_err_fact, Mapping):
@@ -501,7 +493,8 @@ def _event_projection(
             "role": role,
             "content_text": content_text,
             "interaction_kind": interaction_kind,
-            "item": event.get("item"),
+            # `compaction` above is the served form of the item's compaction.
+            "item": _served_item(event.get("item")),
             "raw_content_text": None,
             "input_origin": input_origin,
             "turn_end": turn_end,
@@ -1189,6 +1182,7 @@ def _page_items(
     if len(projected_with_ts) > len(events):
         projected_with_ts.sort(key=lambda entry: (entry[0], entry[1]))
     items = [entry[2] for entry in projected_with_ts]
+    assign_legacy_keys([item["event"] for item in items if isinstance(item.get("event"), dict)])
 
     hidden_positions = _queued_copies_of_delivered_notices(facts)
     if hidden_positions:

@@ -170,6 +170,8 @@ struct LiteTranscriptPayloadTests {
          "item": {"kind": "reasoning", "visibility": "summary"},
          "task_notification": {"task_id": "t-1", "status": "completed"},
          "api_error": {"status_code": 529, "retry_attempt": 2},
+         "compaction": {"key": "m1", "part": "marker", "kind": "full", "pre_tokens": 167000,
+                        "derived": ["pre_tokens"], "covers": ["a1"]},
          "turn_end": {"duration_ms": 1200, "ended_at": "2026-11-16T10:00:01Z"}}
         """.utf8)
         let event = try JSONDecoder.snakeCase.decode(APIEventResponse.self, from: wire).sessionEvent
@@ -204,6 +206,11 @@ struct LiteTranscriptPayloadTests {
         #expect((sent["task_notification"] as? [String: Any])?["task_id"] as? String == "t-1")
         #expect((sent["api_error"] as? [String: Any])?["status_code"] as? Int == 529)
         #expect((sent["turn_end"] as? [String: Any])?["duration_ms"] as? Int == 1200)
+        let compaction = try #require(sent["compaction"] as? [String: Any])
+        #expect(compaction["key"] as? String == "m1")
+        #expect(compaction["pre_tokens"] as? Int == 167_000)
+        #expect(compaction["derived"] as? [String] == ["pre_tokens"])
+        #expect(compaction["covers"] as? [String] == ["a1"])
     }
 
     @Test

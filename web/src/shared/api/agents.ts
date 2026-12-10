@@ -634,7 +634,7 @@ export interface AgentToolPresentation {
 /** Canonical item facts the host normalizer asserted for one row. */
 export interface AgentEventItem {
   /** `tool_start`: a tool call the provider announced as it started; the complete call row with the same tool_call_id replaces it. */
-  kind?: "reasoning" | "turn_end" | "tool_start" | null;
+  kind?: "reasoning" | "turn_end" | "tool_start" | "compaction" | null;
   phase?: "commentary" | "final" | null;
   phase_source?: "native" | "derived" | null;
   visibility?: "full" | "summary" | "withheld" | null;
@@ -642,15 +642,26 @@ export interface AgentEventItem {
   end_reason?: "completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown" | null;
 }
 
-/** The `context.compaction` fact served on a compaction row. */
+/**
+ * One context compaction record as the provider wrote it. Rows that share
+ * `key` are parts of one compaction; a marker's `covers` lists the other keys
+ * its summary may carry. Every count is recorded unless named in `derived`.
+ */
 export interface AgentEventCompaction {
+  key: string;
+  part: "marker" | "summary" | "whole";
+  kind?: "full" | "micro";
   trigger?: string | null;
   pre_tokens?: number | null;
   post_tokens?: number | null;
+  summary_tokens?: number | null;
   tokens_saved?: number | null;
   duration_ms?: number | null;
-  replacement_items?: number | null;
-  micro?: boolean;
+  /** `text`: this row's content_text is the summary. `encrypted`: the provider stored it unreadable. */
+  summary?: "text" | "encrypted" | null;
+  derived?: string[];
+  covers?: string[];
+  legacy?: boolean;
 }
 
 export interface AgentEvent {

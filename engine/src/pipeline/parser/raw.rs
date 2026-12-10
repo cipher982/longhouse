@@ -116,11 +116,6 @@ pub(super) struct RawLine {
     pub(super) snapshot: Option<FileHistorySnapshot>,
     /// Claude attachment rows (hook output, queued commands, images).
     pub(super) attachment: Option<Value>,
-    /// Optional compaction metadata payloads on system boundary lines.
-    #[serde(rename = "compactMetadata")]
-    pub(super) compact_metadata: Option<Box<RawValue>>,
-    #[serde(rename = "microcompactMetadata")]
-    pub(super) microcompact_metadata: Option<Box<RawValue>>,
     /// Claude format: `{message: {content: ...}}`
     pub(super) message: Option<RawMessage>,
     /// Codex format: `{payload: {type: ..., role: ..., content: [...]}}`

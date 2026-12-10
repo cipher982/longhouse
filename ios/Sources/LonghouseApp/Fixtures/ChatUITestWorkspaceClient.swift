@@ -1090,10 +1090,14 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             SessionEvent(
                 id: 9,
                 role: "system",
-                contentText: "Microcompacted tool outputs [trigger=auto pre_tokens=180000 tokens_saved=42000]",
+                contentText: "Context microcompacted",
                 interactionKind: "compaction_boundary",
                 toolName: nil, toolInputJSON: nil, toolOutputText: nil, toolCallId: nil, toolCallState: nil,
-                timestamp: claudeFidelityTimestamp(secondsAgo: 12), inActiveContext: true, isHeadBranch: true, inputOrigin: nil
+                timestamp: claudeFidelityTimestamp(secondsAgo: 12), inActiveContext: true, isHeadBranch: true, inputOrigin: nil,
+                compaction: APICompactionResponse(
+                    key: "mc-9", part: "marker", kind: "micro", trigger: "auto", preTokens: 180_000, postTokens: nil,
+                    summaryTokens: nil, tokensSaved: 42_000, durationMs: nil, summary: nil, derived: [], covers: [], legacy: nil
+                )
             ),
             SessionEvent(
                 id: 10,
