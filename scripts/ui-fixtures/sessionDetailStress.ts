@@ -2566,7 +2566,7 @@ export function buildRailSessionsFixture(active: AgentSession): JsonObject {
         delegation: { state: "none", count: 0, kinds: {}, source: "claude_hook", observed_at: now, valid_until: null, items: [], recent_items: [] },
         last_result_at: now,
         presentation: {
-          primary: { key: "provider_auth_required", label: "Provider authentication required", tone: "blocked", observed_at: now },
+          primary: { key: "provider_auth_required", label: "Sign-in needed", tone: "blocked", observed_at: now },
           access: null,
           transcript: null,
         },

@@ -21,6 +21,7 @@ const CONTINUATION_RETENTION_HOURS: i64 = 12;
 const FAILED_RUN_END_REASONS: &[&str] = &[
     "adapter_unavailable",
     "failed",
+    "machine_slept",
     "provider_auth_helper_failed",
     "provider_auth_invalid",
     "provider_auth_missing",
@@ -41,6 +42,7 @@ const FAILED_RUN_END_REASONS: &[&str] = &[
 
 fn provider_failure_headline(end_reason: Option<&str>) -> Option<&'static str> {
     Some(match end_reason? {
+        "machine_slept" => "Cut off: the machine went to sleep",
         "provider_quota_exceeded" => "Usage limit reached",
         "provider_rate_limited" => "Rate limited",
         "provider_model_unavailable" => "Model unavailable",
@@ -2392,7 +2394,8 @@ fn assemble_presentation(
     }) {
         Some(badge(
             "provider_auth_required",
-            "Provider authentication required".to_string(),
+            // `failure_headline("auth")` in server/zerg/services/provider_failure.py.
+            "Sign-in needed".to_string(),
             "blocked",
             run.and_then(|r| r.ended_at.clone()),
         ))

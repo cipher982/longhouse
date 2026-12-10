@@ -13,6 +13,12 @@ Classification reads the text the provider wrote (its error message, the vendor'
 error code inside it, an HTTP status). It is deliberately conservative: text it
 cannot place is ``other``, which still shows as a failure with the provider's
 words, never as success.
+
+One failure is not the provider's: the machine running the session went to
+sleep mid-reply (Claude writes "Your computer went to sleep mid-response" with
+error type ``server_error``). That is ``machine_slept``, checked first, so it is
+never shown as the provider being down. :func:`describe_failure` is the one
+description every surface serves; clients render it and do not classify.
 """
 
 from __future__ import annotations
@@ -21,11 +27,12 @@ import re
 
 from zerg.generated.provider_brands import provider_display_name
 
-PROVIDER_FAILURE_CLASSES = ("auth", "quota", "rate_limit", "model", "server", "network", "crash", "other")
+PROVIDER_FAILURE_CLASSES = ("machine_slept", "auth", "quota", "rate_limit", "model", "server", "network", "crash", "other")
 
 # The code each class is recorded under (a run's end reason, a receipt's error
 # code). Authentication keeps the codes the sign-in flow already reads.
 FAILURE_CODES = {
+    "machine_slept": "machine_slept",
     "auth": "provider_auth_invalid",
     "quota": "provider_quota_exceeded",
     "rate_limit": "provider_rate_limited",
@@ -45,6 +52,14 @@ CODE_CLASSES = {code: cls for cls, code in FAILURE_CODES.items()} | {
 # (OpenAI answers both with 429; `insufficient_quota` is the difference), and
 # both before a bare status code.
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "machine_slept",
+        re.compile(
+            r"went to sleep|(computer|machine|laptop|system) (was |is )?(asleep|sleeping|suspended)|"
+            r"(system|machine|laptop) (went to )?sleep\b|sleep mid-response",
+            re.IGNORECASE,
+        ),
+    ),
     (
         "quota",
         re.compile(
@@ -128,9 +143,12 @@ def failure_class_of_code(code: object) -> str | None:
     return CODE_CLASSES.get(str(code or ""))
 
 
-def failure_headline(cls: str) -> str:
+def failure_headline(cls: str, *, machine: object = None) -> str:
     """The session's headline while this failure is the latest thing that happened."""
 
+    if cls == "machine_slept":
+        name = " ".join(str(machine or "").split())
+        return f"Cut off: {name} went to sleep" if name else "Cut off: the machine went to sleep"
     return {
         "auth": "Sign-in needed",
         "quota": "Usage limit reached",
@@ -142,11 +160,23 @@ def failure_headline(cls: str) -> str:
     }.get(cls, "Provider error")
 
 
-def failure_sentence(cls: str, *, provider: object = None, detail: object = None) -> str:
+def failure_sentence(cls: str, *, provider: object = None, detail: object = None, machine: object = None) -> str:
     """What happened and what to do, then the provider's own words."""
 
+    head = failure_advice(cls, provider=provider, machine=machine)
     agent = provider_display_name(provider, fallback="The agent") if provider else "The agent"
-    head = {
+    words = provider_words(detail)
+    return f"{head} {agent} said: {words}" if words else head
+
+
+def failure_advice(cls: str, *, provider: object = None, machine: object = None) -> str:
+    """What happened and what to do, without the provider's words."""
+
+    agent = provider_display_name(provider, fallback="The agent") if provider else "The agent"
+    if cls == "machine_slept":
+        name = " ".join(str(machine or "").split()) or "the machine running this session"
+        return f"{agent}'s reply was cut off because {name} went to sleep. Send continue to pick up where it left off."
+    return {
         "auth": f"{agent} could not sign in to its model provider. Sign in again on the machine running this session, then send again.",
         "quota": (
             f"{agent}'s account is out of credits or has hit its usage limit. "
@@ -158,8 +188,31 @@ def failure_sentence(cls: str, *, provider: object = None, detail: object = None
         "network": f"{agent} could not reach its model provider. Check the network on the machine running this session, then send again.",
         "crash": f"{agent} stopped unexpectedly. Send again to start it again.",
     }.get(cls, f"{agent} stopped with an error before it replied. Send again; if it keeps failing, check the session on its machine.")
+
+
+def describe_failure(
+    detail: object,
+    *,
+    status_code: object = None,
+    code: object = None,
+    provider: object = None,
+    machine: object = None,
+) -> dict[str, str]:
+    """The one served description of a failure: class, code, headline, advice and the provider's words.
+
+    ``code`` (a run end reason or receipt code) wins over the words when it
+    names a class; otherwise the words decide.
+    """
+
     words = provider_words(detail)
-    return f"{head} {agent} said: {words}" if words else head
+    cls = failure_class_of_code(code) or classify_provider_failure(detail, status_code=status_code)
+    return {
+        "failure_class": cls,
+        "code": failure_code(cls),
+        "headline": failure_headline(cls, machine=machine),
+        "sentence": failure_advice(cls, provider=provider, machine=machine),
+        "words": words,
+    }
 
 
 def provider_words(detail: object, *, limit: int = 400) -> str:

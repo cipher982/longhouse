@@ -1975,3 +1975,64 @@ def test_a_terminal_provider_that_crashed_shows_it_on_the_timeline_once():
     }
     ids = [item["event"]["id"] for item in envelope([said])["projection"]["items"] if (item.get("event") or {}).get("api_error")]
     assert ids == ["fact:api_error:2"]
+
+
+def test_claudes_own_sleep_error_line_is_one_notice_not_a_reply():
+    """2026-12-09: Claude wrote its sleep error as an assistant line; it is served once, as a notice."""
+
+    session_id = uuid4()
+    session = SimpleNamespace(
+        provider="claude",
+        origin_kind=None,
+        home_label="cinder",
+        runtime_display=SimpleNamespace(lifecycle="open"),
+        capabilities=SimpleNamespace(live_control_available=True, can_start_turn=True),
+        model_dump=lambda mode: {"id": str(session_id)},
+    )
+    t0 = datetime(2026, 12, 10, 0, 24, 26, tzinfo=UTC)
+    t1 = datetime(2026, 12, 10, 0, 31, 42, tzinfo=UTC)
+    words = "API Error: Your computer went to sleep mid-response. The response above may be incomplete."
+    events = [
+        {
+            **_event("a-reply", "assistant", t0),
+            "content_text": "Spot-checking the canary.",
+            "raw_locator": {"source_position": 0, "event_subordinal": 0},
+        },
+        {
+            **_event("a-sleep", "assistant", t1),
+            "content_text": words,
+            "raw_locator": {"source_position": 1, "event_subordinal": 0},
+        },
+    ]
+    facts = [
+        {
+            "kind": "step.api_error",
+            "at": t1,
+            "source_position": 1,
+            "payload": {"error": words, "error_type": "server_error", "terminal": True},
+        }
+    ]
+    envelope = _workspace_envelope(
+        owner_id=7,
+        session_id=session_id,
+        session=session,
+        session_commit_seq="5",
+        branch_mode="head",
+        anchor="tail",
+        cursor=None,
+        storage={"commit_seq": "5", "session": {"updated_at": t1.isoformat()}},
+        page={"events": events, "total": len(events), "generation_id": "g1", "next_cursor": None},
+        receipts=[],
+        facts=facts,
+    )
+    by_id = {item["event"]["id"]: item["event"] for item in envelope["projection"]["items"] if item.get("event")}
+    assert set(by_id) == {"a-reply", "a-sleep"}
+    notice = by_id["a-sleep"]
+    assert notice["role"] == "system"
+    assert notice["interaction_kind"] == "provider_notification"
+    assert notice["api_error"]["failure_class"] == "machine_slept"
+    assert notice["api_error"]["headline"] == "Cut off: cinder went to sleep"
+    assert notice["api_error"]["sentence"].startswith("Claude's reply was cut off because cinder went to sleep.")
+    assert notice["api_error"]["error"] == words
+    # The model's real reply stays a reply.
+    assert by_id["a-reply"]["role"] == "assistant"

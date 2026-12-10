@@ -240,4 +240,22 @@ describe("summarizeApiError", () => {
     expect(summary.title).toBe("Usage limit reached: Credit balance is too low");
     expect(summary.badge).toBe("HTTP 400");
   });
+
+  it("leads with the served headline and advice, keeping the provider's words as detail", () => {
+    // 2026-12-09: Claude's own line when the Mac slept mid-reply.
+    const words = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+    const summary = summarizeApiError({
+      error: words,
+      error_type: "server_error",
+      terminal: true,
+      failure_class: "machine_slept",
+      headline: "Cut off: cinder went to sleep",
+      sentence: "Claude's reply was cut off because cinder went to sleep. Send continue to pick up where it left off.",
+    });
+    expect(summary.title).toBe("Cut off: cinder went to sleep");
+    expect(summary.sentence).toContain("Send continue");
+    expect(summary.detail).toBe(words);
+    expect(summary.failureClass).toBe("machine_slept");
+    expect(summary.title).not.toContain("Provider unavailable");
+  });
 });

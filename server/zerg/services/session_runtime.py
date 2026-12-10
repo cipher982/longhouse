@@ -965,6 +965,7 @@ FAILED_RUN_END_REASONS = frozenset(
     {
         "failed",
         "run_failed",
+        "machine_slept",
         "provider_auth_required",
         "provider_auth_missing",
         "provider_auth_invalid",

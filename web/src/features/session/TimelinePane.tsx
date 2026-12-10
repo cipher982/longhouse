@@ -27,6 +27,7 @@ import {
 import { useTimelineScroll } from "./timeline/useTimelineScroll";
 import { useTimelineOutboxPlacement } from "./timeline/useTimelineOutboxPlacement";
 import { buildTimelineRows } from "./timeline/buildTimelineRows";
+import { requestComposerSend } from "./chat/composerDraft";
 import {
   TimelineFilterBar,
   TimelineHeaderBar,
@@ -36,6 +37,8 @@ import {
 
 interface TimelinePaneProps {
   items: TimelineItem[];
+  /** The session a Continue button sends "continue" to; null when it cannot take a message. */
+  continueSessionId?: string | null;
   totalEntries: number;
   loadedEntries: number;
   abandonedEvents: number;
@@ -89,6 +92,7 @@ const EMPTY_OUTBOX: OutboxEntry[] = [];
 
 export const TimelinePane = memo(function TimelinePane({
   items,
+  continueSessionId = null,
   totalEntries,
   loadedEntries,
   abandonedEvents,
@@ -424,6 +428,7 @@ export const TimelinePane = memo(function TimelinePane({
                   provider,
                   liveness,
                   subagentByTaskKey,
+                  onContinue: continueSessionId ? () => requestComposerSend(continueSessionId, "continue") : undefined,
                   narration,
                 })}
               </div>

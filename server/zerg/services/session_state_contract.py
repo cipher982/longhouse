@@ -1243,7 +1243,7 @@ def _provider_failure_label(failure_class: str, observed_at: datetime | None) ->
     if failure_class == "auth":
         return SessionPresentationLabel(
             key="provider_auth_required",
-            label="Provider authentication required",
+            label=failure_headline(failure_class),
             tone="blocked",
             observed_at=observed_at,
         )

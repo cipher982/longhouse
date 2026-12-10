@@ -189,7 +189,11 @@ export type TaskNotificationSummary = {
 export type ApiErrorSummary = {
   title: string;
   badge: string | null;
+  /** What happened and what to do, served with a request the provider gave up on. */
+  sentence: string | null;
   detail: string | null;
+  /** The served failure class ("machine_slept", "quota", ...), when there is one. */
+  failureClass: string | null;
 };
 
 function formatCompactTokenUnit(tokens: number): string {
@@ -402,12 +406,26 @@ export function summarizeApiError(
   // A request the provider gave up on carries what kind of failure it was
   // ("Usage limit reached"), served beside the provider's own words.
   const headline = typeof payload.headline === "string" ? payload.headline.trim() : "";
+  const sentence = typeof payload.sentence === "string" && payload.sentence.trim() ? payload.sentence.trim() : null;
+  const failureClass = typeof payload.failure_class === "string" ? payload.failure_class : null;
+  if (headline && sentence) {
+    // The served description says what happened; the provider's words are the detail.
+    return {
+      title: ellipsize(cleanText(headline), TITLE_MAX_CHARS),
+      badge,
+      sentence,
+      detail: detail ? `${rawError}\n\n${detail}` : rawError,
+      failureClass,
+    };
+  }
   const title = headline && !rawError.startsWith(headline) ? `${headline}: ${rawError}` : rawError;
 
   return {
     title: ellipsize(cleanText(title), TITLE_MAX_CHARS),
     badge,
+    sentence: null,
     detail,
+    failureClass,
   };
 }
 

@@ -309,7 +309,7 @@ describe("resolveTimelineSignal", () => {
     });
     session.session_state.presentation.primary = {
       key: "provider_auth_required",
-      label: "Provider authentication required",
+      label: "Sign-in needed",
       tone: "blocked",
       observed_at: null,
     };

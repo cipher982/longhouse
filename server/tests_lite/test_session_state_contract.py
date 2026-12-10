@@ -1145,7 +1145,7 @@ def test_a_failed_run_with_a_sentence_for_a_reason_still_reads_as_failed():
 @pytest.mark.parametrize(
     ("phase", "confidence", "expected_key", "expected_label", "expected_tone"),
     [
-        (None, "stale", "provider_auth_required", "Provider authentication required", "blocked"),
+        (None, "stale", "provider_auth_required", "Sign-in needed", "blocked"),
         ("thinking", "live", "thinking", "Thinking", "thinking"),
     ],
 )
@@ -1807,7 +1807,7 @@ def test_typed_provider_auth_failures_keep_the_sign_in_presentation(terminal_rea
 
     assert facts.presentation.primary is not None
     assert facts.presentation.primary.key == "provider_auth_required"
-    assert facts.presentation.primary.label == "Provider authentication required"
+    assert facts.presentation.primary.label == "Sign-in needed"
 
 
 @pytest.mark.parametrize(

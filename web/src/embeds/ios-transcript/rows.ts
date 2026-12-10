@@ -18,6 +18,9 @@ function renderApiErrorBlock(apiError: Record<string, unknown>, body?: string | 
   const summary = summarizeApiError(apiError, body);
   const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml(summary.badge)}</span>` : "";
   const recoveredClass = recovered ? " recovered" : "";
+  const sentenceHtml = summary.sentence
+    ? `<div class="api-error-sentence" data-testid="session-api-error-advice">${escapeHtml(summary.sentence)}</div>`
+    : "";
   if (summary.detail) {
     return `
         <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
@@ -27,6 +30,7 @@ function renderApiErrorBlock(apiError: Record<string, unknown>, body?: string | 
           </summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.detail)}</code></pre></div>
         </details>
+        ${sentenceHtml}
       `;
   }
   return `

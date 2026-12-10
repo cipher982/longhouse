@@ -1165,6 +1165,12 @@ summary:has(> .run-dot) {
   font-weight: 700;
 }
 
+.api-error-sentence {
+  margin: -2px 0 8px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--secondary);
+}
 .api-error-notice {
   border-left-color: var(--attention);
 }

@@ -123,7 +123,7 @@ struct TimelineInboxLayoutTests {
                 workingSet: "open",
                 primaryOverride: SessionStateLabel(
                     key: "provider_auth_required",
-                    label: "Provider authentication required",
+                    label: "Sign-in needed",
                     tone: "blocked",
                     observedAt: nil
                 )

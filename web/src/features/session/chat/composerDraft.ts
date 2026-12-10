@@ -37,6 +37,30 @@ export function useComposerDraft(
   return [draft, setDraft];
 }
 
+const SEND_REQUEST_EVENT = "longhouse:composer-send-request";
+
+/**
+ * Ask the session's composer to send `text` through its own send path, the same
+ * as typing it and pressing Send (approval prompts and machine choice included).
+ * A timeline row's Continue button uses it.
+ */
+export function requestComposerSend(sessionId: string, text: string): void {
+  window.dispatchEvent(new CustomEvent(SEND_REQUEST_EVENT, { detail: { sessionId, text } }));
+}
+
+export function useComposerSendRequests(sessionId: string, onRequest: (text: string) => void): void {
+  useEffect(() => {
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent<{ sessionId?: string; text?: string }>).detail;
+      if (detail?.sessionId === sessionId && typeof detail.text === "string" && detail.text.trim()) {
+        onRequest(detail.text);
+      }
+    };
+    window.addEventListener(SEND_REQUEST_EVENT, listener);
+    return () => window.removeEventListener(SEND_REQUEST_EVENT, listener);
+  }, [onRequest, sessionId]);
+}
+
 /** An explicit sign-out leaves nothing behind. */
 export function clearComposerDrafts(): void {
   clearUnsentAttachments();

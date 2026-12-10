@@ -19,6 +19,7 @@ export function ProviderNoticeRow({
   recovered = false,
   subagentSessionId = null,
   stream,
+  onContinue,
 }: {
   event: AgentEvent;
   isSelected: boolean;
@@ -26,6 +27,8 @@ export function ProviderNoticeRow({
   subagentSessionId?: string | null;
   /** Every notice of one background task, when it reported more than once. */
   stream?: readonly AgentEvent[];
+  /** Offered on a reply cut off by sleep when it is the last thing in the session. */
+  onContinue?: () => void;
 }) {
   // Held here so a notice the reader opened stays open when the task's next
   // event arrives and the row becomes a stream.
@@ -49,6 +52,7 @@ export function ProviderNoticeRow({
       subagentSessionId={subagentSessionId}
       expanded={expanded}
       setExpanded={setExpanded}
+      onContinue={onContinue}
     />
   );
 }
@@ -183,6 +187,7 @@ function SingleNoticeRow({
   subagentSessionId,
   expanded,
   setExpanded,
+  onContinue,
 }: {
   event: AgentEvent;
   isSelected: boolean;
@@ -190,6 +195,7 @@ function SingleNoticeRow({
   subagentSessionId: string | null;
   expanded: boolean;
   setExpanded: (open: boolean | ((open: boolean) => boolean)) => void;
+  onContinue?: () => void;
 }) {
   const inRouter = useInRouterContext();
 
@@ -347,6 +353,21 @@ function SingleNoticeRow({
             {time}
           </div>
         )}
+        {apiNotice.sentence !== null || (onContinue && apiNotice.failureClass === "machine_slept") ? (
+          <div className="tl-api-error__advice" data-testid="session-api-error-advice">
+            {apiNotice.sentence !== null ? <span className="tl-api-error__sentence">{apiNotice.sentence}</span> : null}
+            {onContinue && apiNotice.failureClass === "machine_slept" ? (
+              <button
+                type="button"
+                className="tl-api-error__action"
+                data-testid="session-api-error-continue"
+                onClick={onContinue}
+              >
+                Continue
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {expanded && apiNotice.detail !== null ? (
           <pre id={bodyId} className="tl-reasoning__body tl-reasoning__output" data-testid="session-api-error-detail">
             {apiNotice.detail}

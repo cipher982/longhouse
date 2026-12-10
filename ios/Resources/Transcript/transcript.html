@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-0gS/HNaHvq5Rk7FiCEyBulpOq44wqtUPhiKCNOOD7nI='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-y9AGgr7llPaztjQVE7ibwmEYN41da/ICaIZ4CwVt7k0='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1172,6 +1172,12 @@ summary:has(> .run-dot) {
   font-weight: 700;
 }
 
+.api-error-sentence {
+  margin: -2px 0 8px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--secondary);
+}
 .api-error-notice {
   border-left-color: var(--attention);
 }
@@ -2351,10 +2357,21 @@ summary:has(> .run-dot) {
 		const rawError = typeof payload.error === "string" && payload.error.trim() || typeof payload.details === "string" && payload.details.trim() || typeof contentText === "string" && contentText.trim() || "Provider API error";
 		const detail = typeof payload.details === "string" && payload.details.trim() && typeof payload.error === "string" && payload.details.trim() !== payload.error.trim() ? payload.details.trim() : null;
 		const headline = typeof payload.headline === "string" ? payload.headline.trim() : "";
+		const sentence = typeof payload.sentence === "string" && payload.sentence.trim() ? payload.sentence.trim() : null;
+		const failureClass = typeof payload.failure_class === "string" ? payload.failure_class : null;
+		if (headline && sentence) return {
+			title: ellipsize(cleanText(headline), TITLE_MAX_CHARS),
+			badge,
+			sentence,
+			detail: detail ? `${rawError}\n\n${detail}` : rawError,
+			failureClass
+		};
 		return {
 			title: ellipsize(cleanText(headline && !rawError.startsWith(headline) ? `${headline}: ${rawError}` : rawError), TITLE_MAX_CHARS),
 			badge,
-			detail
+			sentence: null,
+			detail,
+			failureClass
 		};
 	}
 	/** A Monitor event's own text (`<event>`), trailing space trimmed; null when it has none. */
@@ -2784,6 +2801,7 @@ summary:has(> .run-dot) {
 		const summary = summarizeApiError(apiError, body);
 		const badgeHtml = summary.badge ? `<span class="api-error-badge">${escapeHtml(summary.badge)}</span>` : "";
 		const recoveredClass = recovered ? " recovered" : "";
+		const sentenceHtml = summary.sentence ? `<div class="api-error-sentence" data-testid="session-api-error-advice">${escapeHtml(summary.sentence)}</div>` : "";
 		if (summary.detail) return `
         <details class="tool row notice api-error-notice${recoveredClass}" data-testid="session-api-error-notice">
           <summary>
@@ -2792,6 +2810,7 @@ summary:has(> .run-dot) {
           </summary>
           <div class="details-body"><pre><code>${escapeHtml(summary.detail)}</code></pre></div>
         </details>
+        ${sentenceHtml}
       `;
 		return `
         <div class="tool row notice static api-error-notice${recoveredClass}" data-testid="session-api-error-notice">

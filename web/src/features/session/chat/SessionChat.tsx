@@ -35,7 +35,7 @@ import {
 import ModelPicker, { openModelPicker } from "@/features/launch/ModelPicker";
 import type { OutboxEntry } from "../OutboxRow";
 import type { SessionActivityFeed } from "../sessionActivityFeed";
-import { useComposerDraft } from "./composerDraft";
+import { useComposerDraft, useComposerSendRequests } from "./composerDraft";
 import { useComposerAttachments } from "./useComposerAttachments";
 import { AttachmentTray } from "./AttachmentTray";
 import type { LiveActivity } from "./LiveLine";
@@ -446,6 +446,27 @@ export function SessionChat({
       submitComposerNow,
     ],
   );
+
+  // A Continue button on the timeline sends through this same path. It never
+  // replaces a message the person is still writing.
+  const [requestedSend, setRequestedSend] = useState<string | null>(null);
+  const handleSendRequest = useCallback(
+    (text: string) => {
+      if (draft.trim() && draft.trim() !== text.trim()) {
+        setError("Your unsent message is still in the box. Send it or clear it first.");
+        return;
+      }
+      setDraft(text);
+      setRequestedSend(text);
+    },
+    [draft, setDraft],
+  );
+  useComposerSendRequests(session.id, handleSendRequest);
+  useEffect(() => {
+    if (requestedSend === null || draft !== requestedSend) return;
+    setRequestedSend(null);
+    void handleSend({ preventDefault() {} } as unknown as FormEvent);
+  }, [draft, handleSend, requestedSend]);
 
   const handleConfirmHeadlessSend = useCallback(() => {
     if (rememberSkipApproval) {

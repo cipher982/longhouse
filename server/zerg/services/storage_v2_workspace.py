@@ -259,19 +259,34 @@ def _fact_tool_intent(pos_facts: Mapping[str, Mapping[str, Any]], tool_call_id: 
     return intent.strip() if isinstance(intent, str) and intent.strip() else None
 
 
-def _served_api_error(payload: Mapping[str, Any]) -> dict[str, Any]:
+def _served_api_error(payload: Mapping[str, Any], *, provider: object = None, machine: object = None) -> dict[str, Any]:
     """An API error as a row serves it: a request the provider gave up on also says what kind of failure it was."""
 
     served = dict(payload)
     if payload.get("terminal") is True:
-        from zerg.services.provider_failure import classify_provider_failure
-        from zerg.services.provider_failure import failure_headline
+        from zerg.services.provider_failure import describe_failure
 
         words = " ".join(str(payload.get(key) or "") for key in ("error", "details", "error_type", "code"))
-        failure_class = classify_provider_failure(words, status_code=payload.get("status_code"))
-        served["failure_class"] = failure_class
-        served["headline"] = failure_headline(failure_class)
+        description = describe_failure(words, status_code=payload.get("status_code"), provider=provider, machine=machine)
+        served["failure_class"] = description["failure_class"]
+        served["headline"] = description["headline"]
+        served["sentence"] = description["sentence"]
     return served
+
+
+def _is_provider_written_error(event: Mapping[str, object], api_error: Mapping[str, Any]) -> bool:
+    """Whether an assistant row is the CLI's own error line written in place of a reply.
+
+    Claude writes "API Error: Your computer went to sleep mid-response..." as an
+    assistant message (``isApiErrorMessage``, model ``<synthetic>``). The model
+    never said it, so it is served as a notice, not a reply.
+    """
+
+    if event.get("role") != "assistant" or api_error.get("terminal") is not True:
+        return False
+    text = " ".join(str(event.get("content_text") or "").split())
+    error = " ".join(str(api_error.get("error") or "").split())
+    return bool(text) and text == error
 
 
 def _format_api_error_text(payload: Mapping[str, Any]) -> str:
@@ -328,6 +343,7 @@ def _event_projection(
     attached_api_error_positions: set[int] | None = None,
     tool_outcomes: Mapping[str, str] | None = None,
     background_tasks: BackgroundTasks | None = None,
+    machine: str | None = None,
 ) -> dict[str, object]:
     event_id = str(event["event_id"])
     content_text, input_origin = served_user_text(event, input_origin)
@@ -410,12 +426,17 @@ def _event_projection(
                 waiting_background_agents = int(match.group(1))
 
     api_error: dict[str, Any] | None = None
+    role = event["role"]
+    interaction_kind = event.get("interaction_kind")
     if subordinal in {0, None} and pos is not None:
         api_err_fact = pos_facts.get("step.api_error")
         if isinstance(api_err_fact, Mapping):
-            api_error = _served_api_error(api_err_fact)
+            api_error = _served_api_error(api_err_fact, provider=provider, machine=machine)
             if attached_api_error_positions is not None:
                 attached_api_error_positions.add(pos)
+            if _is_provider_written_error(event, api_err_fact):
+                role = "system"
+                interaction_kind = "provider_notification"
 
     return {
         "kind": "event",
@@ -424,9 +445,9 @@ def _event_projection(
         "event": {
             "id": event_id,
             "cursor": event["cursor"],
-            "role": event["role"],
+            "role": role,
             "content_text": content_text,
-            "interaction_kind": event.get("interaction_kind"),
+            "interaction_kind": interaction_kind,
             "item": event.get("item"),
             "raw_content_text": None,
             "input_origin": input_origin,
@@ -770,10 +791,7 @@ def _notice_item(*, session_id: UUID, event_id: str, at: datetime, content_text:
 def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime, dict[str, Any], str] | None:
     """(sent, failed, api_error payload, text) for a Console turn that ended on a provider failure, else None."""
 
-    from zerg.services.provider_failure import classify_provider_failure
-    from zerg.services.provider_failure import failure_class_of_code
-    from zerg.services.provider_failure import failure_headline
-    from zerg.services.provider_failure import provider_words
+    from zerg.services.provider_failure import describe_failure
 
     if receipt.get("turn_state") != "failed" and (receipt.get("turn") or {}).get("state") != "failed":
         return None
@@ -783,16 +801,21 @@ def _failed_turn_notice(receipt: Mapping[str, Any]) -> tuple[datetime, datetime,
         return None
     if not isinstance(error, dict):
         return None
-    words = provider_words(error.get("message"))
+    description = describe_failure(error.get("message"), code=error.get("code"), provider=receipt.get("provider"))
+    words = description["words"]
     if not words:
         return None
-    cls = failure_class_of_code(error.get("code")) or classify_provider_failure(words)
     sent_at = _parse_ts(receipt.get("created_at"))
     failed_at = _parse_ts(receipt.get("updated_at")) or sent_at
     if sent_at is None or failed_at is None:
         return None
-    payload = {"error": words, "failure_class": cls, "headline": failure_headline(cls)}
-    return sent_at, failed_at, payload, f"{failure_headline(cls)}: {words}"
+    payload = {
+        "error": words,
+        "failure_class": description["failure_class"],
+        "headline": description["headline"],
+        "sentence": description["sentence"],
+    }
+    return sent_at, failed_at, payload, f"{description['headline']}: {words}"
 
 
 # How far apart a hook's failure report and the transcript's record of the
@@ -803,7 +826,7 @@ _HOOK_FAILURE_MATCH = timedelta(seconds=30)
 def _crashed_run_notice(session, run) -> tuple[datetime, str, dict[str, Any]] | None:
     """(when, run id, api_error payload) for a run whose provider process died, else None."""
 
-    from zerg.services.provider_failure import failure_headline
+    from zerg.services.provider_failure import describe_failure
 
     if getattr(run, "end_reason", None) != "provider_crashed":
         return None
@@ -815,10 +838,16 @@ def _crashed_run_notice(session, run) -> tuple[datetime, str, dict[str, Any]] | 
 
     agent = provider_display_name(getattr(session, "provider", None), fallback="The agent")
     words = f"{agent}'s process ended unexpectedly."
+    description = describe_failure(words, code="provider_crashed", provider=getattr(session, "provider", None))
     return (
         crashed_at,
         str(getattr(run, "id", None) or "run"),
-        {"error": words, "failure_class": "crash", "headline": failure_headline("crash")},
+        {
+            "error": words,
+            "failure_class": description["failure_class"],
+            "headline": description["headline"],
+            "sentence": description["sentence"],
+        },
     )
 
 
@@ -923,6 +952,8 @@ def _page_items(
         and isinstance(event["item"].get("outcome"), str)
     }
     background_tasks = BackgroundTasks.from_facts(facts)
+    provider = getattr(session, "provider", None)
+    machine = _machine_name(session)
     session_run = getattr(getattr(session, "session_state", None), "run", None)
     cursor_run_ended = getattr(session, "provider", None) == "cursor" and getattr(session_run, "lifecycle", None) == "ended"
     is_closed = (
@@ -974,6 +1005,7 @@ def _page_items(
             attached_api_error_positions=attached_api_error_positions,
             tool_outcomes=tool_outcomes,
             background_tasks=background_tasks,
+            machine=machine,
         )
         ev_ts = _parse_ts(event.get("timestamp")) or datetime.fromtimestamp(0, tz=UTC)
         projected_with_ts.append((ev_ts, index, projected_item))
@@ -1020,8 +1052,8 @@ def _page_items(
                         session_id=session_id,
                         event_id=event_id,
                         at=fact_at,
-                        content_text=_format_api_error_text(_served_api_error(payload)),
-                        api_error=_served_api_error(payload),
+                        content_text=_format_api_error_text(_served_api_error(payload, provider=provider, machine=machine)),
+                        api_error=_served_api_error(payload, provider=provider, machine=machine),
                     ),
                 )
             )
@@ -1166,6 +1198,25 @@ def _continuation_path_info(session: Any, focus_session_id: UUID) -> tuple[list[
         parsed.append(focus_session_id)
     forked_ids = {str(x) for x in (lineage.get("forked_session_ids") or []) if x}
     return parsed, forked_ids
+
+
+# Home labels that describe a place, not a machine (web SessionDetailPage keeps the same set).
+_GENERIC_HOME_LABELS = frozenset({"On this Mac", "Hosted", "Moved to cloud", "This machine"})
+
+
+def _machine_name(session: Any) -> str | None:
+    """The machine a session runs on, as its header names it, or None when no machine was recorded."""
+
+    control = getattr(session, "control", None)
+    for candidate in (
+        getattr(control, "device_id", None) if control is not None else None,
+        getattr(session, "device_id", None),
+        getattr(session, "home_label", None),
+    ):
+        text = str(candidate or "").strip()
+        if text and text not in _GENERIC_HOME_LABELS:
+            return text
+    return None
 
 
 def _segment_machine_label(session: Any) -> str:

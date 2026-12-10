@@ -2867,3 +2867,91 @@ attachments: [{ filename: "image.webp", mime_type: "image/webp", byte_size: 1, u
     resetSendPreviewsForTest();
   });
 });
+
+describe("TimelinePane cut-off notice", () => {
+  const words = "API Error: Your computer went to sleep mid-response. The response above may be incomplete.";
+  const cutOff = (id: number, role = "system") => ({
+    kind: "event" as const,
+    session_id: "sess-1",
+    timestamp: `2026-12-10T00:31:${String(id).padStart(2, "0")}Z`,
+    event: {
+      ...messageItem.event,
+      id,
+      role,
+      content_text: words,
+      interaction_kind: "provider_notification",
+      timestamp: `2026-12-10T00:31:${String(id).padStart(2, "0")}Z`,
+      api_error: {
+        error: words,
+        terminal: true,
+        failure_class: "machine_slept",
+        headline: "Cut off: cinder went to sleep",
+        sentence: "Claude's reply was cut off because cinder went to sleep. Send continue to pick up where it left off.",
+      },
+    },
+  });
+  const reply = (id: number) => ({
+    kind: "event" as const,
+    session_id: "sess-1",
+    timestamp: `2026-12-10T00:39:${String(id).padStart(2, "0")}Z`,
+    event: {
+      ...messageItem.event,
+      id,
+      role: "assistant",
+      content_text: "Going well.",
+      timestamp: `2026-12-10T00:39:${String(id).padStart(2, "0")}Z`,
+    },
+  });
+
+  function renderWith(rawEvents: unknown[], continueSessionId: string | null) {
+    const items = buildTimelineModel(rawEvents as never, []).items;
+    return renderClosed(
+      <MemoryRouter>
+        <TimelinePane
+          items={items}
+          continueSessionId={continueSessionId}
+          totalEntries={items.length}
+          loadedEntries={items.length}
+          abandonedEvents={0}
+          showAbandonedBranches={false}
+          onShowAbandonedBranchesChange={vi.fn()}
+          hasPreviousPage={false}
+          isFetchingPreviousPage={false}
+          onFetchPreviousPage={vi.fn()}
+          loading={false}
+          error={null}
+          selectedKey={null}
+          onSelectKey={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  it("shows the sleep once, as a notice with advice, and Continue sends continue", () => {
+    const requests: unknown[] = [];
+    const listener = (event: Event) => requests.push((event as CustomEvent).detail);
+    window.addEventListener("longhouse:composer-send-request", listener);
+    try {
+      renderWith([cutOff(42)], "sess-1");
+      const notices = screen.getAllByTestId("session-api-error-notice");
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toHaveTextContent("Cut off: cinder went to sleep");
+      expect(notices[0]).not.toHaveTextContent("Provider unavailable");
+      expect(screen.getByTestId("session-api-error-advice")).toHaveTextContent("Send continue");
+      expect(document.querySelectorAll('[data-message-role="assistant"]')).toHaveLength(0);
+      fireEvent.click(screen.getByTestId("session-api-error-continue"));
+      expect(requests).toEqual([{ sessionId: "sess-1", text: "continue" }]);
+    } finally {
+      window.removeEventListener("longhouse:composer-send-request", listener);
+    }
+  });
+
+  it("offers Continue only while the cut-off is the last thing and the session can take a message", () => {
+    const { unmount } = renderWith([cutOff(42), reply(1)], "sess-1");
+    expect(screen.queryByTestId("session-api-error-continue")).toBeNull();
+    unmount();
+    renderWith([cutOff(42)], null);
+    expect(screen.queryByTestId("session-api-error-continue")).toBeNull();
+    expect(screen.getByTestId("session-api-error-advice")).toHaveTextContent("Send continue");
+  });
+});

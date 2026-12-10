@@ -504,6 +504,8 @@ export interface ApiErrorPayload {
   /** For a request the provider gave up on: what kind of failure, and its headline ("Usage limit reached"). */
   failure_class?: string | null;
   headline?: string | null;
+  /** What happened and what to do, in plain words; the provider's own words stay in `error`. */
+  sentence?: string | null;
   [key: string]: unknown;
 }
 

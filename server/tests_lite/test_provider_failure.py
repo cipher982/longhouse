@@ -48,6 +48,8 @@ from zerg.services.provider_failure import failure_sentence
         ("Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.", "auth"),
         ("OAuth token has expired. Please obtain a new token or refresh your existing token.", "auth"),
         ("Rate limit reached for gpt-5 in organization org-x", "rate_limit"),
+        # 2026-12-09 cinder: the Mac idle-slept mid-reply. Claude calls it a server_error; it was not the provider.
+        ("API Error: Your computer went to sleep mid-response. The response above may be incomplete. server_error", "machine_slept"),
         ("something nobody has seen", "other"),
         ("", "other"),
     ],
@@ -67,13 +69,13 @@ def test_every_scripted_vendor_failure_is_classified_as_itself(error, flavor):
 
 
 def test_codes_round_trip_and_auth_keeps_the_sign_in_codes():
-    for cls in ("quota", "rate_limit", "model", "server", "network", "crash", "other"):
+    for cls in ("machine_slept", "quota", "rate_limit", "model", "server", "network", "crash", "other"):
         assert failure_class_of_code(failure_code(cls)) == cls
     assert failure_class_of_code("provider_auth_required") == "auth"
     assert failure_class_of_code("run_failed") is None
 
 
-@pytest.mark.parametrize("cls", ["auth", "quota", "rate_limit", "model", "server", "network", "crash", "other"])
+@pytest.mark.parametrize("cls", ["machine_slept", "auth", "quota", "rate_limit", "model", "server", "network", "crash", "other"])
 @pytest.mark.parametrize("provider", [*MANAGED_PROVIDER_IDS, None])
 def test_sentences_say_what_happened_what_to_do_and_carry_the_provider_words(cls, provider):
     sentence = failure_sentence(cls, provider=provider, detail="run_failed: TTERRMSG1 out of luck")
@@ -137,3 +139,19 @@ def test_a_crash_cell_holds_the_reply_open_and_kills_only_the_provider(tmp_path)
         for process in (provider, elsewhere):
             process.kill()
             process.wait()
+
+
+def test_a_sleep_cut_off_is_described_once_with_the_machine_and_what_to_do():
+    from zerg.services.provider_failure import describe_failure
+
+    words = "API Error: Your computer went to sleep mid-response. The response above may be incomplete."
+    description = describe_failure(f"{words} server_error", provider="claude", machine="cinder")
+    assert description["failure_class"] == "machine_slept"
+    assert description["code"] == "machine_slept"
+    assert description["headline"] == "Cut off: cinder went to sleep"
+    assert description["sentence"] == "Claude's reply was cut off because cinder went to sleep. Send continue to pick up where it left off."
+    assert "Provider unavailable" not in str(description)
+    # Without a machine name it still never blames the provider.
+    assert describe_failure(words)["headline"] == "Cut off: the machine went to sleep"
+    # A run end reason names the class even when the words do not.
+    assert describe_failure("odd", code="provider_rate_limited")["failure_class"] == "rate_limit"

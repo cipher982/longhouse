@@ -76,7 +76,7 @@ def test_a_turn_claude_failed_by_hook_alone_shows_the_failure_in_its_words(live_
     assert notices[0]["content_text"] == "Sign-in needed: API Error: 401 Invalid bearer token"
     assert notices[0]["api_error"]["failure_class"] == "auth"
     primary = workspace["session"]["session_state"]["presentation"]["primary"]
-    assert (primary["key"], primary["label"]) == ("provider_auth_required", "Provider authentication required"), primary
+    assert (primary["key"], primary["label"]) == ("provider_auth_required", "Sign-in needed"), primary
 
     # The same failure posted twice (a retried outbox file) is one row; a later
     # failure is a second one, and it is what the session headlines.

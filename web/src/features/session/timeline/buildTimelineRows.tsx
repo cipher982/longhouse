@@ -53,6 +53,8 @@ interface BuildTimelineRowsOptions {
   provider: string | null;
   liveness: TimelineLiveness | null;
   subagentByTaskKey: ReadonlyMap<string, string>;
+  /** Sends "continue" through the composer; absent when the session cannot take a message. */
+  onContinue?: () => void;
   narration: {
     trail: ReadonlySet<string>;
     thoughtTimes: ReadonlyMap<string, string>;
@@ -89,6 +91,7 @@ export function buildTimelineRows({
   provider,
   liveness,
   subagentByTaskKey,
+  onContinue,
   narration,
 }: BuildTimelineRowsOptions): ReactNode[] {
   function renderOutboxEntry(entry: OutboxEntry): ReactNode {
@@ -159,6 +162,8 @@ export function buildTimelineRows({
           recovered={apiErrorRecovered}
           subagentSessionId={subagentSessionId}
           stream={item.stream}
+          // Continue only while the cut-off is still the last thing that happened.
+          onContinue={itemIndex === filteredItems.length - 1 && tailOutbox.length === 0 ? onContinue : undefined}
         />
       );
     }
