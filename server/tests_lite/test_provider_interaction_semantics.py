@@ -1340,7 +1340,6 @@ def test_full_compaction_records_classify_as_compaction_boundary_and_stay_out_of
 
     cases = [
         ("claude", {"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}),
-        ("claude", {"type": "summary", "summary": "Conversation compacted at checkpoint"}),
         ("codex", {"type": "compacted", "payload": {"message": "", "replacement_history": []}}),
         ("pi", {"type": "compaction", "summary": "Earlier work"}),
         ("omp", {"type": "compaction", "summary": "Conversation compacted"}),

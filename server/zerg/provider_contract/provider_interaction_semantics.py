@@ -1027,8 +1027,6 @@ def _compaction_boundary_record(
         return True
     if role != "system":
         return False
-    if row_type == "summary" and provider in {"claude", ""}:
-        return True
     if row_type == "system" and raw.get("subtype") in {"compact_boundary", "microcompact_boundary"} and provider in {"claude", ""}:
         return True
     if row_type == "compacted" and provider in {"codex", ""}:
