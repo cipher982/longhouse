@@ -30,7 +30,9 @@ from uuid import uuid4
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
+from zerg.catalogd.store_mixins.render_shadow import UNWITNESSED_OUTCOMES
 from zerg.services.claude_channel_text import strip_claude_channel_wrapper
+from zerg.services.derived_witness import DERIVED_WITNESS_PROVIDERS
 from zerg.services.derived_witness import capture_with
 from zerg.services.derived_witness import epoch_witnesses
 from zerg.services.derived_witness import probe_agrees
@@ -456,7 +458,11 @@ async def shadow_session(
         previous = checked.get(row["envelope_id"])
         if previous is None or previous["outcome"] == "error":
             return True
-        return previous["outcome"] in REVISION_BOUND_OUTCOMES and worker.revision is not None and previous["revision"] != worker.revision
+        stale = worker.revision is not None and previous["revision"] != worker.revision
+        if previous["outcome"] in UNWITNESSED_OUTCOMES and row["provider"] in DERIVED_WITNESS_PROVIDERS:
+            # Recorded before the host derived witnesses, or refused by an older normalizer.
+            return not previous["explained"] or stale
+        return previous["outcome"] in REVISION_BOUND_OUTCOMES and stale
 
     results: list[dict[str, Any]] = []
 
@@ -649,7 +655,10 @@ async def read_rebuild_inputs(catalog: CatalogClient, session_id: str) -> dict[s
             [row["source_envelope_id"], generation] for row in lists["render_objects"] for generation in row["host_generations"]
         ],
         "media": [{key: value for key, value in row.items() if key != "id"} for row in lists["media"]],
-        "checked": {row["envelope_id"]: {"outcome": row["outcome"], "revision": row["revision"]} for row in lists["checked"]},
+        "checked": {
+            row["envelope_id"]: {"outcome": row["outcome"], "revision": row["revision"], "explained": row.get("explained", True)}
+            for row in lists["checked"]
+        },
     }
 
 

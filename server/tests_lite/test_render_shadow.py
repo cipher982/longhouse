@@ -351,6 +351,47 @@ async def test_a_derived_witness_is_not_used_where_the_render_reads_a_value_the_
 
 
 @pytest.mark.asyncio
+async def test_old_unwitnessed_envelopes_of_derivable_providers_are_answered_again(monkeypatch, tmp_path):
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-candidates-") as stack:
+        derivable, _ = await _commit(stack, witnessed=False, provider="codex")
+        other, _ = await _commit(stack, witnessed=False, provider="antigravity", source="brain.jsonl")
+        rows = []
+        for session_id, provider in ((derivable, "codex"), (other, "antigravity")):
+            inputs = await read_rebuild_inputs(stack.catalog, session_id)
+            raw = inputs["raw_objects"][0]
+            rows.append(
+                {
+                    "envelope_id": raw["envelope_id"],
+                    "session_id": session_id,
+                    "provider": provider,
+                    "source_epoch": raw["source_epoch"],
+                    "range_start": 0,
+                    "outcome": "no_witness",
+                    "detail": None,
+                    "normalizer_revision": "engine-parser-v2+cursor-fake",
+                }
+            )
+        await stack.catalog.call("render.shadow.record.v2", {"results": rows})
+        from zerg.catalogd.store_mixins import render_shadow as store
+
+        monkeypatch.setattr(store, "SHADOW_SESSION_COOLDOWN", timedelta(0))
+
+        async def listed(revision):
+            return [
+                row["session_id"]
+                for row in (await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": revision}))["sessions"]
+            ]
+
+        # Recorded before witnesses were derived: answered again, at any revision.
+        assert await listed("engine-parser-v2+cursor-fake") == [derivable]
+        rows[0]["detail"] = "the render reads a witness value the host does not store"
+        await stack.catalog.call("render.shadow.record.v2", {"results": rows[:1]})
+        # A refusal stands until the normalizer changes.
+        assert await listed("engine-parser-v2+cursor-fake") == []
+        assert await listed("engine-parser-v3+cursor-fake") == [derivable]
+
+
+@pytest.mark.asyncio
 async def test_a_dead_normalizer_is_recorded_as_an_error_and_restarted(monkeypatch, tmp_path):
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-die-") as stack:
         session_id, payload = await _commit(stack, witnessed=True)

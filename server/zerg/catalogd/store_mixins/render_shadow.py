@@ -42,6 +42,7 @@ from zerg.catalogd.store_mixins._common import storage_projectors_for_provider
 from zerg.catalogd.store_mixins._storage_render import _promote_generation_if_covering
 from zerg.catalogd.store_mixins._storage_render import _recompute_render_generation_projection
 from zerg.catalogd.store_mixins._storage_render import _render_order_columns
+from zerg.services.derived_witness import DERIVED_WITNESS_PROVIDERS
 
 # One rebuild-inputs page stays under this many JSON bytes, well inside the
 # 8 MiB catalogd frame. A session of any size is read as many pages.
@@ -96,6 +97,11 @@ SHADOW_OUTCOMES = (
 # the normalizer changes, and sessions recorded too large before rebuild inputs
 # were paged are answered again.
 REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered", "too_large")
+# An envelope recorded without a witness before the host derived witnesses
+# has no detail; one of a provider the host derives for is answered again.
+# Every later no-witness answer for such a provider names its reason, and is
+# answered again only by a new normalizer revision.
+UNWITNESSED_OUTCOMES = ("no_witness", "raw_only")
 
 
 def _page(rows: Iterable[dict[str, Any]], key: Callable[[dict[str, Any]], Any], limit: int) -> dict[str, Any]:
@@ -220,7 +226,9 @@ class RenderShadowMixin:
                 return _page((dict(row) for row in connection.execute(query).mappings()), lambda row: row["id"], limit)
             shadow = RenderShadowEnvelope.__table__
             query = (
-                select(shadow.c.envelope_id, shadow.c.outcome, shadow.c.normalizer_revision)
+                select(
+                    shadow.c.envelope_id, shadow.c.outcome, shadow.c.normalizer_revision, shadow.c.detail.is_not(None).label("explained")
+                )
                 .where(shadow.c.session_id == session_id)
                 .order_by(shadow.c.envelope_id)
                 .limit(limit + 1)
@@ -228,7 +236,12 @@ class RenderShadowMixin:
             if after is not None:
                 query = query.where(shadow.c.envelope_id > str(after))
             rows = (
-                {"envelope_id": str(row["envelope_id"]), "outcome": row["outcome"], "revision": row["normalizer_revision"]}
+                {
+                    "envelope_id": str(row["envelope_id"]),
+                    "outcome": row["outcome"],
+                    "revision": row["normalizer_revision"],
+                    "explained": bool(row["explained"]),
+                }
                 for row in connection.execute(query).mappings()
             )
             return _page(rows, lambda row: row["envelope_id"], limit)
@@ -488,6 +501,14 @@ class RenderShadowMixin:
                 literal(revision is not None),
                 shadow.c.outcome.in_(REVISION_BOUND_OUTCOMES),
                 shadow.c.normalizer_revision != (revision or ""),
+            ),
+            and_(
+                shadow.c.outcome.in_(UNWITNESSED_OUTCOMES),
+                shadow.c.provider.in_(DERIVED_WITNESS_PROVIDERS),
+                or_(
+                    shadow.c.detail.is_(None),
+                    and_(literal(revision is not None), shadow.c.normalizer_revision != (revision or "")),
+                ),
             ),
         )
 
