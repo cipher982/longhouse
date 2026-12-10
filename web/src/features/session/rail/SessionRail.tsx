@@ -52,7 +52,7 @@ import {
   type RailRow,
   type SessionRailContextValue,
 } from "./sessionRailContext";
-import { useRailPrefetch } from "./useRailPrefetch";
+import { useSessionFollow } from "./useSessionFollow";
 import { SessionSwitcher } from "./SessionSwitcher";
 import { RailDot } from "./RailDot";
 import "./session-rail.css";
@@ -343,7 +343,7 @@ function SessionRail({
         : [],
     [switcherOpen, data?.sessions, nowMs, activeSession],
   );
-  useRailPrefetch(
+  useSessionFollow(
     useMemo(() => rows.map((row) => row.id), [rows]),
     activeSessionId,
   );

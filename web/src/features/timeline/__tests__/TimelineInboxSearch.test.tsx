@@ -9,8 +9,8 @@ vi.mock("@/app/routeChunks", () => ({
   preloadSessionDetailPage: () => {},
   useIdlePreloadSessionDetailPage: () => {},
 }));
-vi.mock("@/features/session/rail/useRailPrefetch", () => ({
-  useRailPrefetch: () => {},
+vi.mock("@/features/session/rail/useSessionFollow", () => ({
+  useSessionFollow: () => {},
 }));
 
 import { TimelineInbox } from "../TimelineInbox";

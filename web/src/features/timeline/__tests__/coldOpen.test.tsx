@@ -10,9 +10,9 @@ vi.mock("@/app/routeChunks", () => ({
   preloadSessionDetailPage: () => preload(),
   useIdlePreloadSessionDetailPage: () => {},
 }));
-const railPrefetch = vi.fn();
-vi.mock("@/features/session/rail/useRailPrefetch", () => ({
-  useRailPrefetch: (ids: readonly string[], active: string | null) => railPrefetch(ids, active),
+const sessionFollow = vi.fn();
+vi.mock("@/features/session/rail/useSessionFollow", () => ({
+  useSessionFollow: (ids: readonly string[], active: string | null) => sessionFollow(ids, active),
 }));
 
 import { SessionRow } from "../SessionRow";
@@ -48,7 +48,7 @@ function press(el: Element, button: number) {
 
 beforeEach(() => {
   preload.mockReset();
-  railPrefetch.mockReset();
+  sessionFollow.mockReset();
 });
 
 describe("cold open: pressing a row", () => {
@@ -84,8 +84,8 @@ describe("cold open: pressing a row", () => {
   });
 });
 
-describe("cold open: an idle Timeline warms its first rows", () => {
-  it("warms the first five sessions in the order the Timeline shows them", () => {
+describe("cold open: an idle Timeline follows its rows", () => {
+  it("follows the listed sessions in the order the Timeline shows them", () => {
     const sessions = Array.from({ length: 8 }, (_, i) => card(`s${i}`, 60 * 24 * (i + 2)));
     render(
       <QueryClientProvider client={new QueryClient()}>
@@ -94,11 +94,10 @@ describe("cold open: an idle Timeline warms its first rows", () => {
         </MemoryRouter>
       </QueryClientProvider>,
     );
-    const [ids, active] = railPrefetch.mock.calls.at(-1) ?? [];
+    const [ids, active] = sessionFollow.mock.calls.at(-1) ?? [];
     expect(active).toBeNull();
-    expect(ids).toHaveLength(5);
     const shown = screen.getAllByTestId("session-row").map((row) => row.getAttribute("data-session-id"));
-    expect(ids).toEqual(shown.slice(0, 5));
+    expect(ids).toEqual(shown);
   });
 });
 

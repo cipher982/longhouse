@@ -21,7 +21,7 @@ import {
 } from "../SessionRail";
 import { filterSwitcherRows, previewFromWorkspace, trimPreviewMarkdown } from "../SessionSwitcher";
 import type { AgentSessionWorkspaceResponse } from "@/shared/api/agents";
-import { RAIL_PREFETCH_COUNT, railPrefetchAllowed } from "../useRailPrefetch";
+import { followAllowed } from "../sessionFollower";
 
 const fetchAgentSessionsMock = vi.hoisted(() => vi.fn());
 const fetchWorkspaceMock = vi.hoisted(() => vi.fn());
@@ -161,10 +161,10 @@ describe("rail status word", () => {
 
 describe("rail prefetch gate", () => {
   it("stands down on Data Saver and 2G-class links", () => {
-    expect(railPrefetchAllowed({ connection: { saveData: true } } as unknown as Navigator)).toBe(false);
-    expect(railPrefetchAllowed({ connection: { effectiveType: "2g" } } as unknown as Navigator)).toBe(false);
-    expect(railPrefetchAllowed({ connection: { effectiveType: "4g" } } as unknown as Navigator)).toBe(true);
-    expect(railPrefetchAllowed({} as Navigator)).toBe(true);
+    expect(followAllowed({ connection: { saveData: true } } as unknown as Navigator)).toBe(false);
+    expect(followAllowed({ connection: { effectiveType: "2g" } } as unknown as Navigator)).toBe(false);
+    expect(followAllowed({ connection: { effectiveType: "4g" } } as unknown as Navigator)).toBe(true);
+    expect(followAllowed({} as Navigator)).toBe(true);
   });
 });
 
@@ -264,19 +264,17 @@ describe("SessionRailFrame", () => {
     expect(byId("c").querySelector(".session-rail__flag")).toHaveTextContent("Needs you");
   });
 
-  it("warms the other listed sessions while idle, never the open one", async () => {
+  it("warms the other listed sessions in list order, never the open one", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     fetchAgentSessionsMock.mockResolvedValue(list(Array.from({ length: 12 }, (_, i) => `s${i}`)));
     renderRail("s0");
     await screen.findAllByTestId("session-rail-row");
-    for (let i = 0; i < RAIL_PREFETCH_COUNT + 2; i += 1) {
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(700);
-      });
-    }
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
     const warmed = fetchWorkspaceMock.mock.calls.map(([id]) => id);
     expect(warmed).not.toContain("s0");
-    expect(warmed).toEqual(["s1", "s2", "s3", "s4", "s5", "s6", "s7"]);
+    expect(warmed).toEqual(Array.from({ length: 11 }, (_, i) => `s${i + 1}`));
     expect(fetchWorkspaceMock.mock.calls[0][1]).toMatchObject({ limit: 200, branch_mode: "head" });
   });
 

@@ -5,6 +5,7 @@
  */
 
 import {
+  infiniteQueryOptions,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -146,21 +147,27 @@ export function useAgentSessionWorkspace(
   });
 }
 
-export function useAgentSessionProjectionInfinite(
+type ProjectionPageParam =
+  | { anchor: "tail"; cursor?: string }
+  | { anchor: "start"; offset: number; limit: number };
+
+/**
+ * The transcript pages of a session: the one cache entry the session page
+ * renders from, and the one a background follower keeps current
+ * (rail/sessionFollower.ts). Both must build it here so they share the key
+ * and the page logic.
+ */
+export function agentSessionProjectionPagesOptions(
   sessionId: string | null,
   options: {
     limit?: number;
     enabled?: boolean;
     branch_mode?: "head" | "all";
     initialPage?: AgentSessionProjectionResponse | null;
-  } = {}
+  } = {},
 ) {
   const { limit = 1000, enabled = true, branch_mode = "head", initialPage = null } = options;
-  type ProjectionPageParam =
-    | { anchor: "tail"; cursor?: string }
-    | { anchor: "start"; offset: number; limit: number };
-
-  return useInfiniteQuery<
+  return infiniteQueryOptions<
     AgentSessionProjectionResponse,
     Error,
     InfiniteData<AgentSessionProjectionResponse>,
@@ -222,6 +229,13 @@ export function useAgentSessionProjectionInfinite(
     staleTime: "static",
     gcTime: 5 * 60_000,
   });
+}
+
+export function useAgentSessionProjectionInfinite(
+  sessionId: string | null,
+  options: Parameters<typeof agentSessionProjectionPagesOptions>[1] = {},
+) {
+  return useInfiniteQuery(agentSessionProjectionPagesOptions(sessionId, options));
 }
 
 type ProjectionInfiniteKey = [
