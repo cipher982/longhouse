@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextvars
 import logging
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,13 @@ SUMMARY_MIN_BYTES = 1 << 20
 _FIELDS = ("read_bytes", "rchar", "write_bytes", "wchar")
 
 current_label: contextvars.ContextVar[str] = contextvars.ContextVar("searchd_io_label", default="unlabelled")
+# What the call was about (a session id), for the one-line report of a heavy call.
+current_subject: contextvars.ContextVar[str | None] = contextvars.ContextVar("searchd_io_subject", default=None)
+
+# One call that reads or writes this much, or runs this long, is logged on its
+# own: the five-minute summary says which method, this says which session.
+HEAVY_CALL_BYTES = 256 * 1024 * 1024
+HEAVY_CALL_SECONDS = 10.0
 
 
 def thread_io() -> dict[str, int] | None:
@@ -53,12 +61,15 @@ class IoMeter:
             for field in _FIELDS:
                 bucket[field] += max(0, after.get(field, 0) - before.get(field, 0))
 
-    def measure(self, label: str, function, *args, **kwargs):
+    def measure(self, label: str, function, *args, subject: str | None = None, **kwargs):
         before = thread_io()
+        started = time.monotonic()
         try:
             return function(*args, **kwargs)
         finally:
-            self.record(label, before, thread_io())
+            after = thread_io()
+            self.record(label, before, after)
+            _log_heavy_call(label, subject, time.monotonic() - started, before, after)
 
     def totals(self) -> dict[str, dict[str, int]]:
         with self._lock:
@@ -84,8 +95,27 @@ class MeteredExecutor(ThreadPoolExecutor):
     """A ThreadPoolExecutor whose jobs count their thread's IO under the submitter's label."""
 
     def submit(self, fn, /, *args, **kwargs):
-        label = current_label.get()
-        return super().submit(METER.measure, label, fn, *args, **kwargs)
+        return super().submit(METER.measure, current_label.get(), fn, *args, subject=current_subject.get(), **kwargs)
+
+
+def _log_heavy_call(label: str, subject: str | None, seconds: float, before: dict[str, int] | None, after: dict[str, int] | None) -> None:
+    if before is None or after is None:
+        delta = {}
+    else:
+        delta = {field: max(0, after.get(field, 0) - before.get(field, 0)) for field in _FIELDS}
+    heavy_bytes = max(delta.get("read_bytes", 0), delta.get("rchar", 0), delta.get("write_bytes", 0))
+    if heavy_bytes < HEAVY_CALL_BYTES and seconds < HEAVY_CALL_SECONDS:
+        return
+    logger.info(
+        "searchd heavy call %s subject=%s seconds=%.1f disk_read_mb=%.1f sqlite_read_mb=%.1f disk_write_mb=%.1f",
+        label,
+        subject,
+        seconds,
+        delta.get("read_bytes", 0) / 1e6,
+        delta.get("rchar", 0) / 1e6,
+        delta.get("write_bytes", 0) / 1e6,
+        extra={"event": "searchd_heavy_call", "method": label, "subject": subject, "seconds": round(seconds, 3), **delta},
+    )
 
 
 def log_summary() -> None:
@@ -103,4 +133,4 @@ def log_summary() -> None:
     )
 
 
-__all__ = ["METER", "MeteredExecutor", "current_label", "log_summary", "thread_io"]
+__all__ = ["METER", "MeteredExecutor", "current_label", "current_subject", "log_summary", "thread_io"]

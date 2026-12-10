@@ -35,3 +35,24 @@ def test_metered_executor_labels_jobs_with_the_submitting_context(tmp_path) -> N
 def test_metered_executor_runs_jobs_where_proc_is_missing() -> None:
     with io_meter.MeteredExecutor(max_workers=1) as executor:
         assert executor.submit(lambda value: value * 2, 21).result() == 42
+
+
+def test_a_heavy_call_is_logged_on_its_own_with_its_subject(monkeypatch, caplog):
+    from zerg.searchd import io_meter
+
+    monkeypatch.setattr(io_meter, "HEAVY_CALL_SECONDS", 0.0)
+    meter = io_meter.IoMeter()
+    with caplog.at_level("INFO", logger=io_meter.__name__):
+        assert meter.measure("search.index.publish.v2", lambda: 7, subject="session-1") == 7
+    lines = [record.getMessage() for record in caplog.records if "searchd heavy call" in record.getMessage()]
+    assert len(lines) == 1
+    assert "search.index.publish.v2" in lines[0] and "subject=session-1" in lines[0]
+
+
+def test_an_ordinary_call_is_not_logged(caplog):
+    from zerg.searchd import io_meter
+
+    meter = io_meter.IoMeter()
+    with caplog.at_level("INFO", logger=io_meter.__name__):
+        meter.measure("search.ping.v2", lambda: None, subject=None)
+    assert not [record for record in caplog.records if "searchd heavy call" in record.getMessage()]

@@ -357,6 +357,8 @@ class SearchDaemon:
 
     async def _dispatch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         io_meter.current_label.set(request.method)
+        subject = request.params.get("session_id") if isinstance(request.params, dict) else None
+        io_meter.current_subject.set(subject if isinstance(subject, str) else None)
         if time.monotonic_ns() > int(request.deadline_mono_ns):
             return self._error(request, "deadline_exceeded", "request deadline exceeded", retryable=True)
         if (
