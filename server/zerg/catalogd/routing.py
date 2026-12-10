@@ -19,6 +19,7 @@ READER_METHODS = frozenset(
     {
         "session.input.queued.list.v2",
         "storage.session.rebuild_inputs.v2",
+        "storage.session.rebuild_inputs.page.v2",
         "render.shadow.candidates.v2",
         "render.shadow.summary.v2",
         "storage.session.projector.read.v2",

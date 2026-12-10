@@ -367,10 +367,10 @@ async def shadow_session(
     catalog timeout) is an `error`, retried after the session cooldown; only a
     completed comparison is a `match` or `mismatch`.
     """
-    inputs = await catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+    inputs = await read_rebuild_inputs(catalog, session_id)
     if inputs.get("found") is not True:
         return []
-    checked: dict[str, dict[str, Any]] = inputs.get("checked") or {}
+    checked: dict[str, dict[str, Any]] = inputs["checked"]
 
     def unanswered(envelope_id: str) -> bool:
         previous = checked.get(envelope_id)
@@ -394,15 +394,6 @@ async def shadow_session(
                 "elapsed_us": elapsed_us,
             }
         )
-
-    if inputs.get("too_large") is True:
-        # Every unanswered envelope, errors and stale revisions included, or
-        # the session would stay a candidate forever.
-        raw_count = inputs["raw_object_count"]
-        for row in inputs["raw_objects"]:
-            if unanswered(row["envelope_id"]):
-                result(row, "too_large", f"session has {raw_count} raw objects")
-        return results
 
     capture: dict[tuple[str, int], dict[str, Any]] = {}
     provider_facts: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -511,6 +502,48 @@ async def shadow_session(
                 continue
             result(row, outcome, detail, per_envelope_us)
     return results
+
+
+# Rows asked for per rebuild-inputs page; catalogd also cuts a page by bytes.
+REBUILD_PAGE_ROWS = 1_000
+
+
+async def read_rebuild_inputs(catalog: CatalogClient, session_id: str) -> dict[str, Any]:
+    """Everything a rebuild of one session reads, assembled from pages.
+
+    One catalogd frame holds 8 MiB, which a long session's inputs outgrow, so
+    each list is read page by page in a stable key order. The answer has the
+    shape the sweep and the host rebuild read: raw_objects, facts,
+    render_objects, host_rendered, media and checked, plus the scalar head.
+    """
+    head = await catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+    if head.get("found") is not True:
+        return head
+    lists: dict[str, list[dict[str, Any]]] = {}
+    for section in head["sections"]:
+        rows: list[dict[str, Any]] = []
+        after: Any = None
+        while True:
+            page = await catalog.call(
+                "storage.session.rebuild_inputs.page.v2",
+                {"session_id": session_id, "section": section, "after": after, "limit": REBUILD_PAGE_ROWS},
+            )
+            rows.extend(page["rows"])
+            after = page.get("next")
+            if after is None:
+                break
+        lists[section] = rows
+    return {
+        **{key: value for key, value in head.items() if key != "sections"},
+        "raw_objects": lists["raw_objects"],
+        "facts": [{key: value for key, value in row.items() if key != "id"} for row in lists["facts"]],
+        "render_objects": [{key: value for key, value in row.items() if key != "host_generations"} for row in lists["render_objects"]],
+        "host_rendered": [
+            [row["source_envelope_id"], generation] for row in lists["render_objects"] for generation in row["host_generations"]
+        ],
+        "media": [{key: value for key, value in row.items() if key != "id"} for row in lists["media"]],
+        "checked": {row["envelope_id"]: {"outcome": row["outcome"], "revision": row["revision"]} for row in lists["checked"]},
+    }
 
 
 class _EpochTooLarge(Exception):

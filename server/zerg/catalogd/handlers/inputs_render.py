@@ -20,6 +20,7 @@ from zerg.catalogd.handlers.validators import _validate_provider_facts
 from zerg.catalogd.handlers.validators import _validate_render_manifest
 from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import CatalogRpcResponse
+from zerg.catalogd.store_mixins.render_shadow import REBUILD_INPUT_SECTIONS
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.storage_v2.fields import canonical_text
@@ -254,11 +255,24 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
         result = await self._run_projector_read_store(self._store.read_render_rebuild_inputs, session_id=request.params["session_id"])
         return CatalogRpcResponse(id=request.id, result=result)
 
-    async def _read_render_ingest_target(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
-        if not _is_canonical_uuid(request.params["session_id"]):
+    async def _read_render_rebuild_page(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        params = request.params
+        if not _is_canonical_uuid(params["session_id"]):
             return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        if params["section"] not in REBUILD_INPUT_SECTIONS:
+            return self._error(request, "invalid_request", f"section must be one of {', '.join(REBUILD_INPUT_SECTIONS)}")
+        if type(params["limit"]) is not int or params["limit"] < 1:
+            return self._error(request, "invalid_request", "limit must be a positive integer")
+        if params["after"] is not None and not isinstance(params["after"], (str, int)):
+            return self._error(request, "invalid_request", "after must be a cursor from the previous page or null")
         assert self._store is not None
-        result = await self._run_read_store(self._store.read_render_ingest_target, session_id=request.params["session_id"])
+        result = await self._run_projector_read_store(
+            self._store.read_render_rebuild_page,
+            session_id=params["session_id"],
+            section=params["section"],
+            after=params["after"],
+            limit=params["limit"],
+        )
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _list_render_shadow_candidates(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

@@ -322,8 +322,10 @@ CATALOGD_ROUTES: dict[str, _Route] = {
     "storage.session.rebuild_inputs.v2": _Route(
         "_read_render_rebuild_inputs", frozenset({"session_id"}), "storage.session.rebuild_inputs.v2 requires session_id"
     ),
-    "storage.session.render_target.v2": _Route(
-        "_read_render_ingest_target", frozenset({"session_id"}), "storage.session.render_target.v2 requires session_id"
+    "storage.session.rebuild_inputs.page.v2": _Route(
+        "_read_render_rebuild_page",
+        frozenset({"session_id", "section", "after", "limit"}),
+        "storage.session.rebuild_inputs.page.v2 requires session_id, section, after and limit",
     ),
     "render.shadow.candidates.v2": _Route(
         "_list_render_shadow_candidates", frozenset({"limit", "revision"}), "render.shadow.candidates.v2 requires limit and revision"

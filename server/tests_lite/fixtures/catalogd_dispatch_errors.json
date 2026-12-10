@@ -2877,6 +2877,29 @@
    "retryable": false
   }
  },
+ "storage.session.rebuild_inputs.page.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session_id must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.rebuild_inputs.page.v2 requires session_id, section, after and limit",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.rebuild_inputs.page.v2 requires session_id, section, after and limit",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "storage.session.rebuild_inputs.v2": {
   "declared_nulls": {
    "code": "invalid_request",
@@ -3027,29 +3050,6 @@
    "code": "invalid_request",
    "details": {},
    "message": "storage.session.render_objects.read.v2 has invalid parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
- "storage.session.render_target.v2": {
-  "declared_nulls": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "session_id must be a canonical UUID",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "empty": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "storage.session.render_target.v2 requires session_id",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "storage.session.render_target.v2 requires session_id",
    "retry_after_ms": null,
    "retryable": false
   }

@@ -129,6 +129,7 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
     return {
         "session.input.queued.list.v2": {"limit": 10},
         "storage.session.rebuild_inputs.v2": {"session_id": session_id},
+        "storage.session.rebuild_inputs.page.v2": {"session_id": session_id, "section": "raw_objects", "after": None, "limit": 2},
         "render.shadow.candidates.v2": {"limit": 10, "revision": None},
         "render.shadow.summary.v2": {},
         "storage.session.projector.read.v2": {"session_id": session_id},

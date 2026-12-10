@@ -28,6 +28,7 @@ from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.services.render_shadow import NormalizerWorker
+from zerg.services.render_shadow import read_rebuild_inputs
 from zerg.services.render_shadow import shadow_session
 from zerg.storage_v2.contracts import EnvelopeIdentity
 from zerg.storage_v2.contracts import envelope_id
@@ -295,72 +296,59 @@ async def test_a_new_normalizer_revision_reopens_matches_and_errors_are_retried(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("limit", ["MAX_SHADOW_RAW_OBJECTS", "MAX_REBUILD_INPUT_BYTES"])
-async def test_a_session_too_large_to_rebuild_is_recorded_and_leaves_the_queue(monkeypatch, tmp_path, limit):
+async def test_rebuild_inputs_read_in_pages_equal_one_read(monkeypatch, tmp_path):
+    """A long session's inputs outgrow one 8 MiB catalogd frame (b7682871 on
+    david010: 3,621 envelopes and 6,028 facts). They are read in pages, and
+    the pages assemble to exactly what one big read returns."""
     from zerg.catalogd.store_mixins import render_shadow as shadow_store
+    from zerg.services import render_shadow as shadow_service
 
-    # Too many raw objects, or rows that would not fit one catalogd frame.
-    monkeypatch.setattr(shadow_store, limit, 0)
-    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-big-") as stack:
-        session_id, _unused = await _commit(stack, witnessed=True)
-        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
-        try:
-            results = await _shadow(stack, worker, session_id)
-        finally:
-            await worker.close()
-        assert [row["outcome"] for row in results] == ["too_large"]
-        # An earlier error must not keep an oversized session queued forever.
-        await stack.catalog.call("render.shadow.record.v2", {"results": [dict(results[0], outcome="error", detail="earlier")]})
-        monkeypatch.setattr(shadow_store, "SHADOW_SESSION_COOLDOWN", shadow_store.timedelta(0))
-        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
-        try:
-            results = await _shadow(stack, worker, session_id)
-        finally:
-            await worker.close()
-        assert [row["outcome"] for row in results] == ["too_large"]
-        await stack.catalog.call("render.shadow.record.v2", {"results": results})
-        listed = await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": None})
-        assert listed["sessions"] == []
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-pages-") as stack:
+        session_id, first = await _commit(stack, witnessed=True)
+        await _append(stack, first)
+        whole = await shadow_service.read_rebuild_inputs(stack.catalog, session_id)
+        assert len(whole["raw_objects"]) == 2 and len(whole["render_objects"]) == 2 and whole["facts"]
+
+        # One row per page, whatever the row asks for.
+        monkeypatch.setattr(shadow_store, "MAX_REBUILD_PAGE_BYTES", 1)
+        calls: list[tuple[str, dict]] = []
+
+        class _Counting:
+            async def call(self, method, params):
+                calls.append((method, params))
+                return await stack.catalog.call(method, params)
+
+        paged = await shadow_service.read_rebuild_inputs(_Counting(), session_id)
+        assert paged == whole
+        pages = [params for method, params in calls if method == "storage.session.rebuild_inputs.page.v2"]
+        assert sum(1 for params in pages if params["section"] == "raw_objects") == 2
+        assert {params["section"] for params in pages} == set(shadow_store.REBUILD_INPUT_SECTIONS)
 
 
 @pytest.mark.asyncio
-async def test_a_too_large_answer_lists_only_unsettled_envelopes_a_page_at_a_time(monkeypatch, tmp_path):
-    """On david010 a 23,688-envelope session's too-large answer listed every
-    envelope and every shadow row, overflowed the 8 MiB catalogd frame, and was
-    retried every 4 s. The answer now skips settled envelopes and is paged."""
+async def test_a_too_large_envelope_is_answered_again_by_a_new_revision(monkeypatch, tmp_path):
+    """Sessions recorded too large before inputs were paged must not stay out of the sweep forever."""
     from zerg.catalogd.store_mixins import render_shadow as shadow_store
 
-    monkeypatch.setattr(shadow_store, "MAX_SHADOW_RAW_OBJECTS", 0)
-    monkeypatch.setattr(shadow_store, "MAX_TOO_LARGE_ROWS", 1)
     monkeypatch.setattr(shadow_store, "SHADOW_SESSION_COOLDOWN", shadow_store.timedelta(0))
-    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-page-") as stack:
-        session_id, first = await _commit(stack, witnessed=True)
-        await _append(stack, first)
-
-        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
-        assert inputs["too_large"] is True
-        assert inputs["raw_object_count"] == 2
-        assert len(inputs["raw_objects"]) == 1
-        assert inputs["checked"] == {}
-
-        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-reopen-") as stack:
+        session_id, _unused = await _commit(stack, witnessed=True)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=[]))
         try:
-            page_one = await _shadow(stack, worker, session_id)
-            await stack.catalog.call("render.shadow.record.v2", {"results": page_one})
-            # The recorded envelope is settled and no longer listed; the next page is.
-            inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
-            assert [row["envelope_id"] for row in inputs["raw_objects"]] != [page_one[0]["envelope_id"]]
-            assert inputs["checked"] == {}
-            page_two = await _shadow(stack, worker, session_id)
-            await stack.catalog.call("render.shadow.record.v2", {"results": page_two})
+            results = await _shadow(stack, worker, session_id)
         finally:
             await worker.close()
-        assert [(row["outcome"], row["detail"]) for row in page_one + page_two] == [("too_large", "session has 2 raw objects")] * 2
-        assert len({row["envelope_id"] for row in page_one + page_two}) == 2
-        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
-        assert inputs["raw_objects"] == [] and inputs["checked"] == {}
-        listed = await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": None})
-        assert listed["sessions"] == []
+        await stack.catalog.call(
+            "render.shadow.record.v2",
+            {"results": [{**row, "outcome": "too_large", "detail": "session has 23688 raw objects"} for row in results]},
+        )
+
+        async def candidates(revision):
+            listed = await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": revision})
+            return [row["session_id"] for row in listed["sessions"]]
+
+        assert await candidates(results[0]["normalizer_revision"]) == []
+        assert await candidates("engine-parser-v9+next") == [session_id]
 
 
 @pytest.mark.asyncio
@@ -616,10 +604,8 @@ async def test_ingest_seals_the_host_render_of_a_witnessed_envelope(monkeypatch,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("too_large", [True, False])
-async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_rebuild(monkeypatch, tmp_path, too_large):
-    """A new-revision generation waits for a rebuild that never comes on a too-large session, so ingest keeps the current one."""
-    from zerg.catalogd.store_mixins import render_shadow as shadow_store
+async def test_ingest_after_a_revision_bump_waits_for_the_rebuild(monkeypatch, tmp_path):
+    """A new-revision generation is held until the sweep rebuilds the session's history; every session can be rebuilt."""
     from zerg.catalogd.store_mixins import storage as storage_store
     from zerg.services.host_render import close_ingest_normalizer
 
@@ -644,10 +630,6 @@ async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_reb
         monkeypatch.setenv("FAKE_NORMALIZER_GENERATION", json.dumps(first))
         try:
             session_id, first_payload = await _commit(stack, witnessed=True, provider="claude")
-            target = await stack.catalog.call("storage.session.render_target.v2", {"session_id": session_id})
-            assert target == {"current": first, "rebuildable": True}
-            if too_large:
-                monkeypatch.setattr(shadow_store, "MAX_SHADOW_RAW_OBJECTS", 0)
             await close_ingest_normalizer()
             bumped = {**first, "generation_id": str(uuid4()), "parser_revision": "engine-parser-v3"}
             monkeypatch.setenv("FAKE_NORMALIZER_GENERATION", json.dumps(bumped))
@@ -664,20 +646,18 @@ async def test_ingest_after_a_revision_bump_serves_a_session_the_host_cannot_reb
             await _append(stack, first_payload)
         finally:
             await close_ingest_normalizer()
-        target = await stack.catalog.call("storage.session.render_target.v2", {"session_id": session_id})
-        assert target == {"current": first, "rebuildable": not too_large}
         page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
         assert page.status_code == 200, page.text
         served = [event["content_text"] for event in page.json()["events"]]
-        # Too large: the appended render joins the served generation. Rebuildable: it waits for the sweep.
-        assert served == (["hello", "WORLD", "later hello", "WORLD"] if too_large else ["hello", "WORLD"])
+        # The appended render waits for the sweep's rebuild.
+        assert served == ["hello", "WORLD"]
         # The held rows are counted as unserved once they are past the rebuild's normal time, and not before.
         fresh = await stack.catalog.call("storage.render.unserved.health.v2", {})
         assert (fresh["session_count"], fresh["oldest_age_seconds"]) == (0, None)
         monkeypatch.setattr(storage_store, "UNSERVED_RENDER_AFTER", timedelta(0))
         late = await stack.catalog.call("storage.render.unserved.health.v2", {})
-        assert late["session_ids"] == ([] if too_large else [session_id])
-        assert (late["object_count"], late["event_count"]) == ((0, 0) if too_large else (1, 2))
+        assert late["session_ids"] == [session_id]
+        assert (late["object_count"], late["event_count"]) == (1, 2)
 
 
 @pytest.mark.asyncio
@@ -811,7 +791,7 @@ async def test_a_host_render_replaces_a_differing_laptop_object_in_the_same_gene
         assert [row["outcome"] for row in results] == ["host_rendered"]
         page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
         assert [event["content_text"] for event in page.json()["events"]] == ["hello", "WORLD"]
-        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+        inputs = await read_rebuild_inputs(stack.catalog, session_id)
         assert [(row["render_source"], row["generation_id"]) for row in inputs["render_objects"]] == [
             ("host", payload["render"]["generation_id"])
         ]
@@ -845,7 +825,7 @@ async def test_a_withheld_range_becomes_an_empty_host_object(monkeypatch, tmp_pa
             )
         finally:
             await worker.close()
-        inputs = await stack.catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+        inputs = await read_rebuild_inputs(stack.catalog, session_id)
         assert [(row["render_source"], row["event_count"]) for row in inputs["render_objects"]] == [("host", 0)]
 
 

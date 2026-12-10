@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from collections.abc import Iterable
-from collections.abc import Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from dataclasses import field
 from datetime import UTC
@@ -42,18 +43,12 @@ from zerg.catalogd.store_mixins._storage_render import _promote_generation_if_co
 from zerg.catalogd.store_mixins._storage_render import _recompute_render_generation_projection
 from zerg.catalogd.store_mixins._storage_render import _render_order_columns
 
-# A session this large is rebuilt by Phase 4's incremental path, not sampled.
-MAX_SHADOW_RAW_OBJECTS = 20_000
-# Leaves headroom under the 8 MiB catalogd frame for the response envelope.
-MAX_REBUILD_INPUT_BYTES = 6 * 1024 * 1024
-# Envelopes listed in one too-large answer. A listed row (envelope id, provider,
-# epoch, range start) is about 185 JSON bytes and its `checked` entry at most
-# about 240 (a 128-char normalizer revision), so 5,000 rows is about 2.1 MB,
-# under a third of MAX_REBUILD_INPUT_BYTES. The answer once listed every envelope
-# and every shadow row: 23,688 envelopes and 26,741 rows on david010 overflowed
-# the 8 MiB frame, and the sweep retried it every 4 s. The rest of a bigger
-# backlog is listed on the next pass, after the session cooldown.
-MAX_TOO_LARGE_ROWS = 5_000
+# One rebuild-inputs page stays under this many JSON bytes, well inside the
+# 8 MiB catalogd frame. A session of any size is read as many pages.
+MAX_REBUILD_PAGE_BYTES = 4 * 1024 * 1024
+# Rows asked for per page; the byte budget may cut a page shorter.
+MAX_REBUILD_PAGE_ROWS = 2_000
+REBUILD_INPUT_SECTIONS = ("raw_objects", "facts", "render_objects", "media", "checked")
 SHADOW_SESSION_COOLDOWN = timedelta(minutes=30)
 # Full-scan resync cadence for the incremental candidate cache; tiny DBs
 # (unit tests) always run the exact full scan.
@@ -97,124 +92,70 @@ SHADOW_OUTCOMES = (
 # render was made by another parser revision than the host's, so the two are
 # not comparable until one of them moves.
 # `host_rendered`: the host replaced the laptop render with its own (Phase 4).
-REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered")
+# `too_large` too: an epoch over the normalizer's request size is retried when
+# the normalizer changes, and sessions recorded too large before rebuild inputs
+# were paged are answered again.
+REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered", "too_large")
 
 
-def _too_large_answer(rows: Iterable[Mapping[str, Any]], checked: dict[str, dict[str, Any]], raw_count: int) -> dict[str, Any]:
-    """A session the shadow cannot rebuild: the envelopes it may still have to answer.
-
-    Lists only envelopes with no settled outcome (never checked, an error, or a
-    revision-bound outcome a newer normalizer may reopen), unchecked ones first,
-    at most MAX_TOO_LARGE_ROWS of them, with the `checked` entries of just those.
-    Settled envelopes are left out, so the answer stays far under one frame
-    however long the session grows.
-    """
-    fresh: list[dict[str, Any]] = []
-    reopenable: list[dict[str, Any]] = []
+def _page(rows: Iterable[dict[str, Any]], key: Callable[[dict[str, Any]], Any], limit: int) -> dict[str, Any]:
+    """At most `limit` rows and MAX_REBUILD_PAGE_BYTES, with the key to read the next page from."""
+    page: list[dict[str, Any]] = []
+    size = 0
+    more = False
     for row in rows:
-        envelope = str(row["envelope_id"])
-        previous = checked.get(envelope)
-        if previous is not None and previous["outcome"] != "error" and previous["outcome"] not in REVISION_BOUND_OUTCOMES:
-            continue
-        listed = {
-            "envelope_id": row["envelope_id"],
-            "provider": row["provider"],
-            "source_epoch": row["source_epoch"],
-            "range_start": int(row["range_start"]),
-        }
-        (fresh if previous is None or previous["outcome"] == "error" else reopenable).append(listed)
-    listed_rows = (fresh + reopenable)[:MAX_TOO_LARGE_ROWS]
-    return {
-        "found": True,
-        "too_large": True,
-        "raw_object_count": raw_count,
-        "checked": {str(row["envelope_id"]): checked[str(row["envelope_id"])] for row in listed_rows if str(row["envelope_id"]) in checked},
-        "raw_objects": listed_rows,
-    }
+        row_size = len(json.dumps(row, default=str).encode("utf-8")) + 1
+        if page and (len(page) >= limit or size + row_size > MAX_REBUILD_PAGE_BYTES):
+            more = True
+            break
+        page.append(row)
+        size += row_size
+    return {"rows": page, "next": key(page[-1]) if more else None}
 
 
 class RenderShadowMixin:
-    def read_render_ingest_target(self, *, session_id: str) -> dict[str, Any]:
-        """The session's served generation, and whether a host rebuild can ever replace it.
-
-        A host generation at a new normalizer revision waits until the rebuild
-        sweep covers the current generation's envelopes. The sweep cannot read
-        a session past MAX_SHADOW_RAW_OBJECTS, nor one it has already recorded
-        as too large, so such a generation would wait forever while the session
-        keeps receiving envelopes nobody serves. Ingest renders those sessions
-        into the current generation instead.
-        """
-        sessions = StorageSession.__table__
-        generations = RenderGeneration.__table__
-        raw = RawObject.__table__
-        shadow = RenderShadowEnvelope.__table__
-        with _read_snapshot(self.engine) as connection:
-            current_id = connection.execute(
-                select(sessions.c.current_render_generation).where(sessions.c.session_id == session_id)
-            ).scalar()
-            if current_id is None:
-                return {"current": None, "rebuildable": True}
-            current = (
-                connection.execute(
-                    select(generations.c.generation_id, generations.c.parser_revision, generations.c.ordering_revision).where(
-                        generations.c.generation_id == str(current_id)
-                    )
-                )
-                .mappings()
-                .first()
-            )
-            raw_count = connection.execute(
-                select(func.count()).where(raw.c.session_id == session_id, raw.c.retired_at.is_(None))
-            ).scalar_one()
-            seen_too_large = connection.execute(
-                select(shadow.c.envelope_id).where(shadow.c.session_id == session_id, shadow.c.outcome == "too_large").limit(1)
-            ).first()
-        return {
-            "current": (
-                {
-                    "generation_id": str(current["generation_id"]),
-                    "parser_revision": str(current["parser_revision"]),
-                    "ordering_revision": str(current["ordering_revision"]),
-                }
-                if current is not None
-                else None
-            ),
-            "rebuildable": raw_count <= MAX_SHADOW_RAW_OBJECTS and seen_too_large is None,
-        }
-
     def read_render_rebuild_inputs(self, *, session_id: str) -> dict[str, Any]:
-        """Everything a host rebuild of one session reads, in one snapshot."""
+        """The scalar part of a host rebuild's inputs; the lists come from read_render_rebuild_page."""
         raw = RawObject.__table__
         epochs = SourceEpoch.__table__
-        facts = SessionProviderFact.__table__
-        render = RenderObject.__table__
-        generations = RenderGeneration.__table__
-        refs = SessionMediaRef.__table__
-        media = MediaObject.__table__
         sessions = StorageSession.__table__
         with _read_snapshot(self.engine) as connection:
             session = connection.execute(select(sessions).where(sessions.c.session_id == session_id)).mappings().first()
             if session is None:
                 return {"found": False}
-            shadow = RenderShadowEnvelope.__table__
-            checked = {
-                str(row["envelope_id"]): {"outcome": row["outcome"], "revision": row["normalizer_revision"]}
+            epoch_ids = (
+                select(raw.c.source_epoch).where(raw.c.session_id == session_id, raw.c.retired_at.is_(None)).distinct().scalar_subquery()
+            )
+            opened = {
+                str(row["source_epoch"]): row["opened_at"]
                 for row in connection.execute(
-                    select(shadow.c.envelope_id, shadow.c.outcome, shadow.c.normalizer_revision).where(shadow.c.session_id == session_id)
+                    select(epochs.c.source_epoch, epochs.c.opened_at).where(epochs.c.source_epoch.in_(epoch_ids))
                 ).mappings()
             }
-            raw_count = connection.execute(
-                select(func.count()).where(raw.c.session_id == session_id, raw.c.retired_at.is_(None))
-            ).scalar_one()
-            if raw_count > MAX_SHADOW_RAW_OBJECTS:
-                envelopes = connection.execute(
-                    select(raw.c.envelope_id, raw.c.provider, raw.c.source_epoch, raw.c.range_start).where(
-                        raw.c.session_id == session_id, raw.c.retired_at.is_(None)
-                    )
-                ).mappings()
-                return _too_large_answer(envelopes, checked, raw_count)
-            raw_rows = (
-                connection.execute(
+        return {
+            "found": True,
+            "provider": session["provider"],
+            "owner_id": session["owner_id"],
+            "current_render_generation": session["current_render_generation"],
+            "epoch_opened_at": {key: _rfc3339(value) for key, value in opened.items()},
+            "sections": list(REBUILD_INPUT_SECTIONS),
+        }
+
+    def read_render_rebuild_page(self, *, session_id: str, section: str, after: Any, limit: int) -> dict[str, Any]:
+        """One page of one list of a host rebuild's inputs, in a stable key order.
+
+        Pages are separate snapshots: a row written between two pages is read
+        if its key sorts after the cursor, and missed otherwise, as by a
+        rebuild that started a moment earlier. The rebuild's coverage check
+        decides whether its generation can be served.
+        """
+        if section not in REBUILD_INPUT_SECTIONS:
+            raise ValueError(f"unknown rebuild input section {section!r}")
+        limit = max(1, min(int(limit), MAX_REBUILD_PAGE_ROWS))
+        with _read_snapshot(self.engine) as connection:
+            if section == "raw_objects":
+                raw = RawObject.__table__
+                query = (
                     select(
                         raw.c.envelope_id,
                         raw.c.tenant_id,
@@ -230,95 +171,118 @@ class RenderShadowMixin:
                         raw.c.object_hash,
                     )
                     .where(raw.c.session_id == session_id, raw.c.retired_at.is_(None))
-                    .order_by(raw.c.machine_id, raw.c.provider, raw.c.opaque_source_id, raw.c.source_epoch, raw.c.range_start)
+                    .order_by(raw.c.envelope_id)
+                    .limit(limit + 1)
                 )
-                .mappings()
-                .all()
-            )
-            epoch_ids = sorted({str(row["source_epoch"]) for row in raw_rows})
-            opened = {
-                str(row["source_epoch"]): row["opened_at"]
-                for row in connection.execute(
-                    select(epochs.c.source_epoch, epochs.c.opened_at).where(epochs.c.source_epoch.in_(epoch_ids))
-                ).mappings()
-            }
-            fact_rows = (
-                connection.execute(
-                    select(facts.c.kind, facts.c.at, facts.c.source_epoch, facts.c.source_position, facts.c.payload_json)
+                if after is not None:
+                    query = query.where(raw.c.envelope_id > str(after))
+                rows = (
+                    {key: (int(value) if key in {"range_start", "range_end"} else value) for key, value in row.items()}
+                    for row in connection.execute(query).mappings()
+                )
+                return _page(rows, lambda row: row["envelope_id"], limit)
+            if section == "facts":
+                facts = SessionProviderFact.__table__
+                query = (
+                    select(facts.c.id, facts.c.kind, facts.c.at, facts.c.source_epoch, facts.c.source_position, facts.c.payload_json)
                     .where(facts.c.session_id == session_id)
-                    .order_by(facts.c.source_epoch, facts.c.source_position, facts.c.kind)
+                    .order_by(facts.c.id)
+                    .limit(limit + 1)
                 )
-                .mappings()
-                .all()
-            )
-            generation_id = session["current_render_generation"]
-            # Each envelope's laptop render from the current generation, or
-            # from the newest generation holding one: a generation started by a
-            # laptop parser bump need not re-render every older envelope.
-            render_rows: dict[str, dict[str, Any]] = {}
-            host_rendered: list[list[str]] = []
-            for row in connection.execute(
-                select(
-                    render.c.source_envelope_id,
-                    render.c.object_path,
-                    render.c.object_hash,
-                    render.c.event_count,
-                    render.c.render_source,
-                    func.coalesce(render.c.object_parser_revision, generations.c.parser_revision).label("parser_revision"),
-                    generations.c.generation_id,
-                    generations.c.commit_seq,
+                if after is not None:
+                    query = query.where(facts.c.id > int(after))
+                rows = (
+                    {
+                        "id": int(row["id"]),
+                        "kind": row["kind"],
+                        "at": _rfc3339(row["at"]),
+                        "source_epoch": row["source_epoch"],
+                        "source_position": int(row["source_position"]),
+                        "payload": json.loads(row["payload_json"]),
+                    }
+                    for row in connection.execute(query).mappings()
                 )
-                .select_from(render.join(generations, generations.c.generation_id == render.c.generation_id))
-                .where(render.c.session_id == session_id, render.c.retired_at.is_(None))
-            ).mappings():
-                key = str(row["source_envelope_id"])
-                if row["render_source"] == "host":
-                    host_rendered.append([key, str(row["generation_id"])])
-                rank = (row["generation_id"] == generation_id, int(row["commit_seq"]))
-                held = render_rows.get(key)
-                if held is None or rank > held["_rank"]:
-                    render_rows[key] = {**dict(row), "_rank": rank}
-            media_rows = (
-                connection.execute(
-                    select(refs.c.envelope_id, refs.c.media_hash, refs.c.ref_key, media.c.object_path, media.c.state)
+                return _page(rows, lambda row: row["id"], limit)
+            if section == "render_objects":
+                return _page(self._rebuild_render_rows(connection, session_id, after, limit), lambda row: row["source_envelope_id"], limit)
+            if section == "media":
+                refs = SessionMediaRef.__table__
+                media = MediaObject.__table__
+                query = (
+                    select(refs.c.id, refs.c.envelope_id, refs.c.media_hash, refs.c.ref_key, media.c.object_path, media.c.state)
                     .select_from(refs.join(media, media.c.media_hash == refs.c.media_hash))
                     .where(refs.c.session_id == session_id, refs.c.retired_at.is_(None))
+                    .order_by(refs.c.id)
+                    .limit(limit + 1)
                 )
-                .mappings()
-                .all()
+                if after is not None:
+                    query = query.where(refs.c.id > int(after))
+                return _page((dict(row) for row in connection.execute(query).mappings()), lambda row: row["id"], limit)
+            shadow = RenderShadowEnvelope.__table__
+            query = (
+                select(shadow.c.envelope_id, shadow.c.outcome, shadow.c.normalizer_revision)
+                .where(shadow.c.session_id == session_id)
+                .order_by(shadow.c.envelope_id)
+                .limit(limit + 1)
             )
-        result = {
-            "found": True,
-            "host_rendered": host_rendered,
-            "provider": session["provider"],
-            "owner_id": session["owner_id"],
-            "current_render_generation": generation_id,
-            "raw_objects": [
-                {key: (int(value) if key in {"range_start", "range_end"} else value) for key, value in row.items()} for row in raw_rows
-            ],
-            "epoch_opened_at": {key: _rfc3339(value) for key, value in opened.items()},
-            "facts": [
-                {
-                    "kind": row["kind"],
-                    "at": _rfc3339(row["at"]),
-                    "source_epoch": row["source_epoch"],
-                    "source_position": int(row["source_position"]),
-                    "payload": json.loads(row["payload_json"]),
-                }
-                for row in fact_rows
-            ],
-            "render_objects": [
-                {key: value for key, value in row.items() if key not in {"_rank", "commit_seq"}} for row in render_rows.values()
-            ],
-            "media": [dict(row) for row in media_rows],
-            "checked": checked,
-        }
-        # The snapshot travels in one catalogd frame. A session whose rows do
-        # not fit is answered as too large, like one over the object cap,
-        # rather than as a reply the server cannot send.
-        if len(json.dumps(result, default=str).encode("utf-8")) > MAX_REBUILD_INPUT_BYTES:
-            return _too_large_answer(raw_rows, checked, len(raw_rows))
-        return result
+            if after is not None:
+                query = query.where(shadow.c.envelope_id > str(after))
+            rows = (
+                {"envelope_id": str(row["envelope_id"]), "outcome": row["outcome"], "revision": row["normalizer_revision"]}
+                for row in connection.execute(query).mappings()
+            )
+            return _page(rows, lambda row: row["envelope_id"], limit)
+
+    def _rebuild_render_rows(self, connection: Any, session_id: str, after: Any, limit: int) -> Iterator[dict[str, Any]]:
+        """Each envelope's laptop render from the current generation, or from
+        the newest generation holding one: a generation started by a laptop
+        parser bump need not re-render every older envelope."""
+        render = RenderObject.__table__
+        generations = RenderGeneration.__table__
+        sessions = StorageSession.__table__
+        current = connection.execute(select(sessions.c.current_render_generation).where(sessions.c.session_id == session_id)).scalar()
+        envelope_page = (
+            select(render.c.source_envelope_id)
+            .where(render.c.session_id == session_id, render.c.retired_at.is_(None))
+            .distinct()
+            .order_by(render.c.source_envelope_id)
+            .limit(limit + 1)
+        )
+        if after is not None:
+            envelope_page = envelope_page.where(render.c.source_envelope_id > str(after))
+        chosen: dict[str, dict[str, Any]] = {}
+        for row in connection.execute(
+            select(
+                render.c.source_envelope_id,
+                render.c.object_path,
+                render.c.object_hash,
+                render.c.event_count,
+                render.c.render_source,
+                func.coalesce(render.c.object_parser_revision, generations.c.parser_revision).label("parser_revision"),
+                generations.c.generation_id,
+                generations.c.commit_seq,
+            )
+            .select_from(render.join(generations, generations.c.generation_id == render.c.generation_id))
+            .where(
+                render.c.session_id == session_id,
+                render.c.retired_at.is_(None),
+                render.c.source_envelope_id.in_(envelope_page.scalar_subquery()),
+            )
+        ).mappings():
+            key = str(row["source_envelope_id"])
+            rank = (row["generation_id"] == current, int(row["commit_seq"]))
+            hosts = chosen.setdefault(key, {"_rank": None, "_host_generations": []})["_host_generations"]
+            if row["render_source"] == "host":
+                hosts.append(str(row["generation_id"]))
+            held = chosen[key]
+            if held["_rank"] is None or rank > held["_rank"]:
+                chosen[key] = {**dict(row), "_rank": rank, "_host_generations": hosts}
+        for key in sorted(chosen):
+            row = chosen[key]
+            yield {
+                **{name: value for name, value in row.items() if name not in {"_rank", "_host_generations", "commit_seq"}},
+                "host_generations": row["_host_generations"],
+            }
 
     def commit_host_render_objects(
         self,

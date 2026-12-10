@@ -119,6 +119,7 @@ async def host_rebuild_session(
     from zerg.services.render_shadow import _first_difference
     from zerg.services.render_shadow import _render_row
     from zerg.services.render_shadow import _sort_key
+    from zerg.services.render_shadow import read_rebuild_inputs
     from zerg.services.render_shadow import wait_for_writer_headroom
 
     # Derived work never competes with source work: a committing rebuild waits,
@@ -126,11 +127,9 @@ async def host_rebuild_session(
     if commit and not await wait_for_writer_headroom(catalog):
         raise HostRenderSkipped("catalog writer is busy with source and control writes")
 
-    inputs = await catalog.call("storage.session.rebuild_inputs.v2", {"session_id": session_id})
+    inputs = await read_rebuild_inputs(catalog, session_id)
     if inputs.get("found") is not True:
         raise HostRenderSkipped("session not found")
-    if inputs.get("too_large") is True:
-        raise HostRenderSkipped("session too large to rebuild")
     current = inputs.get("current_render_generation")
     capture = {(fact["source_epoch"], fact["source_position"]): fact for fact in inputs["facts"] if fact["kind"] == CAPTURE_WITNESS}
     media_by_envelope: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -427,29 +426,6 @@ async def close_ingest_normalizer() -> None:
         await worker.close()
 
 
-async def _generation_the_host_can_fill(catalog: CatalogClient, session_id: str, generation: dict[str, Any]) -> dict[str, Any]:
-    """The generation an ingest render joins.
-
-    The normalizer names the generation for its own revision. After a
-    revision bump that generation is held until the rebuild sweep has covered
-    the session's history, which it never does for a session too large to
-    rebuild; its new envelopes would then reach no reader. Such a session keeps
-    rendering into the generation it serves, its rows a mix of revisions,
-    until it can be rebuilt.
-    """
-    target = await catalog.call("storage.session.render_target.v2", {"session_id": session_id})
-    current = target.get("current") if isinstance(target, dict) else None
-    if (
-        isinstance(current, dict)
-        and target.get("rebuildable") is False
-        and current.get("generation_id") != generation.get("generation_id")
-        and str(current.get("parser_revision") or "").startswith(("engine-parser-", "cursor-store-"))
-    ):
-        logger.info("host render at ingest: session %s is too large to rebuild; rendering into its current generation", session_id)
-        return {**generation, **current}
-    return generation
-
-
 async def render_at_ingest(
     *,
     catalog: CatalogClient,
@@ -533,7 +509,6 @@ async def render_at_ingest(
         raise HostRenderUnavailable(f"normalizer named no generation: {answer.get('error')}")
     # What made the rows, whichever generation they join.
     object_revision = generation["parser_revision"]
-    generation = await _generation_the_host_can_fill(catalog, str(raw_spec.session_id), generation)
     rendered = (answer.get("envelopes") or [None])[0] if host_renders and "error" not in answer else None
     if rendered is not None and rendered.get("render") is not None and not rendered.get("error"):
         if rendered["render"].get("withheld"):
