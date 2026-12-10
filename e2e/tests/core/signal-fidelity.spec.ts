@@ -361,7 +361,7 @@ test.describe("0-to-1 engine-to-pixel signal fidelity", () => {
       await expect(claudeSeams.nth(0).locator(".tl-seam__description")).toContainText("42k saved");
       await expect(claudeSeams.nth(1)).toBeVisible();
       await expect(claudeSeams.nth(1).locator(".tl-seam__label")).toHaveText("Context compacted");
-      await expect(claudeSeams.nth(1).locator(".tl-seam__description")).toContainText("Manual · 269.6k tokens");
+      await expect(claudeSeams.nth(1).locator(".tl-seam__description")).toContainText("Manual · 269.6k → 15.7k tokens · 2m 24s");
       const claudeSeamBox = await claudeSeams.nth(1).boundingBox();
       expect(claudeSeamBox).not.toBeNull();
       expect(claudeSeamBox!.width).toBeGreaterThan(150);
