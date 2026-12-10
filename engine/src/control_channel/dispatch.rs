@@ -484,11 +484,7 @@ pub(super) async fn execute_command(
                         result[TRANSCRIPT_EVENT_ID_FIELD] = json!(event_id);
                     }
                     if let Some(command) = crate::slash_input::command(&text) {
-                        crate::slash_input::mark_result(
-                            &mut result,
-                            &command,
-                            !owner_input.command_ran,
-                        );
+                        mark_helm_command(&mut result, &command, claude_command_turn(&owner_input));
                     }
                 }
                 return Ok(result);
@@ -1610,9 +1606,27 @@ pub(super) fn claude_channel_control_result(provider_session_id: Option<String>)
     result
 }
 
-/// Mark a Pi Helm send of a slash command. Its extension submits the command
+/// Whether a Claude Helm slash command opened a model turn, as far as the mod
+/// knew when the send returned: it finished without one (`command_ran`), its
+/// turn started (`delivered`), or it is still running (a long command such as
+/// /compact), and the turn is unknown. An unknown turn makes the server free
+/// the session once it stays idle, not wait for a turn end.
+fn claude_command_turn(
+    owner_input: &crate::claude_channel_control::OwnerInputDelivery,
+) -> Option<bool> {
+    if owner_input.command_ran {
+        Some(false)
+    } else if owner_input.delivered {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Mark a Helm send of a slash command with whether it opened a model turn,
+/// or as a command whose turn is unknown. A Pi extension submits the command
 /// through the editor and says whether a model turn began; an older extension
-/// says nothing, and the turn is left unknown.
+/// says nothing.
 fn mark_helm_command(
     result: &mut Value,
     command: &crate::slash_input::SlashCommand,
@@ -1908,5 +1922,21 @@ mod helm_command_tests {
         mark_helm_command(&mut unknown, &command, None);
         assert_eq!(unknown["command"], "name");
         assert!(unknown.get("turn_started").is_none());
+    }
+
+    #[test]
+    fn a_claude_command_still_running_leaves_its_turn_unknown() {
+        let delivery = |delivered, command_ran| crate::claude_channel_control::OwnerInputDelivery {
+            path: crate::claude_owner_input::PATH_MOD,
+            reason: None,
+            delivered,
+            command_ran,
+            event_id: None,
+        };
+        assert_eq!(claude_command_turn(&delivery(false, true)), Some(false));
+        assert_eq!(claude_command_turn(&delivery(true, false)), Some(true));
+        // /compact: Claude Code took it and is compacting. Saying a turn
+        // started would hold the session for a turn end that never comes.
+        assert_eq!(claude_command_turn(&delivery(false, false)), None);
     }
 }

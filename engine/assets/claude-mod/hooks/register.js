@@ -134,6 +134,15 @@ async function send($, input) {
 // command, a skill) is delivered when that turn starts; one that does its work
 // without the model (/model x, /rename) is `command_ran` when it returns, so
 // Longhouse frees the session at once instead of waiting for a turn end.
+//
+// `$.command.run` resolves only when the command is over, and some commands
+// run long without opening a turn: /compact holds it for the whole compaction
+// (a minute or more). When Claude Code will not run a command it says so at
+// once (the returned promise rejects), so one neither refused nor finished
+// within the refusal window is in Claude Code's queue or running, and is
+// reported `submitted` then, as a queued prompt is; its outcome is recorded
+// when it ends. Holding every report until the end made the engine call a
+// long command's delivery unknown (a /compact answered `delivery_unknown`).
 async function runCommand($, id, name, args) {
   let known
   try {
@@ -151,21 +160,36 @@ async function runCommand($, id, name, args) {
   }
   const running = { id, settled: false }
   runningCommand = running
-  try {
-    await $.command.run({ command: name, args })
-  } catch (error) {
+  // The submitted report, once made: the outcome is recorded after it.
+  let reported = Promise.resolve()
+  const finish = async (state, extra) => {
     if (runningCommand === running) runningCommand = undefined
-    if (!running.settled) {
-      running.settled = true
-      await ack($, id, 'failed', { detail: 'Claude Code could not run /' + name + ': ' + String(error) })
-    }
-    return
-  }
-  if (runningCommand === running) runningCommand = undefined
-  if (!running.settled) {
+    if (running.settled) return
     running.settled = true
-    await ack($, id, 'command_ran', { detail: name })
+    await reported
+    await ack($, id, state, extra)
   }
+  let ran
+  try {
+    ran = Promise.resolve($.command.run({ command: name, args }))
+  } catch (error) {
+    ran = Promise.reject(error)
+  }
+  let over = false
+  const outcome = ran
+    .then(
+      () => finish('command_ran', { detail: name }),
+      (error) => finish('failed', { detail: 'Claude Code could not run /' + name + ': ' + String(error) }),
+    )
+    .then(() => {
+      over = true
+    })
+  await Promise.race([outcome, new Promise((resolve) => $.clock.after(REFUSAL_WINDOW_MS, resolve))])
+  if (over || running.settled) return
+  // Still running: the watcher goes on to the next input meanwhile, as it does
+  // for a queued prompt, and the outcome is recorded when the command ends.
+  reported = ack($, id, 'submitted')
+  await reported
 }
 
 async function abort($, input) {

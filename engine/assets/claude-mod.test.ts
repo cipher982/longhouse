@@ -303,6 +303,47 @@ describe("Longhouse Claude mod", () => {
     ]);
   });
 
+  it("reports a long command submitted while it runs, then its outcome when it ends", async () => {
+    // /compact holds $.command.run for the whole compaction and opens no turn.
+    let finish: () => void = () => undefined;
+    const compaction = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const mod = await loadMod([line({ id: "cmd-5", kind: "send", text: "/compact", state: "pending" })], {
+      commands: ["compact"],
+      runCommand: async () => {
+        await compaction;
+        return { text: "" };
+      },
+    });
+    await mod.fire("session.start");
+    await mod.settle();
+    expect(mod.acks()).toEqual([
+      "claim --id cmd-5 --session session-1",
+      "ack --id cmd-5 --state submitted --session session-1",
+    ]);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mod.acks()).toEqual([
+      "claim --id cmd-5 --session session-1",
+      "ack --id cmd-5 --state submitted --session session-1",
+      "ack --id cmd-5 --state command_ran --detail compact --session session-1",
+    ]);
+  });
+
+  it("reports a command Claude Code refused at once as failed, never as submitted", async () => {
+    const mod = await loadMod([line({ id: "cmd-6", kind: "send", text: "/compact", state: "pending" })], {
+      commands: ["compact"],
+      runCommand: () => Promise.reject(new Error("compaction is switched off in this session")),
+    });
+    await mod.fire("session.start");
+    await mod.settle();
+    expect(mod.acks()).toEqual([
+      "claim --id cmd-6 --session session-1",
+      "ack --id cmd-6 --state failed --detail Claude Code could not run /compact: Error: compaction is switched off in this session --session session-1",
+    ]);
+  });
+
   it("delivers a slash command that opens a model turn when that turn starts", async () => {
     let fire: (event: string, e?: Record<string, unknown>) => Promise<unknown> = async () => undefined;
     const mod = await loadMod([line({ id: "cmd-2", kind: "send", text: "/init", state: "pending" })], {

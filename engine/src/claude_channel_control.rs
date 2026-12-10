@@ -477,6 +477,7 @@ async fn route_owner_message(
         .map(claude_owner_input::input_id_for_command)
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let text = text.to_string();
+    let is_command = crate::slash_input::command(&text).is_some();
     let outcome = tokio::task::spawn_blocking(move || {
         let attach_deadline = Instant::now() + MOD_ATTACH_WAIT.min(budget);
         while !claude_owner_input::watcher_attached(&dir) && Instant::now() < attach_deadline {
@@ -486,7 +487,7 @@ async fn route_owner_message(
         // A message to an idle session opens its turn at once: name the row
         // it became, so the Runtime Host links it by identity. A slash command
         // writes no such row.
-        let event_id = (!receipt.command_ran)
+        let event_id = (!is_command)
             .then(|| claude_owner_input::await_echo(&dir, &id, ECHO_TURN_WAIT, ECHO_ROW_WAIT))
             .flatten();
         Ok::<_, DeliveryError>((receipt, event_id))
@@ -1967,6 +1968,37 @@ mod tests {
             .map(|entry| format!("{}:{}", entry.id, entry.state))
             .collect();
         assert_eq!(states, ["cmd-1:claimed", "cmd-1:command_ran"]);
+    }
+
+    #[tokio::test]
+    async fn a_long_slash_command_is_delivered_once_claude_code_has_it_not_when_it_ends() {
+        // /compact holds the mod's `$.command.run` for the whole compaction;
+        // the mod reports it submitted once Claude Code has not refused it.
+        let temp = tempfile::tempdir().unwrap();
+        ready_state(temp.path(), 1);
+        mod_route(temp.path(), "2.1.341 (Claude Code)");
+        // A named transcript: a send that could have a row would look for it.
+        let transcript = temp.path().join("transcript.jsonl");
+        std::fs::write(&transcript, b"").unwrap();
+        claude_owner_input::record_transcript(&owner_dir(temp.path()), &transcript).unwrap();
+        let _mod = claude_owner_input::spawn_fake_mod(owner_dir(temp.path()), "submitted")
+            .attached(&owner_dir(temp.path()));
+
+        let started = Instant::now();
+        let summary = send_text(send_config(temp.path(), "/compact", vec![]))
+            .await
+            .unwrap();
+
+        let delivery = summary.owner_input.unwrap();
+        assert_eq!(delivery.path, "claude_mod");
+        assert!(!delivery.command_ran && !delivery.delivered);
+        assert_eq!(delivery.event_id, None);
+        // A command writes no owner row, so nothing waits for one.
+        assert!(
+            started.elapsed() < ECHO_TURN_WAIT,
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

@@ -20,8 +20,9 @@
 //!   pending inputs are offered as new, so a mod reload never submits twice.
 //! - `claimed/<seq>-<id>.json`: the mod took it and submits it.
 //! - `ledger.jsonl`: every step, appended: `claimed`, `submitted` (Claude Code
-//!   queued the prompt), `delivered` (its turn started), `failed`, `aborted`,
-//!   `no_turn`.
+//!   queued the prompt, or is running a slash command that has not finished),
+//!   `delivered` (its turn started), `command_ran` (a command finished without
+//!   opening a turn), `failed`, `aborted`, `no_turn`.
 //!
 //! Only owner input takes this path. Peer messages carry the Runtime Host's
 //! `[Longhouse directed input]` envelope and stay on the labelled channel; the
@@ -563,6 +564,9 @@ pub struct SendReceipt {
 
 /// Hand an owner message to the mod and wait until Claude Code has queued it
 /// as the user's prompt: at once when idle, after the running turn otherwise.
+/// A slash command returns once Claude Code has taken it: when it finished,
+/// opened its turn, or (a long one such as /compact) is still running after
+/// the mod's refusal window, which the mod reports as `submitted`.
 pub fn deliver_send(
     dir: &Path,
     id: &str,
