@@ -13,6 +13,7 @@ from uuid import UUID
 from uuid import uuid4
 from uuid import uuid5
 
+from sqlalchemy import Engine
 from sqlalchemy import and_
 from sqlalchemy import case
 from sqlalchemy import delete
@@ -87,6 +88,8 @@ UNSERVED_RENDER_AFTER = timedelta(minutes=2)
 
 
 class StorageMixin:
+    engine: Engine
+
     def delete_storage_session(
         self,
         *,
@@ -491,8 +494,8 @@ class StorageMixin:
             reached_cutoff = False
             walked: list[Any] = []
             for row in rows:
-                retired_at = row["retired_at"]
-                if retired_at is None or _as_aware_utc(retired_at) >= cutoff:
+                retired_at = _as_aware_utc(row["retired_at"])
+                if retired_at is None or cutoff is None or retired_at >= cutoff:
                     reached_cutoff = True
                     break
                 walked.append(row)

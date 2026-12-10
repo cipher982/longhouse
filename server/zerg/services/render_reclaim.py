@@ -90,8 +90,7 @@ async def reclaim_retired_render(
             break
         if pause_seconds:
             await asyncio.sleep(pause_seconds)
-    totals["elapsed_seconds"] = round(time.monotonic() - started, 1)
-    return totals
+    return {**totals, "elapsed_seconds": round(time.monotonic() - started, 1)}
 
 
 __all__ = ["DEFAULT_MIN_AGE_DAYS", "reclaim_retired_render"]
