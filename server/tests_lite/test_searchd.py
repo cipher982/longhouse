@@ -4476,3 +4476,28 @@ def test_a_batch_of_objects_commits_once_and_writes_one_fts_segment(tmp_path):
         assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events_before
     finally:
         connection.close()
+
+
+def test_the_fts_analyze_size_survives_a_restart(tmp_path):
+    """A restart must not re-read both FTS indexes to re-analyze them; growth past double still does."""
+
+    path = tmp_path / "search.db"
+    connection = open_search_database(path)
+    store = SearchStore(connection)
+    store._maintain_after_publish()
+    recorded = connection.execute("SELECT fts_analyzed_pages FROM search_meta").fetchone()[0]
+    assert recorded == connection.execute("PRAGMA page_count").fetchone()[0]
+    connection.close()
+
+    statements: list[str] = []
+    connection = open_search_database(path)
+    connection.set_trace_callback(statements.append)
+    restarted = SearchStore(connection)
+    assert restarted._fts_analyzed_pages == recorded
+    restarted._maintain_after_publish()
+    assert not [statement for statement in statements if statement.startswith("ANALYZE")]
+
+    restarted._fts_analyzed_pages = 1
+    restarted._maintain_after_publish()
+    assert [statement for statement in statements if statement.startswith("ANALYZE events_fts_data")]
+    connection.close()

@@ -859,7 +859,8 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             schema_version INTEGER NOT NULL,
             schema_generation TEXT NOT NULL,
             store_id TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            fts_analyzed_pages INTEGER
         );
         CREATE TABLE IF NOT EXISTS indexed_objects (
             object_id TEXT PRIMARY KEY,
@@ -1039,6 +1040,8 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
     _add_missing_visibility_columns(connection)
     _add_missing_device_columns(connection)
     _add_missing_object_count_columns(connection)
+    if "fts_analyzed_pages" not in {str(row["name"]) for row in connection.execute("PRAGMA table_info(search_meta)").fetchall()}:
+        connection.execute("ALTER TABLE search_meta ADD COLUMN fts_analyzed_pages INTEGER")
     now = datetime.now(UTC).isoformat()
     existing = connection.execute("SELECT schema_version, schema_generation, store_id FROM search_meta WHERE singleton = 1").fetchone()
     if existing is None:
@@ -1060,7 +1063,29 @@ class SearchStore:
         self._worklog_snapshots: dict[str, _WorklogSnapshot] = {}
         self._last_optimize_mono = 0.0
         self._last_checkpoint_mono: float | None = None
-        self._fts_analyzed_pages = 0
+        self._fts_analyzed_pages = self._recorded_fts_analyzed_pages()
+
+    def _recorded_fts_analyzed_pages(self) -> int:
+        """The database size at the FTS tables' last ANALYZE, kept across restarts.
+
+        ANALYZE of a table with no index reads all of it; analysis_limit does
+        not bound it. Starting from 0 in every process re-analyzed both FTS
+        data tables on the first publication after each start: 5.4 GB read and
+        about 18 s on david010's 14 GB store (2026-12-10). A store analyzed
+        before this column existed counts as analyzed at its current size.
+        """
+
+        row = self.connection.execute("SELECT fts_analyzed_pages FROM search_meta WHERE singleton = 1").fetchone()
+        if row is not None and row[0] is not None:
+            return int(row[0])
+        analyzed = (
+            self.connection.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'").fetchone()[0]
+            and self.connection.execute(
+                "SELECT COUNT(DISTINCT tbl) FROM sqlite_stat1 WHERE tbl IN ('events_fts_data', 'searchable_fts_data')"
+            ).fetchone()[0]
+            == 2
+        )
+        return int(self.connection.execute("PRAGMA page_count").fetchone()[0]) if analyzed else 0
 
     def fts_structure(self, *, table: str) -> dict[str, object]:
         """Segment count, whether a merge is part done, and leaf pages in all and in the largest segment."""
@@ -2657,6 +2682,7 @@ class SearchStore:
         if pages >= FTS_STATISTICS_GROWTH_FACTOR * self._fts_analyzed_pages:
             self.connection.execute("ANALYZE events_fts_data")
             self.connection.execute("ANALYZE searchable_fts_data")
+            self.connection.execute("UPDATE search_meta SET fts_analyzed_pages = ? WHERE singleton = 1", (pages,))
             self._fts_analyzed_pages = pages
         if checkpoint is None:
             return {"checkpoint_ran": 0}
