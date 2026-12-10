@@ -98,22 +98,35 @@ def _published_member_join(alias: str, revision: str) -> str:
     )
 
 
-_PUBLISH_AGGREGATES_SQL = f"""
-    SELECT
-        SUM(CASE WHEN e.role = 'user' AND {_ELIGIBLE_USER_EVENT_SQL}
-                 THEN 1 ELSE 0 END) AS user_messages,
-        SUM(CASE WHEN e.role = 'assistant' AND e.tool_name IS NULL
+_EVENT_COUNTS_SQL = f"""
+        COALESCE(SUM(CASE WHEN e.role = 'user' AND {_ELIGIBLE_USER_EVENT_SQL}
+                 THEN 1 ELSE 0 END), 0) AS user_messages,
+        COALESCE(SUM(CASE WHEN e.role = 'assistant' AND e.tool_name IS NULL
                   AND (e.branch_kind IS NULL OR e.branch_kind NOT IN ('abandoned', 'reasoning'))
-                 THEN 1 ELSE 0 END) AS assistant_messages,
-        SUM(CASE WHEN e.tool_name IS NOT NULL THEN 1 ELSE 0 END) AS tool_calls,
-        MAX(CASE
+                 THEN 1 ELSE 0 END), 0) AS assistant_messages,
+        COALESCE(SUM(CASE WHEN e.tool_name IS NOT NULL THEN 1 ELSE 0 END), 0) AS tool_calls,
+        COALESCE(MAX(CASE
             WHEN e.branch_kind IS NOT NULL AND e.branch_kind NOT IN ('root', 'primary', 'abandoned', 'reasoning')
             THEN 1 ELSE 0
-        END) AS is_sidechain
+        END), 0) AS is_sidechain
+"""
+
+# Counts of one object's events, by the rowid range index_object just inserted
+# (one writer, AUTOINCREMENT): a primary-key range, not a scan of the session.
+_OBJECT_COUNTS_BY_ROWID_SQL = f"SELECT {_EVENT_COUNTS_SQL} FROM events e WHERE e.id BETWEEN ? AND ?"
+
+# Counts per object for a whole session's published events, for objects indexed
+# before counts were stored or whose events were reclassified since. One pass,
+# the same cost the publication aggregate used to pay every time.
+_SESSION_OBJECT_COUNTS_SQL = f"""
+    SELECT e.source_object_id AS object_id, {_EVENT_COUNTS_SQL}
     FROM events e
     CROSS JOIN {_published_member_join("m", "?")}
     WHERE e.session_id = ? AND e.generation_id = ?
+    GROUP BY e.source_object_id
 """
+
+_OBJECT_COUNT_COLUMNS = ("user_messages", "assistant_messages", "tool_calls", "is_sidechain")
 
 # Published events in the hot window that the fast lane does not hold yet.
 _SEARCHABLE_MISSING_EVENTS_SQL = f"""
@@ -724,6 +737,20 @@ def _add_missing_episode_columns(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE episode_embeddings ADD COLUMN start_order_time_us INTEGER")
 
 
+def _add_missing_object_count_columns(connection: sqlite3.Connection) -> None:
+    """Per-object message counts, so publication sums objects instead of reading every event.
+
+    NULL means not yet counted (an object indexed before these columns, or one
+    whose events were reclassified); publication counts those in one pass over
+    the session and stores the result.
+    """
+
+    columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(indexed_objects)").fetchall()}
+    for column in _OBJECT_COUNT_COLUMNS:
+        if column not in columns:
+            connection.execute(f"ALTER TABLE indexed_objects ADD COLUMN {column} INTEGER")
+
+
 def _add_missing_visibility_columns(connection: sqlite3.Connection) -> None:
     """Add nullable visibility columns in place rather than rebuilding the store.
 
@@ -840,7 +867,11 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             generation_id TEXT NOT NULL,
             event_count INTEGER NOT NULL,
             projection_hash TEXT NOT NULL,
-            indexed_at TEXT NOT NULL
+            indexed_at TEXT NOT NULL,
+            user_messages INTEGER,
+            assistant_messages INTEGER,
+            tool_calls INTEGER,
+            is_sidechain INTEGER
         );
         CREATE INDEX IF NOT EXISTS ix_indexed_objects_generation
             ON indexed_objects(session_id, generation_id, object_id);
@@ -1007,6 +1038,7 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
     _add_missing_episode_columns(connection)
     _add_missing_visibility_columns(connection)
     _add_missing_device_columns(connection)
+    _add_missing_object_count_columns(connection)
     now = datetime.now(UTC).isoformat()
     existing = connection.execute("SELECT schema_version, schema_generation, store_id FROM search_meta WHERE singleton = 1").fetchone()
     if existing is None:
@@ -1249,6 +1281,8 @@ class SearchStore:
                     "identity_upgraded": not exact,
                     "event_count": len(records),
                 }
+            first_event_id: int | None = None
+            last_event_id: int | None = None
             for record in records:
                 preimage = "\0".join(
                     (
@@ -1312,6 +1346,8 @@ class SearchStore:
                     ),
                 )
                 event_id = self.connection.execute("SELECT last_insert_rowid()").fetchone()[0]
+                first_event_id = event_id if first_event_id is None else first_event_id
+                last_event_id = event_id
                 if _is_fts_indexable_event(
                     role=str(record["role"]),
                     interaction_kind=interaction["interaction_kind"],
@@ -1325,14 +1361,27 @@ class SearchStore:
                             _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
                         ),
                     )
+            if first_event_id is None:
+                counts = dict.fromkeys(_OBJECT_COUNT_COLUMNS, 0)
+            else:
+                counts = dict(self.connection.execute(_OBJECT_COUNTS_BY_ROWID_SQL, (first_event_id, last_event_id)).fetchone())
             self.connection.execute(
                 """
                 INSERT INTO indexed_objects(
                     object_id, session_id, generation_id,
-                    event_count, projection_hash, indexed_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    event_count, projection_hash, indexed_at,
+                    user_messages, assistant_messages, tool_calls, is_sidechain
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (object_id, session_id, generation_id, len(records), projection_hash, now),
+                (
+                    object_id,
+                    session_id,
+                    generation_id,
+                    len(records),
+                    projection_hash,
+                    now,
+                    *(int(counts[column]) for column in _OBJECT_COUNT_COLUMNS),
+                ),
             )
             self._admit_member(
                 session_id=session_id,
@@ -1722,6 +1771,11 @@ class SearchStore:
                 "UPDATE events SET interaction_kind = ?, title_eligible = ? WHERE id = ?",
                 (interaction["interaction_kind"], title_eligible_flag, event_id),
             )
+            self.connection.execute(
+                "UPDATE indexed_objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL "
+                "WHERE object_id = ?",
+                (object_id,),
+            )
             self.connection.execute("DELETE FROM events_fts WHERE rowid = ?", (event_id,))
             if indexable:
                 self.connection.execute(
@@ -1955,7 +2009,7 @@ class SearchStore:
         try:
             objects = self.connection.execute(
                 f"""
-                SELECT m.object_id, o.event_count
+                SELECT m.object_id, o.event_count, o.user_messages, o.assistant_messages, o.tool_calls, o.is_sidechain
                 FROM projection_membership m
                 JOIN indexed_objects o
                   ON o.object_id = m.object_id AND o.session_id = m.session_id AND o.generation_id = m.generation_id
@@ -1975,10 +2029,9 @@ class SearchStore:
                     "indexed_events": indexed_event_count,
                     "indexed_object_set_hash": indexed_object_set_hash,
                 }
-            aggregates = self.connection.execute(
-                _PUBLISH_AGGREGATES_SQL,
-                (desired_revision, desired_revision, session_id, generation_id),
-            ).fetchone()
+            aggregates = self._published_counts(
+                objects, session_id=session_id, generation_id=generation_id, desired_revision=desired_revision
+            )
             self.connection.execute(
                 """
                 INSERT INTO session_index(
@@ -2102,6 +2155,38 @@ class SearchStore:
             "indexed_through": str(desired_revision),
             "device_identity_changed": device_identity_changed,
             "maintenance": maintenance,
+        }
+
+    def _published_counts(
+        self, objects: list[sqlite3.Row], *, session_id: str, generation_id: str, desired_revision: int
+    ) -> dict[str, int]:
+        """Sum the members' stored counts; count any member without them in one session pass first."""
+
+        counts = {str(row["object_id"]): {column: row[column] for column in _OBJECT_COUNT_COLUMNS} for row in objects}
+        if any(value is None for entry in counts.values() for value in entry.values()):
+            for row in self.connection.execute(
+                _SESSION_OBJECT_COUNTS_SQL, (desired_revision, desired_revision, session_id, generation_id)
+            ).fetchall():
+                object_id = str(row["object_id"])
+                if object_id not in counts:
+                    continue
+                fresh = {column: int(row[column]) for column in _OBJECT_COUNT_COLUMNS}
+                counts[object_id] = fresh
+                self.connection.execute(
+                    "UPDATE indexed_objects SET user_messages = ?, assistant_messages = ?, tool_calls = ?, is_sidechain = ? "
+                    "WHERE object_id = ?",
+                    (*fresh.values(), object_id),
+                )
+            for entry in counts.values():
+                # A member with no events left no row in the pass above.
+                for column in _OBJECT_COUNT_COLUMNS:
+                    if entry[column] is None:
+                        entry[column] = 0
+        return {
+            "user_messages": sum(int(entry["user_messages"]) for entry in counts.values()),
+            "assistant_messages": sum(int(entry["assistant_messages"]) for entry in counts.values()),
+            "tool_calls": sum(int(entry["tool_calls"]) for entry in counts.values()),
+            "is_sidechain": max((int(entry["is_sidechain"]) for entry in counts.values()), default=0),
         }
 
     def _drop_departed_objects(self, *, session_id: str, generation_id: str, revision: int) -> int:

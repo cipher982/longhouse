@@ -11,8 +11,10 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from pathlib import Path
+from uuid import NAMESPACE_URL
 from uuid import UUID
 from uuid import uuid4
+from uuid import uuid5
 
 import numpy as np
 import pytest
@@ -30,9 +32,10 @@ from zerg.searchd.store import _CANDIDATE_CEILING
 from zerg.searchd.store import _CONTEXT_AFTER_SQL
 from zerg.searchd.store import _CONTEXT_BEFORE_SQL
 from zerg.searchd.store import _CONTEXT_TARGET_SQL
-from zerg.searchd.store import _PUBLISH_AGGREGATES_SQL
+from zerg.searchd.store import _EVENT_COUNTS_SQL
 from zerg.searchd.store import _SEARCH_SQL
 from zerg.searchd.store import _SEARCHABLE_SEARCH_SQL
+from zerg.searchd.store import _SESSION_OBJECT_COUNTS_SQL
 from zerg.searchd.store import SCHEMA_GENERATION
 from zerg.searchd.store import SearchStore
 from zerg.searchd.store import _bounded_recall_context
@@ -1467,11 +1470,11 @@ def test_complete_write_without_desired_ordinals_still_prunes_stale_rows(tmp_pat
         connection.close()
 
 
-def test_publish_aggregate_uses_session_generation_index(tmp_path):
+def test_session_object_counts_use_session_generation_index(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
     try:
         plan = connection.execute(
-            f"EXPLAIN QUERY PLAN {_PUBLISH_AGGREGATES_SQL}",
+            f"EXPLAIN QUERY PLAN {_SESSION_OBJECT_COUNTS_SQL}",
             (7, 7, "session", "generation"),
         ).fetchall()
         details = [str(row[3]) for row in plan]
@@ -4316,5 +4319,110 @@ def test_membership_joins_drive_from_events_under_dogfood_statistics(tmp_path):
             assert all("session_id=? AND object_id=?" in step for step in member_lookups), (name, plan)
             checked += 1
         assert checked >= 8
+    finally:
+        connection.close()
+
+
+def _counting_records(base_us: int, prefix: str) -> list[dict]:
+    def row(ordinal: int, role: str, kind: str, *, tool: str | None = None, branch: str | None = None) -> dict:
+        return {
+            "event_id": str(uuid5(NAMESPACE_URL, f"{prefix}-{ordinal}")),
+            "record_ordinal": ordinal,
+            "order_time_us": base_us + ordinal,
+            "source_position": ordinal,
+            "event_subordinal": 0,
+            "role": role,
+            "interaction_kind": kind,
+            "content_text": f"{prefix} words {ordinal}",
+            "tool_name": tool,
+            "tool_output_text": "output" if tool else None,
+            "tool_call_id": f"call-{ordinal}" if tool else None,
+            "thread_id": "thread",
+            "branch_kind": branch,
+        }
+
+    return [
+        row(0, "user", "durable_user_message"),
+        row(1, "assistant", "durable_assistant_message"),
+        row(2, "assistant", "provider_tool_call", tool="Bash"),
+        row(3, "assistant", "durable_assistant_message", branch="abandoned"),
+        row(4, "assistant", "durable_assistant_message", branch="subagent-x"),
+        row(5, "user", "provider_system"),
+    ]
+
+
+def test_published_counts_from_stored_object_counts_match_a_full_event_scan(tmp_path):
+    """Publication sums per-object counts; the totals must equal the old scan of every event."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id, generation_id = str(uuid4()), str(uuid4())
+    object_ids = [hashlib.sha256(f"count-{index}".encode()).hexdigest() for index in range(3)]
+    epoch = str(uuid4())
+
+    def index(object_id: str, ordinal_base: int, revision: int) -> None:
+        store.index_object(
+            session_id=session_id,
+            generation_id=generation_id,
+            object_id=object_id,
+            desired_revision=revision,
+            provider="claude",
+            machine_id="cinder",
+            project="longhouse",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            opaque_source_id="claude/s.jsonl",
+            source_epoch=epoch,
+            records=_counting_records(1_765_000_000_000_000 + ordinal_base * 100, object_id[:8]),
+        )
+
+    def publish(revision: int, members: list[str]) -> dict:
+        result = store.publish_generation(
+            session_id=session_id,
+            generation_id=generation_id,
+            owner_id="42",
+            desired_revision=revision,
+            object_count=len(members),
+            object_set_hash=object_set_hash(members),
+            event_count=6 * len(members),
+            project="longhouse",
+            provider="claude",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            started_at=datetime.now(UTC).isoformat(),
+        )
+        assert result["published"] is True
+        return dict(
+            connection.execute(
+                "SELECT user_messages, assistant_messages, tool_calls, is_sidechain FROM session_index WHERE session_id = ?",
+                (session_id,),
+            ).fetchone()
+        )
+
+    def full_scan() -> dict:
+        row = connection.execute(
+            f"SELECT {_EVENT_COUNTS_SQL} FROM events e WHERE e.session_id = ? AND e.generation_id = ?",
+            (session_id, generation_id),
+        ).fetchone()
+        return dict(row)
+
+    try:
+        index(object_ids[0], 0, 1)
+        index(object_ids[1], 1, 1)
+        first = publish(1, sorted(object_ids[:2]))
+        assert first == full_scan()
+        assert first["user_messages"] >= 2 and first["tool_calls"] == 2 and first["is_sidechain"] == 1
+
+        # Objects indexed before counts were stored: counted once at publish, then kept.
+        connection.execute(
+            "UPDATE indexed_objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL"
+        )
+        index(object_ids[2], 2, 2)
+        second = publish(2, sorted(object_ids))
+        assert second == full_scan()
+        stored = connection.execute("SELECT COUNT(*) FROM indexed_objects WHERE user_messages IS NULL").fetchone()[0]
+        assert stored == 0
     finally:
         connection.close()
