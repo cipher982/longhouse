@@ -17,6 +17,7 @@ import base64
 import json
 import logging
 import os
+import re
 import time
 from collections import Counter
 from collections import defaultdict
@@ -29,6 +30,12 @@ from uuid import uuid4
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
+from zerg.services.claude_channel_text import strip_claude_channel_wrapper
+from zerg.services.derived_witness import capture_with
+from zerg.services.derived_witness import epoch_witnesses
+from zerg.services.derived_witness import probe_agrees
+from zerg.services.derived_witness import probe_request
+from zerg.services.derived_witness import single_native_source
 from zerg.services.history_import_gate import DERIVED_MAX_YIELD_SECONDS
 from zerg.services.history_import_gate import IMPORT_YIELD_RECHECK_SECONDS
 from zerg.services.history_import_gate import HistoryImportGate
@@ -264,6 +271,79 @@ def lossy_difference(laptop: list[dict[str, Any]], host: list[dict[str, Any]]) -
     return False
 
 
+def lost_content(served: list[dict[str, Any]], host: list[dict[str, Any]]) -> list[tuple]:
+    """What the served render shows that the host render does not show anywhere.
+
+    Content is each row's text, each tool call (name and input) and each tool
+    output, counted. Ids, order, roles and item facts may change with a parser
+    fix (an old engine minted random ids, rendered OMP tool calls as system
+    rows); a piece of content that disappears is a loss, except where the same
+    row's text was the old parser's mistake (`_corrected_text`).
+    """
+    host_by_id = {row["event_id"]: row for row in host}
+
+    def units(rows: list[dict[str, Any]], *, corrections: bool) -> Counter:
+        counted: Counter = Counter()
+        for row in rows:
+            text = _comparable(row, "content_text")
+            if text and not (corrections and _corrected_text(text, host_by_id.get(row["event_id"]))):
+                counted[("text", text)] += 1
+            if row.get("tool_name") or row.get("tool_input_json") is not None:
+                counted[("tool_call", row.get("tool_name"), json.dumps(row.get("tool_input_json"), sort_keys=True))] += 1
+            if row.get("tool_output_text"):
+                counted[("tool_output", row["tool_output_text"])] += 1
+        return counted
+
+    return list((units(served, corrections=True) - units(host, corrections=False)).elements())
+
+
+_COMPACTED = re.compile(r"Conversation compacted \[trigger=(\w+) pre_tokens=(\d+)\]")
+_TASK_SUMMARY = re.compile(r"<summary>([\s\S]*?)</summary>")
+_TASK_BLOCK = re.compile(r"<task-notification>[\s\S]*?</task-notification>")
+_CLAUDE_NOTIFICATION_PREAMBLE = "[SYSTEM NOTIFICATION - NOT USER INPUT]"
+
+
+def _corrected_text(served: str, host: dict[str, Any] | None) -> bool:
+    """Whether a newer parser rewrote this row's text because the old one was wrong.
+
+    Each case was found by comparing old renders with host renders on dogfood
+    history, and each keeps what the old text meant on the same row:
+    - Longhouse's own delivery markup around a message sent from the app is
+      stripped (`strip_claude_channel_wrapper`); the message stays.
+    - Claude Code's raw `<task-notification>` XML, once shown as a user
+      message, is its `<summary>`.
+    - A Claude compaction marker's trigger and token count move from its text
+      into its compaction item facts.
+    - Claude Code's "[SYSTEM NOTIFICATION - NOT USER INPUT]" preamble, once
+      shown in place of the notification after it, is the notification.
+    """
+    if host is None:
+        return False
+    text = host.get("content_text") or ""
+    if not text:
+        return False
+    if strip_claude_channel_wrapper(served) == text != served:
+        return True
+    if "<task-notification>" in served:
+        # Nothing but notices (and Claude Code's preamble before them).
+        residue = _TASK_BLOCK.sub("", served).strip()
+        summaries = [summary.strip() for summary in _TASK_SUMMARY.findall(served)]
+        return (
+            (not residue or residue.startswith(_CLAUDE_NOTIFICATION_PREAMBLE))
+            and bool(summaries)
+            and all(summary in text for summary in summaries)
+        )
+    compacted = _COMPACTED.fullmatch(served)
+    if compacted is not None:
+        facts = (host.get("item") or {}).get("compaction") or {}
+        return (
+            text == "Conversation compacted"
+            and facts.get("trigger") == compacted.group(1)
+            and str(facts.get("pre_tokens")) == compacted.group(2)
+        )
+    return served.startswith(_CLAUDE_NOTIFICATION_PREAMBLE) and "<task-notification>" not in served
+
+
 # Parser revisions before engine-parser-v5 wrote reasoning text behind this
 # literal; v5 carries the kind in `item` instead. Dropping it changes no thought.
 _LEGACY_REASONING_PREFIX = "Thinking:\n"
@@ -372,8 +452,8 @@ async def shadow_session(
         return []
     checked: dict[str, dict[str, Any]] = inputs["checked"]
 
-    def unanswered(envelope_id: str) -> bool:
-        previous = checked.get(envelope_id)
+    def unanswered(row: dict[str, Any]) -> bool:
+        previous = checked.get(row["envelope_id"])
         if previous is None or previous["outcome"] == "error":
             return True
         return previous["outcome"] in REVISION_BOUND_OUTCOMES and worker.revision is not None and previous["revision"] != worker.revision
@@ -415,15 +495,32 @@ async def shadow_session(
     def classified(row: dict[str, Any]) -> str:
         return "raw_only" if row["envelope_id"] not in render_by_envelope else "no_witness"
 
+    single_source = single_native_source(inputs)
     for (_machine, provider, _source, epoch), rows in epochs.items():
         rows.sort(key=lambda row: row["range_start"])
-        pending = [row for row in rows if unanswered(row["envelope_id"])]
+        pending = [row for row in rows if unanswered(row)]
         if not pending:
             continue
-        if not any((epoch, row["range_start"]) in capture for row in rows):
-            # Shipped by an engine from before capture witnesses: nothing to rebuild from.
+        witnessed = {row["range_start"] for row in rows if (epoch, row["range_start"]) in capture}
+        # Shipped by an engine from before capture witnesses: the host derives
+        # a witness where the stored evidence fixes every field the render reads.
+        derived = await epoch_witnesses(
+            render_workers=render_workers,
+            inputs=inputs,
+            served_objects=render_by_envelope,
+            session_id=session_id,
+            provider=provider,
+            epoch=epoch,
+            rows=rows,
+            witnessed=witnessed,
+            single_source=single_source,
+            read_queue_seconds=READ_QUEUE_SECONDS,
+        )
+        refused: dict[int, str | None] = dict(derived.refused)
+        if not witnessed and not derived.payloads:
+            # A refusal names why, so the sweep never derives for it again at this revision.
             for row in pending:
-                result(row, classified(row))
+                result(row, classified(row), refused.get(row["range_start"]))
             continue
         try:
             request, raw_specs = await _epoch_request(
@@ -433,7 +530,7 @@ async def shadow_session(
                 provider=provider,
                 epoch=epoch,
                 rows=rows,
-                capture=capture,
+                capture=capture_with(capture, derived, epoch=epoch, at=inputs["epoch_opened_at"].get(epoch, "")),
                 media_by_envelope=media_by_envelope,
             )
         except _EpochTooLarge as exc:
@@ -461,13 +558,23 @@ async def shadow_session(
             for row in pending:
                 result(row, "error", str(response["error"]))
             continue
+        if derived.payloads:
+            try:
+                refused.update(probe_agrees(response, await worker.rebuild(probe_request(request, derived)), derived))
+            except NormalizerUnavailable:
+                raise
+            except Exception as exc:  # noqa: BLE001 - retried after the cooldown
+                for row in pending:
+                    if row["range_start"] in derived.payloads:
+                        result(row, "error", f"normalizer probe: {type(exc).__name__}: {exc}")
+                pending = [row for row in pending if row["range_start"] not in derived.payloads]
         per_envelope_us = int((time.monotonic() - started) * 1_000_000 / max(1, len(rows)))
         answers = response.get("envelopes") or []
         answer_by_start = {int(answer.get("range_start", -1)): answer for answer in answers}
         for row in pending:
             answer = answer_by_start.get(row["range_start"])
-            if (epoch, row["range_start"]) not in capture:
-                result(row, classified(row))
+            if row["range_start"] not in witnessed and (row["range_start"] not in derived.payloads or refused.get(row["range_start"])):
+                result(row, classified(row), refused.get(row["range_start"]))
                 continue
             if answer is None:
                 result(row, "error", f"normalizer answered {len(answers)} envelopes for {len(rows)}")
@@ -853,9 +960,15 @@ async def _take_over(
         logger.info("host render session=%s skipped: %s", session_id, exc)
         return results
     hosted = set(rebuilt["host_envelopes"])
+    kept = set(rebuilt.get("kept_served") or ())
     return [
         {**row, "outcome": "host_rendered", "detail": f"generation {rebuilt['generation_id']} current={rebuilt['current']}"}
         if row["envelope_id"] in hosted and row["outcome"] in TAKEOVER_OUTCOMES
+        else {
+            **row,
+            "detail": f"{row['detail'] or row['outcome']}; kept the served render: the host render from a derived witness drops some of its content",
+        }
+        if row["envelope_id"] in kept
         else row
         for row in results
     ]

@@ -30,8 +30,14 @@ def host_rebuild(
 ) -> None:
     """Rebuild sessions from raw with this host's normalizer (host-normalized-transcripts Phase 4).
 
-    Without --apply nothing is written: each witnessed envelope's host render
-    is built in memory and its event count compared with the render served.
+    Envelopes shipped before capture witnesses are rebuilt from a witness
+    derived from stored evidence where that is exact (`derived`), and left on
+    their served render where it is not (`derived_refused`, by reason).
+
+    Without --apply nothing is written: each rebuildable envelope's host render
+    is built in memory and compared row by row with the render served. A
+    witnessed render is lossy when it drops or changes a served row; a derived
+    one when it drops served content (text, a tool call or its output).
     """
     asyncio.run(_host_rebuild(session, apply=apply, limit=limit, machine=machine, socket_path=socket_path))
 
@@ -74,6 +80,9 @@ async def _host_rebuild(sessions: list[str], *, apply: bool, limit: int | None, 
         "current": 0,
         "unrebuilt_epochs": 0,
         "lossy": 0,
+        "derived": 0,
+        "derived_refused": {},
+        "content_lost": 0,
         "differences": [],
         "failed": [],
     }
@@ -98,6 +107,10 @@ async def _host_rebuild(sessions: list[str], *, apply: bool, limit: int | None, 
                 continue
             totals["current"] += int(bool(result.get("current")))
             totals["unrebuilt_epochs"] += int(result.get("unrebuilt_epochs") or 0)
+            totals["derived"] += int(result.get("derived") or 0)
+            totals["content_lost"] += int(result.get("content_lost") or 0)
+            for reason, count in (result.get("derived_refused") or {}).items():
+                totals["derived_refused"][reason] = totals["derived_refused"].get(reason, 0) + count
             if not apply:
                 totals["compared"] += result["compared"]
                 totals["equal"] += result["equal"]

@@ -52,7 +52,12 @@ for line in sys.stdin:
     for envelope in request["envelopes"]:
         data = b"".join(base64.b64decode(record["data_b64"]) for record in envelope["records"])
         witnessed = [fact for fact in envelope["facts"] if fact["kind"] == "capture.witness"]
-        if data != b"hello\n" or len(witnessed) != 1 or witnessed[0]["payload"].get("format") not in ("codex", "claude"):
+        if os.environ.get("FAKE_NORMALIZER_LOG"):
+            with open(os.environ["FAKE_NORMALIZER_LOG"], "a") as log:
+                log.write(json.dumps({"range_start": envelope["range_start"], "epoch_opened_at": request["epoch_opened_at"], "witness": [fact["payload"] for fact in witnessed]}) + "\n")
+        # A shipped witness in these tests names its format; a derived one is a full witness.
+        shape = witnessed[0]["payload"].get("format") or (witnessed[0]["payload"].get("identity") or {}).get("format") if len(witnessed) == 1 else None
+        if data != b"hello\n" or shape not in ("codex", "claude", "jsonl"):
             answers.append({"range_start": envelope["range_start"], "range_end": envelope["range_end"], "error": f"bad input {data!r} {witnessed!r}"})
             continue
         if mode == "short":
@@ -60,9 +65,24 @@ for line in sys.stdin:
         if mode == "withheld":
             answers.append({"range_start": envelope["range_start"], "range_end": envelope["range_end"], "render": {"records": [], "session": {}, "media": [], "facts": [], "withheld": True}})
             continue
-        records = [dict(record) for record in render]
+        # Records given for the first range land in the range asked for.
+        records = [
+            dict(record, source_position=record["source_position"] + envelope["range_start"])
+            if record["source_position"] < envelope["range_start"]
+            else dict(record)
+            for record in render
+        ]
         if mode == "drift":
             records[1]["content_text"] = "WORLD"
+        if mode == "renamed":
+            # A newer parser's ids for the same content.
+            records = [dict(record, event_id=f"line-{envelope['range_start']}-{index}") for index, record in enumerate(records)]
+        if os.environ.get("FAKE_NORMALIZER_CLOCK_FROM_WITNESS"):
+            # A clockless first record takes the witness clock, as the engine's carried clock does.
+            from datetime import datetime
+            clock = witnessed[0]["payload"].get("fallback_time", "1970-01-01T00:00:00+00:00").replace("Z", "+00:00")
+            records[0]["order_time_us"] = int(datetime.fromisoformat(clock).timestamp() * 1_000_000)
+            records.sort(key=lambda record: (record["order_time_us"], record["source_position"], record["event_subordinal"], record["event_id"]))
         answers.append({
             "range_start": envelope["range_start"],
             "range_end": envelope["range_end"],
@@ -95,8 +115,27 @@ async def _commit(
     laptop_render: bool = True,
     provider: str = "codex",
     session_id: str | None = None,
+    source: str | None = None,
 ) -> tuple[str, dict]:
     payload = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4(), provider=provider)
+    if source is not None:
+        # Its own transcript file, so several sessions share the machine.
+        payload["opaque_source_id"] = source
+        payload["render"]["generation_id"] = str(uuid4())
+        data = base64.b64decode(payload["records"][0]["data_b64"])
+        payload["expected_envelope_id"] = envelope_id(
+            EnvelopeIdentity(
+                tenant_id=payload["tenant_id"],
+                machine_id=payload["machine_id"],
+                provider=provider,
+                opaque_source_id=source,
+                source_epoch=UUID(payload["source_epoch"]),
+                range_kind="byte_offset",
+                range_start=0,
+                range_end=len(data),
+                record_hashes=hash_records((data,)),
+            )
+        )
     session_id = session_id or str(uuid4())
     payload["session_id"] = session_id
     if not laptop_render:
@@ -128,7 +167,8 @@ async def _append(stack, first: dict) -> None:
     )
     payload.update(range_start=start, range_end=start + len(data), expected_envelope_id=envelope_id(identity))
     payload["records"][0]["source_position"] = start
-    payload["facts"][0]["source_position"] = start
+    for fact in payload["facts"]:
+        fact["source_position"] = start
     for record in payload["render"]["records"]:
         record["source_position"] += start
     response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
@@ -182,15 +222,132 @@ async def test_a_rebuild_that_differs_names_the_first_differing_field(monkeypatc
 
 @pytest.mark.asyncio
 async def test_an_envelope_without_a_witness_is_classified_without_calling_the_normalizer(monkeypatch, tmp_path):
+    """A provider the host derives no witness for (its parse reads the laptop's disk) keeps its laptop render."""
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-old-") as stack:
-        session_id, _payload_unused = await _commit(stack, witnessed=False)
+        session_id, _payload_unused = await _commit(stack, witnessed=False, provider="antigravity")
         worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
         try:
             results = await _shadow(stack, worker, session_id)
             assert worker._process is None
         finally:
             await worker.close()
-        assert [row["outcome"] for row in results] == ["no_witness"]
+        assert [(row["outcome"], row["detail"]) for row in results] == [("no_witness", None)]
+
+
+async def _derived_take_over(stack, worker, session_id):
+    from zerg.services.render_shadow import _take_over
+
+    results = await _shadow(stack, worker, session_id)
+    return results, await _take_over(
+        catalog=stack.catalog,
+        raw_workers=stack.raw_workers,
+        render_workers=stack.render_workers,
+        worker=worker,
+        session_id=session_id,
+        results=results,
+    )
+
+
+def _bump_host_revision(monkeypatch) -> str:
+    host_generation = str(uuid4())
+    monkeypatch.setenv("FAKE_NORMALIZER_REVISION", "engine-parser-v3+cursor-fake")
+    monkeypatch.setenv(
+        "FAKE_NORMALIZER_GENERATION",
+        json.dumps({"generation_id": host_generation, "parser_revision": "engine-parser-v3", "ordering_revision": "semantic-order-v2"}),
+    )
+    return host_generation
+
+
+@pytest.mark.asyncio
+async def test_an_envelope_shipped_before_witnesses_is_rebuilt_from_a_derived_witness(monkeypatch, tmp_path):
+    """Old history moves to the host render when the witness its render reads is fixed by stored evidence."""
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    log = tmp_path / "normalizer.jsonl"
+    monkeypatch.setenv("FAKE_NORMALIZER_LOG", str(log))
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-") as stack:
+        session_id, payload = await _commit(stack, witnessed=False, provider="codex")
+        host_generation = _bump_host_revision(monkeypatch)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="renamed", render=payload["render"]["records"]))
+        try:
+            shadowed, results = await _derived_take_over(stack, worker, session_id)
+        finally:
+            await worker.close()
+        assert [row["outcome"] for row in shadowed] == ["revision_skew"]
+        assert [row["outcome"] for row in results] == ["host_rendered"]
+        # The witness is derived from what the host stores, and its probe differs
+        # only in what the host does not store.
+        witnesses = [json.loads(line)["witness"][0] for line in log.read_text().splitlines()]
+        derived = {
+            "identity": {"format": "jsonl", "location_session_id": session_id, "codex_rollout": True},
+            "fallback_time": payload["epoch_opened_at"],
+        }
+        assert derived in witnesses
+        assert {witness["identity"]["location_session_id"] for witness in witnesses} > {session_id}
+        assert {witness["fallback_time"] for witness in witnesses} == {payload["epoch_opened_at"]}
+        session = (await stack.catalog.call("storage.session.read.v2", {"session_id": session_id}))["session"]
+        assert session["current_render_generation"] == host_generation
+        page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
+        assert [(event["event_id"], event["content_text"]) for event in page.json()["events"]] == [
+            ("line-0-0", "hello"),
+            ("line-0-1", "world"),
+        ]
+        # Nothing derived is stored: the session still has no capture witness.
+        inputs = await read_rebuild_inputs(stack.catalog, session_id)
+        assert [fact for fact in inputs["facts"] if fact["kind"] == "capture.witness"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_derived_render_that_drops_served_content_keeps_the_served_render(monkeypatch, tmp_path):
+    from zerg.services.host_render import host_rebuild_session
+
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-lossy-") as stack:
+        session_id, payload = await _commit(stack, witnessed=False, provider="claude")
+        _bump_host_revision(monkeypatch)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="drift", render=payload["render"]["records"]))
+        try:
+            dry = await host_rebuild_session(
+                catalog=stack.catalog,
+                raw_workers=stack.raw_workers,
+                render_workers=stack.render_workers,
+                worker=worker,
+                session_id=session_id,
+                commit=False,
+            )
+            _shadowed, results = await _derived_take_over(stack, worker, session_id)
+        finally:
+            await worker.close()
+        assert (dry["compared"], dry["derived"], dry["lossy"], dry["content_lost"]) == (1, 1, 1, 1)
+        assert dry["differences"][0]["derived"] is True and dry["differences"][0]["lost"] == [["text", "world"]]
+        assert [row["outcome"] for row in results] == ["revision_skew"]
+        assert "kept the served render" in results[0]["detail"]
+        page = await stack.client.get(f"/agents/storage/v2/sessions/{session_id}/events")
+        assert [event["content_text"] for event in page.json()["events"]] == ["hello", "world"]
+
+
+@pytest.mark.asyncio
+async def test_a_derived_witness_is_not_used_where_the_render_reads_a_value_the_host_does_not_store(monkeypatch, tmp_path):
+    """A later range's fallback clock is not stored; a render that reads it keeps its laptop render."""
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    monkeypatch.setenv("FAKE_NORMALIZER_CLOCK_FROM_WITNESS", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-probe-") as stack:
+        session_id, payload = await _commit(stack, witnessed=False, provider="omp")
+        payload["facts"] = []
+        await _append(stack, payload)
+        _bump_host_revision(monkeypatch)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=payload["render"]["records"]))
+        try:
+            shadowed, results = await _derived_take_over(stack, worker, session_id)
+        finally:
+            await worker.close()
+        by_start = {row["range_start"]: row for row in results}
+        # The first range's clock is the epoch's opening, which is stored.
+        assert by_start[0]["outcome"] == "host_rendered"
+        assert (by_start[payload["range_end"]]["outcome"], by_start[payload["range_end"]]["detail"]) == (
+            "no_witness",
+            "the render reads a witness value the host does not store",
+        )
+        assert {row["range_start"]: row["outcome"] for row in shadowed} == {0: "revision_skew", payload["range_end"]: "no_witness"}
 
 
 @pytest.mark.asyncio
@@ -1057,7 +1214,7 @@ def test_incremental_render_shadow_candidates_tracks_new_ingests_and_completions
         _insert_session_and_raw(sid_b, env_b, "claude", 20, t0 + timedelta(seconds=2))
         second = store.list_render_shadow_candidates(limit=4, revision="rev-1")
         assert [row["session_id"] for row in second["sessions"]] == [sid_b, sid_a]
-        assert getattr(store, "_shadow_candidate_cache").last_full_scan_monotonic == first_scan_at
+        assert store._shadow_candidate_cache.last_full_scan_monotonic == first_scan_at
 
         # Recording a shadow result removes sid_a from candidates immediately.
         store.record_render_shadow(
@@ -1075,12 +1232,12 @@ def test_incremental_render_shadow_candidates_tracks_new_ingests_and_completions
         )
         third = store.list_render_shadow_candidates(limit=4, revision="rev-1")
         assert [row["session_id"] for row in third["sessions"]] == [sid_b]
-        assert getattr(store, "_shadow_candidate_cache").last_full_scan_monotonic == first_scan_at
+        assert store._shadow_candidate_cache.last_full_scan_monotonic == first_scan_at
 
         # Bumping normalizer_revision invalidates the cache and triggers a fresh scan.
         fourth = store.list_render_shadow_candidates(limit=4, revision="rev-2")
         assert [row["session_id"] for row in fourth["sessions"]] == [sid_b]
-        assert getattr(store, "_shadow_candidate_cache").revision == "rev-2"
+        assert store._shadow_candidate_cache.revision == "rev-2"
     finally:
         engine.dispose()
 

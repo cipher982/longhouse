@@ -1671,6 +1671,16 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_derived_witness.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_directed_input_delivery_durability.py",
       "providers": [
         "antigravity",
@@ -2173,8 +2183,10 @@
     {
       "path": "server/tests_lite/test_render_shadow.py",
       "providers": [
+        "antigravity",
         "claude",
-        "codex"
+        "codex",
+        "omp"
       ]
     },
     {
@@ -3134,6 +3146,15 @@
         "codex",
         "cursor",
         "opencode"
+      ]
+    },
+    {
+      "path": "server/zerg/services/derived_witness.py",
+      "providers": [
+        "claude",
+        "codex",
+        "omp",
+        "pi"
       ]
     },
     {

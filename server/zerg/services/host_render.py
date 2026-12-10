@@ -26,6 +26,11 @@ from typing import Any
 from uuid import UUID
 
 from zerg.catalogd.client import CatalogClient
+from zerg.services.derived_witness import capture_with
+from zerg.services.derived_witness import epoch_witnesses
+from zerg.services.derived_witness import probe_agrees
+from zerg.services.derived_witness import probe_request
+from zerg.services.derived_witness import single_native_source
 from zerg.services.raw_object_workers import RawObjectWorkerPool
 from zerg.services.render_object_workers import RenderObjectWorkerPool
 from zerg.services.render_shadow import CAPTURE_WITNESS
@@ -35,6 +40,7 @@ from zerg.services.render_shadow import NormalizerWorker
 from zerg.services.render_shadow import _epoch_request
 from zerg.services.render_shadow import host_render_spec
 from zerg.services.render_shadow import lossy_difference
+from zerg.services.render_shadow import lost_content
 from zerg.services.session_input_links import user_input_candidates
 from zerg.storage_v2.render_objects import SEMANTIC_PROJECTION_VERSION
 
@@ -102,8 +108,11 @@ async def host_rebuild_session(
 ) -> dict[str, Any]:
     """Rebuild one session into its host generation and commit it.
 
-    Witnessed envelopes are rendered by the host; an envelope the parser holds
-    back becomes an empty host object. When the host generation is not the
+    Witnessed envelopes are rendered by the host, and so is an envelope
+    shipped before witnesses when every witness field its render reads is
+    derived from stored evidence (`derived_witness`) and the host render keeps
+    all the content its served render shows. An envelope the parser holds back
+    becomes an empty host object. When the host generation is not the
     current one, every other native envelope the current generation serves is
     carried forward, and so is any epoch the host could not rebuild (too large,
     media deleted, a normalizer error), so the generation always covers what
@@ -163,14 +172,44 @@ async def host_rebuild_session(
     target = (await _name_generation(worker, inputs, session_id) or {}).get("generation_id") if only_missing else None
     host_rendered = {(envelope_id, generation_id) for envelope_id, generation_id in inputs.get("host_rendered") or []}
     objects: list[dict[str, Any]] = []
-    compared: dict[str, Any] = {"compared": 0, "equal": 0, "lossy": 0, "differences": [], "unrebuilt_epochs": 0}
+    compared: dict[str, Any] = {
+        "compared": 0,
+        "equal": 0,
+        "lossy": 0,
+        "differences": [],
+        "unrebuilt_epochs": 0,
+        # Envelopes rebuilt from a derived witness, those whose witness could
+        # not be derived (by reason), and derived renders that would drop
+        # served content (kept on their served render).
+        "derived": 0,
+        "derived_refused": {},
+        "content_lost": 0,
+        "kept_served": [],
+    }
     host_envelopes: list[str] = []
+    single_source = single_native_source(inputs)
     for (_machine, provider, _source, epoch), rows in epochs.items():
-        rows.sort(key=lambda row: row["range_start"])
-        witnessed = [row for row in rows if (epoch, row["range_start"]) in capture]
-        if not witnessed or provider == "cursor":
+        if provider == "cursor":
             continue
-        if only_missing and target is not None and all((row["envelope_id"], target) in host_rendered for row in witnessed):
+        rows.sort(key=lambda row: row["range_start"])
+        witnessed_starts = {row["range_start"] for row in rows if (epoch, row["range_start"]) in capture}
+        derived = await epoch_witnesses(
+            render_workers=render_workers,
+            inputs=inputs,
+            served_objects=served_objects,
+            session_id=session_id,
+            provider=provider,
+            epoch=epoch,
+            rows=rows,
+            witnessed=witnessed_starts,
+            single_source=single_source,
+            read_queue_seconds=READ_QUEUE_SECONDS,
+        )
+        _count_refusals(compared, derived.refused.values())
+        rebuildable = [row for row in rows if row["range_start"] in witnessed_starts or row["range_start"] in derived.payloads]
+        if not rebuildable:
+            continue
+        if only_missing and target is not None and all((row["envelope_id"], target) in host_rendered for row in rebuildable):
             continue
         try:
             request, raw_specs = await _epoch_request(
@@ -180,10 +219,13 @@ async def host_rebuild_session(
                 provider=provider,
                 epoch=epoch,
                 rows=rows,
-                capture=capture,
+                capture=capture_with(capture, derived, epoch=epoch, at=inputs["epoch_opened_at"].get(epoch, "")),
                 media_by_envelope=media_by_envelope,
             )
             response = await worker.rebuild(request)
+            # The same epoch with every value the host cannot derive changed:
+            # a derived envelope whose render moves read one, and is not rebuilt.
+            probe = await worker.rebuild(probe_request(request, derived)) if derived.payloads else {}
         except NormalizerUnavailable:
             raise
         except Exception as exc:  # noqa: BLE001 - this epoch keeps its served render
@@ -200,10 +242,15 @@ async def host_rebuild_session(
         elif generation["generation_id"] != epoch_generation["generation_id"]:
             raise HostRenderSkipped("session spans two host generations")
         answers = {int(answer.get("range_start", -1)): answer for answer in response.get("envelopes") or []}
-        if any((answers.get(row["range_start"]) or {"error": "no answer"}).get("error") for row in witnessed):
+        if any((answers.get(start) or {"error": "no answer"}).get("error") for start in witnessed_starts):
             compared["unrebuilt_epochs"] += 1
             continue
-        for row in witnessed:
+        verdicts = probe_agrees(response, probe, derived) if derived.payloads else {}
+        _count_refusals(compared, (why for why in verdicts.values() if why))
+        for row in rows:
+            from_derived = row["range_start"] not in witnessed_starts
+            if from_derived and (row["range_start"] not in verdicts or verdicts[row["range_start"]] is not None):
+                continue
             rebuilt = answers[row["range_start"]]["render"]
             # A range the parser holds back (an unfinished turn) is an empty
             # host object, so coverage holds and the laptop's is replaced.
@@ -219,21 +266,49 @@ async def host_rebuild_session(
                 generation=epoch_generation,
                 manifest_cache=manifest_cache,
             )
-            host_envelopes.append(row["envelope_id"])
-            if not commit:
+            if from_derived:
+                compared["derived"] += 1
+            if not commit or from_derived:
                 host = sorted((_render_row(asdict(record)) for record in spec.records), key=_sort_key)
                 served = await served_rows(row["envelope_id"])
-                difference = _first_difference(served, host)
-                compared["compared"] += 1
-                if difference is None:
-                    compared["equal"] += 1
+                # A derived witness replaces an old render only when nothing
+                # the old render shows goes missing; the rest a parser fix may
+                # change (ids, roles, order, item facts).
+                lost = lost_content(served, host) if from_derived else []
+                compared["content_lost"] += int(bool(lost))
+                if commit:
+                    if lost:
+                        logger.info(
+                            "host render session=%s envelope=%s keeps its served render: %d pieces of its content would go",
+                            session_id,
+                            row["envelope_id"],
+                            len(lost),
+                        )
+                        compared["kept_served"].append(row["envelope_id"])
+                        continue
+                else:
+                    difference = _first_difference(served, host)
+                    compared["compared"] += 1
+                    if difference is None:
+                        compared["equal"] += 1
+                        continue
+                    # A witnessed render is held to rows; a derived one replaces
+                    # an older engine's render and is held to content.
+                    lossy = bool(lost) if from_derived else lossy_difference(served, host)
+                    compared["lossy"] += int(lossy)
+                    # Losses are listed first; an addition only fills spare room.
+                    if lossy or len(compared["differences"]) < 5:
+                        compared["differences"].append(
+                            {
+                                "envelope_id": row["envelope_id"],
+                                "lossy": lossy,
+                                "derived": from_derived,
+                                "difference": difference,
+                                **({"lost": [list(unit)[:3] for unit in lost[:3]]} if lost else {}),
+                            }
+                        )
                     continue
-                lossy = lossy_difference(served, host)
-                compared["lossy"] += int(lossy)
-                # Losses are listed first; an addition only fills spare room.
-                if lossy or len(compared["differences"]) < 5:
-                    compared["differences"].append({"envelope_id": row["envelope_id"], "lossy": lossy, "difference": difference})
-                continue
+            host_envelopes.append(row["envelope_id"])
             host_records.extend(spec.records)
             sealed = await render_workers.seal(spec, lane="repair")
             objects.append(
@@ -325,7 +400,16 @@ async def host_rebuild_session(
         "generation_id": generation["generation_id"],
         "host_envelopes": host_envelopes,
         "unrebuilt_epochs": compared["unrebuilt_epochs"],
+        "derived": compared["derived"],
+        "derived_refused": compared["derived_refused"],
+        "content_lost": compared["content_lost"],
+        "kept_served": compared["kept_served"],
     }
+
+
+def _count_refusals(compared: dict[str, Any], reasons: Any) -> None:
+    for reason in reasons:
+        compared["derived_refused"][reason] = compared["derived_refused"].get(reason, 0) + 1
 
 
 async def _link_sends(catalog: CatalogClient, session_id: str, records: list[Any]) -> None:
