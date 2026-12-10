@@ -56,6 +56,26 @@ class PickCandidate(unittest.TestCase):
         chosen, _ = promote.pick_candidate([release("v0.1.95", pre=False), release("v0.1.96", pre=True), release("v0.1.97", pre=True)])
         self.assertEqual(chosen["tagName"], "v0.1.97")
 
+    def test_the_newest_that_has_soaked_when_a_newer_one_is_still_soaking(self):
+        # Cut Release runs nightly, so the newest prerelease is almost never a day old; it must not block the last one
+        # that is (releases/latest sat on v0.1.95 for days behind v0.1.97 to v0.1.100).
+        releases = [release("v0.1.95", pre=False), release("v0.1.97", pre=True, built_hours_ago=60),
+                    release("v0.1.99", pre=True, built_hours_ago=27), release("v0.1.100", pre=True, built_hours_ago=6)]
+        chosen, _ = promote.pick_candidate(releases, now=NOW, soak_hours=24)
+        self.assertEqual(chosen["tagName"], "v0.1.99")
+
+    def test_the_newest_when_none_has_soaked_so_the_plan_says_which_one_waits(self):
+        releases = [release("v0.1.95", pre=False), release("v0.1.99", pre=True, built_hours_ago=20),
+                    release("v0.1.100", pre=True, built_hours_ago=6, published_hours_ago=6)]
+        chosen, _ = promote.pick_candidate(releases, now=NOW, soak_hours=24)
+        self.assertEqual(chosen["tagName"], "v0.1.100")
+
+    def test_a_named_version_is_taken_even_when_a_newer_one_has_soaked(self):
+        releases = [release("v0.1.95", pre=False), release("v0.1.98", pre=True, built_hours_ago=6, published_hours_ago=6),
+                    release("v0.1.99", pre=True, built_hours_ago=40)]
+        chosen, _ = promote.pick_candidate(releases, "v0.1.98", now=NOW, soak_hours=24)
+        self.assertEqual(chosen["tagName"], "v0.1.98")
+
     def test_a_prerelease_older_than_stable_was_superseded(self):
         chosen, why = promote.pick_candidate([release("v0.1.95", pre=False), release("v0.1.94", pre=True)])
         self.assertIsNone(chosen)

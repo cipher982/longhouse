@@ -87,14 +87,24 @@ def version_key(tag: str) -> tuple[int, int, int]:
 # --- the candidate -----------------------------------------------------------------------------------------------
 
 
-def pick_candidate(releases: list[dict[str, Any]], version: str = "") -> tuple[dict[str, Any] | None, str]:
-    """(the release to promote, why there is none). The newest prerelease that is newer than the newest stable
-    release; an older prerelease was superseded and is left alone, so a newer tag that is still building holds the
-    promotion until it is installable and has soaked."""
+def waiting_prereleases(releases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Prereleases newer than the newest stable release, newest first. Older ones were superseded."""
     live = [r for r in releases if not r.get("isDraft") and STABLE_TAG.match(r.get("tagName") or "")]
-    stable = [r for r in live if not r.get("isPrerelease")]
-    newest_stable = max((version_key(r["tagName"]) for r in stable), default=(0, 0, 0))
+    newest_stable = max((version_key(r["tagName"]) for r in live if not r.get("isPrerelease")), default=(0, 0, 0))
     pre = [r for r in live if r.get("isPrerelease") and version_key(r["tagName"]) > newest_stable]
+    return sorted(pre, key=lambda r: version_key(r["tagName"]), reverse=True)
+
+
+def pick_candidate(
+    releases: list[dict[str, Any]], version: str = "", *, now: datetime | None = None, soak_hours: float | None = None
+) -> tuple[dict[str, Any] | None, str]:
+    """(the release to promote, why there is none), among the waiting prereleases.
+
+    A named version is that one. Otherwise it is the newest that has soaked (when `now` and `soak_hours` are given),
+    else the newest. Taking only the newest starved promotion: Cut Release runs nightly, so the newest prerelease was
+    always under a day old, and releases/latest stayed on v0.1.95 while v0.1.97 to v0.1.100 waited (2026-12-10).
+    Every other gate still applies to the one picked."""
+    pre = waiting_prereleases(releases)
     if version:
         wanted = "v%d.%d.%d" % version_key(version)
         pre = [r for r in pre if r["tagName"] == wanted]
@@ -102,7 +112,11 @@ def pick_candidate(releases: list[dict[str, Any]], version: str = "") -> tuple[d
             return None, f"{version} is not a prerelease newer than the newest stable release"
     if not pre:
         return None, "no prerelease is waiting"
-    return max(pre, key=lambda r: version_key(r["tagName"])), ""
+    if now is not None and soak_hours is not None:
+        for candidate in pre:
+            if not soak_problems(candidate, now, soak_hours):
+                return candidate, ""
+    return pre[0], ""
 
 
 def complete_since(release: dict[str, Any]) -> str | None:
@@ -414,9 +428,13 @@ def release_with_assets(tag: str) -> dict[str, Any]:
     return gh_json("release", "view", tag, "-R", REPO, "--json", "tagName,isPrerelease,isDraft,publishedAt,assets")
 
 
-def candidate_from_github(version: str) -> tuple[dict[str, Any] | None, str]:
-    chosen, why = pick_candidate(list_releases(), version)
-    return (release_with_assets(chosen["tagName"]), "") if chosen else (None, why)
+def candidate_from_github(version: str, soak_hours: float) -> tuple[dict[str, Any] | None, str]:
+    # The soak reads the checksum asset, which `release list` does not return, so each waiting prerelease is read
+    # in full. There are only a few: one is cut a night, and a promotion moves past all of them.
+    waiting = waiting_prereleases(list_releases())
+    if version:
+        waiting = [r for r in waiting if version_key(r["tagName"]) == version_key(version)]
+    return pick_candidate([release_with_assets(r["tagName"]) for r in waiting], version, now=utcnow(), soak_hours=soak_hours)
 
 
 def production_get(path: str) -> Any:
@@ -443,7 +461,7 @@ def write_outputs(values: dict[str, str]) -> None:
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
-    release, why = candidate_from_github(args.version)
+    release, why = candidate_from_github(args.version, args.soak_hours)
     if release is None:
         print(f"promote-machine: {why}")
         write_outputs({"candidate": ""})
@@ -463,7 +481,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_promote(args: argparse.Namespace) -> int:
-    release, why = candidate_from_github(args.version)
+    release, why = candidate_from_github(args.version, args.soak_hours)
     if release is None:
         print(f"promote-machine: nothing to promote: {why}")
         return 0
