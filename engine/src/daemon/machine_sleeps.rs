@@ -92,7 +92,8 @@ impl MachineSleeps {
 
     /// Mark what the server accepted, then post anything still unposted.
     pub(super) fn tick(&mut self, client: &ShipperClient, offline: bool) {
-        let acked: Vec<String> = std::mem::take(&mut *self.acked.lock().unwrap());
+        let acked: Vec<String> =
+            std::mem::take(&mut *self.acked.lock().unwrap_or_else(|error| error.into_inner()));
         if !acked.is_empty() {
             for record in self.records.iter_mut() {
                 if acked.contains(&record.slept_at) {
@@ -145,7 +146,7 @@ impl MachineSleeps {
                     );
                     acked
                         .lock()
-                        .unwrap()
+                        .unwrap_or_else(|error| error.into_inner())
                         .extend(pending.into_iter().map(|r| r.slept_at));
                 }
                 Err(error) => {

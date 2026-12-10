@@ -8,6 +8,7 @@ from datetime import datetime
 from datetime import timedelta
 from typing import Any
 
+from sqlalchemy import Engine
 from sqlalchemy import delete
 from sqlalchemy import func
 from sqlalchemy import insert
@@ -38,6 +39,8 @@ from zerg.models.live_store import LiveUser
 
 
 class AccountsMixin:
+    engine: Engine
+
     def authenticate_device(self, *, token_hash: str) -> dict[str, Any]:
         """Validate one machine credential without turning auth into a write."""
 

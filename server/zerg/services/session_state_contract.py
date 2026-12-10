@@ -1179,7 +1179,7 @@ def _fold_delegation(delegation: SessionDelegationFacts) -> tuple[dict[str, int]
         if owner is not None and (owner in agents or owner in gone) and owner != _agent_key(item.id):
             owner_of[id(item)] = owner
     left_behind = 0
-    owners_with_leftovers: set[str] = set()
+    owners_with_leftovers: set[str | None] = set()
     for item in visible:
         owner = owner_of.get(id(item))
         if owner is not None and (owner in finished or owner in gone):

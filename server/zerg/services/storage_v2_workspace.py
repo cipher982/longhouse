@@ -15,6 +15,7 @@ from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
 from typing import Any
+from typing import cast
 from uuid import UUID
 
 from fastapi import HTTPException
@@ -838,7 +839,11 @@ def _sleep_item(*, session_id: UUID, slept_at: datetime, woke_at: datetime, mach
         content_text=f"{name} was asleep for {duration}",
         api_error=None,
     )
-    item["event"]["machine_sleep"] = {"machine": machine, "slept_at": slept_at.isoformat(), "woke_at": woke_at.isoformat()}
+    cast(dict[str, object], item["event"])["machine_sleep"] = {
+        "machine": machine,
+        "slept_at": slept_at.isoformat(),
+        "woke_at": woke_at.isoformat(),
+    }
     return item
 
 
@@ -1135,6 +1140,7 @@ def _page_items(
     # The machine slept while this session was working: say so where it
     # happened, so a gap or a cut-off reply has its reason on the page.
     if event_timestamps and sleeps:
+        first_ts, last_ts = min(event_timestamps), max(event_timestamps)
         # The session's own work: this page's events and its recent provider
         # facts, so a sleep at a page edge still finds the work before it.
         work_times = [*event_timestamps, *(at for fact in facts if (at := _parse_ts(fact.get("at"))) is not None)]
@@ -1145,9 +1151,9 @@ def _page_items(
             # after the newest event, or on the page that opens with what the
             # machine wrote as it woke (the previous page then ended before it).
             if not (
-                min_ts <= slept_at <= max_ts
-                or (page_is_tail and slept_at > max_ts)
-                or slept_at < min_ts <= woke_at + _SLEEP_ERROR_AFTER_WAKE
+                first_ts <= slept_at <= last_ts
+                or (page_is_tail and slept_at > last_ts)
+                or slept_at < first_ts <= woke_at + _SLEEP_ERROR_AFTER_WAKE
             ):
                 continue
             if not any(slept_at - _SLEEP_RECENT_WORK <= ts <= woke_at for ts in work_times):
