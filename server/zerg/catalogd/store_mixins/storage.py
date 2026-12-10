@@ -34,6 +34,7 @@ from zerg.catalogd.models import RenderShadowEnvelope
 from zerg.catalogd.models import RuntimeDependencyState
 from zerg.catalogd.models import SessionMediaRef
 from zerg.catalogd.models import SessionTombstone as LiveSessionTombstone
+from zerg.catalogd.models import SourceEpoch
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import storage_telemetry_counters
 from zerg.catalogd.state_writer import _advance_commit_seq
@@ -85,6 +86,16 @@ from zerg.provider_contract.session_visibility_policy import title_origin_eligib
 
 # A host rebuild takes seconds; a saved row unserved for longer than this is stuck.
 UNSERVED_RENDER_AFTER = timedelta(minutes=2)
+# Storage churn tripwires (read_storage_churn_health). A source epoch is
+# replaced when a Machine Agent ships a file again from the start; the old
+# epoch's raw is retired and kept. On david010 (2026-11/12) a healthy source was
+# replaced at most 8 times in an hour (Cursor), while two bugs re-shipped one
+# file 40 times an hour (a Claude subagent status flip) and 2,009 times in a
+# day (Antigravity, fixed 2026-11-13). Retired raw ran 0.03-0.3 GB a day at
+# baseline, with bursts of 2.3 GB (a Cursor parser change replaying all its
+# history) and 7.9 GB (the Antigravity bug).
+CHURN_SOURCE_REPLACEMENTS_PER_HOUR = 10
+CHURN_RETIRED_RAW_BYTES_PER_DAY = 2 * 1024**3
 
 
 class StorageMixin:
@@ -1414,6 +1425,81 @@ class StorageMixin:
                 "incident_id": incident_key,
                 "commit_seq": str(commit_seq),
             }
+
+    def read_storage_churn_health(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """How often sources were shipped again from the start, and the raw it retired.
+
+        ``ok`` is false when one source was replaced more than
+        CHURN_SOURCE_REPLACEMENTS_PER_HOUR times in the last hour, or the raw
+        retired by replacements in the last day passed
+        CHURN_RETIRED_RAW_BYTES_PER_DAY: either means a Machine Agent is
+        re-uploading what the host already has. Reads closed epochs (about 136k
+        rows on david010, under a second) and the raw of those replaced in the
+        last day through the source_epoch index.
+        """
+
+        epochs = SourceEpoch.__table__
+        raw = LiveRawObject.__table__
+        observed_at = (now or datetime.now(UTC)).astimezone(UTC)
+        hour_ago = observed_at - timedelta(hours=1)
+        day_ago = observed_at - timedelta(days=1)
+        replaced = and_(epochs.c.close_reason == "replaced", epochs.c.closed_at >= day_ago)
+        with _read_snapshot(self.engine) as connection:
+            per_source = (
+                connection.execute(
+                    select(
+                        epochs.c.machine_id,
+                        epochs.c.provider,
+                        epochs.c.opaque_source_id,
+                        func.count().label("replacements"),
+                    )
+                    .where(epochs.c.close_reason == "replaced", epochs.c.closed_at >= hour_ago)
+                    .group_by(epochs.c.machine_id, epochs.c.provider, epochs.c.opaque_source_id)
+                    .order_by(func.count().desc())
+                )
+                .mappings()
+                .all()
+            )
+            day_rows = (
+                connection.execute(
+                    select(
+                        epochs.c.provider,
+                        func.count(func.distinct(epochs.c.source_epoch)).label("replacements"),
+                        func.coalesce(func.sum(raw.c.compressed_size), 0).label("retired_raw_bytes"),
+                    )
+                    .select_from(epochs.outerjoin(raw, raw.c.source_epoch == epochs.c.source_epoch))
+                    .where(replaced)
+                    .group_by(epochs.c.provider)
+                )
+                .mappings()
+                .all()
+            )
+        replacements_hour: dict[str, int] = {}
+        for row in per_source:
+            replacements_hour[str(row["provider"])] = replacements_hour.get(str(row["provider"]), 0) + int(row["replacements"])
+        storms = [
+            {
+                "machine_id": str(row["machine_id"]),
+                "provider": str(row["provider"]),
+                "opaque_source_id": str(row["opaque_source_id"]),
+                "replacements": int(row["replacements"]),
+            }
+            for row in per_source
+            if int(row["replacements"]) > CHURN_SOURCE_REPLACEMENTS_PER_HOUR
+        ]
+        retired_day = {str(row["provider"]): int(row["retired_raw_bytes"]) for row in day_rows}
+        retired_total = sum(retired_day.values())
+        return {
+            "ok": not storms and retired_total <= CHURN_RETIRED_RAW_BYTES_PER_DAY,
+            "source_replacements_per_hour_limit": CHURN_SOURCE_REPLACEMENTS_PER_HOUR,
+            "retired_raw_bytes_per_day_limit": CHURN_RETIRED_RAW_BYTES_PER_DAY,
+            "replacements_last_hour": replacements_hour,
+            "max_source_replacements_last_hour": int(per_source[0]["replacements"]) if per_source else 0,
+            "storming_sources": storms[:10],
+            "replacements_last_day": {str(row["provider"]): int(row["replacements"]) for row in day_rows},
+            "retired_raw_bytes_last_day": retired_day,
+            "retired_raw_bytes_last_day_total": retired_total,
+        }
 
     def read_unserved_render_health(self) -> dict[str, Any]:
         """Saved rows no reader is served, oldest first.

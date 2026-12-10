@@ -12,10 +12,14 @@ replaced, beside 56k render files (2.9 GB) that no row named at all.
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import os
 import re
 import time
+from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 
 from zerg.catalogd.client import CatalogClient
@@ -37,6 +41,13 @@ _RENDER_FILE = re.compile(r"\A([0-9a-f]{64})\.zst\Z")
 # The filesystem store is not bound to a tenant; delete_verified only needs a
 # non-empty name.
 _TENANT = "local"
+logger = logging.getLogger(__name__)
+# The loop runs a full pass at most once a day, and never in the first half
+# hour after a start, so it stays clear of deploys and of a restart's warm-up.
+RECLAIM_INTERVAL = timedelta(days=1)
+RECLAIM_START_DELAY_SECONDS = 30 * 60
+RECLAIM_CHECK_SECONDS = 3600
+_MARKER = ".render-reclaim.json"
 
 
 def _new_totals() -> dict:
@@ -178,4 +189,77 @@ async def sweep_orphan_render_files(
     return totals
 
 
-__all__ = ["DEFAULT_MIN_AGE_DAYS", "reclaim_retired_render", "sweep_orphan_render_files"]
+def _last_pass(root: Path) -> datetime | None:
+    try:
+        finished = json.loads((root / _MARKER).read_text())["finished_at"]
+        return datetime.fromisoformat(finished)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+async def run_render_reclaim_pass(catalog: CatalogClient, root: Path) -> dict:
+    """One full reclaim and orphan sweep, recorded in ``root/.render-reclaim.json``."""
+
+    store = FilesystemImmutableObjectStore(root)
+    retired_before = datetime.now(UTC) - timedelta(days=DEFAULT_MIN_AGE_DAYS)
+    result: dict = {"retired_before": retired_before.isoformat()}
+    result["retired"] = await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=None)
+    result["orphans"] = await sweep_orphan_render_files(catalog, store, root=root)
+    result["finished_at"] = datetime.now(UTC).isoformat()
+    marker = root / _MARKER
+    temporary = marker.with_suffix(".tmp")
+    temporary.write_text(json.dumps(result, sort_keys=True))
+    os.replace(temporary, marker)
+    return result
+
+
+async def run_render_reclaim_loop() -> None:
+    """Reclaim retired render and orphan render files once a day, in the background.
+
+    Before this, render that nothing served was removed only by hand
+    (`longhouse-server db reclaim-retired-render`); on david010 it had grown to
+    12.5 GB by 2026-12-10. Deletes run on catalogd's derived lane, behind live
+    writes; a failed pass is logged and retried at the next hourly check.
+    """
+
+    from zerg.catalogd.client import CatalogClient
+    from zerg.services.catalogd_supervisor import catalogd_paths
+    from zerg.services.raw_object_workers import storage_v2_root
+
+    await asyncio.sleep(RECLAIM_START_DELAY_SECONDS)
+    while True:
+        try:
+            root = storage_v2_root()
+            last = _last_pass(root)
+            if last is None or datetime.now(UTC) - last >= RECLAIM_INTERVAL:
+                _, socket_path = catalogd_paths()
+                catalog = CatalogClient(socket_path)
+                try:
+                    result = await run_render_reclaim_pass(catalog, root)
+                finally:
+                    await catalog.close()
+                retired, orphans = result["retired"], result["orphans"]
+                logger.info(
+                    "render reclaim rows=%d files=%d bytes=%d orphans=%d orphan_bytes=%d unverifiable=%d errors=%s",
+                    retired["rows_deleted"],
+                    retired["files_deleted"] + orphans["files_deleted"],
+                    retired["bytes_freed"] + orphans["bytes_freed"],
+                    orphans["files_deleted"],
+                    orphans["bytes_freed"],
+                    retired["files_unverifiable"] + orphans["files_unverifiable"],
+                    [part["error"] for part in (retired, orphans) if part.get("error")],
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("render reclaim pass failed")
+        await asyncio.sleep(RECLAIM_CHECK_SECONDS)
+
+
+__all__ = [
+    "DEFAULT_MIN_AGE_DAYS",
+    "reclaim_retired_render",
+    "run_render_reclaim_loop",
+    "run_render_reclaim_pass",
+    "sweep_orphan_render_files",
+]

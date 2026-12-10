@@ -75,6 +75,7 @@ _READ_BUDGETS = {
     "session.shadow_state.read.batch.v2": (_TIMELINE_DEADLINE_SECONDS, _TIMELINE_ATTEMPT_SECONDS),
     "storage.session.title.dependency.health.v2": (_TITLE_HEALTH_DEADLINE_SECONDS, _TITLE_HEALTH_ATTEMPT_SECONDS),
     "storage.render.unserved.health.v2": (_TITLE_HEALTH_DEADLINE_SECONDS, _TITLE_HEALTH_ATTEMPT_SECONDS),
+    "storage.churn.health.v2": (_TITLE_HEALTH_DEADLINE_SECONDS, _TITLE_HEALTH_ATTEMPT_SECONDS),
 }
 
 
@@ -249,6 +250,10 @@ def title_dependency_health() -> dict[str, Any]:
 
 def unserved_render_health() -> dict[str, Any]:
     return _call("storage.render.unserved.health.v2", {})
+
+
+def storage_churn_health() -> dict[str, Any]:
+    return _call("storage.churn.health.v2", {})
 
 
 def _call(method: str, params: dict[str, Any], *, single_attempt: bool = False) -> dict[str, Any]:

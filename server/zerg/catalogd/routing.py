@@ -31,5 +31,6 @@ READER_METHODS = frozenset(
         "storage.session.purge_manifest.v2",
         "storage.session.owned.list.v2",
         "storage.render.unserved.health.v2",
+        "storage.churn.health.v2",
     }
 )

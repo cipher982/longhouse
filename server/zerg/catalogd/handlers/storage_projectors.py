@@ -449,6 +449,11 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
         self._title_health_cache = (now, result)
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _read_storage_churn_health(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        assert self._store is not None
+        result = await self._run_projector_read_store(self._store.read_storage_churn_health)
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _read_unserved_render_health(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         assert self._store is not None
         result = await self._run_projector_read_store(self._store.read_unserved_render_health)

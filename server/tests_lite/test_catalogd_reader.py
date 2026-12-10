@@ -151,6 +151,7 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "storage.session.purge_manifest.v2": {"session_id": session_id, "after_kind": None, "after_key": None, "limit": 100},
         "storage.session.owned.list.v2": {"owner_id": "42", "after_session_id": None, "limit": 100},
         "storage.render.unserved.health.v2": {},
+        "storage.churn.health.v2": {},
     }
 
 

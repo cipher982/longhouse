@@ -556,6 +556,15 @@ async def _start_runtime_services(
                 except Exception:
                     logger.exception("Failed to start storage-v2 AI title reconciler")
 
+            if not _settings.testing and live_store_configured():
+                try:
+                    from zerg.services.render_reclaim import run_render_reclaim_loop
+
+                    app.state.render_reclaim_task = asyncio.create_task(run_render_reclaim_loop(), name="render-reclaim")
+                    logger.info("Render reclaim loop started")
+                except Exception:
+                    logger.exception("Failed to start render reclaim loop")
+
             # WAL checkpoints
             if not _settings.testing:
                 try:

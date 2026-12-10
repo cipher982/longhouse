@@ -751,10 +751,23 @@ async def telemetry_selfcheck(window_s: int = 900) -> dict:
     result = canary_selfcheck(window_s)
     result["speed"] = await asyncio.to_thread(speed_selfcheck)
     result["unserved_rows"] = await asyncio.to_thread(unserved_rows_selfcheck)
+    result["storage_churn"] = await asyncio.to_thread(storage_churn_selfcheck)
     # Per restart, the longest catalog write in the five minutes after reopen (Sauron's
     # longhouse-deploy-calm joins these to deploy attempts by runtime_epoch).
     result["writer_after_open"] = await asyncio.to_thread(writer_after_open_selfcheck)
     return result
+
+
+def storage_churn_selfcheck() -> dict:
+    """Sources a Machine Agent keeps shipping again from the start. An unreadable catalog is unknown, never ok."""
+    from zerg.services.catalog_read_gateway import CatalogReadError
+    from zerg.services.catalog_read_gateway import storage_churn_health
+
+    try:
+        health = storage_churn_health()
+    except CatalogReadError:
+        return {"ok": None, "available": False}
+    return {"available": True, **health}
 
 
 def unserved_rows_selfcheck() -> dict:

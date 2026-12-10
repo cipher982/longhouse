@@ -511,6 +511,7 @@ CATALOGD_ROUTES: dict[str, _Route] = {
         "_read_storage_title_dependency_health", frozenset(), "title dependency health takes no parameters"
     ),
     "storage.render.unserved.health.v2": _Route("_read_unserved_render_health", frozenset(), "unserved render health takes no parameters"),
+    "storage.churn.health.v2": _Route("_read_storage_churn_health", frozenset(), "storage churn health takes no parameters"),
     "storage.session.delete.v2": _Route(
         "_delete_storage_session",
         frozenset({"deleted_at", "deletion_id", "reason", "session_id"}),

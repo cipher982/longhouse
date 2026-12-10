@@ -2455,6 +2455,14 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_storage_churn_health.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_storage_title_retry_policy.py",
       "providers": [
         "claude",
