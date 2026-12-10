@@ -38,8 +38,11 @@ from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.session_visibility_policy import SessionVisibilityFacts
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
+from zerg.services.background_tasks import TASK_FACT_KINDS
 from zerg.services.background_tasks import TASK_NOTICE_READ_LIMIT
 from zerg.services.background_tasks import TASK_START_READ_LIMIT
+from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
+from zerg.services.background_tasks import pending_at_turn_ends
 
 # Backoff applied to a "permanent" projection failure, replacing the old
 # terminal quarantine. Long enough that a truly unprojectable row is cheap,
@@ -82,6 +85,8 @@ _SESSION_READ_LATEST_FACT_KINDS = (
 _SESSION_READ_TURN_FACT_KINDS = (
     "turn.duration",
     "turn.end",
+    # What a turn end left running, sealed beside it when it was written.
+    TURN_PENDING_BACKGROUND,
     "step.thinking",
     "message.phase",
     "tool.intent",
@@ -104,6 +109,7 @@ _LATEST_PROVIDER_FACT_LIMITS = (
     *((kind, 1) for kind in _SESSION_READ_LATEST_FACT_KINDS),
     ("turn.duration", 1),
     ("turn.end", 1),
+    (TURN_PENDING_BACKGROUND, 1),
     # The newest failed step, read against the newest step.usage and turn.end:
     # the session state's provider failure (session_state_facts_projector).
     ("step.api_error", 1),
@@ -121,6 +127,7 @@ _COMPACT_DELEGATION_PROVIDER_FACT_LIMITS = (
     ("delegation.waiting", 1),
     ("turn.duration", 1),
     ("turn.end", 1),
+    (TURN_PENDING_BACKGROUND, 1),
     ("step.usage", 1),
     ("step.api_error", 1),
     ("delegation.background", TASK_START_READ_LIMIT),
@@ -180,7 +187,11 @@ def _session_read_provider_facts(connection: Connection, *, session_id: str, pag
     table = SessionProviderFact.__table__
     newest_first = (table.c.at.desc(), table.c.source_position.desc(), table.c.id.desc())
     rows: list[Any] = []
-    latest_kinds = _SESSION_READ_LATEST_FACT_KINDS if page_facts else (*_SESSION_READ_LATEST_FACT_KINDS, "turn.duration", "turn.end")
+    latest_kinds = (
+        _SESSION_READ_LATEST_FACT_KINDS
+        if page_facts
+        else (*_SESSION_READ_LATEST_FACT_KINDS, "turn.duration", "turn.end", TURN_PENDING_BACKGROUND)
+    )
     for kind in latest_kinds:
         rows.extend(
             connection.execute(select(table).where(table.c.session_id == session_id, table.c.kind == kind).order_by(*newest_first).limit(1))
@@ -390,11 +401,21 @@ def _insert_provider_facts(
     commit_seq: int,
     now: datetime,
 ) -> int:
-    """One immutable row per (session, epoch, position, kind); repeats are no-ops."""
+    """One immutable row per (session, epoch, position, kind); repeats are no-ops.
+
+    A turn end with no count of its own is sealed here with the background
+    work still running at it (``turn.pending_background``), so the record is
+    written once, from the whole transcript before it, and never recounted
+    from whatever window a later read happens to carry.
+    """
     if not provider_facts:
         return 0
     table = SessionProviderFact.__table__
     statement = sqlite_insert(table).on_conflict_do_nothing(index_elements=["session_id", "source_epoch", "source_position", "kind"])
+    provider_facts = (
+        *provider_facts,
+        *_sealed_turn_pending_facts(connection, session_id=session_id, source_epoch=source_epoch, provider_facts=provider_facts),
+    )
     rows = [
         {
             "session_id": session_id,
@@ -410,6 +431,69 @@ def _insert_provider_facts(
     ]
     result = connection.execute(statement, rows)
     return int(result.rowcount or 0)
+
+
+_TURN_ENDING_KINDS = ("turn.end", "turn.duration")
+
+
+def _sealed_turn_pending_facts(
+    connection: Connection,
+    *,
+    session_id: str,
+    source_epoch: str,
+    provider_facts: tuple[dict[str, Any], ...],
+) -> list[dict[str, Any]]:
+    """``turn.pending_background`` for each turn end in the batch that left work running.
+
+    A provider that counts its own (Claude's ``pending_background_agents``)
+    is not recounted. The rest is the source's task starts and notices before
+    the end: those already stored for this source epoch, then the batch's own.
+    Positions compare only within one epoch, so other epochs are not read.
+    """
+    ends: dict[int, Any] = {}
+    for fact in provider_facts:
+        if fact.get("kind") not in _TURN_ENDING_KINDS:
+            continue
+        payload = fact.get("payload")
+        counted = isinstance(payload, Mapping) and type(payload.get("pending_background_agents")) is int
+        if not counted:
+            ends.setdefault(int(fact["source_position"]), fact["at"])
+    if not ends:
+        return []
+    table = SessionProviderFact.__table__
+    stored = connection.execute(
+        select(table.c.source_position, table.c.kind, table.c.payload_json).where(
+            table.c.session_id == session_id,
+            table.c.source_epoch == source_epoch,
+            table.c.kind.in_(TASK_FACT_KINDS),
+            table.c.source_position < max(ends),
+        )
+    ).all()
+    task_facts: list[tuple[int, str, Mapping[str, Any]]] = []
+    for position, kind, payload_json in stored:
+        try:
+            payload = json.loads(payload_json)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(payload, Mapping):
+            task_facts.append((int(position), str(kind), payload))
+    task_facts.extend(
+        (int(fact["source_position"]), str(fact["kind"]), fact["payload"])
+        for fact in provider_facts
+        if fact.get("kind") in TASK_FACT_KINDS and isinstance(fact.get("payload"), Mapping)
+    )
+    if not task_facts:
+        return []
+    sealed = pending_at_turn_ends(task_facts, list(ends))
+    return [
+        {
+            "kind": TURN_PENDING_BACKGROUND,
+            "at": ends[position],
+            "source_position": position,
+            "payload": {"count": sum(kinds.values()), "kinds": kinds},
+        }
+        for position, kinds in sorted(sealed.items())
+    ]
 
 
 def _delegation_metadata_facts(provider_facts: tuple[dict[str, Any], ...]) -> tuple[dict[str, Any], ...]:

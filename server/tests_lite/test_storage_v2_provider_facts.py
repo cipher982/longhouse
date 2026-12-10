@@ -22,8 +22,7 @@ from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
 from zerg.provider_contract.session_title import resolve_title_provenance
-from zerg.services.background_tasks import BackgroundTasks
-from zerg.services.background_tasks import fact_order
+from zerg.services.background_tasks import pending_at_turn_ends
 from zerg.services.session_provider_facts import goal
 from zerg.services.session_provider_facts import last_turn
 from zerg.services.session_provider_facts import latest_user_turn_at
@@ -258,65 +257,108 @@ def test_turn_end_never_crosses_a_user_boundary_or_leaves_its_page():
     assert set(turn_ends_by_event([newest], old_page, page_is_tail=True)) == {"a-1"}
 
 
-def test_an_antigravity_turn_end_says_what_kept_running_at_that_point():
-    """The 2026-12-10 incident: agy answered "Raycasting..." with two commands
-    still running in the background. Its loop had stopped, so the turn ended,
-    but the footer must say what kept running, never "Turn finished"."""
+def _task_start(task: str, tool: str, position: int) -> tuple[int, str, dict[str, object]]:
+    return (position, "delegation.background", {"task_id": task, "tool_name": tool, "status": "running"})
+
+
+def _task_notice(task: str, status: str, position: int) -> tuple[int, str, dict[str, object]]:
+    return (position, "delegation.task_notification", {"task_id": task, "status": status})
+
+
+def test_each_turn_end_counts_the_work_still_running_before_it_in_source_order():
+    """The 2026-12-10 incident shape: agy answered with commands still running
+    in the background. Its loop had stopped, so the turn ended, but the
+    record must say what kept running, never "Turn finished"."""
+    task_facts = [
+        _task_start("task-1", "run_command", 10),
+        _task_start("timer-1", "schedule", 11),
+        _task_notice("task-1", "completed", 30),
+        _task_notice("timer-1", "fired", 35),
+        _task_start("task-2", "run_command", 40),
+        _task_start("task-3", "run_command", 45),
+        _task_notice("*", "stopped", 90),  # agy dropped every task
+    ]
+    ends = [5, 20, 70, 110]
+    expected = {20: {"shell": 1, "timer": 1}, 70: {"shell": 2}}
+    assert pending_at_turn_ends(task_facts, ends) == expected
+    # Order in, same answer out: the walk sorts by source position.
+    assert pending_at_turn_ends(list(reversed(task_facts)), list(reversed(ends))) == expected
+
+
+def test_a_turn_end_reads_the_count_sealed_at_its_own_position():
     t0 = datetime(2026, 12, 10, 5, 0, 0, tzinfo=UTC)
-
-    def at(seconds: int) -> datetime:
-        return t0 + timedelta(seconds=seconds)
-
-    def start(task: str, tool: str, seconds: int) -> dict[str, object]:
-        payload = {"task_id": task, "tool_name": tool, "status": "running", "source": "antigravity_task_started"}
-        return {"kind": "delegation.background", "at": at(seconds), "source_position": seconds, "payload": payload}
-
-    def notice(task: str, status: str, seconds: int) -> dict[str, object]:
-        payload = {"task_id": task, "status": status, "source": "antigravity_task_notice"}
-        return {"kind": "delegation.task_notification", "at": at(seconds), "source_position": seconds, "payload": payload}
+    events = [
+        _event("u-1", "user", t0),
+        _event("a-1", "assistant", t0 + timedelta(seconds=20)),
+        _event("a-2", "assistant", t0 + timedelta(seconds=70)),
+    ]
 
     def end(seconds: int) -> dict[str, object]:
-        payload = {"outcome": "completed", "source": "antigravity_planner"}
-        return {"kind": "turn.end", "at": at(seconds), "source_position": seconds, "payload": payload}
+        at = t0 + timedelta(seconds=seconds)
+        return {"kind": "turn.end", "at": at, "source_epoch": "e", "source_position": seconds, "payload": {"outcome": "completed"}}
 
-    events = [
-        _event("u-1", "user", at(0)),
-        _event("a-1", "assistant", at(20)),
-        _event("n-1", "user", at(30)),  # the task notice that woke the model is not a user turn here
-        _event("a-2", "assistant", at(50)),
-        _event("a-3", "assistant", at(70)),
-        _event("u-2", "user", at(100)),
-        _event("a-4", "assistant", at(110)),
-    ]
-    facts = [
-        start("task-1", "run_command", 10),
-        start("timer-1", "schedule", 11),
-        end(20),  # task-1 running, and a timer set to wake the loop
-        notice("task-1", "completed", 30),
-        notice("timer-1", "fired", 35),
-        start("task-2", "run_command", 40),
-        start("task-3", "run_command", 45),
-        end(70),  # two commands running
-        notice("*", "stopped", 90),  # agy dropped every task
-        end(110),  # nothing left
-    ]
-    background = BackgroundTasks.from_facts(sorted(facts, key=fact_order, reverse=True))
-    ends = turn_ends_by_event(facts, events, background=background)
-    assert ends["a-1"]["pending_background"] == {
-        "count": 2,
-        "kinds": {"shell": 1, "timer": 1},
-        "summary": "1 command and 1 timer",
+    sealed = {
+        "kind": "turn.pending_background",
+        "at": t0 + timedelta(seconds=70),
+        "source_epoch": "e",
+        "source_position": 70,
+        "payload": {"count": 2, "kinds": {"shell": 2}},
     }
-    assert ends["a-3"]["pending_background"] == {"count": 2, "kinds": {"shell": 2}, "summary": "2 commands"}
-    assert "pending_background" not in ends["a-4"]
-    # The session's last turn carries the same words when its end had work left.
-    assert "pending_background" not in last_turn(facts, ends)
-    assert last_turn(facts[:-1], ends)["pending_background"]["summary"] == "2 commands"
-    # A provider's own count wins and nothing is derived beside it.
-    claude_style = {"kind": "turn.duration", "at": at(20), "payload": {"duration_ms": 9, "pending_background_agents": 3}}
-    ends = turn_ends_by_event([claude_style, end(20)], events, background=background)
-    assert ends["a-1"]["pending_background_agents"] == 3
+    facts = [end(20), end(70), sealed]
+    ends = turn_ends_by_event(facts, events)
     assert "pending_background" not in ends["a-1"]
+    assert ends["a-2"]["pending_background"] == {"count": 2, "kinds": {"shell": 2}, "summary": "2 commands"}
+    assert last_turn(facts, ends)["pending_background"]["summary"] == "2 commands"
+    # A seal from another source epoch at the same offset belongs to a different end.
+    assert "pending_background" not in turn_ends_by_event([end(20), end(70), {**sealed, "source_epoch": "other"}], events)["a-2"]
+
+
+@pytest.mark.asyncio
+async def test_catalogd_seals_what_a_turn_end_left_running_when_it_writes_it(monkeypatch):
+    """Starts shipped in one batch and the turn end in a later one: the seal
+    reads the stored starts, and a provider that counts its own is not
+    recounted."""
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-facts-seal-") as stack:
+        tenant_id = get_settings().archive_primary_tenant_id
+        session_id = uuid4()
+        epoch = uuid4()
+        t0 = datetime(2026, 12, 10, 5, 0, 0, tzinfo=UTC)
+        payload = _payload(tenant_id=tenant_id, machine_id="cinder", epoch=epoch)
+        payload["session_id"] = str(session_id)
+        response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "live"})
+        assert response.status_code == 200, response.text
+
+        def fact(kind: str, position: int, body: dict[str, object]) -> dict[str, object]:
+            return {"kind": kind, "at": (t0 + timedelta(seconds=position)).isoformat(), "source_position": position, "payload": body}
+
+        async def insert(facts: list[dict[str, object]]) -> None:
+            await stack.catalog.call(
+                "session.provider_facts.insert.v2",
+                {"session_id": str(session_id), "source_epoch": str(epoch), "provider_facts": facts},
+            )
+
+        start = {"tool_name": "run_command", "status": "running", "source": "antigravity_task_started"}
+        await insert(
+            [
+                fact("delegation.background", 100, {**start, "task_id": "task-1"}),
+                fact("delegation.background", 200, {**start, "task_id": "task-2"}),
+            ]
+        )
+        await insert(
+            [
+                fact("turn.end", 300, {"outcome": "completed", "source": "antigravity_planner"}),
+                fact("delegation.task_notification", 400, {"task_id": "task-1", "status": "completed"}),
+                fact("turn.end", 500, {"outcome": "completed", "source": "antigravity_planner"}),
+                fact("turn.duration", 600, {"duration_ms": 9, "pending_background_agents": 3}),
+            ]
+        )
+        read = await stack.catalog.call("storage.session.read.v2", {"session_id": str(session_id)})
+        sealed = {
+            fact["source_position"]: fact["payload"]
+            for fact in provider_facts_from_rows(read["provider_facts"])
+            if fact["kind"] == "turn.pending_background"
+        }
+        assert sealed == {300: {"count": 2, "kinds": {"shell": 2}}, 500: {"count": 1, "kinds": {"shell": 1}}}
 
 
 @pytest.mark.asyncio

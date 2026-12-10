@@ -233,7 +233,7 @@ async def test_delta_page_that_reaches_the_newest_event_counts_as_the_tail(monke
         assert kwargs["anchor"] == "start" and kwargs["cursor"] == "cursor-e1"
         return {"generation_id": str(uuid4()), "events": [_page_event("e2")], "next_cursor": None, "has_more": False, "total": 9}
 
-    def turn_ends(facts, events, *, page_is_tail, background=None):
+    def turn_ends(facts, events, *, page_is_tail):
         seen["page_is_tail"] = page_is_tail
         return {}
 

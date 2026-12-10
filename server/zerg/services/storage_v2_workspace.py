@@ -1048,7 +1048,7 @@ def _page_items(
         or (page is not None and len(events) >= total)
         or (anchor == "start" and page is not None and page.get("has_more") is False)
     )
-    turn_ends = turn_ends_by_event(facts, events, page_is_tail=page_is_tail, background=background_tasks)
+    turn_ends = turn_ends_by_event(facts, events, page_is_tail=page_is_tail)
     if page_is_tail and not is_closed and turn_ends:
         live_agent_count = _live_pending_agent_count(session)
         if live_agent_count > 0:

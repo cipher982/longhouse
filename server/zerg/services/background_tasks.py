@@ -89,8 +89,6 @@ class BackgroundTasks:
 
     started: dict[str, dict[str, Any]] = field(default_factory=dict)
     terminal: dict[str, str] = field(default_factory=dict)
-    # Where each task's newest terminal notice is, as (at, position).
-    terminal_at: dict[str, tuple[datetime, int]] = field(default_factory=dict)
     # Where each task started and where the runtime dropped every task at once
     # (Antigravity's server-restart notice, task id ``*``), as (at, position).
     started_at: dict[str, tuple[datetime, int]] = field(default_factory=dict)
@@ -132,7 +130,6 @@ class BackgroundTasks:
                         tasks.all_stopped_at.append(fact_order(fact))
                     elif task_id and status in TASK_STATUS_CALL_STATE:
                         tasks.terminal.setdefault(task_id, status)
-                        tasks.terminal_at.setdefault(task_id, fact_order(fact))
         return tasks
 
     def call_state(self, tool_call_id: str | None, *, closed: bool) -> str:
@@ -171,30 +168,6 @@ class BackgroundTasks:
             open_ids.append((started_at, task_id))
         return [(task_id, self.started[task_id], started_at[0]) for started_at, task_id in sorted(open_ids)]
 
-    def running_at(self, at: tuple[datetime, int]) -> dict[str, int]:
-        """The background work still running at one point of the transcript, counted by kind.
-
-        A task runs at ``at`` when it started before it and neither its own end
-        nor a stop of every task came before it, timers included. A task that started before the oldest notice of a full window
-        is left out, as in ``open_tasks``: its end may be in the notices the
-        read did not carry.
-        """
-        horizon = self.oldest_notice_at if self.notice_count >= TASK_NOTICE_READ_LIMIT else None
-        kinds: dict[str, int] = {}
-        for task_id, started_at in self.started_at.items():
-            if started_at >= at or (horizon is not None and started_at < horizon):
-                continue
-            ended_at = self.terminal_at.get(task_id)
-            if ended_at is not None and ended_at <= at:
-                continue
-            if any(started_at < stop <= at for stop in self.all_stopped_at):
-                continue
-            # A timer counts: it is set to wake the loop, so the loop did not
-            # stop for good even with nothing else running.
-            kind = task_kind(self.started[task_id])
-            kinds[kind] = kinds.get(kind, 0) + 1
-        return kinds
-
     def enrich(self, notification: dict[str, Any], content_text: object = None) -> dict[str, Any]:
         """Fill a notice's missing call id, summary and tool name from the call that started its task.
 
@@ -230,3 +203,54 @@ def _fact_at(value: object) -> datetime:
     if not isinstance(value, datetime):
         return datetime.min.replace(tzinfo=UTC)
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+# The derived fact a turn end's background work is sealed into, at the turn
+# end's own position. Catalogd writes it once, when the turn end is stored.
+TURN_PENDING_BACKGROUND = "turn.pending_background"
+TASK_FACT_KINDS = ("delegation.background", "delegation.task_notification")
+
+
+def pending_at_turn_ends(task_facts: list[tuple[int, str, Mapping[str, Any]]], turn_end_positions: list[int]) -> dict[int, dict[str, int]]:
+    """The background work still running at each turn end, counted by kind.
+
+    ``task_facts`` are (position, kind, payload) for one source, in any order:
+    task starts and task notices. A task runs at a turn end when it started
+    before it and neither its own end nor a stop of every task came before it.
+    Timers count: a timer is set to wake the loop, so a loop that stopped with
+    one set did not stop for good. The walk is one pass in source order, so
+    the answer depends only on what the transcript says before each end.
+    Turn ends with nothing running are left out.
+    """
+    open_tasks: dict[str, str] = {}
+    ends = sorted(set(turn_end_positions))
+    result: dict[int, dict[str, int]] = {}
+    next_end = 0
+    for position, kind, payload in sorted(task_facts, key=lambda fact: fact[0]):
+        while next_end < len(ends) and ends[next_end] <= position:
+            _record_open(result, ends[next_end], open_tasks)
+            next_end += 1
+        if kind == "delegation.background":
+            task_id = str(payload.get("task_id") or "").strip()
+            if task_id:
+                open_tasks[task_id] = task_kind(payload)
+        elif kind == "delegation.task_notification":
+            for entry in task_notification_entries(payload):
+                task_id = str(entry.get("task_id") or "").strip()
+                if str(entry.get("status") or "").strip().lower() not in TASK_STATUS_CALL_STATE:
+                    continue
+                if task_id == "*":
+                    open_tasks.clear()
+                else:
+                    open_tasks.pop(task_id, None)
+    for position in ends[next_end:]:
+        _record_open(result, position, open_tasks)
+    return result
+
+
+def _record_open(result: dict[int, dict[str, int]], position: int, open_tasks: Mapping[str, str]) -> None:
+    kinds: dict[str, int] = {}
+    for kind in open_tasks.values():
+        kinds[kind] = kinds.get(kind, 0) + 1
+    if kinds:
+        result[position] = kinds

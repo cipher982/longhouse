@@ -20,8 +20,7 @@ from typing import Any
 from uuid import UUID
 
 from zerg.catalogd.client import CatalogClient
-from zerg.services.background_tasks import BackgroundTasks
-from zerg.services.background_tasks import fact_order
+from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
 from zerg.services.delegation_words import counted_kinds
 
 logger = logging.getLogger(__name__)
@@ -127,7 +126,6 @@ def turn_ends_by_event(
     events: list[dict[str, object]],
     *,
     page_is_tail: bool = True,
-    background: BackgroundTasks | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Anchor each turn-ending fact (`turn.duration` / `turn.end`) to its turn's final reply.
 
@@ -141,10 +139,12 @@ def turn_ends_by_event(
     done: background work it started can still be running and wake it again.
     The end says what was still running at that point of the transcript, as
     the provider counted it (Claude's `pendingBackgroundAgentCount`) or, when
-    the provider writes no count, as the transcript's own task starts and ends
-    show it (`background`, Antigravity `task-N`). It records that moment and is
-    never restated from live state.
+    the provider writes no count, as catalogd sealed it beside the turn end
+    when it was written (`turn.pending_background`, counted from the
+    transcript's own task starts and ends, Antigravity `task-N`). It records
+    that moment and is never restated from live state.
     """
+    sealed = _sealed_pending_by_position(facts)
     ordered = sorted(
         (
             (time, str(event["event_id"]), event.get("role"))
@@ -219,12 +219,30 @@ def turn_ends_by_event(
                 entry["source"] = source.strip()
             elif "source" in existing:
                 entry["source"] = existing["source"]
-            if "pending_background_agents" not in entry and background is not None:
-                pending = pending_background(background.running_at(fact_order(fact)))
+            if "pending_background_agents" not in entry:
+                pending = sealed.get(_fact_position(fact))
                 if pending is not None:
                     entry["pending_background"] = pending
             decorations[anchor] = entry
     return decorations
+
+
+def _fact_position(fact: Mapping[str, Any]) -> tuple[object, object]:
+    return (fact.get("source_epoch"), fact.get("source_position"))
+
+
+def _sealed_pending_by_position(facts: list[dict[str, Any]]) -> dict[tuple[object, object], dict[str, Any]]:
+    """Each sealed `turn.pending_background`, by the position of the turn end it belongs to."""
+    sealed: dict[tuple[object, object], dict[str, Any]] = {}
+    for fact in facts:
+        if fact.get("kind") != TURN_PENDING_BACKGROUND:
+            continue
+        kinds = fact["payload"].get("kinds")
+        if isinstance(kinds, Mapping):
+            pending = pending_background({str(kind): int(count) for kind, count in kinds.items() if type(count) is int})
+            if pending is not None:
+                sealed[_fact_position(fact)] = pending
+    return sealed
 
 
 def pending_background(kinds: Mapping[str, int]) -> dict[str, Any] | None:
@@ -276,7 +294,7 @@ def last_turn(facts: list[dict[str, Any]], decorations: dict[str, dict[str, Any]
     ended_at = latest_end["at"].isoformat()
     event_id = next((eid for eid, turn in decorations.items() if turn.get("ended_at") == ended_at), None)
     payload = latest_end["payload"]
-    pending = (decorations.get(event_id) or {}).get("pending_background") if event_id is not None else None
+    pending = _sealed_pending_by_position(facts).get(_fact_position(latest_end))
     return {
         "duration_ms": int(payload["duration_ms"]) if isinstance(payload.get("duration_ms"), int) else 0,
         "ended_at": ended_at,
