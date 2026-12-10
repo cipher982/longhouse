@@ -688,6 +688,7 @@ impl DaemonState {
                     .start("wake", chrono::Utc::now().to_rfc3339());
             }
         }
+        self.observe_keep_awake();
         // A new Runtime Host build (a deploy shows up as a new serving
         // generation) is the event that clears "server is older than this
         // engine"; look again now instead of at the next short interval.

@@ -56,6 +56,7 @@ use crate::watcher::{SessionWatcher, WatcherEvent};
 mod archive_repair;
 mod discovery_scans;
 mod hot_sources;
+mod keep_awake;
 mod maintenance;
 mod managed_observation;
 mod outbox_lanes;
@@ -84,7 +85,6 @@ pub struct ConnectConfig {
     pub spool_replay_secs: u64,
     pub archive_repair_mode: ArchiveRepairMode,
     pub flight_recorder_dir: Option<PathBuf>,
-    pub prevent_sleep: bool,
 }
 
 /// Default archive/backlog repair posture for the daemon.
@@ -289,18 +289,6 @@ impl WakeGapDetector {
         let gap = wall_elapsed.saturating_sub(monotonic_elapsed);
         (gap >= Duration::from_secs(WAKE_GAP_THRESHOLD_SECS)).then_some(gap)
     }
-}
-
-/// Spawn caffeinate -s -w <pid> to prevent system sleep on macOS.
-///
-/// caffeinate exits when the given PID disappears, so crash/abort/launchd
-/// restart all clean up without orphaning the sleep assertion.
-pub fn spawn_caffeinate(pid: u32) -> std::io::Result<tokio::process::Child> {
-    tokio::process::Command::new("caffeinate")
-        .arg("-s")
-        .arg("-w")
-        .arg(pid.to_string())
-        .spawn()
 }
 
 /// Offline / connectivity state.
@@ -858,6 +846,7 @@ struct DaemonState {
     pending_full_reconciliation: bool,
     pending_wake_reconciliation: bool,
     wake_gap_detector: WakeGapDetector,
+    keep_awake: keep_awake::KeepAwake,
     managed_reconciliation: heartbeat::ProjectionReconciliation,
     heartbeat_transport: heartbeat::HeartbeatTransportStatus,
     last_status_projection: Option<heartbeat::StatusFileProjection>,
@@ -1168,26 +1157,6 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         "Daemon ready — watching for file changes (flush interval: {:?})",
         WATCHER_FLUSH_INTERVAL
     );
-
-    // 6b. Prevent system sleep if configured. On macOS this prevents
-    // lid-close sleep by holding a PreventUserIdleSystemSleep assertion
-    // via caffeinate -s. caffeinate -w <pid> exits when the daemon PID
-    // disappears, so SIGKILL/abort/launchd restart all clean up cleanly.
-    let _caffeinate = if config.prevent_sleep {
-        let pid = std::process::id();
-        match spawn_caffeinate(pid) {
-            Ok(child) => {
-                tracing::info!("Sleep prevention active (caffeinate -s -w {})", pid);
-                Some(child)
-            }
-            Err(e) => {
-                tracing::warn!("Failed to start caffeinate for sleep prevention: {}", e);
-                None
-            }
-        }
-    } else {
-        None
-    };
 
     // 7. Build bounded per-path scheduler and queue startup work.
     // CPU count sizes local worker pools; shipping always reserves enough slots
@@ -1514,6 +1483,7 @@ pub async fn run(config: ConnectConfig) -> Result<()> {
         pending_full_reconciliation,
         pending_wake_reconciliation,
         wake_gap_detector,
+        keep_awake: keep_awake::KeepAwake::new(),
         managed_reconciliation,
         heartbeat_transport,
         last_status_projection,
@@ -6095,82 +6065,6 @@ mod tests {
         );
         assert!(scheduler.pop_launchable().is_none());
         assert!(deferred_retries.contains_key(&path));
-    }
-
-    // caffeinate is a macOS binary. These have never passed on Linux; they
-    // simply never ran, because CI only runs the engine suite when engine/
-    // changes and most commits do not touch it.
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn test_spawn_caffeinate_uses_correct_args() {
-        // Spawns by name and reads the process table: hold the shared agent-state
-        // lock so a concurrent test cannot empty PATH under it.
-        let _guard = crate::console_adapter::agent_state_guard();
-        let pid = std::process::id();
-        let mut child = spawn_caffeinate(pid).expect("caffeinate should spawn");
-        let id = child.id().expect("child should have a PID");
-
-        // caffeinate should be running as our child
-        assert!(id > 0);
-
-        // read its cmdline to verify args
-        let output = std::process::Command::new("ps")
-            .args(["-o", "args=", "-p", &id.to_string()])
-            .output()
-            .expect("ps should succeed");
-        let cmdline = String::from_utf8_lossy(&output.stdout);
-
-        assert!(
-            cmdline.contains("-s"),
-            "caffeinate should have -s flag, got: {}",
-            cmdline
-        );
-        assert!(
-            cmdline.contains("-w"),
-            "caffeinate should have -w flag, got: {}",
-            cmdline
-        );
-        assert!(
-            cmdline.contains(&pid.to_string()),
-            "caffeinate should watch daemon PID {}, got: {}",
-            pid,
-            cmdline
-        );
-        child.kill().await.expect("stop fixture caffeinate");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[tokio::test]
-    async fn test_caffeinate_child_exits_when_dropped() {
-        // Spawns by name and reads the process table: hold the shared agent-state
-        // lock so a concurrent test cannot empty PATH under it.
-        let _guard = crate::console_adapter::agent_state_guard();
-        let pid = std::process::id();
-        let child = spawn_caffeinate(pid).expect("caffeinate should spawn");
-        let caffeinate_pid = child.id().expect("child should have a PID");
-
-        // Drop the handle — since we use -w <pid> and caffeinate watches
-        // the daemon PID (us), it will keep running until our process exits.
-        // For the test we just verify the child was spawned successfully.
-        drop(child);
-
-        // Brief wait then check — caffeinate should still be alive since our
-        // test PID hasn't exited (caffeinate waits for -w <pid> to die).
-        std::thread::sleep(std::time::Duration::from_millis(100));
-
-        let status = std::process::Command::new("kill")
-            .args(["-0", &caffeinate_pid.to_string()])
-            .status();
-        // kill -0 returns success if the process exists
-        assert!(
-            status.map(|s| s.success()).unwrap_or(false),
-            "caffeinate (pid {}) should still be alive watching daemon pid {}",
-            caffeinate_pid,
-            pid
-        );
-        let _ = std::process::Command::new("kill")
-            .arg(caffeinate_pid.to_string())
-            .status();
     }
 
     fn omp_observation(
