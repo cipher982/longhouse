@@ -4426,3 +4426,53 @@ def test_published_counts_from_stored_object_counts_match_a_full_event_scan(tmp_
         assert stored == 0
     finally:
         connection.close()
+
+
+def test_a_batch_of_objects_commits_once_and_writes_one_fts_segment(tmp_path):
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    connection.execute("INSERT INTO events_fts(events_fts, rank) VALUES('automerge', 0)")
+
+    def segments() -> int:
+        return int(store.fts_structure(table="events_fts")["segments"])
+
+    def item(index: int, session_id: str, generation_id: str, epoch: str) -> dict:
+        return {
+            "session_id": session_id,
+            "generation_id": generation_id,
+            "object_id": hashlib.sha256(f"batch-{session_id}-{index}".encode()).hexdigest(),
+            "desired_revision": 1,
+            "provider": "claude",
+            "machine_id": "cinder",
+            "project": "longhouse",
+            "environment": "local",
+            "cwd": "/w",
+            "git_repo": "r",
+            "opaque_source_id": "claude/s.jsonl",
+            "source_epoch": epoch,
+            "records": _counting_records(1_765_000_000_000_000 + index * 100, f"b{index}"),
+        }
+
+    try:
+        one_by_one = (str(uuid4()), str(uuid4()), str(uuid4()))
+        before = segments()
+        for index in range(3):
+            store.index_object(**item(index, *one_by_one))
+        assert segments() - before == 3
+
+        batched = (str(uuid4()), str(uuid4()), str(uuid4()))
+        before = segments()
+        result = store.index_objects(objects=[item(index, *batched) for index in range(3)])
+        assert [entry["created"] for entry in result["results"]] == [True, True, True]
+        assert segments() - before == 1
+
+        # A conflicting object rolls the whole batch back.
+        conflict = item(0, *batched)
+        conflict["records"] = conflict["records"][:2]
+        fresh = item(9, *batched)
+        events_before = connection.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        with pytest.raises(ValueError):
+            store.index_objects(objects=[fresh, conflict])
+        assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == events_before
+    finally:
+        connection.close()

@@ -31,6 +31,12 @@ logger = logging.getLogger(__name__)
 PROJECTOR = "search-v2"
 # Manifests (and object decodes) per catalog read, for objects searchd lacks.
 PAGE_SIZE = 100
+# Objects of one read page go to searchd in one transaction (one FTS segment,
+# one commit) until their text would pass this many UTF-8 bytes. The RPC frame
+# limit is 8 MiB and JSON escaping at most doubles text that is all quotes,
+# backslashes or newlines, so 3 MiB leaves room. An object larger than the
+# budget goes alone, as before batching.
+INDEX_BATCH_TEXT_BYTES = 3 * 1024 * 1024
 # Snapshot ids per catalog read (the catalog's cap). One page covers every
 # session on the dogfood catalog, whose largest generation holds 13.9k live
 # objects.
@@ -301,14 +307,25 @@ class SearchV2Projector:
                 # An id listed a moment ago is no longer in the frozen snapshot:
                 # a host rebuild replaced it. Retry the claim from a new listing.
                 raise SearchProjectionError("revision_drift", "render snapshot objects changed during projection")
+            batch: list[dict[str, Any]] = []
+            batch_bytes = 0
             for object_id in wanted:
-                indexed_events += await self._index_object(
+                params = await self._index_object_params(
                     manifest=by_id[object_id],
                     session_id=session_id,
                     generation_id=generation_id,
                     claimed_revision=claimed_revision,
                     session=session,
                 )
+                size = _record_text_bytes(params["records"])
+                if batch and batch_bytes + size > INDEX_BATCH_TEXT_BYTES:
+                    await self.search.call("search.index.objects.v2", {"objects": batch})
+                    batch, batch_bytes = [], 0
+                batch.append(params)
+                batch_bytes += size
+                indexed_events += len(params["records"])
+            if batch:
+                await self.search.call("search.index.objects.v2", {"objects": batch})
 
         if len(object_ids) != expected_objects or indexed_events != expected_events:
             raise SearchProjectionError("projection_lag", "render object coverage does not match the frozen manifest")
@@ -377,7 +394,7 @@ class SearchV2Projector:
         assert session is not None
         return generation_id, session, object_count, event_count
 
-    async def _index_object(
+    async def _index_object_params(
         self,
         *,
         manifest: object,
@@ -385,7 +402,7 @@ class SearchV2Projector:
         generation_id: str,
         claimed_revision: int,
         session: dict[str, Any],
-    ) -> int:
+    ) -> dict[str, Any]:
         if not isinstance(manifest, dict):
             raise SearchProjectionError("invalid_catalog_response", "render manifest row is invalid")
         object_id = _hash(manifest.get("object_id"), "object_id")
@@ -418,25 +435,31 @@ class SearchV2Projector:
             }
             for ordinal, record in enumerate(spec.records)
         ]
-        await self.search.call(
-            "search.index.object.v2",
-            {
-                "session_id": session_id,
-                "generation_id": generation_id,
-                "object_id": object_id,
-                "desired_revision": str(claimed_revision),
-                "provider": spec.provider,
-                "machine_id": spec.machine_id,
-                "project": session.get("project"),
-                "environment": session["environment"],
-                "cwd": session.get("cwd"),
-                "git_repo": session.get("git_repo"),
-                "opaque_source_id": spec.opaque_source_id,
-                "source_epoch": str(spec.source_epoch),
-                "records": records,
-            },
-        )
-        return len(records)
+        return {
+            "session_id": session_id,
+            "generation_id": generation_id,
+            "object_id": object_id,
+            "desired_revision": str(claimed_revision),
+            "provider": spec.provider,
+            "machine_id": spec.machine_id,
+            "project": session.get("project"),
+            "environment": session["environment"],
+            "cwd": session.get("cwd"),
+            "git_repo": session.get("git_repo"),
+            "opaque_source_id": spec.opaque_source_id,
+            "source_epoch": str(spec.source_epoch),
+            "records": records,
+        }
+
+
+def _record_text_bytes(records: list[dict[str, Any]]) -> int:
+    total = 0
+    for record in records:
+        for field in ("content_text", "tool_input_text", "tool_output_text"):
+            value = record.get(field)
+            if isinstance(value, str):
+                total += len(value.encode("utf-8"))
+    return total + 256 * len(records)
 
 
 def _uuid(value: object, field: str) -> str:

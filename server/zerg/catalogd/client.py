@@ -166,6 +166,7 @@ _SAFE_RETRY_METHODS = {
     # object, generation, or session identity. Reads and ping are replay-safe.
     "search.ping.v2",
     "search.index.object.v2",
+    "search.index.objects.v2",
     "search.index.publish.v2",
     "search.embedding.source.v2",
     "search.query.v2",

@@ -395,6 +395,9 @@ class SearchDaemon:
             if request.method == "search.index.object.v2":
                 params = _index_object_params(request.params)
                 return self._result(request, await self._run(self._store.index_object, **params))
+            if request.method == "search.index.objects.v2":
+                params = _index_objects_params(request.params)
+                return self._result(request, await self._run(self._store.index_objects, **params))
             if request.method == "search.index.objects.reuse.v2":
                 params = _reuse_objects_params(request.params)
                 return self._result(request, await self._run(self._store.reuse_indexed_objects, **params))
@@ -1030,6 +1033,22 @@ def _reuse_objects_params(value: dict) -> dict:
         "after_object_id": after_object_id,
         "through_end": value["through_end"],
     }
+
+
+INDEX_OBJECTS_MAX_BATCH = 200
+
+
+def _index_objects_params(value: dict) -> dict:
+    _exact_keys(value, {"objects"})
+    objects = value["objects"]
+    if not isinstance(objects, list) or not 1 <= len(objects) <= INDEX_OBJECTS_MAX_BATCH:
+        raise ValueError(f"objects must be a list of 1 to {INDEX_OBJECTS_MAX_BATCH} render objects")
+    parsed = []
+    for item in objects:
+        if not isinstance(item, dict):
+            raise ValueError("each object must be an object")
+        parsed.append(_index_object_params(item))
+    return {"objects": parsed}
 
 
 def _index_object_params(value: dict) -> dict:

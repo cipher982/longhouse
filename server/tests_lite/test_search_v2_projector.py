@@ -243,7 +243,7 @@ async def test_search_projector_indexes_frozen_manifest_then_completes_claim(mon
             },
             # Nothing indexed yet, so every object needs the real decode path.
             "search.index.objects.reuse.v2": {"reused": {}, "missing": []},
-            "search.index.object.v2": {"created": True},
+            "search.index.objects.v2": {"results": [{"created": True}]},
             "search.index.publish.v2": {"published": True},
         }
     )
@@ -259,7 +259,7 @@ async def test_search_projector_indexes_frozen_manifest_then_completes_claim(mon
     assert workers.calls == [(f"render/v2/{object_id}.zst", object_id, "background")]
     binding_call = next(params for method, params in catalog.calls if method == "projector.store.bind.v2")
     assert binding_call["store_id"] == search_store_id
-    index_call = next(params for method, params in search.calls if method == "search.index.object.v2")
+    index_call = next(params["objects"][0] for method, params in search.calls if method == "search.index.objects.v2")
     assert index_call["desired_revision"] == "7"
     assert index_call["records"][0]["record_ordinal"] == 0
     assert index_call["records"][0]["branch_kind"] == "subagent"
@@ -347,7 +347,7 @@ async def test_search_projector_reuses_already_indexed_objects_without_reading_t
 
     # The expensive half never ran: no storage read, no re-index.
     assert workers.calls == []
-    assert not any(method == "search.index.object.v2" for method, _ in search.calls)
+    assert not any(method == "search.index.objects.v2" for method, _ in search.calls)
     # The one batch covers the whole id range, so searchd can close the
     # membership of any object no longer listed.
     reuse_calls = [params for method, params in search.calls if method == "search.index.objects.reuse.v2"]
@@ -420,7 +420,7 @@ def _one_record_projector(record: SimpleNamespace) -> tuple[SearchV2Projector, F
             "search.ping.v2": {"ready": True, "schema_generation": "searchd-test-v1", "store_id": str(uuid4())},
             # Nothing indexed yet, so every object needs the real decode path.
             "search.index.objects.reuse.v2": {"reused": {}, "missing": []},
-            "search.index.object.v2": {"created": True},
+            "search.index.objects.v2": {"results": [{"created": True}]},
             "search.index.publish.v2": {"published": True},
         }
     )
@@ -448,7 +448,7 @@ async def test_search_projector_indexes_stored_kinds_and_never_opens_raw():
     projector, catalog, search, now = _one_record_projector(record)
 
     assert await projector.run_once(now=now) == 1
-    index_call = next(params for method, params in search.calls if method == "search.index.object.v2")
+    index_call = next(params["objects"][0] for method, params in search.calls if method == "search.index.objects.v2")
     # The object's stored kind is indexed as is, even though a raw replay would
     # call it local_control; only the write-time backfill corrects it.
     assert index_call["records"][0]["interaction_kind"] == "durable_user_message"
@@ -493,7 +493,7 @@ async def test_search_projector_clips_a_huge_string_tool_input_to_what_searchd_a
 
     assert await projector.run_once(now=now) == 1
     assert [method for method, _ in catalog.calls if method.startswith("projector.state.")][-1] == "projector.state.complete.v2"
-    index_call = next(params for method, params in search.calls if method == "search.index.object.v2")
+    index_call = next(params["objects"][0] for method, params in search.calls if method == "search.index.objects.v2")
     text = index_call["records"][0]["tool_input_text"]
     assert text.startswith("*** Begin Patch\n*** Update File:")
     assert "+ ?\n" in text

@@ -1210,6 +1210,68 @@ class SearchStore:
         source_epoch: str,
         records: list[dict[str, Any]],
     ) -> dict[str, object]:
+        """Index one render object in its own transaction (see index_objects)."""
+
+        return self.index_objects(
+            objects=[
+                {
+                    "session_id": session_id,
+                    "generation_id": generation_id,
+                    "object_id": object_id,
+                    "desired_revision": desired_revision,
+                    "provider": provider,
+                    "machine_id": machine_id,
+                    "project": project,
+                    "environment": environment,
+                    "cwd": cwd,
+                    "git_repo": git_repo,
+                    "opaque_source_id": opaque_source_id,
+                    "source_epoch": source_epoch,
+                    "records": records,
+                }
+            ]
+        )["results"][0]
+
+    def index_objects(self, *, objects: list[dict[str, Any]]) -> dict[str, object]:
+        """Index render objects in one transaction.
+
+        A revision's new objects used to commit one by one, and every FTS5
+        transaction flushes its own level-0 segment, so a live session left a
+        stream of tiny segments for automerge to rewrite, plus one WAL commit
+        per object. One transaction per batch writes one segment. The
+        identity checks that may read a render object run before the writer
+        transaction opens, as before.
+        """
+
+        prepared = [self._prepare_index_object(**item) for item in objects]
+        results: list[dict[str, object]] = []
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            for item, (now, projection_hash, stored_hash) in zip(objects, prepared, strict=True):
+                results.append(self._index_object_rows(now=now, projection_hash=projection_hash, stored_hash=stored_hash, **item))
+            self.connection.execute("COMMIT")
+        except BaseException:
+            self.connection.execute("ROLLBACK")
+            raise
+        return {"results": results}
+
+    def _prepare_index_object(
+        self,
+        *,
+        session_id: str,
+        generation_id: str,
+        object_id: str,
+        desired_revision: int,
+        provider: str,
+        machine_id: str,
+        project: str | None,
+        environment: str,
+        cwd: str | None,
+        git_repo: str | None,
+        opaque_source_id: str,
+        source_epoch: str,
+        records: list[dict[str, Any]],
+    ) -> tuple[str, str, str | None]:
         now = datetime.now(UTC).isoformat()
         projection_hash = _object_projection_hash(
             session_id=session_id,
@@ -1233,155 +1295,60 @@ class SearchStore:
             and (existing_before["projection_hash"] != projection_hash or int(existing_before["event_count"]) != len(records))
             else None
         )
-        self.connection.execute("BEGIN IMMEDIATE")
-        try:
-            existing = self.connection.execute(
-                """
-                SELECT session_id, generation_id, projection_hash, event_count
-                FROM indexed_objects WHERE object_id = ?
-                """,
-                (object_id,),
-            ).fetchone()
-            if existing is not None:
-                exact = existing["projection_hash"] == projection_hash and int(existing["event_count"]) == len(records)
-                if not exact:
-                    same_empty_object = (
-                        not records
-                        and int(existing["event_count"]) == 0
-                        and existing["session_id"] == session_id
-                        and existing["generation_id"] == generation_id
-                    )
-                    if (not same_empty_object and stored_hash != projection_hash) or int(existing["event_count"]) != len(records):
-                        raise ValueError("indexed object identity conflicts with existing derived rows")
-                # Semantic classification is recoverable from a later raw
-                # replay. It is deliberately excluded from the object
-                # identity hash, so a control row can be reclassified without
-                # duplicating the object or poisoning the derived index.
-                self._update_existing_object_semantics(
-                    session_id=session_id,
-                    generation_id=generation_id,
-                    object_id=object_id,
-                    provider=provider,
-                    records=records,
+        return now, projection_hash, stored_hash
+
+    def _index_object_rows(
+        self,
+        *,
+        now: str,
+        projection_hash: str,
+        stored_hash: str | None,
+        session_id: str,
+        generation_id: str,
+        object_id: str,
+        desired_revision: int,
+        provider: str,
+        machine_id: str,
+        project: str | None,
+        environment: str,
+        cwd: str | None,
+        git_repo: str | None,
+        opaque_source_id: str,
+        source_epoch: str,
+        records: list[dict[str, Any]],
+    ) -> dict[str, object]:
+        existing = self.connection.execute(
+            """
+            SELECT session_id, generation_id, projection_hash, event_count
+            FROM indexed_objects WHERE object_id = ?
+            """,
+            (object_id,),
+        ).fetchone()
+        if existing is not None:
+            exact = existing["projection_hash"] == projection_hash and int(existing["event_count"]) == len(records)
+            if not exact:
+                same_empty_object = (
+                    not records
+                    and int(existing["event_count"]) == 0
+                    and existing["session_id"] == session_id
+                    and existing["generation_id"] == generation_id
                 )
-                self.connection.execute(
-                    "UPDATE indexed_objects SET projection_hash = ?, indexed_at = ? WHERE object_id = ?",
-                    (projection_hash, now, object_id),
-                )
-                self._admit_member(
-                    session_id=session_id,
-                    generation_id=generation_id,
-                    object_id=object_id,
-                    revision=desired_revision,
-                )
-                self.connection.execute("COMMIT")
-                return {
-                    "created": False,
-                    "exact_replay": True,
-                    "identity_upgraded": not exact,
-                    "event_count": len(records),
-                }
-            first_event_id: int | None = None
-            last_event_id: int | None = None
-            for record in records:
-                preimage = "\0".join(
-                    (
-                        generation_id,
-                        object_id,
-                        str(record["event_id"]),
-                        str(record["source_position"]),
-                        str(record["event_subordinal"]),
-                    )
-                ).encode()
-                event_key = hashlib.sha256(preimage).hexdigest()
-                # searchd receives parser-owned semantic facts from the
-                # storage projector. It has no complete raw-provider window,
-                # so sequence-dependent controls must be resolved upstream;
-                # this fallback only preserves the normalized fact (or the
-                # ordinary-message default) while indexing.
-                interaction = classify_provider_interaction(
-                    provider,
-                    role=str(record.get("role") or ""),
-                    content_text=record.get("content_text"),
-                    interaction_kind=record.get("interaction_kind"),
-                    source_surface="provider_file",
-                )
-                self.connection.execute(
-                    """
-                    INSERT INTO events(
-                        event_key, session_id, generation_id, source_object_id,
-                        record_ordinal, event_id, order_time_us, opaque_source_id,
-                        source_epoch, source_position, event_subordinal,
-                        role, tool_name,
-                        tool_call_id, thread_id, branch_kind,
-                        provider, interaction_kind, title_eligible,
-                        machine_id, project, environment, cwd, git_repo
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        event_key,
-                        session_id,
-                        generation_id,
-                        object_id,
-                        record["record_ordinal"],
-                        record["event_id"],
-                        record["order_time_us"],
-                        opaque_source_id,
-                        source_epoch,
-                        f"{record['source_position']:020d}",
-                        record["event_subordinal"],
-                        record["role"],
-                        record.get("tool_name"),
-                        record.get("tool_call_id"),
-                        record.get("thread_id"),
-                        record.get("branch_kind"),
-                        provider,
-                        interaction["interaction_kind"],
-                        1 if interaction["title_eligible"] else 0,
-                        machine_id,
-                        project,
-                        environment,
-                        cwd,
-                        git_repo,
-                    ),
-                )
-                event_id = self.connection.execute("SELECT last_insert_rowid()").fetchone()[0]
-                first_event_id = event_id if first_event_id is None else first_event_id
-                last_event_id = event_id
-                if _is_fts_indexable_event(
-                    role=str(record["role"]),
-                    interaction_kind=interaction["interaction_kind"],
-                    title_eligible=bool(interaction["title_eligible"]),
-                ):
-                    self.connection.execute(
-                        "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                        (
-                            event_id,
-                            record.get("content_text"),
-                            _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
-                        ),
-                    )
-            if first_event_id is None:
-                counts = dict.fromkeys(_OBJECT_COUNT_COLUMNS, 0)
-            else:
-                counts = dict(self.connection.execute(_OBJECT_COUNTS_BY_ROWID_SQL, (first_event_id, last_event_id)).fetchone())
+                if (not same_empty_object and stored_hash != projection_hash) or int(existing["event_count"]) != len(records):
+                    raise ValueError("indexed object identity conflicts with existing derived rows")
+            # Semantic classification is recoverable from a later raw
+            # replay. It is deliberately excluded from the object
+            # identity hash, so a control row can be reclassified without
+            # duplicating the object or poisoning the derived index.
+            self._update_existing_object_semantics(
+                session_id=session_id,
+                generation_id=generation_id,
+                object_id=object_id,
+                provider=provider,
+                records=records,
+            )
             self.connection.execute(
-                """
-                INSERT INTO indexed_objects(
-                    object_id, session_id, generation_id,
-                    event_count, projection_hash, indexed_at,
-                    user_messages, assistant_messages, tool_calls, is_sidechain
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    object_id,
-                    session_id,
-                    generation_id,
-                    len(records),
-                    projection_hash,
-                    now,
-                    *(int(counts[column]) for column in _OBJECT_COUNT_COLUMNS),
-                ),
+                "UPDATE indexed_objects SET projection_hash = ?, indexed_at = ? WHERE object_id = ?",
+                (projection_hash, now, object_id),
             )
             self._admit_member(
                 session_id=session_id,
@@ -1389,10 +1356,120 @@ class SearchStore:
                 object_id=object_id,
                 revision=desired_revision,
             )
-            self.connection.execute("COMMIT")
-        except BaseException:
-            self.connection.execute("ROLLBACK")
-            raise
+            return {
+                "created": False,
+                "exact_replay": True,
+                "identity_upgraded": not exact,
+                "event_count": len(records),
+            }
+        first_event_id: int | None = None
+        last_event_id: int | None = None
+        for record in records:
+            preimage = "\0".join(
+                (
+                    generation_id,
+                    object_id,
+                    str(record["event_id"]),
+                    str(record["source_position"]),
+                    str(record["event_subordinal"]),
+                )
+            ).encode()
+            event_key = hashlib.sha256(preimage).hexdigest()
+            # searchd receives parser-owned semantic facts from the
+            # storage projector. It has no complete raw-provider window,
+            # so sequence-dependent controls must be resolved upstream;
+            # this fallback only preserves the normalized fact (or the
+            # ordinary-message default) while indexing.
+            interaction = classify_provider_interaction(
+                provider,
+                role=str(record.get("role") or ""),
+                content_text=record.get("content_text"),
+                interaction_kind=record.get("interaction_kind"),
+                source_surface="provider_file",
+            )
+            self.connection.execute(
+                """
+                INSERT INTO events(
+                    event_key, session_id, generation_id, source_object_id,
+                    record_ordinal, event_id, order_time_us, opaque_source_id,
+                    source_epoch, source_position, event_subordinal,
+                    role, tool_name,
+                    tool_call_id, thread_id, branch_kind,
+                    provider, interaction_kind, title_eligible,
+                    machine_id, project, environment, cwd, git_repo
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_key,
+                    session_id,
+                    generation_id,
+                    object_id,
+                    record["record_ordinal"],
+                    record["event_id"],
+                    record["order_time_us"],
+                    opaque_source_id,
+                    source_epoch,
+                    f"{record['source_position']:020d}",
+                    record["event_subordinal"],
+                    record["role"],
+                    record.get("tool_name"),
+                    record.get("tool_call_id"),
+                    record.get("thread_id"),
+                    record.get("branch_kind"),
+                    provider,
+                    interaction["interaction_kind"],
+                    1 if interaction["title_eligible"] else 0,
+                    machine_id,
+                    project,
+                    environment,
+                    cwd,
+                    git_repo,
+                ),
+            )
+            event_id = self.connection.execute("SELECT last_insert_rowid()").fetchone()[0]
+            first_event_id = event_id if first_event_id is None else first_event_id
+            last_event_id = event_id
+            if _is_fts_indexable_event(
+                role=str(record["role"]),
+                interaction_kind=interaction["interaction_kind"],
+                title_eligible=bool(interaction["title_eligible"]),
+            ):
+                self.connection.execute(
+                    "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
+                    (
+                        event_id,
+                        record.get("content_text"),
+                        _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
+                    ),
+                )
+        if first_event_id is None:
+            counts = dict.fromkeys(_OBJECT_COUNT_COLUMNS, 0)
+        else:
+            counts = dict(self.connection.execute(_OBJECT_COUNTS_BY_ROWID_SQL, (first_event_id, last_event_id)).fetchone())
+        self.connection.execute(
+            """
+            INSERT INTO indexed_objects(
+                object_id, session_id, generation_id,
+                event_count, projection_hash, indexed_at,
+                user_messages, assistant_messages, tool_calls, is_sidechain
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                object_id,
+                session_id,
+                generation_id,
+                len(records),
+                projection_hash,
+                now,
+                *(int(counts[column]) for column in _OBJECT_COUNT_COLUMNS),
+            ),
+        )
+        self._admit_member(
+            session_id=session_id,
+            generation_id=generation_id,
+            object_id=object_id,
+            revision=desired_revision,
+        )
         return {"created": True, "exact_replay": False, "event_count": len(records)}
 
     def write_episode_embeddings(
