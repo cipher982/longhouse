@@ -12,6 +12,11 @@ app's input route:
    synthetic "Continue if you have next steps" message and carries on; the model answers it and the turn ends;
 4. a last message.
 
+The scripted model holds each summary request behind a gate until the harness has seen the session's served state
+(``presentation.primary``, what the web header, session list and phone read) say "Compacting context", then releases
+it and checks the state moves on. OpenCode compacts inside its own ``busy`` status, so this is the bridge reading the
+summary message on OpenCode's event stream. The cell records that stream (``opencode_events``) as evidence.
+
 Each summary call reports its own token counts (input, cache read, output), so the served numbers are checked against
 the provider's record, not against a constant. The cell reads OpenCode's own rows (``opencode.db``) and the served
 workspace, and checks, per real compaction: one marker row and one summary row sharing the provider's key (the
@@ -32,7 +37,10 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
+import urllib.request
+from base64 import b64encode
 from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -79,6 +87,8 @@ AUTO_SUMMARY_USAGE = {"prompt_tokens": 61_000, "cached_tokens": 60_000, "complet
 FIRST_SUMMARY_PROMPT = "Create a new anchored summary"
 PRIOR_SUMMARY_PROMPT = "<prior-summary>"
 CONTINUE_TEXT = "Continue if you have next steps"
+SUMMARY_HOLD_S = 120.0  # the gate's own timeout: the scripted model answers with a 504 after this
+COMPACTING_WAIT_S = 60.0  # a compaction starting to the served state saying so, and its end to the state moving on
 
 
 @dataclass
@@ -93,6 +103,9 @@ class CompactionPlan:
 
     def turn(self, name: str) -> str:
         return f"{self.spec.key}:{name}"
+
+    def gate(self, name: str) -> str:
+        return f"{name}-{self.nonce}"
 
 
 def plan_compaction_cell(spec: CellSpec) -> CompactionPlan:
@@ -118,6 +131,8 @@ def plan_compaction_cell(spec: CellSpec) -> CompactionPlan:
             "match_scope": "latest",
             "reply": summary("SUMB"),
             "usage": AUTO_SUMMARY_USAGE,
+            "wait_gate": plan.gate("sum_auto"),
+            "gate_timeout_s": SUMMARY_HOLD_S,
         },
         {
             "id": plan.turn("sum_manual"),
@@ -125,6 +140,8 @@ def plan_compaction_cell(spec: CellSpec) -> CompactionPlan:
             "match_scope": "latest",
             "reply": summary("SUMA"),
             "usage": MANUAL_SUMMARY_USAGE,
+            "wait_gate": plan.gate("sum_manual"),
+            "gate_timeout_s": SUMMARY_HOLD_S,
         },
         {"id": plan.turn("cont"), "match": CONTINUE_TEXT, "match_scope": "latest", "reply": f"{m('CONTOK')} carried on"},
         # Only if OpenCode did not compact: the tool result comes back and the turn ends here instead.
@@ -184,10 +201,10 @@ def opencode_rows(home: Path) -> dict[str, list[dict[str, Any]]]:
     return out
 
 
-def served_events(api: RuntimeApi, sid: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def served_events(api: RuntimeApi, sid: str, *, limit: int = 1000) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The served workspace's events, oldest first, and its session block."""
 
-    status, body = api.get(f"/api/agents/sessions/{sid}/workspace?limit=1000", timeout=30)
+    status, body = api.get(f"/api/agents/sessions/{sid}/workspace?limit={limit}", timeout=30)
     if status != 200:
         return [], {"http_status": status, "body": body[:300]}
     payload = json.loads(body)
@@ -210,6 +227,100 @@ def _brief(event: dict[str, Any]) -> dict[str, Any]:
 
 def _seconds(stamp: str) -> float:
     return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
+
+
+class OpenCodeEventRecorder:
+    """OpenCode's own event stream (``/global/event``, what the bridge reads), one line per event, as the cell's evidence."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.events: list[dict[str, Any]] = []
+        self.error = ""
+        self._started = time.monotonic()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self) -> OpenCodeEventRecorder:
+        self._thread.start()
+        return self
+
+    def _bridge_state(self) -> dict[str, Any] | None:
+        for path in sorted(self.home.rglob("opencode-server/*.json")):
+            with contextlib.suppress(OSError, ValueError):
+                value = json.loads(path.read_text())
+                if value.get("server_url") and value.get("password"):
+                    return value
+        return None
+
+    def _run(self) -> None:
+        state = self._bridge_state()
+        if state is None:
+            self.error = "no OpenCode bridge state"
+            return
+        auth = b64encode(f"{state.get('username') or 'opencode'}:{state['password']}".encode()).decode()
+        request = urllib.request.Request(
+            f"{state['server_url']}/global/event", headers={"Authorization": f"Basic {auth}", "Accept-Encoding": "identity"}
+        )
+        # Ends when the cell closes OpenCode, which closes the stream.
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:  # noqa: S310 - loopback OpenCode server
+                for raw in response:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if line.startswith("data:"):
+                        with contextlib.suppress(ValueError):
+                            self._record(json.loads(line[5:].strip()))
+        except Exception as exc:  # noqa: BLE001 - evidence only
+            self.error = f"{type(exc).__name__}: {exc}"
+
+    def _record(self, event: dict[str, Any]) -> None:
+        payload = event.get("payload") or event
+        kind = payload.get("type")
+        if kind in ("sync", "message.part.delta", "plugin.added", "server.heartbeat"):
+            return
+        props = payload.get("properties") or {}
+        part = props.get("part") or {}
+        info = props.get("info") or {}
+        status = props.get("status")
+        row: dict[str, Any] = {"t": round(time.monotonic() - self._started, 3), "type": kind}
+        for key, value in (
+            ("session", props.get("sessionID") or part.get("sessionID") or info.get("sessionID")),
+            ("status", status.get("type") if isinstance(status, dict) else None),
+            ("part", part.get("type")),
+            ("auto", part.get("auto")),
+            ("role", info.get("role")),
+            ("summary", info.get("summary") if isinstance(info.get("summary"), bool) else None),
+            ("finished", bool((info.get("time") or {}).get("completed")) if info else None),
+        ):
+            if value is not None:
+                row[key] = value
+        self.events.append(row)
+
+
+def served_primary(api: RuntimeApi, sid: str) -> dict[str, Any]:
+    """What the web header, session list and phone read for the session now."""
+
+    _events, block = served_events(api, sid, limit=1)
+    state = block.get("session_state") or {}
+    primary = (state.get("presentation") or {}).get("primary") or {}
+    activity = state.get("activity") or {}
+    return {"key": primary.get("key"), "label": primary.get("label"), "raw_kind": activity.get("raw_kind")}
+
+
+def wait_primary(api: RuntimeApi, sid: str, done: Callable[[dict[str, Any]], bool], timeout: float) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        last = served_primary(api, sid)
+        if done(last):
+            break
+        time.sleep(0.25)
+    return last
+
+
+def open_gate(pas: Any, gate: str) -> int:
+    request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{gate}/open", data=b"{}", method="POST")
+    with contextlib.suppress(OSError), urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310 - loopback scripted model
+        return response.status
+    return 0
 
 
 def compaction_checks(
@@ -342,6 +453,8 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
         time.sleep(2)
 
     sid: str | None = None
+    recorder: OpenCodeEventRecorder | None = None
+
     try:
         driver = drivers[provider]
         session = ProviderPtySession.start(
@@ -367,20 +480,58 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
         if sid is None or (action or {}).get("state") != "available":
             raise RuntimeError(f"the Runtime Host never offered send_input within {CONTROL_WAIT_S:.0f}s (session {sid})")
         out["session_id"] = sid
+        recorder = OpenCodeEventRecorder(pas.home).start()
 
         sends.append(send_input(api, sid, f"{plan.marker('RUTH')} warm up"))
         checks.append(("a message from the app reaches the model", wait_for("warm"), sends[-1].get("status", "")))
         settle()
 
-        sends.append(send_input(api, sid, "/compact"))
-        checks.append(
-            ("/compact from the app makes OpenCode ask the model for a summary", wait_for("sum_manual"), sends[-1].get("status", ""))
+        def held_compaction(trigger: str, turn: str) -> None:
+            """While the summary is held the served state says Compacting context; once released it moves on."""
+
+            seen = wait_primary(api, sid, lambda p: p.get("key") == "compacting", COMPACTING_WAIT_S)
+            out[f"{trigger}_compacting_state"] = seen
+            checks.append(
+                (
+                    f"while OpenCode's {trigger} compaction is held, the served state says Compacting context",
+                    seen.get("label") == "Compacting context",
+                    json.dumps(seen),
+                )
+            )
+            checks.append((f"the harness releases the {trigger} summary", open_gate(pas, plan.gate(turn)) == 200, plan.gate(turn)))
+            checks.append((f"OpenCode's {trigger} summary request was the one held", wait_for(turn), ""))
+            after = wait_primary(api, sid, lambda p: bool(p.get("key")) and p.get("key") != "compacting", COMPACTING_WAIT_S)
+            out[f"{trigger}_after_state"] = after
+            checks.append(
+                (
+                    f"after the {trigger} compaction, the served state no longer says compacting",
+                    after.get("key") not in (None, "compacting"),
+                    json.dumps(after),
+                )
+            )
+
+        # Posted without following the receipt: the compaction is held open on purpose, and the receipt may wait for it.
+        request_id = f"tt-{secrets.token_hex(5)}"
+        status, body = api.post_raw(
+            f"/api/sessions/{sid}/input", {"text": "/compact", "intent": "auto", "client_request_id": request_id}, browser=True
         )
+        sends.append({"text": "/compact", "client_request_id": request_id, "http_status": status, "response": body[:600]})
+        checks.append(("/compact is accepted from the app", status < 300 or '"delivery_unknown"' in body, f"http {status} {body[:200]}"))
+        held_compaction("manual", "sum_manual")
+        got, rows = api.get(f"/api/sessions/{sid}/inputs?client_request_id={request_id}", browser=True)
+        receipt = ""
+        with contextlib.suppress(ValueError, IndexError, AttributeError):
+            found = json.loads(rows)[0] if got == 200 else {}
+            receipt = str(found.get("delivery_status") or found.get("status") or "")
+        checks.append(("the /compact receipt is not marked failed", bool(receipt) and receipt != "failed", receipt or f"http {got}"))
         settle()
 
         sends.append(send_input(api, sid, f"{plan.marker('AUTO')} run the check command"))
         checks.append(("the tool step reaches the model", wait_for("auto"), sends[-1].get("status", "")))
-        checks.append(("OpenCode compacts on its own after the nearly full step", wait_for("sum_auto"), f"tool_done={served('tool_done')}"))
+        held_compaction("automatic", "sum_auto")
+        checks.append(
+            ("OpenCode compacted on its own after the nearly full step", served("sum_auto") >= 1, f"tool_done={served('tool_done')}")
+        )
         checks.append(("the turn carries on after the automatic compaction", wait_for("cont"), ""))
         settle()
         # The session's current turn once the answer after the compaction is served, before the next message.
@@ -415,6 +566,9 @@ def run_compaction_cell_in(pas: Any, plan: CompactionPlan, *, ready_timeout: flo
     except Exception as exc:  # noqa: BLE001 - becomes the cell's failure reason
         out["error"] = f"{type(exc).__name__}: {exc}"
     finally:
+        if recorder is not None:
+            out["opencode_events"] = recorder.events
+            out["opencode_events_error"] = recorder.error
         if session is not None:
             session.close()
     out["checks"] = [{"check": name, "ok": ok, "detail": detail} for name, ok, detail in checks]

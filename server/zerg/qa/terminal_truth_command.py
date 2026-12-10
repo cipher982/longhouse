@@ -29,13 +29,14 @@ Cursor's CLI talks only to Cursor's servers, so its cell runs a fake cursor-agen
 scripted model, acting on what it is typed as Cursor's prompt does. That proves Longhouse's half (the exact command typed
 at an idle prompt, the session freed after), not Cursor's own handling of the command (``--real-cursor`` does that).
 
-``compact`` (Claude Helm): after a warm-up message the harness sends ``/compact`` from Longhouse. The scripted model holds
-Claude's summary request behind a gate, so the compaction lasts as long as the harness needs to look: while it is held,
-the session's served state (``presentation.primary``, what the web header, session list and phone read) must say
-"Compacting context" (key ``compacting``), from Claude's own PreCompact hook. Once the gate opens, the compaction row
-(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting. The send itself is
-answered while the compaction is still held: Claude has the command once it starts compacting, so the route must accept
-it then and its receipt must read delivered, not wait for the compaction to end.
+``compacting_state`` (Claude and Codex Helm): after a warm-up message the harness sends ``/compact`` from Longhouse. The
+scripted model holds the provider's summary request behind a gate, so the compaction lasts as long as the harness needs to
+look: while it is held, the session's served state (``presentation.primary``, what the web header, session list and phone
+read) must say "Compacting context" (key ``compacting``), from Claude's own PreCompact hook or Codex's
+``contextCompaction`` item. Once the gate opens, the compaction row (``compaction_boundary``) must land in the served
+timeline and the state must stop saying compacting. The send itself is answered while the compaction is still held: the
+provider has the command once it starts compacting, so the route must accept it then and its receipt must read
+delivered, not wait for the compaction to end. OpenCode's runs in ``terminal_truth_compaction``.
 
 ``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
@@ -97,8 +98,12 @@ REPLY_WAIT_S = 60.0  # a message to its scripted reply in the model receipt
 CASE_WAIT_S = 45.0  # a command to a delivered or failed receipt
 EFFECT_WAIT_S = 30.0  # a delivered command to its effect
 CUSTOM_COMMAND = "ttcheck"
-# compacting_state: Claude's own summary instruction, which its compaction request carries and no other request does.
-COMPACT_REQUEST_MATCH = "Your task is to create a detailed summary"
+# compacting_state: each provider's own summary instruction, which its compaction request carries and no other request
+# does (Codex's is its local compaction prompt, used for a provider other than OpenAI's own).
+COMPACT_REQUEST_MATCH = {
+    "claude": "Your task is to create a detailed summary",
+    "codex": "You are performing a CONTEXT CHECKPOINT COMPACTION",
+}
 COMPACT_HOLD_S = 150.0  # the gate's own timeout: the scripted model answers with a 504 after this
 COMPACT_SEEN_WAIT_S = 60.0  # /compact sent to the served state saying compacting
 COMPACT_END_WAIT_S = 90.0  # the gate opened to the compaction row served and the state moved on
@@ -218,18 +223,18 @@ def plan_command_cell(spec: CellSpec) -> CommandPlan:
 
 
 def plan_compact_cell(spec: CellSpec, nonce: str) -> CommandPlan:
-    if (spec.provider, spec.mode) != ("claude", "helm"):
+    if spec.mode != "helm" or spec.provider not in COMPACT_REQUEST_MATCH:
         return CommandPlan(
             spec,
             nonce,
-            not_measured="the compact scenario runs Claude Helm only (Claude's PreCompact hook is the signal it measures)",
+            not_measured="the compact scenario runs Claude and Codex Helm only (OpenCode's runs in the compaction scenario)",
         )
     plan = CommandPlan(spec, nonce)
     plan.turns = [
         {"id": f"{spec.key}:end", "match": f"TTEND{nonce}", "match_scope": "latest", "reply": f"TTENDOK{nonce} bye"},
         {
             "id": f"{spec.key}:compact",
-            "match": COMPACT_REQUEST_MATCH,
+            "match": COMPACT_REQUEST_MATCH[spec.provider],
             "match_scope": "any_text",
             "wait_gate": plan.compact_gate,
             "gate_timeout_s": COMPACT_HOLD_S,
@@ -268,7 +273,7 @@ def served_compaction_rows(view: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends: list[dict[str, Any]]) -> list[tuple[str, bool, str]]:
-    """``/compact`` from the app: compacting while Claude waits on its summary, then the row, then not compacting."""
+    """``/compact`` from the app: compacting while the provider waits on its summary, then the row, then not compacting."""
 
     checks: list[tuple[str, bool, str]] = []
     turn = f"{plan.spec.key}:compact"
@@ -280,7 +285,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     sends.append({"text": "/compact", "client_request_id": request_id, "http_status": status, "response": body[:600]})
     # The gate is still closed here, so a 2xx proves delivery did not wait for the compaction to end. Before the fix
     # the engine gave up after its grace and the route answered 503 "delivery_unknown".
-    checks.append(("/compact is accepted from the app while Claude compacts", status < 300, f"http {status} {body[:200]}"))
+    checks.append(("/compact is accepted from the app while the provider compacts", status < 300, f"http {status} {body[:200]}"))
     seen: dict[str, Any] = {}
     last: dict[str, Any] = {}
     deadline = time.monotonic() + COMPACT_SEEN_WAIT_S
@@ -294,7 +299,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
         time.sleep(0.5)
     checks.append(
         (
-            "while Claude compacts, the served state says Compacting context",
+            "while the provider compacts, the served state says Compacting context",
             seen.get("primary", {}).get("label") == "Compacting context",
             json.dumps(seen or {"last_primary": last})[:400],
         )
@@ -309,7 +314,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     while time.monotonic() < deadline and pas.model.served_requests([turn]) < 1:
         time.sleep(0.5)
     served = pas.model.served_requests([turn])
-    checks.append(("Claude's summary request was the one held at the gate", served >= 1, f"{served} request(s)"))
+    checks.append(("the provider's summary request was the one held at the gate", served >= 1, f"{served} request(s)"))
     rows: list[dict[str, Any]] = []
     deadline = time.monotonic() + COMPACT_END_WAIT_S
     while time.monotonic() < deadline:
@@ -337,7 +342,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     with contextlib.suppress(ValueError, IndexError, AttributeError):
         found = json.loads(inputs)[0] if got == 200 else {}
         receipt = str(found.get("delivery_status") or found.get("status") or "")
-    # Claude took the command and compacted: the receipt says delivered, never "delivering" or failed.
+    # The provider took the command and compacted: the receipt says delivered, never "delivering" or failed.
     checks.append(("the /compact receipt reads delivered", receipt == "delivered", receipt or f"http {got}"))
     return checks
 
