@@ -1267,7 +1267,7 @@ class SearchStore:
             ]
         )["results"][0]
 
-    def index_objects(self, *, objects: list[dict[str, Any]]) -> dict[str, object]:
+    def index_objects(self, *, objects: list[dict[str, Any]]) -> dict[str, Any]:
         """Index render objects in one transaction.
 
         A revision's new objects used to commit one by one, and every FTS5
@@ -2692,6 +2692,8 @@ class SearchStore:
         if pages >= FTS_STATISTICS_GROWTH_FACTOR * self._fts_analyzed_pages:
             self.connection.execute("ANALYZE events_fts_data")
             self.connection.execute("ANALYZE searchable_fts_data")
+            # The first ANALYZE creates sqlite_stat1, so record the size after it.
+            pages = int(self.connection.execute("PRAGMA page_count").fetchone()[0])
             self.connection.execute("UPDATE search_meta SET fts_analyzed_pages = ? WHERE singleton = 1", (pages,))
             self._fts_analyzed_pages = pages
         if checkpoint is None:

@@ -250,24 +250,24 @@ class SearchV2Projector:
             batches = [page_object_ids[start : start + REUSE_BATCH_SIZE] for start in range(0, len(page_object_ids), REUSE_BATCH_SIZE)]
             if not batches and final_page:
                 batches = [[]]
-            for number, batch in enumerate(batches):
+            for number, reuse_batch in enumerate(batches):
                 reuse = await self.search.call(
                     "search.index.objects.reuse.v2",
                     {
                         "session_id": session_id,
                         "generation_id": generation_id,
                         "desired_revision": str(claimed_revision),
-                        "object_ids": batch,
+                        "object_ids": reuse_batch,
                         "after_object_id": reuse_after,
                         "through_end": final_page and number == len(batches) - 1,
                     },
                 )
-                if batch:
-                    reuse_after = batch[-1]
+                if reuse_batch:
+                    reuse_after = reuse_batch[-1]
                 reused = reuse.get("reused")
                 if not isinstance(reused, dict):
                     raise SearchProjectionError("invalid_search_response", "searchd returned an invalid object reuse map")
-                for object_id in batch:
+                for object_id in reuse_batch:
                     if object_id in reused:
                         indexed_events += int(reused[object_id])
                     else:

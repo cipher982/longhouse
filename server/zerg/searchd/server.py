@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import numpy as np
@@ -101,7 +102,7 @@ FTS_MERGE_MIN_SEGMENTS = 16
 FTS_FULL_MERGE_MIN_FRACTION = 0.25
 
 
-def fts_full_merge_due(structure: dict[str, object]) -> bool:
+def fts_full_merge_due(structure: dict[str, Any]) -> bool:
     """True when the segments other than the largest hold enough pages to justify rewriting it."""
 
     largest = int(structure.get("largest_leaf_pages") or 0)
