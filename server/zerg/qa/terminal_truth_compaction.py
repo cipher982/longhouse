@@ -286,7 +286,7 @@ def compaction_checks(
     # turn still starts at the person's prompt (a turn end at the summary, or the continuation read as a prompt, moves it).
     prompt = next((e for e in events if e.get("role") == "user" and plan.marker("AUTO") in str(e.get("content_text") or "")), None)
     started = turn_after_auto.get("turn_started_at")
-    same = prompt is not None and started is not None and abs(_seconds(started) - _seconds(str(prompt.get("timestamp")))) < 0.5
+    same = prompt is not None and started is not None and abs(_seconds(started) - _seconds(str(prompt.get("timestamp")))) < 0.002
     checks.append(
         (
             "the automatic compaction does not end the person's turn: the turn still starts at their prompt after the answer",
