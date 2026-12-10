@@ -462,6 +462,25 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
             result.rerun_priority = Some(result.job.priority);
         }
         Err(error) => {
+            if let Some(deferred) = error.chain().find_map(|cause| {
+                cause.downcast_ref::<crate::state::source_epoch::RotationDeferred>()
+            }) {
+                // The source used its hourly epoch budget: hold it until its
+                // oldest epoch ages out, like a claim window. Scan priority,
+                // so a braked source never holds a live retry slot.
+                if crate::state::source_epoch::note_rotation_deferred(deferred) {
+                    tracing::warn!(
+                        path = %result.job.path.display(),
+                        provider = result.job.provider,
+                        epochs_last_hour = deferred.epochs_last_hour,
+                        retry_after_secs = deferred.retry_after.as_secs(),
+                        "Source keeps opening new epochs; holding its next rotation"
+                    );
+                }
+                result.local_retry_priority = Some(WorkPriority::Scan);
+                result.local_retry_after = Some(deferred.retry_after);
+                return finish_path_task(result, task_started);
+            }
             if crate::state::db::is_fatal_sqlite_storage_error(&error) {
                 conn.discard();
                 task_context.db_pool.clear_idle();

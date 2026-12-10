@@ -102,6 +102,11 @@ pub struct HeartbeatPayload {
     #[serde(default)]
     pub runtime_event_outbox: RuntimeEventOutboxSnapshot,
     pub parse_error_count_1h: u32,
+    /// Rotations held back by the per-source epoch budget in the last hour
+    /// (`source_epoch::MAX_EPOCHS_PER_SOURCE_PER_HOUR`). Non-zero means some
+    /// source keeps changing in a way that would re-ship it whole.
+    #[serde(default)]
+    pub source_rotations_deferred_1h: u32,
     pub ship_attempts_1h: u32,
     pub ship_successes_1h: u32,
     pub ship_rate_limited_1h: u32,
@@ -1137,6 +1142,8 @@ impl HeartbeatPayload {
             storage_v2_outbox,
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h,
+            source_rotations_deferred_1h: crate::state::source_epoch::rotations_deferred_last_hour(
+            ),
             ship_attempts_1h: ship_stats.ship_attempts_1h,
             ship_successes_1h: ship_stats.ship_successes_1h,
             ship_rate_limited_1h: ship_stats.ship_rate_limited_1h,
@@ -4984,6 +4991,7 @@ mod tests {
                 observed_at: Some("2026-10-05T12:00:01Z".to_string()),
             },
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 7,
             ship_successes_1h: 5,
             ship_rate_limited_1h: 1,
@@ -5315,6 +5323,7 @@ mod tests {
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,
@@ -6577,6 +6586,7 @@ mod tests {
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,
@@ -8415,6 +8425,7 @@ mod tests {
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,
@@ -8626,6 +8637,7 @@ mod tests {
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,
@@ -8732,6 +8744,7 @@ mod tests {
             storage_v2_outbox: StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,

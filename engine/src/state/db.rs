@@ -291,6 +291,16 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             end_reason TEXT
         );
 
+        -- Sidecar revisions a source has held, so a value it flips back to
+        -- does not open another epoch (see source_epoch::sidecar_revision_seen).
+        CREATE TABLE IF NOT EXISTS source_epoch_seen_revision (
+            provider TEXT NOT NULL,
+            opaque_source_id TEXT NOT NULL,
+            source_revision TEXT NOT NULL,
+            first_seen_at TEXT NOT NULL,
+            PRIMARY KEY (provider, opaque_source_id, source_revision)
+        ) WITHOUT ROWID;
+
         CREATE TABLE IF NOT EXISTS source_epoch_lane_state (
             source_epoch TEXT NOT NULL,
             lane TEXT NOT NULL,

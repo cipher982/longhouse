@@ -621,7 +621,8 @@
       "providers": [
         "claude",
         "codex",
-        "cursor"
+        "cursor",
+        "omp"
       ]
     },
     {

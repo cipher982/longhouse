@@ -4169,6 +4169,7 @@ mod tests {
                 crate::state::pending_source_envelope::StorageV2OutboxSnapshot::default(),
             runtime_event_outbox: heartbeat::RuntimeEventOutboxSnapshot::default(),
             parse_error_count_1h: 0,
+            source_rotations_deferred_1h: 0,
             ship_attempts_1h: 0,
             ship_successes_1h: 0,
             ship_rate_limited_1h: 0,

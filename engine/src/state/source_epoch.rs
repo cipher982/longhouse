@@ -5,7 +5,10 @@
 //! both shipping lanes the same durable UUID while retaining every superseded
 //! epoch as a predecessor chain.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -162,9 +165,21 @@ pub fn observe_source(
         let snapshot = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
         if let Some(active) = load_active_epoch(&snapshot, provider, opaque_source_id)? {
             if let Some(lane_position) = load_lane_position(&snapshot, active.source_epoch, lane)? {
-                if rotation_reason(&active, lane_position, &observation).is_none()
-                    && registry_row_is_current(&active, &observation)
-                {
+                let reason = effective_rotation_reason(
+                    &snapshot,
+                    provider,
+                    opaque_source_id,
+                    &active,
+                    lane_position,
+                    &observation,
+                )?;
+                // A braked source is answered from the snapshot too, so a
+                // file that keeps changing does not take the writer lock on
+                // every look while it waits.
+                if reason.is_some() {
+                    check_rotation_budget(&snapshot, provider, opaque_source_id)?;
+                }
+                if reason.is_none() && registry_row_is_current(&active, &observation) {
                     return Ok(SourceEpochResolution {
                         source_epoch: active.source_epoch,
                         predecessor_epoch: active.predecessor_epoch,
@@ -193,9 +208,23 @@ pub fn observe_source(
             "source position {observed_position} exceeds new source length {observed_source_len}"
         );
     }
-    let rotate_reason = active
+    let rotate_reason = match active.as_ref() {
+        Some(active) => effective_rotation_reason(
+            &tx,
+            provider,
+            opaque_source_id,
+            active,
+            active_lane_position,
+            &observation,
+        )?,
+        None => None,
+    };
+    if rotate_reason.is_some() {
+        check_rotation_budget(&tx, provider, opaque_source_id)?;
+    }
+    let previous_revision = active
         .as_ref()
-        .and_then(|active| rotation_reason(active, active_lane_position, &observation));
+        .and_then(|active| active.source_revision.clone());
 
     let resolved = match (active, rotate_reason) {
         (Some(active), None) => {
@@ -304,8 +333,211 @@ pub fn observe_source(
             now
         ],
     )?;
+    for revision in [previous_revision.as_deref(), source_revision]
+        .into_iter()
+        .flatten()
+        .filter(|revision| is_sidecar_revision(revision))
+    {
+        tx.execute(
+            "INSERT OR IGNORE INTO source_epoch_seen_revision
+                 (provider, opaque_source_id, source_revision, first_seen_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![provider, opaque_source_id, revision, now],
+        )?;
+    }
     tx.commit()?;
     Ok(resolved)
+}
+
+/// A revision that describes a file beside the transcript, not the
+/// transcript's own bytes. Only these may skip a rotation when they flip back:
+/// any other revision changing means the bytes already shipped changed.
+fn is_sidecar_revision(revision: &str) -> bool {
+    revision.starts_with("claude-subagent-meta:")
+}
+
+/// Whether this source already held `revision` in an earlier epoch or earlier
+/// in the active one.
+fn sidecar_revision_seen(
+    conn: &Connection,
+    provider: &str,
+    opaque_source_id: &str,
+    revision: &str,
+) -> Result<bool> {
+    let seen: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS (
+                 SELECT 1 FROM source_epoch_seen_revision
+                 WHERE provider = ?1 AND opaque_source_id = ?2 AND source_revision = ?3
+             ) OR EXISTS (
+                 SELECT 1 FROM source_epoch_registry
+                 WHERE provider = ?1 AND opaque_source_id = ?2 AND source_revision = ?3
+             )",
+        )?
+        .query_row(params![provider, opaque_source_id, revision], |row| {
+            row.get(0)
+        })?;
+    Ok(seen)
+}
+
+/// Why this observation ends the active epoch, after sidecar flips.
+///
+/// Claude marks a subagent `"finished": true` in `agent-<id>.meta.json` and
+/// back to `false` when the subagent is resumed, so a resumed subagent flips
+/// that sidecar's revision between two values. Each flip used to open an epoch
+/// and ship the whole transcript again: one 4 MB transcript went 146 times
+/// (cinder, 2026-11-16), and Claude subagents were most of the raw history
+/// retired on david010 in December. The transcript itself only grew.
+///
+/// A sidecar revision now opens an epoch only the first time the source holds
+/// it. The Runtime Host keeps the delegation fact of the first epoch that saw
+/// `finished: true` (`_runtime_delegation.py` reads `finished` from it), so
+/// after a resume it may still say finished while the subagent runs again;
+/// the live status, which wins over that fact, comes from Claude's hooks.
+fn effective_rotation_reason(
+    conn: &Connection,
+    provider: &str,
+    opaque_source_id: &str,
+    active: &ActiveEpoch,
+    active_lane_position: u64,
+    observed: &Observation<'_>,
+) -> Result<Option<EpochStartReason>> {
+    let reason = rotation_reason(active, active_lane_position, observed);
+    if reason != Some(EpochStartReason::RevisionChange) {
+        return Ok(reason);
+    }
+    let Some(revision) = observed.source_revision else {
+        return Ok(reason);
+    };
+    if !is_sidecar_revision(revision)
+        || !sidecar_revision_seen(conn, provider, opaque_source_id, revision)?
+    {
+        return Ok(reason);
+    }
+    let mut held = active.clone();
+    held.source_revision = Some(revision.to_string());
+    Ok(rotation_reason(&held, active_lane_position, observed))
+}
+
+/// Epochs one source may open in an hour before further rotations wait.
+///
+/// Every rotation ships the whole file again, so a bug that rotates a source
+/// on each change multiplies its bytes by the number of changes. Measured on
+/// cinder and cube-ws (2026-11-14 to 2026-12-10), the most epochs a source
+/// opened in an hour without a bug was 8 (a Cursor transcript); the larger
+/// counts were all bugs: Antigravity revision changes (2,009 a day for one
+/// file, before 4f7cc7a55), Antigravity session rebinds (up to 50 an hour on
+/// cube-ws, 2026-11-24) and the Claude subagent sidecar flip above (40 an
+/// hour). 12 leaves room above 8 and caps a runaway at 12 copies of the file
+/// an hour instead of thousands a day.
+pub const MAX_EPOCHS_PER_SOURCE_PER_HOUR: u32 = 12;
+const ROTATION_WINDOW: Duration = Duration::from_secs(3600);
+
+/// A rotation held back because its source used its hourly epoch budget.
+///
+/// Callers treat it as a hold: the source is looked at again after
+/// `retry_after`, when its oldest epoch in the window has aged out. Nothing is
+/// dropped; the file keeps its bytes and the active epoch keeps its cursor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotationDeferred {
+    pub provider: String,
+    pub opaque_source_id: String,
+    pub epochs_last_hour: u32,
+    pub retry_after: Duration,
+}
+
+impl std::fmt::Display for RotationDeferred {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} source {} opened {} epochs in the last hour; next rotation waits {}s",
+            self.provider,
+            self.opaque_source_id,
+            self.epochs_last_hour,
+            self.retry_after.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for RotationDeferred {}
+
+fn check_rotation_budget(conn: &Connection, provider: &str, opaque_source_id: &str) -> Result<()> {
+    let now = Utc::now();
+    let window = chrono::Duration::from_std(ROTATION_WINDOW).expect("window fits chrono");
+    let cutoff = (now - window).to_rfc3339();
+    let (count, oldest): (u32, Option<String>) = conn
+        .prepare_cached(
+            "SELECT COUNT(*), MIN(created_at) FROM source_epoch_registry
+             WHERE provider = ?1 AND opaque_source_id = ?2 AND created_at >= ?3",
+        )?
+        .query_row(params![provider, opaque_source_id, cutoff], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    if count < MAX_EPOCHS_PER_SOURCE_PER_HOUR {
+        return Ok(());
+    }
+    let retry_after = oldest
+        .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
+        .and_then(|oldest| (oldest.with_timezone(&Utc) + window - now).to_std().ok())
+        .unwrap_or(ROTATION_WINDOW)
+        .max(Duration::from_secs(30));
+    Err(RotationDeferred {
+        provider: provider.to_string(),
+        opaque_source_id: opaque_source_id.to_string(),
+        epochs_last_hour: count,
+        retry_after,
+    }
+    .into())
+}
+
+/// Deferred rotations in the last hour, and when each braked source was last
+/// warned about, for engine status and one log line per source per window.
+struct DeferralLog {
+    recent: VecDeque<Instant>,
+    warned: HashMap<(String, String), Instant>,
+}
+
+static DEFERRALS: LazyLock<Mutex<DeferralLog>> = LazyLock::new(|| {
+    Mutex::new(DeferralLog {
+        recent: VecDeque::new(),
+        warned: HashMap::new(),
+    })
+});
+
+/// Count one deferred rotation. True when the caller should log it: the first
+/// deferral of this source in a window, so a braked source logs once an hour.
+pub fn note_rotation_deferred(deferred: &RotationDeferred) -> bool {
+    let now = Instant::now();
+    let Ok(mut log) = DEFERRALS.lock() else {
+        return true;
+    };
+    while log
+        .recent
+        .front()
+        .is_some_and(|at| now.duration_since(*at) > ROTATION_WINDOW)
+    {
+        log.recent.pop_front();
+    }
+    log.recent.push_back(now);
+    log.warned
+        .retain(|_, at| now.duration_since(*at) <= ROTATION_WINDOW);
+    let key = (deferred.provider.clone(), deferred.opaque_source_id.clone());
+    if log.warned.contains_key(&key) {
+        return false;
+    }
+    log.warned.insert(key, now);
+    true
+}
+
+/// How many rotations were deferred in the last hour (each held retry counts).
+pub fn rotations_deferred_last_hour() -> u32 {
+    let now = Instant::now();
+    DEFERRALS.lock().map_or(0, |log| {
+        log.recent
+            .iter()
+            .filter(|at| now.duration_since(**at) <= ROTATION_WINDOW)
+            .count() as u32
+    })
 }
 
 /// Continue an epoch the Runtime Host already holds, on a machine with no local
@@ -1511,6 +1743,133 @@ mod tests {
             })
             .unwrap();
         assert_eq!(retained, 6);
+    }
+
+    fn observe_revision(
+        conn: &mut Connection,
+        provider: &str,
+        len: u64,
+        revision: &str,
+    ) -> Result<SourceEpochResolution> {
+        observe_source(
+            conn,
+            provider,
+            "path-sha256:flip",
+            "unix:1:1",
+            len,
+            SourceLane::Durable,
+            0,
+            Some(revision),
+            None,
+            SourceChangeHint::None,
+        )
+    }
+
+    #[test]
+    fn a_subagent_sidecar_flipping_back_does_not_open_another_epoch() {
+        let _isolated = IsolatedDb::new();
+        let mut conn = _isolated.open();
+        let unfinished = "claude-subagent-meta:unfinished";
+        let finished = "claude-subagent-meta:finished";
+        let first = observe_revision(&mut conn, "claude", 100, unfinished).unwrap();
+        let done = observe_revision(&mut conn, "claude", 200, finished).unwrap();
+        assert!(done.created, "a revision never held before rotates once");
+        assert_eq!(done.start_reason, EpochStartReason::RevisionChange);
+        assert_eq!(done.predecessor_epoch, Some(first.source_epoch));
+
+        // Resumed, then finished again: both values were held before.
+        let resumed = observe_revision(&mut conn, "claude", 300, unfinished).unwrap();
+        let done_again = observe_revision(&mut conn, "claude", 400, finished).unwrap();
+        let resumed_again = observe_revision(&mut conn, "claude", 500, unfinished).unwrap();
+        for resolution in [&resumed, &done_again, &resumed_again] {
+            assert_eq!(resolution.source_epoch, done.source_epoch);
+            assert!(!resolution.created);
+        }
+        // The registry follows the sidecar, so the next look takes the fast path.
+        assert_eq!(
+            active_source_revision(&conn, "claude", "path-sha256:flip")
+                .unwrap()
+                .as_deref(),
+            Some(unfinished)
+        );
+        let epochs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM source_epoch_registry", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(epochs, 2);
+    }
+
+    #[test]
+    fn a_transcript_revision_flipping_back_still_rotates() {
+        let _isolated = IsolatedDb::new();
+        let mut conn = _isolated.open();
+        observe_revision(&mut conn, "omp", 100, "head-a").unwrap();
+        observe_revision(&mut conn, "omp", 100, "head-b").unwrap();
+        let back = observe_revision(&mut conn, "omp", 100, "head-a").unwrap();
+        assert!(
+            back.created,
+            "a changed transcript head means changed bytes"
+        );
+    }
+
+    #[test]
+    fn a_source_that_keeps_rotating_is_held_after_its_hourly_budget() {
+        let _isolated = IsolatedDb::new();
+        let mut conn = _isolated.open();
+        for index in 0..MAX_EPOCHS_PER_SOURCE_PER_HOUR {
+            let resolution =
+                observe_revision(&mut conn, "omp", 100, &format!("head-{index}")).unwrap();
+            assert!(resolution.created);
+        }
+        let error = observe_revision(&mut conn, "omp", 100, "head-over").unwrap_err();
+        let deferred = error
+            .downcast_ref::<RotationDeferred>()
+            .expect("the rotation over budget is deferred");
+        assert_eq!(deferred.epochs_last_hour, MAX_EPOCHS_PER_SOURCE_PER_HOUR);
+        assert!(deferred.retry_after > Duration::from_secs(3000));
+        let epochs = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM source_epoch_registry", [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(epochs(&conn), i64::from(MAX_EPOCHS_PER_SOURCE_PER_HOUR));
+
+        // An observation that does not rotate is not held.
+        let last = format!("head-{}", MAX_EPOCHS_PER_SOURCE_PER_HOUR - 1);
+        assert!(
+            !observe_revision(&mut conn, "omp", 150, &last)
+                .unwrap()
+                .created
+        );
+
+        // Once the window has passed, the held rotation goes through.
+        let earlier = (Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
+        conn.execute(
+            "UPDATE source_epoch_registry SET created_at = ?1",
+            [earlier],
+        )
+        .unwrap();
+        assert!(
+            observe_revision(&mut conn, "omp", 100, "head-over")
+                .unwrap()
+                .created
+        );
+    }
+
+    #[test]
+    fn deferred_rotations_log_once_per_source_and_are_counted() {
+        let deferred = RotationDeferred {
+            provider: "omp".to_string(),
+            opaque_source_id: "path-sha256:count-test".to_string(),
+            epochs_last_hour: 12,
+            retry_after: Duration::from_secs(60),
+        };
+        let before = rotations_deferred_last_hour();
+        assert!(note_rotation_deferred(&deferred));
+        assert!(!note_rotation_deferred(&deferred));
+        assert!(rotations_deferred_last_hour() >= before + 2);
     }
 
     #[test]

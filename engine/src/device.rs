@@ -2588,6 +2588,7 @@ fn native_desktop_engine_payload(payload: Option<&Value>) -> Option<Value> {
         "runtime_event_outbox",
         "archive_backlog",
         "parse_error_count_1h",
+        "source_rotations_deferred_1h",
         "disk_free_bytes",
         "is_offline",
         "local_projection",
