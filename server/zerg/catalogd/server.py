@@ -701,6 +701,8 @@ class CatalogDaemon(
             # and cumulative execution counters for trusted operators.
             if writer["labels"]:
                 result["writer_admission"]["labels"] = writer["labels"]
+            if writer.get("write_chars_by_op"):
+                result["writer_admission"]["write_chars_by_op"] = writer["write_chars_by_op"]
             return CatalogRpcResponse(id=request.id, result=result)
         if request.method == "schema.v2":
             return CatalogRpcResponse(

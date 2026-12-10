@@ -37,6 +37,17 @@ SEARCHD_STATUS_REWRITE_INTERVAL_SECONDS = 30.0
 _CHILD_OUTPUT_TAIL_BYTES = 4096
 
 
+def _forward_child_output(chunk: bytes) -> None:
+    """Write searchd output to our stdout; a closed or failing stdout never stops the drain."""
+    try:
+        view = memoryview(chunk)
+        while view:
+            written = os.write(1, view)
+            view = view[written:]
+    except OSError:
+        pass
+
+
 def searchd_paths() -> tuple[Path, Path]:
     catalog_path = sqlite_file_path(get_settings_unchecked().live_database_url)
     if catalog_path is None:
@@ -327,11 +338,15 @@ class SearchdSupervisor:
         )
 
     async def _drain_child_output(self, process: asyncio.subprocess.Process) -> None:
-        """Keep a bounded tail of the child's combined stdout/stderr.
+        """Pass the child's combined stdout/stderr to ours and keep a bounded tail.
 
         A pipe nobody reads fills its OS buffer and can wedge the child, so
         this has to run for the process's whole life, not just after it
-        exits. Only the last `_CHILD_OUTPUT_TAIL_BYTES` are kept.
+        exits. Only the last `_CHILD_OUTPUT_TAIL_BYTES` are kept for the status
+        file. Everything is also written to this process's stdout, as catalogd's
+        output already is: searchd's own logs (FTS merges, maintenance) were
+        otherwise invisible, and on 2026-12-10 it wrote 2.8 GB in ten minutes
+        after a restart with no log line saying why.
         """
 
         stream = process.stdout
@@ -342,6 +357,7 @@ class SearchdSupervisor:
                 chunk = await stream.read(4096)
                 if not chunk:
                     return
+                _forward_child_output(chunk)
                 self._child_output_tail += chunk
                 overflow = len(self._child_output_tail) - _CHILD_OUTPUT_TAIL_BYTES
                 if overflow > 0:
