@@ -25,6 +25,7 @@
 
 .import-sub,
 .import-search,
+.import-phone,
 .import-machine-line {
   margin: 0;
 }
@@ -103,4 +104,9 @@
     flex-direction: column;
     gap: 0;
   }
+}
+
+.import-phone a {
+  color: var(--color-text-primary);
+  text-decoration: underline;
 }

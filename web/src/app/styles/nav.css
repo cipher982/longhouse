@@ -393,6 +393,10 @@
   text-align: left;
 }
 
+a.mobile-nav-logout {
+  text-decoration: none;
+}
+
 .mobile-nav-logout:hover {
   color: var(--color-text-primary);
   border-color: var(--color-brand-primary);
@@ -620,6 +624,9 @@
 }
 
 .user-menu-item {
+  display: block;
+  box-sizing: border-box;
+  text-decoration: none;
   background: transparent;
   border: none;
   width: 100%;

@@ -42,17 +42,28 @@ function status(machines: MachineImportStatus[], overrides: Partial<ImportStatus
   };
 }
 
-function renderPanel() {
+function renderPanel(variant: "page" | "inline" = "page") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
-      <ImportPanel />
+      <ImportPanel variant={variant} />
     </QueryClientProvider>,
   );
 }
 
 describe("ImportPanel", () => {
   beforeEach(() => api.getImportStatus.mockReset());
+
+  it("points a first import on the timeline at the iPhone app, and not the Machines page", async () => {
+    api.getImportStatus.mockResolvedValue(status([machine()]));
+    const { unmount } = renderPanel("inline");
+    const line = await screen.findByTestId("import-phone-app");
+    expect(within(line).getByRole("link", { name: "iPhone app" })).toHaveAttribute("href", expect.stringContaining("testflight.apple.com/join/"));
+    unmount();
+    renderPanel("page");
+    await screen.findByTestId("import-panel");
+    expect(screen.queryByTestId("import-phone-app")).not.toBeInTheDocument();
+  });
 
   it("says search indexing is paused when the workspace is nearly out of storage", async () => {
     api.getImportStatus.mockResolvedValue(

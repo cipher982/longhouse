@@ -25,6 +25,7 @@ import { XIcon } from "@/shared/ui/icons";
 import { getNavItems, isNavItemActive } from "./navigation/navItems";
 import { HeaderSlotContext, MobileNavSlotContext, isSessionRoute } from "./headerSlot";
 import { preloadMachinesPage } from "./routeChunks";
+import { IOS_TESTFLIGHT_URL } from "@/features/marketing/landing/links";
 
 const MACHINE_STATUS_INITIAL_DELAY_MS = 2_500;
 
@@ -268,6 +269,9 @@ function WelcomeHeader({
             <button type="button" className="user-menu-item" onClick={handleOpenSettings}>
               Settings
             </button>
+            <a className="user-menu-item" href={IOS_TESTFLIGHT_URL} target="_blank" rel="noreferrer">
+              Get the iPhone app
+            </a>
             {/*
               For hosted tenants, the single "Log out" button clears both
               the tenant session and the CP session in one shot, so the
@@ -353,6 +357,9 @@ function WelcomeHeader({
               )}
             </div>
           </div>
+          <a className="mobile-nav-logout" href={IOS_TESTFLIGHT_URL} target="_blank" rel="noreferrer" onClick={closeMobileNav}>
+            Get the iPhone app
+          </a>
           <button
             type="button"
             className="mobile-nav-logout"

@@ -1,6 +1,7 @@
 import type { ImportIndexing, MachineImportStatus } from "@/shared/api/index";
 import { formatBytes, formatEta, relativeTime } from "./machinePresentation";
 import { useImportStatus } from "./useImportStatus";
+import { IOS_TESTFLIGHT_URL } from "@/features/marketing/landing/links";
 import "./ImportPanel.css";
 
 const count = (value: number) => value.toLocaleString();
@@ -132,6 +133,15 @@ export default function ImportPanel({ variant = "page" }: { variant?: "page" | "
         ))}
       </ul>
       {search && <p className="import-search">{search}</p>}
+      {variant === "inline" && !settled && (
+        <p className="import-phone" data-testid="import-phone-app">
+          While you wait, get the{" "}
+          <a href={IOS_TESTFLIGHT_URL} target="_blank" rel="noreferrer">
+            iPhone app
+          </a>{" "}
+          to read these sessions and send your agents instructions when you are away from this computer.
+        </p>
+      )}
     </section>
   );
 }
