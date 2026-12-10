@@ -212,3 +212,47 @@ def test_reclaim_pages_in_revision_order_skips_shared_hashes_and_stops_at_the_cu
     with engine.connect() as connection:
         remaining = {row[0] for row in connection.execute(text("SELECT object_id FROM render_objects"))}
     assert remaining == {"live", "shared", "young"}
+
+
+@pytest.mark.asyncio
+async def test_reclaim_keeps_the_retired_render_while_its_replacement_is_unrendered(daemon_paths, tmp_path):  # noqa: F811
+    """A raw-only replacement leaves the retired render as the only rendering of that history."""
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = _catalog_client(socket_path)
+    store_root = tmp_path / "objects-v2"
+    try:
+        session_id = uuid4()
+        old_epoch, new_epoch = uuid4(), uuid4()
+        old = _raw_params(epoch=old_epoch, session_id=session_id, start=0, end=4, records=(b"old\n",), sealed_at=now, provider="cursor")
+        old.update(
+            render_state="ready",
+            render_manifest=_render_manifest(uuid4(), seed=b"old", source_epoch=old_epoch, provider="cursor"),
+            projectors=["search-v2"],
+        )
+        await client.call("storage.raw_object.commit.v2", old)
+        new = _raw_params(
+            epoch=new_epoch,
+            predecessor=old_epoch,
+            session_id=session_id,
+            start=0,
+            end=4,
+            records=(b"new\n",),
+            sealed_at=now + timedelta(seconds=1),
+            provider="cursor",
+        )
+        new.update(render_state="pending", render_manifest=None, projectors=["search-v2"])
+        await client.call("storage.raw_object.commit.v2", new)
+        assert _counts(database_path)["render_retired"] == 1
+        store = FilesystemImmutableObjectStore(store_root)
+
+        result = await reclaim_retired_render(client, store, retired_before=now + timedelta(days=1), max_rows=None, pause_seconds=0)
+
+        assert result["rows_deleted"] == 0
+        assert result["skipped_unrendered"] == 1
+        assert _counts(database_path)["render_retired"] == 1
+    finally:
+        await client.close()
+        await daemon.close()

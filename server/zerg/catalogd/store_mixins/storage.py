@@ -450,6 +450,11 @@ class StorageMixin:
         returned files after this commits; a crash in between leaves orphan
         files, never a row naming a missing file.
 
+        A session that still has a live raw object without a render keeps
+        its retired render: the replacement that retired it has not been
+        rendered (a Cursor envelope shipped raw-only is never rendered by the
+        host), so the retired render is the only rendering of that history.
+
         Pages walk ``(retirement_revision, rowid)``, the order of the
         retirement_revision index, so a page is an index range read with no
         sort while the writer is held, and skipped rows are not read again.
@@ -461,6 +466,7 @@ class StorageMixin:
             raise ValueError("limit must be between 1 and 5000")
         render_objects = RenderObject.__table__
         live = render_objects.alias("live_render")
+        raw = LiveRawObject.__table__
         cutoff = _as_aware_utc(retired_before)
         revision = render_objects.c.retirement_revision
         row_id = literal_column("render_objects.rowid")
@@ -481,6 +487,7 @@ class StorageMixin:
                         render_objects.c.object_hash,
                         render_objects.c.object_path,
                         render_objects.c.compressed_size,
+                        render_objects.c.session_id,
                         revision,
                         render_objects.c.retired_at,
                     )
@@ -491,6 +498,8 @@ class StorageMixin:
             )
             reclaimable: list[Any] = []
             skipped_shared = 0
+            skipped_unrendered = 0
+            unrendered_sessions: dict[str, bool] = {}
             reached_cutoff = False
             walked: list[Any] = []
             for row in rows:
@@ -499,6 +508,19 @@ class StorageMixin:
                     reached_cutoff = True
                     break
                 walked.append(row)
+                session_key = str(row["session_id"])
+                if session_key not in unrendered_sessions:
+                    unrendered_sessions[session_key] = (
+                        connection.execute(
+                            select(raw.c.envelope_id)
+                            .where(raw.c.session_id == session_key, raw.c.retired_at.is_(None), raw.c.render_state != "ready")
+                            .limit(1)
+                        ).first()
+                        is not None
+                    )
+                if unrendered_sessions[session_key]:
+                    skipped_unrendered += 1
+                    continue
                 shared = connection.execute(
                     select(live.c.object_id).where(live.c.object_hash == row["object_hash"], live.c.retired_at.is_(None)).limit(1)
                 ).first()
@@ -513,6 +535,7 @@ class StorageMixin:
                 "scanned": len(walked),
                 "deleted_rows": len(reclaimable),
                 "skipped_shared": skipped_shared,
+                "skipped_unrendered": skipped_unrendered,
                 "objects": [
                     {
                         "object_path": str(row["object_path"]),

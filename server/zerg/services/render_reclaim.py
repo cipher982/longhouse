@@ -53,6 +53,7 @@ async def reclaim_retired_render(
         "files_missing": 0,
         "files_unverifiable": 0,
         "skipped_shared": 0,
+        "skipped_unrendered": 0,
     }
     after_revision: str | None = None
     after_rowid: int | None = None
@@ -71,6 +72,7 @@ async def reclaim_retired_render(
         )
         totals["rows_deleted"] += int(page["deleted_rows"])
         totals["skipped_shared"] += int(page["skipped_shared"])
+        totals["skipped_unrendered"] += int(page["skipped_unrendered"])
         for item in page["objects"]:
             try:
                 removed = await asyncio.to_thread(
