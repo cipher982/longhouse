@@ -173,8 +173,8 @@ def test_compaction_row_serves_the_fact_at_its_position():
         "kind": "full",
         "summary": "text",
         "pre_tokens": 516_045,
-        "post_tokens": 6_243,
-        "derived": [],
+        "summary_tokens": 6_243,
+        "derived": ["pre_tokens"],
         "legacy": True,
     }
     assert served["content_text"] == RESUME
@@ -243,3 +243,17 @@ def test_stored_compaction_kind_ignores_claude_session_titles():
 
     assert classify_compaction_kind('{"type":"summary","summary":"Fix the login bug","leafUuid":"u9"}') is None
     assert classify_compaction_kind('{"type":"system","subtype":"compact_boundary"}') == "compact_boundary"
+
+
+def test_legacy_antigravity_fact_reads_as_the_summarising_call():
+    event = {"interaction_kind": "compaction_boundary", "content_text": RESUME}
+    served = served_compaction(event, "e1", {"pre_tokens": 514_760, "post_tokens": 6_010}, "antigravity")
+    assert served["pre_tokens"] == 514_760
+    assert served["summary_tokens"] == 6_010
+    assert "post_tokens" not in served
+    assert served["derived"] == ["pre_tokens"]
+    # Claude's post_tokens is the context after.
+    claude = served_compaction(
+        {"interaction_kind": "compaction_boundary", "content_text": "Conversation compacted"}, "e2", {"post_tokens": 9_000}, "claude"
+    )
+    assert claude["post_tokens"] == 9_000

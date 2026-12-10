@@ -3104,6 +3104,14 @@
       ]
     },
     {
+      "path": "server/zerg/services/compaction_view.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "opencode"
+      ]
+    },
+    {
       "path": "server/zerg/services/console_turn_failures.py",
       "providers": [
         "codex",

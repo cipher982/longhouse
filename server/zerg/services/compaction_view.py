@@ -30,6 +30,9 @@ _LEGACY_LABEL = re.compile(
     re.IGNORECASE,
 )
 _LEGACY_HINTS = {"pre_tokens": "pre_tokens", "tokens_saved": "tokens_saved", "tokensSaved": "tokens_saved", "duration_ms": "duration_ms"}
+# Providers whose pre-v9 `context.compaction` fact held the summarising call's
+# tokens rather than the context before and after.
+_LEGACY_SUMMARY_CALL_FACTS = frozenset({"antigravity", "opencode"})
 # Old renders classified Claude's one-line session title (`type: summary`) as a
 # compaction; a Claude summary the agent resumed from is longer or spans lines.
 _LEGACY_SUMMARY_MIN_CHARS = 200
@@ -64,6 +67,13 @@ def _legacy(event: Mapping[str, Any], event_id: str, fact: Mapping[str, Any] | N
         return None
     if fact is not None:
         served.update(_counts(fact))
+        if provider in _LEGACY_SUMMARY_CALL_FACTS:
+            # Those engines stored the summarising call's tokens: what it read
+            # (input plus cached) as pre_tokens, what it wrote as post_tokens.
+            if "post_tokens" in served:
+                served["summary_tokens"] = served.pop("post_tokens")
+            if "pre_tokens" in served:
+                served["derived"] = ["pre_tokens"]
         trigger = fact.get("trigger")
         if isinstance(trigger, str) and trigger.strip():
             served["trigger"] = trigger.strip().lower()
