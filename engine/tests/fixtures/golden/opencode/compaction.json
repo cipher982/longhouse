@@ -1,39 +1,362 @@
 {
- "comment": "OpenCode compaction: the CompactionPart marker on the user message that asked for it, then the assistant message with summary: true that the session continues from. Shapes from @opencode-ai/sdk v1.18.35 types (CompactionPart, AssistantMessage.summary); no local session had compacted as of 2026-12-10. Spec: control-plane/docs/specs/context-compaction.md.",
+ "comment": "OpenCode compactions as opencode 1.19.6 wrote them (make prove opencode/helm:compaction, 2026-12-10; ids shortened, marker words replaced): /compact (a user message holding only a compaction part, auto false, then an assistant message summary: true, mode and agent compaction, parentID that message, finish stop), then an automatic compaction mid-turn after a step reporting 195k tokens (auto true, overflow false), its summary, and OpenCode's synthetic continuation (a user text part, synthetic: true, metadata.compaction_continue) before the turn's answer. Message tokens are as stored: input excludes the cache read. Spec: control-plane/docs/specs/context-compaction.md.",
  "messages": [
   {
-   "id": "msg_c1",
-   "time": 1779000000400,
+   "id": "msg_01",
+   "time": 1796936072557,
    "data": {
-    "role": "user"
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
    }
   },
   {
-   "id": "msg_c2",
-   "time": 1779000000500,
+   "id": "msg_02",
+   "time": 1796936072589,
    "data": {
     "role": "assistant",
-    "summary": true,
-    "mode": "compaction",
+    "parentID": "msg_01",
+    "mode": "build",
+    "agent": "build",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
     "finish": "stop",
     "tokens": {
+     "total": 40,
+     "input": 32,
+     "output": 8,
+     "reasoning": 0,
+     "cache": {
+      "write": 0,
+      "read": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_03",
+   "time": 1796936076225,
+   "data": {
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
+   }
+  },
+  {
+   "id": "msg_04",
+   "time": 1796936076236,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_03",
+    "mode": "compaction",
+    "agent": "compaction",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
+    "finish": "stop",
+    "tokens": {
+     "total": 152100,
      "input": 1200,
      "output": 900,
      "reasoning": 0,
      "cache": {
-      "read": 150000,
-      "write": 0
+      "write": 0,
+      "read": 150000
      }
     },
-    "parentID": "msg_c1"
+    "summary": true
+   }
+  },
+  {
+   "id": "msg_05",
+   "time": 1796936078323,
+   "data": {
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
+   }
+  },
+  {
+   "id": "msg_06",
+   "time": 1796936078332,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_05",
+    "mode": "build",
+    "agent": "build",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
+    "finish": "tool-calls",
+    "tokens": {
+     "total": 195040,
+     "input": 195000,
+     "output": 40,
+     "reasoning": 0,
+     "cache": {
+      "write": 0,
+      "read": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_07",
+   "time": 1796936078427,
+   "data": {
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
+   }
+  },
+  {
+   "id": "msg_08",
+   "time": 1796936078431,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_07",
+    "mode": "compaction",
+    "agent": "compaction",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
+    "finish": "stop",
+    "tokens": {
+     "total": 61700,
+     "input": 1000,
+     "output": 700,
+     "reasoning": 0,
+     "cache": {
+      "write": 0,
+      "read": 60000
+     }
+    },
+    "summary": true
+   }
+  },
+  {
+   "id": "msg_09",
+   "time": 1796936078454,
+   "data": {
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
+   }
+  },
+  {
+   "id": "msg_10",
+   "time": 1796936078457,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_09",
+    "mode": "build",
+    "agent": "build",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
+    "finish": "stop",
+    "tokens": {
+     "total": 40,
+     "input": 32,
+     "output": 8,
+     "reasoning": 0,
+     "cache": {
+      "write": 0,
+      "read": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_11",
+   "time": 1796936080925,
+   "data": {
+    "role": "user",
+    "agent": "build",
+    "model": {
+     "providerID": "longhouse-mock",
+     "modelID": "mock-model"
+    },
+    "summary": {
+     "diffs": []
+    }
+   }
+  },
+  {
+   "id": "msg_12",
+   "time": 1796936080937,
+   "data": {
+    "role": "assistant",
+    "parentID": "msg_11",
+    "mode": "build",
+    "agent": "build",
+    "modelID": "mock-model",
+    "providerID": "longhouse-mock",
+    "finish": "stop",
+    "tokens": {
+     "total": 40,
+     "input": 32,
+     "output": 8,
+     "reasoning": 0,
+     "cache": {
+      "write": 0,
+      "read": 0
+     }
+    }
    }
   }
  ],
  "parts": [
   {
-   "id": "prt_c1",
-   "message": "msg_c1",
-   "time": 1779000000401,
+   "id": "prt_01",
+   "message": "msg_01",
+   "time": 1796936072566,
+   "data": {
+    "type": "text",
+    "text": "check the queue"
+   }
+  },
+  {
+   "id": "prt_02",
+   "message": "msg_02",
+   "time": 1796936073851,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_03",
+   "message": "msg_02",
+   "time": 1796936073854,
+   "data": {
+    "type": "text",
+    "text": "The queue is fine."
+   }
+  },
+  {
+   "id": "prt_04",
+   "message": "msg_02",
+   "time": 1796936073861,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop"
+   }
+  },
+  {
+   "id": "prt_05",
+   "message": "msg_03",
+   "time": 1796936076226,
+   "data": {
+    "type": "compaction",
+    "auto": false
+   }
+  },
+  {
+   "id": "prt_06",
+   "message": "msg_04",
+   "time": 1796936076245,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_07",
+   "message": "msg_04",
+   "time": 1796936076247,
+   "data": {
+    "type": "text",
+    "text": "## Objective\n- We fixed the queue and were about to ship.\n\n## Important Details\n- (none)\n\n## Work State\n### Completed\n- warm-up answered\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n- (none)"
+   }
+  },
+  {
+   "id": "prt_08",
+   "message": "msg_04",
+   "time": 1796936076251,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop"
+   }
+  },
+  {
+   "id": "prt_09",
+   "message": "msg_05",
+   "time": 1796936078325,
+   "data": {
+    "type": "text",
+    "text": "run the check command"
+   }
+  },
+  {
+   "id": "prt_10",
+   "message": "msg_06",
+   "time": 1796936078350,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_11",
+   "message": "msg_06",
+   "time": 1796936078352,
+   "data": {
+    "type": "tool",
+    "tool": "bash",
+    "callID": "call_1",
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "echo TTTOOLOUT",
+      "description": "Echo the marker"
+     },
+     "output": "TTTOOLOUT\n",
+     "title": "echo TTTOOLOUT",
+     "metadata": {},
+     "time": {
+      "start": 1796936078352,
+      "end": 1796936078392
+     }
+    }
+   }
+  },
+  {
+   "id": "prt_12",
+   "message": "msg_06",
+   "time": 1796936078423,
+   "data": {
+    "type": "step-finish",
+    "reason": "tool-calls"
+   }
+  },
+  {
+   "id": "prt_13",
+   "message": "msg_07",
+   "time": 1796936078428,
    "data": {
     "type": "compaction",
     "auto": true,
@@ -41,12 +364,103 @@
    }
   },
   {
-   "id": "prt_c2",
-   "message": "msg_c2",
-   "time": 1779000000501,
+   "id": "prt_14",
+   "message": "msg_08",
+   "time": 1796936078441,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_15",
+   "message": "msg_08",
+   "time": 1796936078445,
    "data": {
     "type": "text",
-    "text": "## Summary\nWe fixed the queue and were about to ship."
+    "text": "## Objective\n- We fixed the queue and ran the check command.\n\n## Important Details\n- (none)\n\n## Work State\n### Completed\n- warm-up answered\n\n### Active\n- (none)\n\n### Blocked\n- (none)\n\n## Next Move\n1. (none)\n\n## Relevant Files\n- (none)"
+   }
+  },
+  {
+   "id": "prt_16",
+   "message": "msg_08",
+   "time": 1796936078450,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop"
+   }
+  },
+  {
+   "id": "prt_17",
+   "message": "msg_09",
+   "time": 1796936078455,
+   "data": {
+    "type": "text",
+    "text": "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.",
+    "synthetic": true,
+    "metadata": {
+     "compaction_continue": true
+    }
+   }
+  },
+  {
+   "id": "prt_18",
+   "message": "msg_10",
+   "time": 1796936078474,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_19",
+   "message": "msg_10",
+   "time": 1796936078476,
+   "data": {
+    "type": "text",
+    "text": "The check passed."
+   }
+  },
+  {
+   "id": "prt_20",
+   "message": "msg_10",
+   "time": 1796936078481,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop"
+   }
+  },
+  {
+   "id": "prt_21",
+   "message": "msg_11",
+   "time": 1796936080928,
+   "data": {
+    "type": "text",
+    "text": "thanks"
+   }
+  },
+  {
+   "id": "prt_22",
+   "message": "msg_12",
+   "time": 1796936080957,
+   "data": {
+    "type": "step-start"
+   }
+  },
+  {
+   "id": "prt_23",
+   "message": "msg_12",
+   "time": 1796936080959,
+   "data": {
+    "type": "text",
+    "text": "Done."
+   }
+  },
+  {
+   "id": "prt_24",
+   "message": "msg_12",
+   "time": 1796936080962,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop"
    }
   }
  ]

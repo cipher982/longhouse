@@ -3065,11 +3065,10 @@
         },
         "context.compaction": {
           "disposition": "implemented",
-          "raw_source": "opencode.db part type compaction (the marker) + assistant message summary: true (the summary, keyed by its parentID; its input plus cache tokens give pre_tokens, derived, and its output tokens the summary size)",
+          "raw_source": "opencode.db part type compaction (the marker; auto false for /compact, true when OpenCode overflowed) + assistant message summary: true, mode and agent compaction (the summary, keyed by its parentID; its input plus cache tokens give pre_tokens, derived, and its output tokens the summary size). After an automatic compaction OpenCode writes a synthetic user text part (metadata.compaction_continue) and goes on: a system row, and the summary ends no turn. Confirmed on opencode 1.19.6 by make prove opencode/helm:compaction (2026-12-10)",
           "fixture": "engine/tests/fixtures/golden/opencode/compaction.json",
           "canary": "opencode_transcript_signals",
-          "trigger": "slash_compact",
-          "owner_action": "shapes from the SDK types (CompactionPart, AssistantMessage.summary); confirm against the first real opencode.db compaction"
+          "trigger": "slash_compact"
         },
         "input.queue": {
           "disposition": "upstream_absent",
@@ -4718,10 +4717,11 @@
         },
         "context.compaction": {
           "disposition": "implemented",
-          "raw_source": "store:user blob providerOptions.cursor.isSummary == true (7 in 260 stores, 2026-11-15); no token counts in the store",
+          "raw_source": "store:user blob providerOptions.cursor.isSummary == true, content one string (114 blobs in 38 real stores, 2026-12-10); no token counts in the store. A compaction replaces the root: [system, user_info, the in-progress prompt, the summary, the continuation]; root field 13 lists the pre-compaction roots",
           "fixture": "engine/tests/fixtures/golden/cursor/store_compaction.json",
           "canary": "cursor_transcript_signals",
-          "trigger": "census"
+          "trigger": "census",
+          "owner_action": "a compaction rewrites the root, so the epoch replays from the current root and the served session loses everything before the newest compaction (one row served for 13 real compactions on david010); render from the pre-compaction roots (field 13) plus the current one. Spec: context-compaction.md"
         },
         "input.queue": {
           "disposition": "upstream_absent",

@@ -4,7 +4,7 @@
 //! rather than append-only JSONL. This module projects that local SQLite shape
 //! into the same normalized parser events used by the rest of the shipper.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -624,6 +624,20 @@ fn parse_rows_with_context(
         .iter()
         .map(|part| (part.message_id.as_str(), part.id.as_str()))
         .collect();
+    // The messages OpenCode compacted on its own (`auto: true` on their
+    // compaction part). It keeps working after such a summary, so the
+    // summary's finished step does not end the turn.
+    let auto_compacted: HashSet<&str> = parts
+        .iter()
+        .filter(|part| part.data.contains("\"compaction\""))
+        .filter(|part| {
+            serde_json::from_str::<Value>(&part.data).is_ok_and(|data| {
+                data.get("type").and_then(Value::as_str) == Some("compaction")
+                    && data.get("auto").and_then(Value::as_bool) == Some(true)
+            })
+        })
+        .map(|part| part.message_id.as_str())
+        .collect();
 
     for part in parts.iter() {
         let ordinal = match shipped_parts {
@@ -699,11 +713,18 @@ fn parse_rows_with_context(
             source_offset,
             &mut events,
         )?;
+        let continues_after_summary = opencode_is_compaction_summary(&message_data, role)
+            && message_data
+                .get("parentID")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| auto_compacted.contains(parent));
         if let Some(reason) = opencode_turn_end(
             &message_data,
             &part_data,
             last_part_of_message.get(message.id.as_str()) == Some(&part.id.as_str()),
-        ) {
+        )
+        .filter(|_| !continues_after_summary)
+        {
             events.push(ParsedEvent {
                 item: ItemFacts::turn_end(reason),
                 uuid: stable_event_uuid(provider_session_id, &part.id, "turn_end"),
@@ -1928,7 +1949,16 @@ fn extract_events_from_part(
             } else {
                 ItemFacts::default()
             };
-            let role_enum = event_role(role);
+            // OpenCode's own text on a user message (`synthetic`: the
+            // continuation after an automatic compaction, attached file
+            // reads): its terminal never shows it as the person's words.
+            let synthetic =
+                role == "user" && part_data.get("synthetic").and_then(Value::as_bool) == Some(true);
+            let role_enum = if synthetic {
+                Role::System
+            } else {
+                event_role(role)
+            };
             let content_text = if role_enum == Role::User {
                 crate::pipeline::parser::strip_longhouse_continuation_wrapper(text)
                     .unwrap_or(text)
@@ -3346,8 +3376,8 @@ mod tests {
         }));
     }
 
-    /// The fixture's shapes come from OpenCode's SDK types (CompactionPart;
-    /// AssistantMessage `summary`): no local session had compacted yet.
+    /// The fixture is what opencode 1.19.6 wrote for a `/compact` and an
+    /// automatic compaction mid-turn (`make prove opencode/helm:compaction`).
     #[test]
     fn parse_opencode_renders_compaction_as_marker_and_summary_rows() {
         let temp = tempfile::tempdir().unwrap();
@@ -3383,34 +3413,59 @@ mod tests {
         drop(conn);
 
         let result = parse_opencode_session(&db_path, "ses_test").unwrap();
-        let marker = result
+        let markers: Vec<&ParsedEvent> = result
             .events
             .iter()
-            .find(|event| event.raw_type == "opencode_compaction")
-            .expect("compaction marker row");
-        assert_eq!(marker.role, Role::System);
-        let mut expected_marker = CompactionFacts::new("msg_c1", CompactionPart::Marker);
-        expected_marker.trigger = Some("auto".to_string());
-        assert_eq!(marker.item, ItemFacts::compaction(expected_marker));
+            .filter(|event| event.raw_type == "opencode_compaction")
+            .collect();
+        let summaries: Vec<&ParsedEvent> = result
+            .events
+            .iter()
+            .filter(|event| event.raw_type == "opencode_compaction_summary")
+            .collect();
+        assert_eq!(
+            (markers.len(), summaries.len()),
+            (2, 2),
+            "one marker and one summary per compaction"
+        );
 
-        let summary = result
-            .events
-            .iter()
-            .find(|event| event.raw_type == "opencode_compaction_summary")
-            .expect("compaction summary row");
-        assert_eq!(summary.role, Role::System);
-        // Paired with the requesting message through `parentID`; the prompt
-        // the compaction read is input plus cache reads and writes.
-        let mut expected_summary = CompactionFacts::new("msg_c1", CompactionPart::Summary);
-        expected_summary.summary = Some(CompactionSummary::Text);
-        expected_summary.pre_tokens = Some(151_200);
-        expected_summary.derived = vec!["pre_tokens".to_string()];
-        expected_summary.summary_tokens = Some(900);
-        assert_eq!(summary.item, ItemFacts::compaction(expected_summary));
-        assert!(summary
-            .content_text
-            .as_deref()
-            .is_some_and(|text| text.contains("We fixed the queue")));
+        // (key, trigger, before, summary size, summary words): input plus
+        // cache reads and writes of the summarising call, and its output.
+        let expected = [
+            ("msg_03", "manual", 151_200, 900, "about to ship"),
+            ("msg_07", "auto", 61_000, 700, "ran the check command"),
+        ];
+        for ((marker, summary), (key, trigger, pre, size, words)) in
+            markers.iter().zip(&summaries).zip(expected)
+        {
+            assert_eq!(marker.role, Role::System);
+            let mut expected_marker = CompactionFacts::new(key, CompactionPart::Marker);
+            expected_marker.trigger = Some(trigger.to_string());
+            assert_eq!(marker.item, ItemFacts::compaction(expected_marker));
+
+            assert_eq!(summary.role, Role::System);
+            let mut expected_summary = CompactionFacts::new(key, CompactionPart::Summary);
+            expected_summary.summary = Some(CompactionSummary::Text);
+            expected_summary.pre_tokens = Some(pre);
+            expected_summary.derived = vec!["pre_tokens".to_string()];
+            expected_summary.summary_tokens = Some(size);
+            assert_eq!(summary.item, ItemFacts::compaction(expected_summary));
+            assert!(summary
+                .content_text
+                .as_deref()
+                .is_some_and(|text| text.contains(words)));
+            let fact = result
+                .provider_facts
+                .iter()
+                .find(|fact| {
+                    fact.kind == "context.compaction" && fact.source_offset == summary.source_offset
+                })
+                .expect("compaction fact at the summary");
+            assert_eq!(
+                fact.payload,
+                serde_json::json!({"pre_tokens": pre, "summary_tokens": size})
+            );
+        }
         assert!(
             !result
                 .events
@@ -3419,19 +3474,59 @@ mod tests {
                     && event
                         .content_text
                         .as_deref()
-                        .is_some_and(|text| text.contains("We fixed the queue"))),
-            "the summary is not an assistant reply"
+                        .is_some_and(|text| text.contains("## Objective"))),
+            "a summary is not an assistant reply"
         );
 
-        let fact = result
-            .provider_facts
+        // OpenCode's continuation after the automatic compaction is its own
+        // text, which its terminal never shows as the person's.
+        let continuation = result
+            .events
             .iter()
-            .find(|fact| fact.kind == "context.compaction")
-            .expect("compaction fact");
-        assert_eq!(fact.source_offset, summary.source_offset);
+            .find(|event| {
+                event
+                    .content_text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Continue if you have next steps"))
+            })
+            .expect("continuation row");
+        assert_eq!(continuation.role, Role::System);
+        // The fixture database already holds one earlier exchange.
+        let typed: Vec<&str> = result
+            .events
+            .iter()
+            .filter(|event| event.role == Role::User)
+            .filter_map(|event| event.content_text.as_deref())
+            .collect();
         assert_eq!(
-            fact.payload,
-            serde_json::json!({"pre_tokens": 151_200, "summary_tokens": 900})
+            typed[typed.len() - 3..],
+            ["check the queue", "run the check command", "thanks"]
+        );
+        assert!(!typed.iter().any(|text| text.starts_with("Continue if")));
+
+        // Turns end after the warm-up, after /compact (OpenCode stops there),
+        // after the answer that follows the automatic compaction, and at the
+        // end; never at the automatic compaction's summary (OpenCode goes on).
+        let part_time = |id: &str| {
+            let part = fixture["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|part| part["id"] == id)
+                .unwrap();
+            timestamp_from_ms(part["time"].as_i64().unwrap())
+        };
+        let ends: Vec<_> = result
+            .events
+            .iter()
+            .filter(|event| event.item.kind == Some(crate::pipeline::items::ItemKind::TurnEnd))
+            .map(|event| event.timestamp)
+            .filter(|at| *at >= part_time("prt_01"))
+            .collect();
+        assert_eq!(
+            ends,
+            ["prt_04", "prt_08", "prt_20", "prt_24"].map(part_time),
+            "the automatic compaction's summary (prt_16) ends no turn"
         );
     }
 

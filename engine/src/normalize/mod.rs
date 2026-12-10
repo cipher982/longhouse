@@ -39,7 +39,9 @@ pub(crate) mod render;
 // provider's numbers); Claude markers drop their `[trigger=…]` label text.
 // v10: an Antigravity step is never timed before the step the provider put
 // ahead of it, so a message sent mid-turn sorts at its step_index.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v10";
+// v11: OpenCode's synthetic user text (the continuation after an automatic
+// compaction) is a system row, and that compaction's summary ends no turn.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v11";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

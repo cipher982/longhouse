@@ -526,14 +526,17 @@ mod compaction_tests {
     }
 
     /// Cursor's summary is a user blob flagged `providerOptions.cursor.isSummary`
-    /// (7 in 260 stores, 2026-11-15). It rendered as a user bubble; it is the
-    /// provider's compaction. Spec: control-plane/docs/specs/context-compaction.md.
+    /// whose content is one string (114 real blobs, 2026-12-10). It rendered as a
+    /// user bubble; it is the provider's compaction. Spec:
+    /// control-plane/docs/specs/context-compaction.md.
     #[test]
     fn summary_blob_renders_as_a_compaction_row_not_a_user_message() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../../tests/fixtures/golden/cursor/store_compaction.json"
         ))
         .unwrap();
+        // The root Cursor writes at a compaction: the in-progress prompt, then
+        // the summary, then the continuation.
         let selected = vec![
             blob(
                 0,
@@ -541,8 +544,17 @@ mod compaction_tests {
                 serde_json::json!({"role": "user", "content": [{"type": "text", "text": "<user_query>fix the queue</user_query>"}]}),
             ),
             blob(1, "b-summary", fixture["message"].clone()),
+            blob(
+                2,
+                "b-next",
+                serde_json::json!({"role": "assistant", "content": [{"type": "text", "text": "Carrying on."}]}),
+            ),
         ];
-        let roots = vec!["b-typed".to_string(), "b-summary".to_string()];
+        let roots = vec![
+            "b-typed".to_string(),
+            "b-summary".to_string(),
+            "b-next".to_string(),
+        ];
         let records = render_cursor_records(
             Some(&roots),
             &selected,
@@ -565,5 +577,14 @@ mod compaction_tests {
             .content_text
             .as_deref()
             .is_some_and(|text| text.contains("The queue fix is in progress.")));
+        assert_eq!(
+            records
+                .iter()
+                .filter(|record| record.item.compaction.is_some())
+                .count(),
+            1,
+            "one record per compaction"
+        );
+        assert_eq!(records[2].role, "assistant");
     }
 }
