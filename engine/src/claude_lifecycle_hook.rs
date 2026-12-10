@@ -3993,7 +3993,7 @@ mod tests {
                                     .ok()?;
                             payload["state"].as_str().map(str::to_string)
                         })
-                        .last()
+                        .next_back()
                 })
                 .collect()
         })
