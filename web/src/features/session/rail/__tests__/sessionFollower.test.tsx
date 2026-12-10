@@ -205,7 +205,8 @@ describe("session follower", () => {
     await settle(3_000);
     expect(api.fetchAgentSessionProjection).not.toHaveBeenCalled();
     expect(api.fetchAgentSessionWorkspace).not.toHaveBeenCalled();
-    // Its page kept it current while open: closing it costs no read.
+    // Its page kept it current while open (here, by hand): closing it costs no read.
+    act(() => holdPages(queryClient, "a", 32, 6));
     followed.rerender({ list: ["a"], open: null });
     await settle(3_000);
     expect(api.fetchAgentSessionProjection).not.toHaveBeenCalled();
@@ -336,6 +337,22 @@ describe("session follower", () => {
     expect(api.fetchAgentSessionWorkspace.mock.calls.length + api.fetchAgentSessionProjection.mock.calls.length).toBe(reads);
   });
 
+  it("holds what it follows while the next list is still loading", async () => {
+    const queryClient = new QueryClient();
+    for (const id of ["a", "b", "c"]) server.set(id, { rows: 3, revision: 1 });
+    setListed(queryClient, { a: 1, b: 1, c: 1 });
+    const timeline = follow(queryClient, ["a", "b", "c"]);
+    await settle(3_000);
+    const reads = api.fetchAgentSessionWorkspace.mock.calls.length + api.fetchAgentSessionProjection.mock.calls.length;
+    // The session page's rail lists only the open session until its list arrives.
+    timeline.unmount();
+    const rail = follow(queryClient, ["a"], "a");
+    await settle(2_000);
+    rail.rerender({ list: ["a", "b", "c"], open: "a" });
+    await settle(3_000);
+    expect(api.fetchAgentSessionWorkspace.mock.calls.length + api.fetchAgentSessionProjection.mock.calls.length).toBe(reads);
+  });
+
   it("forgets a session that leaves the list, so it is warmed again when it returns", async () => {
     const queryClient = new QueryClient();
     server.set("a", { rows: 3, revision: 1 });
@@ -397,6 +414,66 @@ describe("session follower", () => {
     follow(queryClient, ids, "s0");
     await settle(5_000);
     expect(api.fetchAgentSessionWorkspace.mock.calls.map(([id]) => id)).toEqual(ids.slice(1));
+  });
+
+  it("holds a session again after it closes, past the idle expiry", async () => {
+    const queryClient = new QueryClient();
+    server.set("a", { rows: 3, revision: 1 });
+    setListed(queryClient, { a: 1 });
+    const followed = follow(queryClient, ["a"]);
+    await settle(2_000);
+    followed.rerender({ list: ["a"], open: "a" });
+    await settle(1_000);
+    followed.rerender({ list: ["a"], open: null });
+    await settle(6 * 60_000);
+    expect(heldRows(queryClient, "a")).toBe(3);
+  });
+
+  it("reads a session that closed before its page caught up", async () => {
+    const queryClient = new QueryClient();
+    server.set("a", { rows: 30, revision: 5 });
+    holdPages(queryClient, "a", 30, 5);
+    setListed(queryClient, { a: 5 });
+    const followed = follow(queryClient, ["a"], "a");
+    // A wrote while open; the user left before the page read it.
+    server.set("a", { rows: 31, revision: 6 });
+    act(() => setListed(queryClient, { a: 6 }));
+    followed.rerender({ list: ["a"], open: null });
+    await settle(2_000);
+    expect(heldRows(queryClient, "a")).toBe(31);
+  });
+
+  it("warms from the network, never from a cached copy of the session", async () => {
+    const queryClient = new QueryClient();
+    // A hover prefetch a moment ago, before the session's first rows.
+    queryClient.setQueryData(["agent-session-workspace", "a", { limit: 200, branch_mode: "head" }], {
+      session: { id: "a" },
+      transcript_revision: 0,
+      projection: null,
+    });
+    server.set("a", { rows: 2, revision: 1 });
+    setListed(queryClient, { a: 1 });
+    follow(queryClient, ["a"]);
+    await settle(2_000);
+    expect(heldRows(queryClient, "a")).toBe(2);
+  });
+
+  it("starts no reads while no list is mounted", async () => {
+    const queryClient = new QueryClient();
+    const ids = ["a", "b", "c", "d"];
+    for (const id of ids) server.set(id, { rows: 3, revision: 1 });
+    setListed(queryClient, Object.fromEntries(ids.map((id) => [id, 1])));
+    api.fetchAgentSessionWorkspace.mockImplementation(async (id: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return { session: { id }, transcript_revision: 1, projection: page(id, 3, 1) } as unknown as AgentSessionWorkspaceResponse;
+    });
+    const followed = follow(queryClient, ids);
+    await settle(100);
+    const started = api.fetchAgentSessionWorkspace.mock.calls.length;
+    expect(started).toBeGreaterThan(0);
+    followed.unmount();
+    await settle(3_000);
+    expect(api.fetchAgentSessionWorkspace.mock.calls.length).toBe(started);
   });
 
   it("is one follower per client: two lists do not read a session twice", async () => {

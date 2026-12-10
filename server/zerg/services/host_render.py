@@ -433,9 +433,24 @@ async def _link_sends(catalog: CatalogClient, session_id: str, records: list[Any
 
 def _wake_clients(session_id: str, *, provider: str) -> None:
     """Tell open timelines and detail pages that what this session serves changed."""
-    from zerg.services.session_pubsub import publish_session_transcript_rewrite
+    from datetime import UTC
+    from datetime import datetime
 
-    publish_session_transcript_rewrite(session_id=session_id, provider=provider, source="host_render")
+    from zerg.services.session_pubsub import TOPIC_TIMELINE
+    from zerg.services.session_pubsub import get_pubsub
+    from zerg.services.session_pubsub import topic_session
+
+    payload = {
+        "session_id": session_id,
+        "kind": "ingest",
+        "events_inserted": 0,
+        "provider": provider,
+        "source": "host_render",
+        "server_fanout_at_ms": int(datetime.now(UTC).timestamp() * 1000),
+    }
+    bus = get_pubsub()
+    bus.publish(topic_session(session_id), payload)
+    bus.publish(TOPIC_TIMELINE, payload)
     # A host render can give a session the first user message its title
     # obligation was waiting for; ingest's own title check never sees it.
     from zerg.services.storage_session_titles import request_storage_title_reconcile

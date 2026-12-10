@@ -930,18 +930,25 @@ test.describe("Sessions Page", () => {
       source_path: `/tmp/${project}.jsonl`,
       source_offset: 0,
     });
+    // Codex, not Claude: a Claude session is rewritten again by the semantic
+    // projector some time after ingest (a revision move with no new rows,
+    // backend-tested in test_semantic_v2_projector.py). Under a busy suite
+    // that lands after any settle window and makes the page's read legitimate.
+    const provider = "codex";
     const firstText = `follow-a-first-${suffix}`;
     const laterText = `follow-a-later-${suffix}`;
     const otherText = `follow-b-${suffix}`;
     const aId = randomUUID();
     await ingestSession(request, {
       id: aId,
+      provider,
       project,
       started_at: at(0),
       ended_at: null,
       events: [{ ...event(firstText, at(0)), role: "user" }],
     });
     const bId = await ingestSession(request, {
+      provider,
       project,
       started_at: at(1),
       ended_at: null,
@@ -971,6 +978,7 @@ test.describe("Sessions Page", () => {
     });
     await ingestSession(request, {
       id: aId,
+      provider,
       project,
       started_at: at(0),
       ended_at: null,

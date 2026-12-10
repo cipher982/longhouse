@@ -72,9 +72,12 @@ export function classifyWorkspaceChange(
         return "tool_result";
       case "transcript_preview":
         return "text_delta";
+      // Not activity in the session (transcript_rewrite: the server rewrote
+      // stored rows).
       case "read_update":
       case "title_update":
       case "input_queued":
+      case "transcript_rewrite":
         return null;
       default:
         return "state";

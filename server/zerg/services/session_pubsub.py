@@ -458,17 +458,20 @@ def publish_session_runtime_update(
 def publish_session_transcript_rewrite(*, session_id: str, provider: str | None, source: str) -> None:
     """Wake session and timeline subscribers after the server rewrote a session's stored rows.
 
-    A host render or a semantic projection repair raises the session's
-    transcript_revision without an ingest. Without this wake an open page and
-    every session list keep the old revision until some later write, so a
-    client that follows the list (or an open page that attaches later) never
-    learns the rows moved. It is an ingest wake with no rows inserted: clients
-    read the rows since what they hold.
+    A semantic projection repair runs seconds after a Claude ingest and raises
+    the session's transcript_revision again, with no ingest of its own. Without
+    this wake an open page and every session list keep the older revision until
+    some later write, so a session's last turn ends with its served revision
+    ahead of what every client was told.
+
+    Not an ingest wake: no rows were added, so the stream pushes no row window
+    and a live reply preview is not retired. The stream attaches the current
+    transcript_revision, and a client reads the rows since what it holds only
+    when that is newer.
     """
     payload = {
         "session_id": session_id,
-        "kind": "ingest",
-        "events_inserted": 0,
+        "kind": "transcript_rewrite",
         "provider": provider,
         "source": source,
         "server_fanout_at_ms": int(datetime.now(timezone.utc).timestamp() * 1000),

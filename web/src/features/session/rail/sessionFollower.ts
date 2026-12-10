@@ -44,7 +44,7 @@ import type {
 
 /** How many listed sessions are followed, in list order. */
 export const FOLLOW_COUNT = 20;
-/** At most this many reads in flight at once. */
+/** At most this many sessions read at once (each a delta read and a header read). */
 export const FOLLOW_CONCURRENCY = 2;
 /** At most one read per session per this window; a busy turn's writes coalesce into it. */
 export const FOLLOW_MIN_GAP_MS = 1_000;
@@ -143,20 +143,6 @@ export class SessionFollower {
   }
 
   private recompute(): void {
-    if (this.registrations.size === 0) {
-      this.unsubscribeCache?.();
-      this.unsubscribeCache = null;
-      this.cancelPump();
-      if (this.releaseTimer === null) {
-        this.releaseTimer = window.setTimeout(() => {
-          this.releaseTimer = null;
-          if (this.registrations.size === 0) this.follow([], new Set());
-        }, FOLLOW_RELEASE_GRACE_MS);
-      }
-      return;
-    }
-    if (this.releaseTimer !== null) window.clearTimeout(this.releaseTimer);
-    this.releaseTimer = null;
     const ordered: string[] = [];
     const seen = new Set<string>();
     const open = new Set<string>();
@@ -170,7 +156,26 @@ export class SessionFollower {
       }
     }
     // The open session is its page's to follow, and does not take a place.
-    this.follow(ordered.filter((id) => !open.has(id)).slice(0, FOLLOW_COUNT), open);
+    const followedIds = ordered.filter((id) => !open.has(id)).slice(0, FOLLOW_COUNT);
+    // No list, or one still loading (the rail lists only the open session
+    // until its list arrives): hold what is followed for a moment instead of
+    // dropping it, so the list that arrives next finds it held.
+    if (followedIds.length === 0) {
+      this.trackOpen(open);
+      this.unsubscribeCache?.();
+      this.unsubscribeCache = null;
+      this.cancelPump();
+      if (this.releaseTimer === null) {
+        this.releaseTimer = window.setTimeout(() => {
+          this.releaseTimer = null;
+          if (!this.following()) this.follow([], new Set());
+        }, FOLLOW_RELEASE_GRACE_MS);
+      }
+      return;
+    }
+    if (this.releaseTimer !== null) window.clearTimeout(this.releaseTimer);
+    this.releaseTimer = null;
+    this.follow(followedIds, open);
     this.unsubscribeCache ??= this.queryClient.getQueryCache().subscribe((event) => {
       // A list frame moved a listed revision (or added a row): look again.
       if (event.type === "updated" && event.query.queryKey[0] === "agent-sessions") this.requestPump();
@@ -178,15 +183,16 @@ export class SessionFollower {
     this.requestPump();
   }
 
+  /** Whether any registered list has a session to follow besides the open one. */
+  private following(): boolean {
+    const open = new Set<string>();
+    for (const { activeSessionId } of this.registrations.values()) if (activeSessionId) open.add(activeSessionId);
+    for (const { ids } of this.registrations.values()) if (ids.some((id) => id && !open.has(id))) return true;
+    return false;
+  }
+
   private follow(followedIds: string[], open: Set<string>): void {
-    // A session that just closed was kept current by its page: it stands at
-    // the listed revision, and is read again only when that moves.
-    for (const id of this.open) {
-      if (open.has(id)) continue;
-      if (this.holdsPages(id)) this.readAt.set(id, listedTranscriptRevision(this.queryClient, id));
-      else this.readAt.delete(id);
-    }
-    this.open = open;
+    this.trackOpen(open);
     this.followed = followedIds;
     const followed = new Set(followedIds);
     for (const [id, release] of this.pins) {
@@ -197,6 +203,22 @@ export class SessionFollower {
     for (const entries of [this.readAt, this.failures, this.lastStart]) {
       for (const id of [...entries.keys()]) if (!followed.has(id)) entries.delete(id);
     }
+    // A session that was open had its pin released to its page; hold it again.
+    for (const id of followedIds) this.pin(id);
+  }
+
+  private trackOpen(open: Set<string>): void {
+    // A session that just closed was kept current by its page: when what it
+    // holds reached the listed revision it stands there, and is read again
+    // only when that moves. Closed mid-update (or still on a disk copy), it
+    // is read now.
+    for (const id of this.open) {
+      if (open.has(id)) continue;
+      const listed = listedTranscriptRevision(this.queryClient, id);
+      if (this.holdsPages(id) && this.reached(id, listed)) this.readAt.set(id, listed);
+      else this.readAt.delete(id);
+    }
+    this.open = open;
   }
 
   private holdsPages(sessionId: string): boolean {
@@ -220,7 +242,8 @@ export class SessionFollower {
   }
 
   private requestPump(): void {
-    if (!this.running || this.pumpHandle !== null) return;
+    // No list mounted (inside the release grace): hold, read nothing more.
+    if (!this.running || this.followed.length === 0 || this.releaseTimer !== null || this.pumpHandle !== null) return;
     this.pumpHandle = requestIdle(() => {
       this.pumpHandle = null;
       this.pump();
@@ -247,7 +270,7 @@ export class SessionFollower {
   }
 
   private pump(): void {
-    if (!this.running) return;
+    if (!this.running || this.releaseTimer !== null) return;
     const now = Date.now();
     let soonest: number | null = null;
     for (const sessionId of this.followed) {
@@ -327,9 +350,12 @@ export class SessionFollower {
 
   /** First read of a session nothing holds: the page's own first read, seeding its pages as the page would. */
   private async warm(sessionId: string): Promise<boolean> {
-    const workspace = await this.queryClient.fetchQuery(
-      agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE),
-    );
+    // Fresh, never a cached copy: a hover prefetch or an earlier warm of an
+    // empty session may hold one older than the revision this read is for.
+    const workspace = await this.queryClient.fetchQuery({
+      ...agentSessionWorkspaceQueryOptions(sessionId, FOLLOW_PAGE),
+      staleTime: 0,
+    });
     if (!this.holdsPages(sessionId) && workspace.projection) {
       this.queryClient.setQueryData<ProjectionPages>(pagesKey(sessionId), {
         pages: [workspace.projection],

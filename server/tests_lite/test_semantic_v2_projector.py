@@ -87,9 +87,10 @@ async def test_claude_semantic_repair_runs_from_claim_and_completes(monkeypatch,
         "projector.state.complete.v2",
     ]
     assert calls[-1][1]["completed_revision"] == 12
-    # A repair that rewrote rows raised the transcript revision: the session's
-    # page and every list are woken, or they keep the old revision.
-    if render_state == "ready" and updated_object_count:
+    # A completed repair raised the transcript revision (a resealed object
+    # does even with no updated rows): the session's page and every list are
+    # woken, or they keep the old revision.
+    if render_state == "ready":
         assert wakes == [{"session_id": session_id, "provider": "claude", "source": "semantic_projection"}]
     else:
         assert wakes == []

@@ -31,6 +31,7 @@ describe("classifyWorkspaceChange", () => {
     );
     expect(classifyWorkspaceChange({ transcript_preview: null, change_kind: "runtime" })).toBe("state");
     expect(classifyWorkspaceChange({ transcript_preview: null, change_kind: "read_update" })).toBeNull();
+    expect(classifyWorkspaceChange({ transcript_preview: null, change_kind: "transcript_rewrite" })).toBeNull();
     expect(classifyWorkspaceChange({ transcript_preview: null, change_kind: "title_update" })).toBeNull();
   });
 
