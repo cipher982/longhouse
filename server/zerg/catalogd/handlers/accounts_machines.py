@@ -312,7 +312,7 @@ class AccountsMachinesHandlersMixin(_DaemonHandlerBase):
         if type(include_revoked) is not bool:
             return self._error(request, "invalid_request", "include_revoked must be a boolean")
         assert self._store is not None
-        result = await self._run_store(
+        result = await self._run_read_store(
             self._store.list_devices,
             owner_id=owner_id,
             include_revoked=include_revoked,

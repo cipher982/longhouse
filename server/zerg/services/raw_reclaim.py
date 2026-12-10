@@ -23,6 +23,7 @@ import asyncio
 import hashlib
 import logging
 import time
+from collections.abc import Callable
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -39,6 +40,13 @@ logger = logging.getLogger(__name__)
 DEFAULT_MIN_AGE_DAYS = 7
 PLAN_MAX_OBJECTS = 5_000
 PAUSE_SECONDS = 0.05
+# The proof reads every retired object and its live counterparts. On cube's
+# NVMe (scheduler "none") nice and ionice do not order disk reads, so an
+# unpaced pass competes with catalogd's writes as an equal: on 2026-12-10 one
+# read ~15 GB in 12 minutes beside a recovery-point hash and catalogd commits
+# took seconds. The pass paces itself by compressed bytes read instead.
+DEFAULT_MAX_READ_BYTES_PER_SECOND = 8 * 1024 * 1024
+PROGRESS_EVERY_SOURCES = 500
 RECOVERY_DIR = ".longhouse-recovery"
 # The filesystem store is unbound; this name also skips the tenant check of a
 # decoded object, which an operator tool reading its own tenant does not need.
@@ -116,6 +124,8 @@ async def reclaim_retired_raw(
     dry_run: bool = False,
     max_sources: int | None = None,
     pause_seconds: float = PAUSE_SECONDS,
+    max_read_bytes_per_second: int | None = DEFAULT_MAX_READ_BYTES_PER_SECOND,
+    progress: Callable[[dict], None] | None = None,
 ) -> dict:
     """Walk every source with retired raw, prove and mark covered objects, then delete their files."""
 
@@ -135,6 +145,7 @@ async def reclaim_retired_raw(
         "bytes_freed": 0,
         "files_missing": 0,
         "files_unverifiable": 0,
+        "bytes_read": 0,
         "complete": False,
         "error": None,
     }
@@ -153,6 +164,13 @@ async def reclaim_retired_raw(
                 totals["sources_checked"] += 1
                 totals["objects_checked"] += len(source["candidates"])
                 covered, counts = await asyncio.to_thread(_prove_source, store, source)
+                totals["bytes_read"] += sum(int(ref["compressed_size"]) for ref in (*source["live"], *source["candidates"]))
+                if max_read_bytes_per_second:
+                    ahead = totals["bytes_read"] / max_read_bytes_per_second - (time.monotonic() - started)
+                    if ahead > 0:
+                        await asyncio.sleep(ahead)
+                if progress is not None and totals["sources_checked"] % PROGRESS_EVERY_SOURCES == 0:
+                    progress({**totals, "elapsed_seconds": round(time.monotonic() - started, 1)})
                 totals["objects_unique"] += counts["objects_unique"]
                 totals["objects_unreadable"] += counts["objects_unreadable"]
                 totals["sources_live_unreadable"] += 1 if counts["live_unreadable"] else 0
@@ -202,4 +220,4 @@ async def reclaim_retired_raw(
     return totals
 
 
-__all__ = ["DEFAULT_MIN_AGE_DAYS", "reclaim_cutoff", "reclaim_retired_raw", "recovery_point_floor"]
+__all__ = ["DEFAULT_MAX_READ_BYTES_PER_SECOND", "DEFAULT_MIN_AGE_DAYS", "reclaim_cutoff", "reclaim_retired_raw", "recovery_point_floor"]

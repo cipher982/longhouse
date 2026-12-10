@@ -564,6 +564,12 @@ async def _start_runtime_services(
                     logger.info("Render reclaim loop started")
                 except Exception:
                     logger.exception("Failed to start render reclaim loop")
+                try:
+                    from zerg.services.io_ledger import run_io_ledger_loop
+
+                    app.state.io_ledger_task = asyncio.create_task(run_io_ledger_loop(), name="io-ledger")
+                except Exception:
+                    logger.exception("Failed to start io ledger loop")
 
             # WAL checkpoints
             if not _settings.testing:

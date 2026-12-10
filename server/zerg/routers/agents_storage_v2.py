@@ -1670,6 +1670,13 @@ async def _commit_admitted_envelope(
         if committed.get("created") is True:
             committed_bytes = int(sealed.compressed_size) + (int(sealed_render.compressed_size) if sealed_render is not None else 0)
             _record_committed_storage_bytes(committed_bytes, source_bytes=int(sealed.uncompressed_size))
+            from zerg.services.io_ledger import record_ingest
+
+            record_ingest(
+                source_bytes=int(sealed.uncompressed_size),
+                stored_bytes=committed_bytes,
+                wire_bytes=_declared_body_bytes(request),
+            )
             parent_session_id = committed.get("delegation_parent_session_id")
             _publish_storage_ingest_wake(
                 session_id=str(spec.session_id),

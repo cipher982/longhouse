@@ -355,6 +355,9 @@ def db_reclaim_retired_raw(
     min_age_days: int = typer.Option(7, "--min-age-days", min=1, help="Only rows retired at least this many days ago."),
     max_sources: int | None = typer.Option(None, "--max-sources", min=1, help="Stop after this many sources (default: all)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Prove and count only; mark and delete nothing."),
+    max_read_mb_per_second: float = typer.Option(
+        8.0, "--max-read-mb-per-second", min=0.0, help="Pace the proof's reads (0: unpaced). nice/ionice do not order NVMe reads."
+    ),
 ) -> None:
     """Delete files of retired raw objects whose every record is in live raw of the same source.
 
@@ -385,6 +388,8 @@ def db_reclaim_retired_raw(
                 retired_before=retired_before,
                 dry_run=dry_run,
                 max_sources=max_sources,
+                max_read_bytes_per_second=int(max_read_mb_per_second * 1024 * 1024) or None,
+                progress=lambda totals: typer.echo(json.dumps(totals, sort_keys=True), err=True),
             )
         finally:
             await catalog.close()
@@ -393,6 +398,28 @@ def db_reclaim_retired_raw(
     typer.echo(json.dumps(result, indent=2, sort_keys=True))
     if result.get("error") or result.get("files_unverifiable"):
         raise typer.Exit(code=1)
+
+
+@db_app.command(name="io-report")
+def db_io_report(
+    hours: float = typer.Option(24.0, "--hours", min=0.1, help="Summarize ledger rows from the last N hours."),
+) -> None:
+    """Where the tenant's disk bytes went: disk writes per transcript byte, by process and catalog operation.
+
+    Reads the io ledger the server appends every 10 minutes
+    (<data>/.longhouse-metrics/io-ledger.jsonl). Prints JSON.
+    """
+
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+
+    from zerg.services.io_ledger import read_rows
+    from zerg.services.io_ledger import summarize
+    from zerg.services.raw_object_workers import storage_v2_root
+
+    rows = read_rows(storage_v2_root().parent, since=datetime.now(UTC) - timedelta(hours=hours))
+    typer.echo(json.dumps(summarize(rows), indent=2, sort_keys=True))
 
 
 @db_app.command(name="sample-table-bytes")

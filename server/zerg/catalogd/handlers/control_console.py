@@ -321,7 +321,9 @@ class ControlConsoleHandlersMixin(_DaemonHandlerBase):
         if not _is_canonical_uuid(data["parent_session_id"]):
             return self._error(request, "invalid_request", "lookup.parent_session_id must be a canonical UUID")
         assert self._store is not None
-        return CatalogRpcResponse(id=request.id, result=await self._run_store(self._store.lookup_continuation_by_request_id, data=data))
+        return CatalogRpcResponse(
+            id=request.id, result=await self._run_read_store(self._store.lookup_continuation_by_request_id, data=data)
+        )
 
     async def _fallback_continuation_to_brief(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         if set(request.params) != {"fallback"} or not isinstance(request.params["fallback"], dict):
@@ -397,7 +399,7 @@ class ControlConsoleHandlersMixin(_DaemonHandlerBase):
         assert self._store is not None
         return CatalogRpcResponse(
             id=request.id,
-            result=await self._run_store(
+            result=await self._run_read_store(
                 self._store.list_starting_console_turns_for_device,
                 owner_id=owner_id,
                 device_id=str(device_id),

@@ -99,6 +99,7 @@ from zerg.catalogd.writer_lanes import WriterLanes
 from zerg.catalogd.writer_stats import CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT as CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT
 from zerg.catalogd.writer_stats import CATALOG_WRITER_MAX_DEPTH_DEFAULT as CATALOG_WRITER_MAX_DEPTH_DEFAULT
 from zerg.catalogd.writer_stats import CatalogWriterStats as CatalogWriterStats
+from zerg.catalogd.writer_stats import thread_write_chars
 from zerg.request_context import reset_request_id
 from zerg.request_context import set_request_id
 
@@ -756,6 +757,7 @@ class CatalogDaemon(
         started_at = time.perf_counter()
         queue_wait_ms = (started_at - enqueued_at) * 1000.0
         self._writer_stats.mark_active(label, queue_wait_ms)
+        chars_before = thread_write_chars()
         try:
             if deadline_ns is not None and time.monotonic_ns() > deadline_ns:
                 self._writer_stats.record_expired_before_execution()
@@ -764,6 +766,9 @@ class CatalogDaemon(
         finally:
             exec_ms = (time.perf_counter() - started_at) * 1000.0
             self._writer_stats.record(label, queue_wait_ms, exec_ms)
+            chars_after = thread_write_chars()
+            if chars_before is not None and chars_after is not None:
+                self._writer_stats.record_write_chars(label, chars_after - chars_before)
             if exec_ms >= self._writer_slow_ms:
                 logger.warning(
                     "catalogd writer held for %.0fms by %s (queue wait %.0fms, depth %d)",
@@ -1009,7 +1014,18 @@ class CatalogDaemon(
         if self._maintenance_executor is None:
             raise CatalogDaemonError("catalog maintenance executor is not ready")
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._maintenance_executor, lambda: operation(*args, **kwargs))
+        label = f"maintenance:{getattr(operation, '__name__', 'unknown')}"
+
+        def run():
+            before = thread_write_chars()
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                after = thread_write_chars()
+                if before is not None and after is not None:
+                    self._writer_stats.record_write_chars(label, after - before)
+
+        return await loop.run_in_executor(self._maintenance_executor, run)
 
     async def _run_repair_scan(self, operation, *args, **kwargs):
         if self._repair_executor is None:

@@ -27,6 +27,18 @@ AFTER_OPEN_WINDOW_S = 300.0
 LONG_HOLD_MS = 5_000.0
 
 
+def thread_write_chars() -> int | None:
+    """Bytes this thread has passed to write(2) so far, or None where /proc has no per-thread io (macOS)."""
+    try:
+        with open("/proc/thread-self/io", "rb") as handle:
+            for line in handle:
+                if line.startswith(b"wchar:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
 class CatalogWriterStats:
     """Queue wait and execution time for the single catalogd writer.
 
@@ -64,6 +76,10 @@ class CatalogWriterStats:
         self._queue_wait_buckets = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
         self._exec_buckets = [0] * (len(LATENCY_BUCKETS_SECONDS) + 1)
         self._queue_wait_sum_s = 0.0
+        # Bytes each operation passed to write(2) on its thread: WAL appends for
+        # writer operations, page copies for maintenance checkpoints. Lifetime
+        # counters; the io ledger diffs them.
+        self._write_chars: dict[str, int] = {}
         self._exec_sum_s = 0.0
         # The same exec histogram per label (labels are store function names,
         # a bounded set), so the speed page can rank writes by time held over
@@ -177,6 +193,7 @@ class CatalogWriterStats:
             "accepting": self._accepting,
             "after_open": self._after_open_unlocked(time.time()),
             "labels": labels,
+            "write_chars_by_op": dict(self._write_chars),
         }
 
     @property
@@ -214,6 +231,12 @@ class CatalogWriterStats:
         with self._lock:
             self._active_label = label
             self._active_since = time.perf_counter()
+
+    def record_write_chars(self, label: str, write_chars: int | None) -> None:
+        if write_chars is None or write_chars < 0:
+            return
+        with self._lock:
+            self._write_chars[label] = self._write_chars.get(label, 0) + write_chars
 
     def record(self, label: str, queue_wait_ms: float, exec_ms: float) -> None:
         with self._lock:
