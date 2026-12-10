@@ -158,10 +158,10 @@ def resolve_log_format(stream: object = None) -> str:
     explicit = os.getenv(LOG_FORMAT_ENV, "").strip().lower()
     if explicit in ("json", "text"):
         return explicit
-    stream = stream if stream is not None else sys.stdout
+    isatty = getattr(stream if stream is not None else sys.stdout, "isatty", None)
     try:
-        return "text" if stream.isatty() else "json"
-    except (AttributeError, ValueError):
+        return "text" if callable(isatty) and isatty() else "json"
+    except ValueError:
         return "json"
 
 

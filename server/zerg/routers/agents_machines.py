@@ -233,7 +233,8 @@ async def control_machine_archive_backlog(
         raise HTTPException(status_code=503, detail=command.error or "Machine control command failed")
     message = dict(command.message or {})
     if not message.get("ok"):
-        error = message.get("error") if isinstance(message.get("error"), dict) else {}
+        raw_error = message.get("error")
+        error = raw_error if isinstance(raw_error, dict) else {}
         raise HTTPException(
             status_code=424,
             detail={

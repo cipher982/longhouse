@@ -14,6 +14,7 @@ import time
 import uuid
 from contextvars import ContextVar
 from contextvars import Token
+from typing import TypeGuard
 
 REQUEST_ID_HEADER = "X-Longhouse-Request-Id"
 
@@ -35,7 +36,7 @@ def new_request_id() -> str:
     return str(uuid.UUID(int=value))
 
 
-def is_valid_request_id(value: object) -> bool:
+def is_valid_request_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and _VALID_REQUEST_ID.fullmatch(value) is not None
 
 
