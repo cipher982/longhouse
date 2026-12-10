@@ -89,6 +89,20 @@ describe("compaction rows in the timeline", () => {
     expect(model.eventIdToSelectionKey.get(2)).toBe("compaction:1");
   });
 
+  it("keeps the numbers when they sit on the summary row (OpenCode)", () => {
+    const items = [
+      event(1, { interaction_kind: "compaction_boundary", content_text: "Conversation compacted" }),
+      event(2, {
+        interaction_kind: "compaction_boundary",
+        content_text: SUMMARY,
+        compaction: { pre_tokens: 151_200, post_tokens: 900, micro: false },
+      }),
+    ];
+    const rows = presentTranscript({ items }).filter((row) => row.kind === "compaction");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ subtitle: "151.2k → 900 tokens", body: SUMMARY });
+  });
+
   it("keeps two separate compactions as two rows", () => {
     const model = buildTimelineModel([
       event(1, { interaction_kind: "compaction_boundary", content_text: SUMMARY }),

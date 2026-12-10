@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-NW1JX8SiSuPRO5e6A49KqmweSoLjzAMI/xOYWJ7kfmE='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-RRDbWnKPhAUbahcToohZ/f0zQLnME03MXnvlJKnZj9s='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5234,8 +5234,9 @@ summary:has(> .run-dot) {
 		const summarySource = ownIsSummary ? ownText : summaryEvent?.content_text;
 		const summary = isCompactionSummaryText(summarySource) ? (summarySource ?? "").trim() : null;
 		const legacy = ownIsSummary ? null : summarizeCompactionNotice(ownText);
-		const micro = event.compaction?.micro ?? legacy?.title === "Context microcompacted";
-		const detail = (event.compaction ? structuredDetail(event.compaction) : null) ?? legacy?.detail ?? null;
+		const facts = event.compaction ?? summaryEvent?.compaction ?? null;
+		const micro = facts?.micro ?? legacy?.title === "Context microcompacted";
+		const detail = (facts ? structuredDetail(facts) : null) ?? legacy?.detail ?? null;
 		return {
 			title: micro ? "Context microcompacted" : "Context compacted",
 			detail,

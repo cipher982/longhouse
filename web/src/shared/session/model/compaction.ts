@@ -54,7 +54,7 @@ function structuredDetail(facts: AgentEventCompaction): string | null {
 
 export function describeCompaction(
   event: Pick<AgentEvent, "content_text" | "compaction">,
-  summaryEvent?: Pick<AgentEvent, "content_text"> | null,
+  summaryEvent?: Pick<AgentEvent, "content_text" | "compaction"> | null,
 ): CompactionDescription {
   const ownText = event.content_text ?? "";
   const ownIsSummary = isCompactionSummaryText(ownText);
@@ -62,8 +62,11 @@ export function describeCompaction(
   const summary = isCompactionSummaryText(summarySource) ? (summarySource ?? "").trim() : null;
   // Rows stored before the fact was served carry their numbers in the label.
   const legacy = ownIsSummary ? null : summarizeCompactionNotice(ownText);
-  const micro = event.compaction?.micro ?? legacy?.title === "Context microcompacted";
-  const detail = (event.compaction ? structuredDetail(event.compaction) : null) ?? legacy?.detail ?? null;
+  // The fact sits on whichever row the provider wrote it at: Claude's marker,
+  // OpenCode's summary.
+  const facts = event.compaction ?? summaryEvent?.compaction ?? null;
+  const micro = facts?.micro ?? legacy?.title === "Context microcompacted";
+  const detail = (facts ? structuredDetail(facts) : null) ?? legacy?.detail ?? null;
   return {
     title: micro ? "Context microcompacted" : "Context compacted",
     detail,
