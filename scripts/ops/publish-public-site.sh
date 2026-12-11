@@ -195,7 +195,8 @@ previous="$(printf '%s\n' "$switch_out" | sed -n 's/^previous=//p' | tail -n 1)"
 previous_commit="$(printf '%s\n' "$switch_out" | sed -n 's/^previous-commit=//p' | tail -n 1)"
 echo "previous release: ${previous:-none}${previous_commit:+ (build $previous_commit)}"
 
-# 2. Verify. On failure, switch back to the previous release and verify that.
+# 2. Verify. On failure, switch back to the previous release, move the failed
+# one aside so the next run uploads it fresh, and verify the previous one.
 if ! verified="$(verify_live "$SHA")"; then
   echo "verify failed: $verified" >&2
   if [ -z "$previous" ] || [ "$previous" = "$RELEASES_NAME/$SHORT_SHA" ]; then
@@ -207,7 +208,10 @@ if ! verified="$(verify_live "$SHA")"; then
     test -d '$previous' || { echo 'previous release $previous is gone' >&2; exit 1; }
     ln -sfn '$previous' longhouse-site.next
     mv -T longhouse-site.next longhouse-site
-    echo \"rolled back: longhouse-site -> \$(readlink longhouse-site)\""
+    echo \"rolled back: longhouse-site -> \$(readlink longhouse-site)\"
+    rm -rf '$RELEASES_NAME/.bad-$SHORT_SHA'
+    mv -T '$RELEASES_NAME/$SHORT_SHA' '$RELEASES_NAME/.bad-$SHORT_SHA'
+    echo 'moved the failed release to $RELEASES_NAME/.bad-$SHORT_SHA, so a retry uploads it again'"
   remote_root "$ROLLBACK" >&2
   if again="$(verify_live "$previous_commit")"; then
     echo "ROLLED BACK: $SHORT_SHA failed verification, so $SITE_URL/ serves the previous release $previous again (build ${previous_commit:-unknown})" >&2
