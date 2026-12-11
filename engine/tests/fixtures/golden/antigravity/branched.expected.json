@@ -1,0 +1,511 @@
+{
+  "event_count": 60,
+  "events": [
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "generic"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "send_message",
+      "tool_input_json": {
+        "Message": "Done.",
+        "Recipient": "99999999-9999-4999-8999-999999999999"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "send_message"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_assistant",
+      "content_text": "Reply 3: published and verified.",
+      "item": {
+        "phase": "final",
+        "phase_source": "derived"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_turn_end",
+      "item": {
+        "end_reason": "completed",
+        "kind": "turn_end"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-07T21:48:10Z sender=99999999-9999-4999-8999-999999999999 priority=MESSAGE_PRIORITY_HIGH content=Please publish update 4 to the public site and reply with the commit.\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-07T21:48:10Z sender=system priority=MESSAGE_PRIORITY_LOW content=Please publish update 5 to the public site and reply with the commit.\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 205.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "read_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/notes-0.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "read_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/notes-1.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-205-2"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "read_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "read_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-209-0"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_system",
+      "content_text": "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-07T21:48:48Z sender=99999999-9999-4999-8999-999999999999 priority=MESSAGE_PRIORITY_HIGH content=Please publish update 10 to the public site and reply with the commit.\n</SYSTEM_MESSAGE>"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 204.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "read_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/notes-0.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "read_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/notes-1.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-204-2"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "read_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "read_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-208-0"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "read_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/notes-1.md"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "read_file"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 211.",
+      "item": {
+        "kind": "reasoning",
+        "provider_time": "2026-12-07T21:48:36.000000Z",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "write_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-0.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:48:36.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-1.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:48:36.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-2.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:48:36.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-3.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:48:36.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "write_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-0.html"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 218.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-218-0"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command",
+      "item": {
+        "outcome": "background"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 211.",
+      "item": {
+        "kind": "reasoning",
+        "provider_time": "2026-12-07T21:49:15.000000Z",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "write_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-0.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:49:15.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-1.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:49:15.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-2.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:49:15.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "edit_file",
+      "tool_input_json": {
+        "Path": "/home/user/project/page-3.html"
+      },
+      "item": {
+        "provider_time": "2026-12-07T21:49:15.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "write_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file"
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file",
+      "item": {
+        "outcome": "failed"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "edit_file",
+      "item": {
+        "outcome": "failed"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_task_notification",
+      "content_text": "Task id \"88888888-8888-4888-8888-888888888888/task-219\" finished with result:\nchecks passed (26)\n\nLog: file:///home/user/.gemini/antigravity-cli/brain/88888888-8888-4888-8888-888888888888/.system_generated/tasks/task-219.log"
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_assistant",
+      "content_text": "Reply 27: published and verified.",
+      "item": {
+        "phase": "final",
+        "phase_source": "derived",
+        "provider_time": "2026-12-07T21:50:04.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_turn_end",
+      "item": {
+        "end_reason": "completed",
+        "kind": "turn_end",
+        "provider_time": "2026-12-07T21:50:04.000000Z"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 217.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-217-0"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    },
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "antigravity_thinking",
+      "content_text": "Thinking about step 219.",
+      "item": {
+        "kind": "reasoning",
+        "visibility": "full"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "assistant",
+      "raw_type": "antigravity_tool_call",
+      "tool_name": "run_command",
+      "tool_input_json": {
+        "CommandLine": "make check-219-0"
+      }
+    },
+    {
+      "kind": "event",
+      "role": "tool",
+      "raw_type": "antigravity_tool_result",
+      "tool_name": "run_command"
+    }
+  ]
+}

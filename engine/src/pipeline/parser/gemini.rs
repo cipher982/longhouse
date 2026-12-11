@@ -312,9 +312,17 @@ pub(super) fn parse_gemini_json(source: &dyn SourceBytes, session_id: &str) -> R
                     _ => None,
                 })
                 .unwrap_or_else(|| message_index.to_string());
+            // A legacy `logs.json` holds every CLI session of one project, each
+            // numbering its messages from 0, so a message is named by its own
+            // session. The document's first session keeps the ids it always had.
+            let message_session = msg
+                .session_id
+                .as_deref()
+                .filter(|id| Uuid::parse_str(id).is_ok())
+                .unwrap_or(&canonical_session_id);
             Uuid::new_v5(
                 &Uuid::NAMESPACE_URL,
-                format!("gemini:{}:{}", canonical_session_id, key).as_bytes(),
+                format!("gemini:{}:{}", message_session, key).as_bytes(),
             )
             .to_string()
         };

@@ -333,6 +333,31 @@ fn golden_antigravity_legacy_json_basic() {
     run_golden_test(&base.join("basic.json"), &base.join("basic.expected.json"));
 }
 
+/// A legacy `logs.json` (real shape from 2025-06, text replaced) holds every
+/// CLI session of one project, each numbering its messages from 0. Every
+/// prompt is a row under its own id; the first session's ids are unchanged.
+#[test]
+fn golden_antigravity_legacy_logs_name_each_session_message() {
+    let base = fixtures_dir()
+        .join("golden")
+        .join("antigravity_legacy_json");
+    let input = base.join("logs.json");
+    run_golden_test(&input, &base.join("logs.expected.json"));
+    let events = dump_events(&input, Some("antigravity"));
+    assert_eq!(events.len(), 8, "every prompt is a row");
+    let ids: std::collections::HashSet<&str> = events
+        .iter()
+        .filter_map(|event| event["uuid"].as_str())
+        .collect();
+    assert_eq!(ids.len(), 8, "three sessions' message 0 are three rows");
+    let first = uuid::Uuid::new_v5(
+        &uuid::Uuid::NAMESPACE_URL,
+        b"gemini:5f1c2a40-0000-4000-8000-000000000001:0",
+    )
+    .to_string();
+    assert_eq!(events[0]["uuid"], first.as_str());
+}
+
 // ---------------------------------------------------------------------------
 // Provider facts — the side channel beside the transcript
 // ---------------------------------------------------------------------------
@@ -787,6 +812,59 @@ fn golden_antigravity_background_tasks() {
     ] {
         assert!(has_item(&snapshot, expected.clone()), "missing {expected}");
     }
+}
+
+/// Antigravity: one conversation ran twice at once after a server restart
+/// (real records of a worker, 2026-12-07, text replaced), and both runs
+/// appended to one transcript, each numbering steps from where the
+/// conversation stood. Every record is real work, so every record is a row;
+/// the later of two under one step index takes an id from its byte offset,
+/// and a background-task handle written twice is still read once.
+#[test]
+fn golden_antigravity_branched_steps() {
+    let base = fixtures_dir().join("golden").join("antigravity");
+    let input = base.join("branched.jsonl");
+    run_golden_test(&input, &base.join("branched.expected.json"));
+    let events = dump_events(&input, None);
+    let ids: Vec<&str> = events
+        .iter()
+        .filter_map(|event| event["uuid"].as_str())
+        .collect();
+    let unique: std::collections::HashSet<&str> = ids.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        ids.len(),
+        "a reused step index names two rows: {ids:?}"
+    );
+    let offsets: std::collections::HashSet<u64> = events
+        .iter()
+        .filter_map(|event| event["source_offset"].as_u64())
+        .collect();
+    let lines = std::fs::read_to_string(&input).unwrap().lines().count();
+    assert_eq!(
+        offsets.len(),
+        lines - 1,
+        "every record but the copy is served"
+    );
+    let reused = ids.iter().filter(|id| id.contains("-at-")).count();
+    assert!(
+        reused >= 20,
+        "the second run's steps carry offset ids: {reused}"
+    );
+    // A reused planner's calls pair with the results that follow it.
+    let calls: std::collections::HashSet<&str> = events
+        .iter()
+        .filter(|event| event["tool_name"].is_string() && event["role"] == "assistant")
+        .filter_map(|event| event["tool_call_id"].as_str())
+        .collect();
+    assert_eq!(
+        calls.len(),
+        events
+            .iter()
+            .filter(|event| event["raw_type"] == "antigravity_tool_call")
+            .count(),
+        "every call has its own id"
+    );
 }
 
 /// Antigravity: a message the user sends while a step is still running is

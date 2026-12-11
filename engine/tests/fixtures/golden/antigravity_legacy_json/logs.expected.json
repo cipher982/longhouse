@@ -1,0 +1,53 @@
+{
+  "event_count": 8,
+  "events": [
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "help me review this pull request comment"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "build the image for linux/amd64 and push it"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "/help"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "summarize the notes below and list the open questions"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "/chat"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "/about"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "the canvas loses its nodes on reload; find out why"
+    },
+    {
+      "kind": "event",
+      "role": "user",
+      "raw_type": "gemini_user",
+      "content_text": "i thought we already did that"
+    }
+  ]
+}

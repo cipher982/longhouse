@@ -5007,6 +5007,53 @@ fn test_antigravity_steer_is_timed_in_step_order_across_every_split() {
     }
 }
 
+/// One conversation ran twice at once and both runs wrote one transcript
+/// under overlapping step indexes (`golden/antigravity/branched.jsonl`). A
+/// parse resumed at any record boundary, as the shipper's and the host's
+/// envelopes are, gives every row the id, time and call pairing a whole parse
+/// gives it, so no page or rebuild changes which row a reused index names.
+#[test]
+fn test_antigravity_reused_steps_name_rows_alike_across_every_split() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/golden/antigravity/branched.jsonl");
+    let raw = std::fs::read_to_string(&fixture).unwrap();
+    let lines: Vec<String> = raw.lines().map(str::to_string).collect();
+    let conversation_id = "88888888-8888-4888-8888-888888888888";
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_antigravity_transcript(dir.path(), conversation_id, &lines);
+    let rows = |events: &[ParsedEvent]| {
+        events
+            .iter()
+            .map(|event| {
+                (
+                    event.uuid.clone(),
+                    event.timestamp,
+                    event.tool_call_id.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let whole = rows(&parse_session_file(&path, 0).unwrap().events);
+    let ids: std::collections::HashSet<&String> = whole.iter().map(|row| &row.0).collect();
+    assert_eq!(ids.len(), whole.len(), "ids repeat: {whole:?}");
+    assert!(whole
+        .iter()
+        .any(|row| row.0 == "antigravity-step-206-tool-result"));
+    assert!(whole.iter().any(
+        |row| row.0.starts_with("antigravity-step-206-at-") && row.0.ends_with("-tool-result")
+    ));
+
+    let mut offset = 0u64;
+    for k in 1..lines.len() {
+        offset += lines[k - 1].len() as u64 + 1;
+        let head_dir = tempfile::tempdir().unwrap();
+        let head_path = write_antigravity_transcript(head_dir.path(), conversation_id, &lines[..k]);
+        let mut combined = rows(&parse_session_file(&head_path, 0).unwrap().events);
+        combined.extend(rows(&parse_session_file(&path, offset).unwrap().events));
+        assert_eq!(combined, whole, "split after record {k} (byte {offset})");
+    }
+}
+
 #[test]
 fn test_antigravity_result_header_is_stripped_and_background_form_survives() {
     let dir = tempfile::tempdir().unwrap();
@@ -5764,6 +5811,31 @@ fn antigravity_checkpoint_keeps_its_stamped_time_and_no_zero_summary_size() {
         Some("2026-12-10T16:19:52.000000Z")
     );
     assert_eq!(facts.summary_tokens, None);
+}
+
+/// A checkpoint Antigravity did not mark DONE is no compaction: neither the
+/// row's facts nor the `context.compaction` fact claim one. Every checkpoint on
+/// david010 (533, 2026-12-11) is DONE, so another status is unexplained.
+#[test]
+fn antigravity_checkpoint_not_done_claims_no_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(
+        dir.path(),
+        "transcript_full.jsonl",
+        &[
+            r##"{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","status":"RUNNING","created_at":"2026-12-10T16:19:52Z","input_tokens":7463,"output_tokens":6243,"content":"# Resuming from a compaction"}"##,
+        ],
+    );
+    let result = parse_session_file(&path, 0).unwrap();
+    assert!(compaction_rows(&result).is_empty());
+    assert!(
+        result
+            .provider_facts
+            .iter()
+            .all(|fact| fact.kind != "context.compaction"),
+        "{:?}",
+        result.provider_facts
+    );
 }
 
 /// Rows other than attachments in the chain, JSON with spaces after colons,

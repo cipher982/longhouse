@@ -1,0 +1,58 @@
+[
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000001",
+    "messageId": 0,
+    "type": "user",
+    "message": "help me review this pull request comment",
+    "timestamp": "2025-06-26T08:58:11.399Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000001",
+    "messageId": 1,
+    "type": "user",
+    "message": "build the image for linux/amd64 and push it",
+    "timestamp": "2025-06-26T09:04:15.976Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000001",
+    "messageId": 2,
+    "type": "user",
+    "message": "/help",
+    "timestamp": "2025-06-26T09:11:49.857Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000002",
+    "messageId": 0,
+    "type": "user",
+    "message": "summarize the notes below and list the open questions",
+    "timestamp": "2025-06-27T06:28:05.059Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000002",
+    "messageId": 1,
+    "type": "user",
+    "message": "/chat",
+    "timestamp": "2025-06-27T06:30:36.033Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000002",
+    "messageId": 2,
+    "type": "user",
+    "message": "/about",
+    "timestamp": "2025-06-27T06:30:57.502Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000003",
+    "messageId": 0,
+    "type": "user",
+    "message": "the canvas loses its nodes on reload; find out why",
+    "timestamp": "2025-06-29T12:39:01.459Z"
+  },
+  {
+    "sessionId": "5f1c2a40-0000-4000-8000-000000000003",
+    "messageId": 1,
+    "type": "user",
+    "message": "i thought we already did that",
+    "timestamp": "2025-06-29T12:54:22.052Z"
+  }
+]

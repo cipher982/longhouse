@@ -50,7 +50,11 @@ pub(crate) mod render;
 // v14: Codex's goal continuation with whitespace after its closing tag is a
 // system row too, and an Antigravity checkpoint keeps `item.provider_time`
 // and reports no summary size when it wrote zero output tokens.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v14";
+// v15: a step index Antigravity reuses for another record of one transcript
+// (one conversation running twice at once) is kept, under an id from its byte
+// offset, instead of dropped; a legacy `logs.json` message is named by its own
+// CLI session, not the document's first.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v15";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.

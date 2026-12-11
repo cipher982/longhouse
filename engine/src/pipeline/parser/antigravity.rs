@@ -1,6 +1,8 @@
 //! Antigravity JSONL transcript parser, pending-call seeder, media and swarm facts.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -104,7 +106,10 @@ pub(super) fn apply_antigravity_child(
 /// to the last `PLANNER_RESPONSE` that carried tool calls and replay the records
 /// from there to `offset` through the same extractor the forward parse uses. The
 /// queue then holds exactly the calls whose results have not appeared, and
-/// `next_result_step` sits after the last result seen. Scan windows double from
+/// `next_result_step` sits after the last result seen. The records before that
+/// planner give the highest step, the step clock and the records already
+/// handled (`AntigravityPending::seen`), so a step written twice is recognised
+/// as the forward parse recognises it. Scan windows double from
 /// 256 KiB up to `SEED_MAX_WINDOW_BYTES` (results can be tens of KiB each); a
 /// planner beyond that, or any read or parse failure, yields an empty queue
 /// (fail closed). Non-antigravity files cost one 256 KiB read at most.
@@ -134,14 +139,23 @@ pub(super) fn seed_antigravity_pending(
         } else {
             &buf[..]
         };
+        // Each record with the byte offset of its line, which a reused
+        // step's ids carry.
         let mut records: Vec<RawLine> = Vec::new();
-        for line in complete.split(|&b| b == b'\n') {
-            let line = trim_bytes(line);
+        let mut offsets: Vec<u64> = Vec::new();
+        let mut line_offset = offset - complete.len() as u64;
+        for raw in complete.split(|&b| b == b'\n') {
+            let at = line_offset;
+            line_offset += raw.len() as u64 + 1;
+            let line = trim_bytes(raw);
             if line.is_empty() {
                 continue;
             }
             match serde_json::from_slice::<RawLine>(line) {
-                Ok(obj) => records.push(obj),
+                Ok(obj) => {
+                    records.push(obj);
+                    offsets.push(at);
+                }
                 Err(_) => return AntigravityPending::default(),
             }
         }
@@ -149,31 +163,27 @@ pub(super) fn seed_antigravity_pending(
             Some(last) if is_antigravity_line(last) => {}
             _ => return AntigravityPending::default(),
         }
-        // The step clock only has to reach back past the step that ran while
-        // the user typed; the window covers it many times over.
-        let step_clock = antigravity_step_clock(&records);
         let planner = records.iter().rposition(|obj| {
             is_antigravity_line(obj) && obj.tool_calls.as_ref().is_some_and(|c| !c.is_empty())
         });
         if let Some(planner) = planner {
-            let mut pending = AntigravityPending::default();
+            // The step clock, the highest step and the records handled only
+            // have to reach back past the steps near `offset`; the window
+            // covers them many times over.
+            let mut pending = antigravity_window_state(&records[..planner]);
             let (mut events, mut facts) = (Vec::new(), Vec::new());
-            for obj in &records[planner..] {
+            for (obj, &at) in records[planner..].iter().zip(&offsets[planner..]) {
                 if !is_antigravity_line(obj) {
                     return AntigravityPending::default();
                 }
-                extract_antigravity_events(obj, "", 0, "", &mut events, &mut facts, &mut pending);
+                extract_antigravity_events(obj, "", at, "", &mut events, &mut facts, &mut pending);
                 events.clear();
                 facts.clear();
             }
-            pending.step_clock = pending.step_clock.max(step_clock);
             return pending;
         }
         if start == 0 || window_size >= SEED_MAX_WINDOW_BYTES {
-            return AntigravityPending {
-                step_clock,
-                ..AntigravityPending::default()
-            };
+            return antigravity_window_state(&records);
         }
         window_size *= 2;
     }
@@ -278,10 +288,21 @@ fn antigravity_timestamp(obj: &RawLine) -> DateTime<Utc> {
         .map_or_else(carried_clock, observed_clock)
 }
 
-fn antigravity_uuid(obj: &RawLine, line_offset: u64, suffix: &str) -> String {
-    match obj.step_index {
-        Some(step) => format!("antigravity-step-{step}-{suffix}"),
-        None => format!("antigravity-offset-{line_offset}-{suffix}"),
+/// A row's id: the record's step index, or, for a step whose index the
+/// provider already used for another record of this file, the step index and
+/// the record's byte offset (`AntigravityStep::Reused`).
+fn antigravity_uuid(
+    obj: &RawLine,
+    line_offset: u64,
+    step: AntigravityStep,
+    suffix: &str,
+) -> String {
+    match (obj.step_index, step) {
+        (Some(index), AntigravityStep::New) => format!("antigravity-step-{index}-{suffix}"),
+        (Some(index), AntigravityStep::Reused) => {
+            format!("antigravity-step-{index}-at-{line_offset}-{suffix}")
+        }
+        (None, _) => format!("antigravity-offset-{line_offset}-{suffix}"),
     }
 }
 
@@ -657,15 +678,61 @@ pub(super) struct AntigravityPending {
     /// The step_index the next result is expected at.
     next_result_step: Option<u64>,
 
-    /// The highest step_index handled. Antigravity sometimes writes a
-    /// background-task handle again, right after itself or thousands of steps
-    /// later; the copy is not a new result. Steps otherwise only increase (200
-    /// transcripts surveyed 2026-12-02).
+    /// The highest step_index handled. A record at or below it reuses an
+    /// index; see `extract_antigravity_events`.
     max_step: Option<u64>,
 
-    /// The time given to the highest step handled; see
+    /// The time given to the newest record handled; see
     /// `extract_antigravity_events`.
     step_clock: Option<DateTime<Utc>>,
+
+    /// Fingerprints (`antigravity_fingerprint`) of the records handled, so a
+    /// record written twice is read once.
+    seen: HashSet<u64>,
+}
+
+/// Whether a record took a fresh step index or one the provider already gave
+/// another record of the same file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AntigravityStep {
+    New,
+    Reused,
+}
+
+/// What identifies one Antigravity record: a copy the provider writes again
+/// repeats every field, while two records under one reused step index differ
+/// at least in their time or content.
+fn antigravity_fingerprint(obj: &RawLine) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    obj.step_index.hash(&mut hasher);
+    obj.r#type.hash(&mut hasher);
+    obj.source.hash(&mut hasher);
+    obj.created_at.hash(&mut hasher);
+    for value in [&obj.status, &obj.content, &obj.thinking, &obj.error] {
+        value.as_ref().map(Value::to_string).hash(&mut hasher);
+    }
+    for call in obj.tool_calls.iter().flatten() {
+        call.name.hash(&mut hasher);
+        call.args.as_ref().map(|args| args.get()).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The state a forward parse holds after `records`, short of the call queue:
+/// the highest step, the step clock and the records handled.
+fn antigravity_window_state(records: &[RawLine]) -> AntigravityPending {
+    let mut pending = AntigravityPending::default();
+    for obj in records.iter().filter(|obj| is_antigravity_line(obj)) {
+        pending.max_step = pending.max_step.max(obj.step_index);
+        let at = obj
+            .created_at
+            .as_deref()
+            .or(obj.timestamp.as_deref())
+            .and_then(parse_timestamp);
+        pending.step_clock = pending.step_clock.max(at);
+        pending.seen.insert(antigravity_fingerprint(obj));
+    }
+    pending
 }
 
 fn antigravity_unwrap_quoted_str(raw: &str) -> String {
@@ -866,11 +933,37 @@ pub(super) fn extract_antigravity_events(
     pending: &mut AntigravityPending,
 ) {
     let (max_step, step_clock) = (pending.max_step, pending.step_clock);
-    if let (Some(step), Some(max)) = (obj.step_index, max_step) {
-        if step <= max {
-            return;
-        }
+    // Antigravity gives most records a fresh step index, and three kinds of
+    // record repeat one (every transcript on two machines surveyed 2026-12-11,
+    // 827 files):
+    //
+    // - A copy: a background-task handle written again, right after itself or
+    //   thousands of steps later, every field the same. It is the same record
+    //   and is read once.
+    // - A step from a second run of the conversation. After an Antigravity
+    //   server restart one conversation ran twice at once, each run numbering
+    //   its steps from where the conversation stood, and both appended to the
+    //   one transcript (c59e6d3d and its worker 8d2ac4b8, 2026-12-07: 117
+    //   records, every one a different command, result or reply). Both are
+    //   real rows. The later in the file takes an id from its byte offset,
+    //   which no page or resume point changes.
+    // - A step at an index below the highest that nothing used before: read as
+    //   the second kind, harmlessly, since an offset id is unique too.
+    let print = antigravity_fingerprint(obj);
+    let reused = matches!(
+        (obj.step_index, max_step),
+        (Some(step), Some(max)) if step <= max
+    );
+    if reused && (pending.seen.contains(&print) || antigravity_late_copy(obj, step_clock)) {
+        return;
     }
+    let mut seen = std::mem::take(&mut pending.seen);
+    seen.insert(print);
+    let step = if reused {
+        AntigravityStep::Reused
+    } else {
+        AntigravityStep::New
+    };
     // The timeline orders rows by time, and step_index is the provider's own
     // order. The two disagree for a message the user sends mid-turn:
     // Antigravity stamps it when it is sent but appends it at the next step,
@@ -884,6 +977,7 @@ pub(super) fn extract_antigravity_events(
         obj,
         session_id,
         line_offset,
+        step,
         raw_line,
         timestamp,
         events,
@@ -904,26 +998,21 @@ pub(super) fn extract_antigravity_events(
     }
     pending.max_step = obj.step_index.max(max_step);
     pending.step_clock = Some(timestamp);
+    pending.seen = seen;
 }
 
-/// The time the highest step in `records` takes, by the rule
-/// `extract_antigravity_events` applies, counting only the steps it keeps.
-fn antigravity_step_clock(records: &[RawLine]) -> Option<DateTime<Utc>> {
-    let mut max_step = None;
-    let mut clock = None;
-    for obj in records.iter().filter(|obj| is_antigravity_line(obj)) {
-        if obj.step_index <= max_step {
-            continue;
-        }
-        max_step = obj.step_index;
-        let at = obj
-            .created_at
-            .as_deref()
-            .or(obj.timestamp.as_deref())
-            .and_then(parse_timestamp);
-        clock = clock.max(at);
-    }
-    clock
+/// A copy whose first writing lies before what this parse can see (a resume
+/// point far past it): a background-task handle (`RUNNING`) under a reused
+/// step, stamped before records already handled. A record from a second run
+/// is stamped when it ran, never before the record ahead of it.
+fn antigravity_late_copy(obj: &RawLine, step_clock: Option<DateTime<Utc>>) -> bool {
+    let stamped = obj
+        .created_at
+        .as_deref()
+        .or(obj.timestamp.as_deref())
+        .and_then(parse_timestamp);
+    antigravity_status(obj) == Some("RUNNING")
+        && matches!((stamped, step_clock), (Some(stamped), Some(clock)) if stamped < clock)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -931,6 +1020,7 @@ fn extract_antigravity_record(
     obj: &RawLine,
     session_id: &str,
     line_offset: u64,
+    step: AntigravityStep,
     raw_line: &str,
     timestamp: DateTime<Utc>,
     events: &mut Vec<ParsedEvent>,
@@ -949,7 +1039,7 @@ fn extract_antigravity_record(
             if !text.is_empty() {
                 events.push(ParsedEvent {
                     item: Default::default(),
-                    uuid: antigravity_uuid(obj, line_offset, "user"),
+                    uuid: antigravity_uuid(obj, line_offset, step, "user"),
                     parent_uuid: None,
                     session_id: session_id.to_string(),
                     timestamp,
@@ -1001,7 +1091,12 @@ fn extract_antigravity_record(
         }
         return;
     }
-    if event_type == "CHECKPOINT" && source == "SYSTEM" {
+    // A checkpoint not marked DONE is no compaction, as `compaction.rs` reads
+    // it (none has been seen: every one on david010 was DONE, 2026-12-11).
+    if event_type == "CHECKPOINT"
+        && source == "SYSTEM"
+        && !antigravity_status(obj).is_some_and(|status| status != "DONE")
+    {
         // The summary the conversation resumes from after a compaction. Its
         // token counts are the summarising call's: the input it read and the
         // summary it wrote.
@@ -1056,7 +1151,7 @@ fn extract_antigravity_record(
         {
             events.push(ParsedEvent {
                 item: ItemFacts::reasoning(Visibility::Full),
-                uuid: antigravity_uuid(obj, line_offset, "thinking"),
+                uuid: antigravity_uuid(obj, line_offset, step, "thinking"),
                 parent_uuid: None,
                 session_id: session_id.to_string(),
                 timestamp,
@@ -1131,7 +1226,7 @@ fn extract_antigravity_record(
             events.push(ParsedEvent {
                 item,
                 parent_uuid: None,
-                uuid: antigravity_uuid(obj, line_offset, "content"),
+                uuid: antigravity_uuid(obj, line_offset, step, "content"),
                 session_id: session_id.to_string(),
                 timestamp,
                 role: Role::Assistant,
@@ -1161,10 +1256,13 @@ fn extract_antigravity_record(
             let Some(tool_name) = call.name.as_ref().filter(|name| !name.trim().is_empty()) else {
                 continue;
             };
-            let Some(step) = obj.step_index else {
+            let Some(index) = obj.step_index else {
                 continue;
             };
-            let call_id = format!("antigravity-{step}-{idx}");
+            let call_id = match step {
+                AntigravityStep::New => format!("antigravity-{index}-{idx}"),
+                AntigravityStep::Reused => format!("antigravity-{index}-at-{line_offset}-{idx}"),
+            };
             let parsed_args = call
                 .args
                 .as_ref()
@@ -1229,7 +1327,7 @@ fn extract_antigravity_record(
             });
             events.push(ParsedEvent {
                 item: ItemFacts::intent(intent.as_deref()),
-                uuid: antigravity_uuid(obj, line_offset, &format!("tool-{idx}")),
+                uuid: antigravity_uuid(obj, line_offset, step, &format!("tool-{idx}")),
                 parent_uuid: None,
                 session_id: session_id.to_string(),
                 timestamp,
@@ -1274,7 +1372,7 @@ fn extract_antigravity_record(
                 json!({ "outcome": outcome, "source": "antigravity_planner" }),
             );
             events.push(turn_end_event(
-                antigravity_uuid(obj, line_offset, "turn-end"),
+                antigravity_uuid(obj, line_offset, step, "turn-end"),
                 None,
                 session_id,
                 timestamp,
@@ -1458,6 +1556,7 @@ fn extract_antigravity_record(
                 uuid: antigravity_uuid(
                     obj,
                     line_offset,
+                    step,
                     if is_tool_role {
                         "tool-result"
                     } else {
