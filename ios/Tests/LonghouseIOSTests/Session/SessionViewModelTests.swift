@@ -226,8 +226,10 @@ struct SessionViewModelTests {
         #expect(await api.bodyRequests().count == 1)
     }
 
+    /// A rebuild keeps every row's id, and the host reads on from the held
+    /// anchor only where its row kept its place: the delta continues the rows.
     @Test
-    func aDeltaFromAnotherRenderGenerationFallsBackToTheLatestWindow() async throws {
+    func aDeltaFromARebuiltGenerationContinuesTheHeldRows() async throws {
         let base = try makeWorkspace(eventId: 10, content: "seed")
         let held = tail(from: base, items: conversationItems(1...30), total: 30)
         let workspace = SessionWorkspaceResponse(
@@ -249,8 +251,8 @@ struct SessionViewModelTests {
         await model.reload(sessionId: "session-1", appState: appState)
 
         #expect(await api.deltaCursors() == ["cursor-10"])
-        #expect(await api.tailRequestCount() == fullReadsBefore + 1)
-        #expect(model.items.count == 30)
+        #expect(await api.tailRequestCount() == fullReadsBefore)
+        #expect(model.items.count == 31)
     }
 
     @Test
