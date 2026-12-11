@@ -32,7 +32,7 @@ pub(crate) fn cursor_session_id_from_path(path: &Path) -> Option<String> {
 /// typed. Each entry is an observed Cursor harness root, not a guess: an
 /// unknown `<tag>`-rooted prompt is still a prompt, because people paste XML
 /// and quote harness examples.
-const CURSOR_INJECTION_TAGS: [(&str, &str); 10] = [
+const CURSOR_INJECTION_TAGS: [(&str, &str); 13] = [
     ("<user_info>", "</user_info>"),
     ("<agent_transcripts>", "</agent_transcripts>"),
     ("<rules>", "</rules>"),
@@ -46,6 +46,9 @@ const CURSOR_INJECTION_TAGS: [(&str, &str); 10] = [
     ),
     ("<dynamic_tool_catalog>", "</dynamic_tool_catalog>"),
     ("<dynamic_tool_namespaces>", "</dynamic_tool_namespaces>"),
+    ("<dynamic_tools>", "</dynamic_tools>"),
+    ("<mcp_meta_tools>", "</mcp_meta_tools>"),
+    ("<image_files>", "</image_files>"),
 ];
 
 fn cursor_query_is_inside_injection(text: &str, query_start: usize) -> bool {
@@ -68,12 +71,11 @@ fn cursor_user_query_text(text: &str) -> Option<String> {
         if cursor_query_is_inside_injection(trimmed, start) {
             continue;
         }
+        // Only harness may stand in front of the query: a timestamp, Cursor
+        // context blocks, or both (`<timestamp>` then `<system_notification>`
+        // when a background task finishes).
         let prefix = trimmed[..start].trim();
-        if !prefix.is_empty()
-            && !((prefix.starts_with("<timestamp>") && prefix.ends_with("</timestamp>"))
-                || CURSOR_INJECTION_TAGS
-                    .iter()
-                    .any(|(marker, _)| prefix.starts_with(marker)))
+        if !prefix.is_empty() && !cursor_is_timestamp(prefix) && !cursor_is_injected_context(prefix)
         {
             continue;
         }
@@ -92,27 +94,63 @@ fn cursor_user_query_text(text: &str) -> Option<String> {
     None
 }
 
-fn cursor_has_injection_marker(text: &str) -> bool {
-    let lines: Vec<&str> = text.lines().collect();
-    lines.iter().enumerate().any(|(index, line)| {
-        let line = line.trim_start();
-        CURSOR_INJECTION_TAGS.iter().any(|(marker, close)| {
-            line.starts_with(marker)
-                && (line[marker.len()..].contains(close)
-                    || lines[index + 1..].iter().any(|next| {
-                        CURSOR_INJECTION_TAGS
-                            .iter()
-                            .any(|(other, _)| next.trim_start().starts_with(other))
-                    }))
-        })
-    })
+fn cursor_is_timestamp(text: &str) -> bool {
+    cursor_leading_element(text)
+        .is_some_and(|(name, after)| name == "timestamp" && after.trim().is_empty())
+}
+
+/// The element `text` opens with: its tag name and the text after its
+/// matching close tag. `text` must start with `<name>` or `<name attr="...">`;
+/// the close is the first `</name>` after it.
+fn cursor_leading_element(text: &str) -> Option<(&str, &str)> {
+    let after_lt = text.strip_prefix('<')?;
+    let name_len = after_lt
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .unwrap_or(after_lt.len());
+    let name = &after_lt[..name_len];
+    if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+        return None;
+    }
+    let open_rest = &after_lt[name_len..];
+    let open_end = open_rest.find('>')?;
+    // `<name>` or `<name attr=...>`; anything else is not an element open.
+    if open_end > 0 && !open_rest.starts_with(|c: char| c.is_ascii_whitespace()) {
+        return None;
+    }
+    let body = &open_rest[open_end + 1..];
+    let close = format!("</{name}>");
+    let close_at = body.find(&close)?;
+    Some((name, &body[close_at + close.len()..]))
+}
+
+/// Whether `text` is nothing but harness: a run of closed `<tag>...</tag>`
+/// elements with only whitespace between them, at least one of them a
+/// `CURSOR_INJECTION_TAGS` root. Elements may span any number of lines;
+/// Cursor writes `<system_reminder>` with its tags on their own lines, and
+/// its context preamble carries roots this list does not name (`git_status`,
+/// `agent_skills`, `mcp_server_catalog`) beside ones it does. Text before,
+/// between or after the elements, or an element that never closes, makes it
+/// a prompt.
+fn cursor_is_injected_context(text: &str) -> bool {
+    let mut rest = text.trim();
+    let mut harness = false;
+    while !rest.is_empty() {
+        let Some((name, after)) = cursor_leading_element(rest) else {
+            return false;
+        };
+        harness |= CURSOR_INJECTION_TAGS
+            .iter()
+            .any(|(open, _)| open.len() == name.len() + 2 && &open[1..open.len() - 1] == name);
+        rest = after.trim_start();
+    }
+    harness
 }
 
 pub(crate) fn cursor_user_text(text: &str) -> (String, Role) {
     if let Some(body) = cursor_user_query_text(text) {
         return (body, Role::User);
     }
-    if cursor_has_injection_marker(text) {
+    if cursor_is_injected_context(text) {
         return (text.to_string(), Role::System);
     }
     (text.to_string(), Role::User)

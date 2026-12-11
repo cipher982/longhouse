@@ -289,6 +289,42 @@ fn golden_codex_turn_interrupted() {
     );
 }
 
+/// Codex `/goal` (from a real rollout, objective and replies replaced): the
+/// goal and its status changes are `session.goal` facts from
+/// `thread_goal_updated`, and the goal continuation Codex sends as a user
+/// message before each goal turn is a system row with its whole text, not a
+/// prompt and not dropped.
+#[test]
+fn golden_codex_goal() {
+    let base = fixtures_dir().join("golden").join("codex");
+    run_golden_test(&base.join("goal.jsonl"), &base.join("goal.expected.json"));
+    run_golden_facts_test(
+        &base.join("goal.jsonl"),
+        &base.join("goal.facts.expected.json"),
+    );
+    let snapshot = parse_to_snapshot(&base.join("goal.jsonl"));
+    let goal_rows: Vec<_> = snapshot
+        .events
+        .iter()
+        .filter(|event| {
+            event
+                .content_text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("<codex_internal_context source=\"goal\">"))
+        })
+        .collect();
+    assert_eq!(goal_rows.len(), 1);
+    assert_eq!(goal_rows[0].role, "system");
+    assert!(snapshot.events.iter().all(|event| event.role != "user"));
+    let goals: Vec<_> = parse_to_facts_snapshot(&base.join("goal.jsonl"))
+        .facts
+        .into_iter()
+        .filter(|fact| fact.kind == "session.goal")
+        .map(|fact| fact.payload["status"].clone())
+        .collect();
+    assert_eq!(goals, vec![Value::from("active"), Value::from("paused")]);
+}
+
 #[test]
 fn golden_antigravity_legacy_json_basic() {
     let base = fixtures_dir()

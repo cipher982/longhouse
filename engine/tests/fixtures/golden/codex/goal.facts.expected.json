@@ -1,0 +1,40 @@
+{
+  "fact_count": 3,
+  "facts": [
+    {
+      "kind": "session.goal",
+      "at": "2026-07-04T21:54:39.939Z",
+      "source_offset": 349,
+      "payload": {
+        "objective": "Ship phase 0 of the example epic and record the decision",
+        "provider": "codex",
+        "status": "active",
+        "time_used_seconds": 0,
+        "tokens_used": 0
+      }
+    },
+    {
+      "kind": "turn.duration",
+      "at": "2026-07-04T22:03:50.810Z",
+      "source_offset": 7693,
+      "payload": {
+        "duration_ms": 550823,
+        "outcome": "completed",
+        "time_to_first_token_ms": 6770,
+        "turn_id": "5b568ce3-7976-4732-bf7a-0368df8e69cc"
+      }
+    },
+    {
+      "kind": "session.goal",
+      "at": "2026-07-04T22:03:50.900Z",
+      "source_offset": 8006,
+      "payload": {
+        "objective": "Ship phase 0 of the example epic and record the decision",
+        "provider": "codex",
+        "status": "paused",
+        "time_used_seconds": 930,
+        "tokens_used": 52801
+      }
+    }
+  ]
+}

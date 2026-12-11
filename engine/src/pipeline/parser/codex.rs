@@ -11,6 +11,7 @@ use uuid::Uuid;
 use super::content::{
     bounded_text, build_checklist_fact_payload, emit_checklist_fact, extract_checklist_from_array,
     parse_timestamp, push_bounded_provider_fact, turn_end_event, EMPTY_TOOL_RESULT_PLACEHOLDER,
+    MAX_GOAL_OBJECTIVE_CHARS,
 };
 use super::io::trim_bytes;
 use super::raw::{CodexContentItem, CodexFunctionOutput, CodexPayload, RawLine};
@@ -208,7 +209,7 @@ fn codex_text_is_agents_instructions(text: &str) -> bool {
 }
 
 fn codex_text_is_provider_system(text: &str) -> bool {
-    if codex_text_is_internal_context(text) || codex_text_is_agents_instructions(text) {
+    if codex_text_is_agents_instructions(text) {
         return true;
     }
     let trimmed = text.trim();
@@ -696,6 +697,7 @@ pub(super) fn extract_codex_provider_facts(
                     | "turn_aborted"
                     | "error"
                     | "stream_error"
+                    | "thread_goal_updated"
             )
     );
     if !wanted {
@@ -850,8 +852,57 @@ pub(super) fn extract_codex_provider_facts(
             }
             push("step.api_error", serde_json::Value::Object(fact));
         }
+        ("event_msg", "thread_goal_updated") => {
+            if let Some(goal) = codex_goal_payload(payload) {
+                push("session.goal", goal);
+            }
+        }
         _ => {}
     }
+}
+
+/// A Codex `thread_goal_updated` (`/goal`) as a `session.goal` fact. Codex
+/// rewrites the whole goal on every change: objective, status (`active`,
+/// `paused`, `blocked`, `usageLimited`, `budgetLimited`, `complete`), spend
+/// and optional budget. Codex records no event when a goal is cleared.
+fn codex_goal_payload(payload: &serde_json::Map<String, serde_json::Value>) -> Option<Value> {
+    let goal = payload.get("goal")?.as_object()?;
+    let objective = goal
+        .get("objective")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let status = goal
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .unwrap_or("active");
+    // `usageLimited` -> `usage_limited`, the spelling the other providers use.
+    let mut snake = String::with_capacity(status.len() + 4);
+    for character in status.chars() {
+        if character.is_ascii_uppercase() {
+            snake.push('_');
+        }
+        snake.push(character.to_ascii_lowercase());
+    }
+    let mut fact = serde_json::Map::new();
+    fact.insert("provider".to_string(), Value::from("codex"));
+    fact.insert(
+        "objective".to_string(),
+        Value::from(bounded_text(objective, MAX_GOAL_OBJECTIVE_CHARS)),
+    );
+    fact.insert("status".to_string(), Value::from(bounded_text(&snake, 32)));
+    for (native, canonical) in [
+        ("tokensUsed", "tokens_used"),
+        ("tokenBudget", "token_budget"),
+        ("timeUsedSeconds", "time_used_seconds"),
+    ] {
+        if let Some(value) = goal.get(native).and_then(Value::as_u64) {
+            fact.insert(canonical.to_string(), Value::from(value));
+        }
+    }
+    Some(Value::Object(fact))
 }
 
 /// The `step.api_error` a failed Codex turn's `task_complete` carries:
@@ -994,7 +1045,7 @@ pub(super) fn extract_codex_events(
                 return;
             }
 
-            let role = match role_str {
+            let mut role = match role_str {
                 "user" => Role::User,
                 "assistant" => Role::Assistant,
                 _ => return,
@@ -1041,7 +1092,17 @@ pub(super) fn extract_codex_events(
                     return;
                 }
                 pending.suppress_next_turn_aborted_marker = false;
+                // Codex's internal context (`<codex_internal_context
+                // source="goal">`, the goal continuation it sends before each
+                // goal turn) is hidden in Codex's own TUI but is the only
+                // record of what that turn was asked to do, so it stays as a
+                // system row; the goal itself is the `session.goal` fact.
                 if input_texts
+                    .iter()
+                    .any(|text| codex_text_is_internal_context(text))
+                {
+                    role = Role::System;
+                } else if input_texts
                     .iter()
                     .any(|text| codex_text_is_provider_system(text))
                 {

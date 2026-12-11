@@ -1,0 +1,66 @@
+{
+ "comment": "Cursor store.db user blobs whose harness blocks span several lines, from real stores (cursor-agent, 2026-12-10 census of 8,654 user texts on the reference machine); private text replaced. Before cursor-store-render-v13 the first block of `prompt_after_model_switch` (a multi-line <system_reminder>) was read as the turn's prompt, so the hook receipt for the real prompt matched nothing and receipt alignment hid the replies (david010 869d7d2d). A finished background task arrives as <timestamp>, <system_notification> and Cursor's own <user_query>; without the query it is context alone. The context preamble carries roots the harness list does not name (git_status, agent_skills) beside ones it does.",
+ "prompt_after_model_switch": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "<system_reminder>\nEarlier turns were produced by a different AI model. It may have called tools that are no longer available to you. Call only the tools currently defined for you, using your current schemas, and follow your own response style rather than imitating the prior model's behavior.\n</system_reminder>"
+   },
+   {
+    "type": "text",
+    "text": "<timestamp>Thursday, Oct 15, 2026, 11:32 AM (UTC-4)</timestamp>\n<user_query>\ntry again from where you stopped \n</user_query>"
+   }
+  ],
+  "providerOptions": {
+   "cursor": {
+    "requestId": "00000000-0000-4000-8000-0000000000a1"
+   }
+  }
+ },
+ "reply_after_model_switch": {
+  "role": "assistant",
+  "content": [
+   {
+    "type": "text",
+    "text": "Picking up where the last turn stopped."
+   }
+  ]
+ },
+ "task_finished_prompt": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "<timestamp>Monday, Aug 3, 2026, 5:54 AM (UTC-5)</timestamp>\n<system_notification>\nThe following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n\n<task>\nkind: shell\nstatus: success\ntask_id: 62628\ntitle: Run the package tests\n</task>\n</system_notification>\n<user_query>Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.</user_query>"
+   }
+  ]
+ },
+ "reply_to_task_finished": {
+  "role": "assistant",
+  "content": [
+   {
+    "type": "text",
+    "text": "The package tests passed."
+   }
+  ]
+ },
+ "task_finished_notice": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "<timestamp>Tuesday, Dec 1, 2026, 9:13 PM (UTC-5)</timestamp>\n<system_notification>\nThe following task has finished. If you were already aware, ignore this notification and do not restate prior responses.\n\n<task>\nkind: shell\nstatus: success\ntask_id: 429621\ntitle: Read the channel history\n</task>\n</system_notification>"
+   }
+  ]
+ },
+ "context_preamble": {
+  "role": "user",
+  "content": [
+   {
+    "type": "text",
+    "text": "<user_info>\nOS Version: darwin 25.5.0\n\nShell: zsh\n\nWorkspace Path: /home/user/repo\n\nIs directory a git repo: Yes, at /home/user/repo\n</user_info>\n\n<git_status>\nThis is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.\n\n\nGit repo: /home/user/repo\n\n```\n## main...origin/main\n```\n</git_status>\n\n<rules>\n<user_rules description=\"These are rules set by the user that you should follow if appropriate.\">\n<user_rule>Use plain English.</user_rule>\n</user_rules>\n</rules>\n\n<agent_skills>\n<available_skills description=\"Skills the agent can use. Use the Read tool with the provided absolute path to fetch full contents.\">\n<agent_skill fullPath=\"/home/user/.cursor/skills-cursor/loop/SKILL.md\">Run a prompt on an interval.</agent_skill>\n</available_skills>\n</agent_skills>"
+   }
+  ]
+ }
+}

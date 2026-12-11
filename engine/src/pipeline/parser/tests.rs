@@ -3969,8 +3969,9 @@ fn test_codex_image_with_text_strips_wrapper_tags() {
 
 #[test]
 fn test_codex_context_injection_filtered() {
-    // Codex's goal context, AGENTS.md, and environment context injected as
-    // role=user must be dropped.
+    // AGENTS.md and environment context injected as role=user are dropped.
+    // Codex's goal continuation is kept as a system row: it is the only
+    // record of what a goal turn was asked to do.
     let dir = tempfile::tempdir().unwrap();
 
     // Build lines programmatically to avoid backslash escaping issues in raw strings
@@ -4033,17 +4034,22 @@ fn test_codex_context_injection_filtered() {
     let result = parse_session_file(&path, 0).unwrap();
     assert_eq!(
         result.events.len(),
-        2,
-        "only real user messages should survive"
+        3,
+        "the goal continuation and the real user messages survive"
     );
-    assert_eq!(result.events[0].role, Role::User);
+    assert_eq!(result.events[0].role, Role::System);
     assert_eq!(
         result.events[0].content_text.as_deref(),
-        Some("please help me debug this")
+        Some("<codex_internal_context source=\"goal\">\n<objective>keep working</objective>\n</codex_internal_context>")
     );
     assert_eq!(result.events[1].role, Role::User);
     assert_eq!(
         result.events[1].content_text.as_deref(),
+        Some("please help me debug this")
+    );
+    assert_eq!(result.events[2].role, Role::User);
+    assert_eq!(
+        result.events[2].content_text.as_deref(),
         Some("Please quote <codex_internal_context source=\"goal\"> in your answer")
     );
 }

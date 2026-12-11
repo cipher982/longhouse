@@ -1,6 +1,12 @@
 {
-  "event_count": 2,
+  "event_count": 3,
   "events": [
+    {
+      "kind": "event",
+      "role": "system",
+      "raw_type": "codex_user",
+      "content_text": "<codex_internal_context source=\"goal\">\n<objective>continue the task</objective>\n</codex_internal_context>"
+    },
     {
       "kind": "event",
       "role": "user",

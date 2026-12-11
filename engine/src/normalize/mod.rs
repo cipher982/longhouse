@@ -44,7 +44,10 @@ pub(crate) mod render;
 // v12: an Antigravity step timed later than its own stamp carries
 // `item.provider_time`, the time Antigravity stamped, so the row shows when
 // it was sent.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v12";
+// v13: Codex's goal continuation (`<codex_internal_context>`) is a system row
+// instead of nothing, `thread_goal_updated` is a `session.goal` fact, and a
+// Cursor harness block spanning several lines is context, not a prompt.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v13";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
@@ -52,7 +55,11 @@ pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v12: the root order is the whole conversation: each compaction archive's
 // messages and summary (root field 13), then the current root. A compaction
 // or a replay no longer drops what came before it.
-pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v12-compaction-history";
+// v13: a user text is harness when it is nothing but closed elements, one a
+// Cursor root, over any number of lines (a multi-line `<system_reminder>` was
+// read as the prompt and broke receipt alignment); a `<user_query>` behind a
+// timestamp and a `<system_notification>` is unwrapped.
+pub(crate) const CURSOR_PARSER_REVISION: &str = "cursor-store-render-v13-harness-blocks";
 
 /// What the host normalizer reports: every parser revision a rebuild can run.
 /// A bump of either makes the host render shadow compare stored envelopes again.

@@ -658,7 +658,13 @@ providers:
       fixture: engine/tests/fixtures/golden/codex/rollout-turn_signals.jsonl
       canary: codex_transcript_signals
       trigger: turn_end
-    session.goal: {disposition: not_implemented, raw_source: none, canary: codex_transcript_signals, trigger: census, owner_action: "Survey whether codex has a goal mode that reaches its transcript"}
+    session.goal:
+      disposition: implemented
+      raw_source: "event_msg/thread_goal_updated.goal (objective, status, tokensUsed, tokenBudget, timeUsedSeconds; Codex rewrites the whole goal on each /goal change and records no clear). The goal continuation Codex sends before each goal turn, a role=user <codex_internal_context source=\"goal\"> message, stays a system row (provider_system), not a prompt"
+      first_seen_version: "0.142.2"
+      fixture: engine/tests/fixtures/golden/codex/goal.jsonl
+      canary: codex_transcript_signals
+      trigger: none_reliable
     session.recap:
       disposition: upstream_absent
       raw_source: none

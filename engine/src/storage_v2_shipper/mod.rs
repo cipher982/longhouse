@@ -3037,6 +3037,84 @@ mod tests {
         assert_eq!(rendered[2].content_text.as_deref(), Some("done"));
     }
 
+    /// Real Cursor user blobs whose harness blocks span several lines
+    /// (`golden/cursor/store_harness_blocks.json`). Each harness block is a
+    /// system row, each real prompt is unwrapped, and the hook receipts line
+    /// up with those prompts, so both replies are authorized. Before v13 the
+    /// multi-line `<system_reminder>` was read as the first turn's prompt and
+    /// both replies stayed hidden.
+    #[test]
+    fn cursor_multi_line_harness_blocks_keep_receipt_alignment() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/golden/cursor/store_harness_blocks.json"
+        ))
+        .unwrap();
+        let ids: Vec<String> = (1..=6u8)
+            .map(|byte| format!("{byte:02x}").repeat(32))
+            .collect();
+        let (snapshot, selected) = cursor_visibility_fixture(
+            [
+                "context_preamble",
+                "prompt_after_model_switch",
+                "reply_after_model_switch",
+                "task_finished_notice",
+                "task_finished_prompt",
+                "reply_to_task_finished",
+            ]
+            .iter()
+            .zip(&ids)
+            .map(|(key, id)| (id.as_str(), fixture[*key].clone()))
+            .collect(),
+        );
+        let turn = |prompt: &str, response: &str| crate::cursor_visibility::CursorProviderTurn {
+            generation_id: format!("generation-{response}"),
+            launch_id: None,
+            prompt: prompt.to_string(),
+            response_text: Some(response.to_string()),
+            stop_status: Some("completed".to_string()),
+            stop_observed_at: None,
+        };
+        let evidence = crate::cursor_visibility::CursorVisibilityEvidence {
+            turns: vec![
+                turn(
+                    "try again from where you stopped",
+                    "Picking up where the last turn stopped.",
+                ),
+                turn(
+                    "Briefly inform the user about the task result and perform any follow-up actions (if needed). If there's no follow-ups needed, don't explicitly say that.",
+                    "The package tests passed.",
+                ),
+            ],
+            ..Default::default()
+        };
+
+        let rendered =
+            cursor_render_records(&snapshot, &selected, 0, Some(&evidence), None, None).unwrap();
+        let rows: Vec<(&str, &str)> = rendered
+            .iter()
+            .map(|record| {
+                (
+                    record.role.as_str(),
+                    record.content_text.as_deref().unwrap_or_default(),
+                )
+            })
+            .collect();
+
+        assert_eq!(rows.len(), 7, "{rows:#?}");
+        assert_eq!(rows[0].0, "system", "the context preamble");
+        assert_eq!(rows[1].0, "system", "the multi-line system_reminder");
+        assert!(rows[1].1.starts_with("<system_reminder>\nEarlier turns"));
+        assert_eq!(rows[2], ("user", "try again from where you stopped"));
+        assert_eq!(
+            rows[3],
+            ("assistant", "Picking up where the last turn stopped.")
+        );
+        assert_eq!(rows[4].0, "system", "a finished task with no query");
+        assert_eq!(rows[5].0, "user");
+        assert!(rows[5].1.starts_with("Briefly inform the user"));
+        assert_eq!(rows[6], ("assistant", "The package tests passed."));
+    }
+
     #[test]
     fn cursor_unstored_provider_receipt_does_not_shift_turn_alignment() {
         let user = "1111111111111111111111111111111111111111111111111111111111111111";
@@ -3809,6 +3887,38 @@ mod tests {
             classify_cursor_text("user", "plain follow-up"),
             ("user".to_string(), "plain follow-up".to_string())
         );
+        // A harness block spanning several lines is context, wherever its
+        // close tag sits.
+        let reminder = "<system_reminder>\nYou are running as a subagent.\n</system_reminder>";
+        assert_eq!(
+            classify_cursor_text("user", reminder),
+            ("system".to_string(), reminder.to_string())
+        );
+        // Roots the list does not name ride beside ones it does.
+        let preamble =
+            "<user_info>\nShell: zsh\n</user_info>\n\n<git_status>\n## main\n</git_status>";
+        assert_eq!(classify_cursor_text("user", preamble).0, "system");
+        assert_eq!(
+            classify_cursor_text(
+                "user",
+                "<timestamp>Mon</timestamp>\n<system_notification>\ndone\n</system_notification>\n<user_query>report it</user_query>"
+            ),
+            ("user".to_string(), "report it".to_string())
+        );
+        // Text outside the blocks, an unclosed block, or no listed root at all
+        // leaves a prompt.
+        for prompt in [
+            "<system_reminder>\nquoted\n</system_reminder>\nwhat does this mean?",
+            "<system_reminder>\nnever closed",
+            "<git_status>\n## main\n</git_status>",
+            "<timestamp>Mon</timestamp>",
+        ] {
+            assert_eq!(
+                classify_cursor_text("user", prompt),
+                ("user".to_string(), prompt.to_string()),
+                "{prompt}"
+            );
+        }
     }
 
     #[test]

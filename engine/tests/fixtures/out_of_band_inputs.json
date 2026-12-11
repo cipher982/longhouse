@@ -44,6 +44,9 @@
   "golden/codex/basic.jsonl@start": [
     "git_info"
   ],
+  "golden/codex/goal.jsonl@start": [
+    "git_info"
+  ],
   "golden/codex/rollout-items.jsonl@start": [
     "git_info"
   ],
