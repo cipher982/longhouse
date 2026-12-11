@@ -578,7 +578,8 @@ const single = (tail: AgentSessionProjectionResponse): ProjectionPages => ({
 function joinStart(data: ProjectionPages): ProjectionPages["pages"][number]["items"][number] | null {
   const items = data.pages.flatMap((page) => page.items);
   const tailFrom = items.length - (tailPage(data)?.items.length ?? 0);
-  let index = Math.max(tailFrom, items.length - 1 - DELTA_OVERLAP_EVENTS);
+  // An empty held tail starts past the last row: read back from the newest held one.
+  let index = Math.min(items.length - 1, Math.max(tailFrom, items.length - 1 - DELTA_OVERLAP_EVENTS));
   const firstRunning = items.findIndex((item, at) => at >= tailFrom && item.event?.tool_call_state === "running");
   if (firstRunning >= 0) index = Math.min(index, firstRunning - 1);
   for (let at = index; at >= 0; at -= 1) {
@@ -610,6 +611,8 @@ async function joinFreshTail(
   fresh: AgentSessionProjectionResponse,
 ): Promise<{ tail: AgentSessionProjectionResponse } | { reset: ProjectionPages }> {
   const heldTail = tailPage(held);
+  // Nothing held to keep: the fresh tail is the transcript.
+  if (!held.pages.some((page) => page.items.length > 0)) return { reset: single(fresh) };
   if (!sameTranscript(heldTail, fresh)) return joinBack(sessionId, branch_mode, held, fresh);
   if (stitchProjectionTail(held, fresh)) return { tail: fresh };
   const start = joinStart(held);

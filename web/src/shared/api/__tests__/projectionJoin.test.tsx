@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   applyPushedProjectionDelta,
+  heldTranscriptRevision,
   refreshAgentSessionProjectionTail,
   useAgentSessionProjectionInfinite,
 } from "../useAgentSessions";
@@ -396,5 +397,66 @@ describe("a tool call held above the tail window", () => {
       expect(applyPushedProjectionDelta(page.queryClient, page.sessionId, pushed)).toBe(true);
     });
     await waitFor(() => expect(eventOf(page, 5)?.tool_call_state).toBe("completed"));
+  });
+});
+
+describe("an empty held tail", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  // Dogfood 2026-12-11: a page held the header read's empty page as its
+  // transcript. Every full read then threw inside the join (it indexed the
+  // empty tail), the page kept the empty page, and a reload painted it again
+  // from disk: "No events" on sessions with hundreds of rows.
+  it("is replaced by the rows a full read brings", async () => {
+    sessionCounter += 1;
+    const sessionId = `empty-${sessionCounter}`;
+    const server = host(range(1, 30), { revision: 7 });
+    serve(server);
+    const emptyHeader: AgentSessionProjectionResponse = {
+      ...served(server, [], false, null),
+      total: 0,
+      generation_id: null,
+      transcript_revision: null,
+    };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { result } = renderHook(() => useAgentSessionProjectionInfinite(sessionId, { limit: 10, initialPage: emptyHeader }), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+      ),
+    });
+    await waitFor(() => expect(result.current.data?.pages).toHaveLength(1));
+    // Holding no rows vouches for no revision: the page reads on the next report.
+    expect(heldTranscriptRevision(queryClient, sessionId)).toBeNull();
+
+    let landed = false;
+    await act(async () => {
+      landed = await refreshAgentSessionProjectionTail(queryClient, sessionId);
+    });
+    expect(landed).toBe(true);
+    const pages = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>([
+      "agent-session-projection-infinite",
+      sessionId,
+      { limit: 10, branch_mode: "head" },
+    ])!.pages;
+    // One tail read: with no held row there is nothing to join or read back to.
+    expect(pages.flatMap((page) => page.items.map((item) => item.event?.id))).toEqual(range(21, 30));
+    expect(pages.at(-1)?.transcript_revision).toBe(7);
+    expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not drop older pages held above it", async () => {
+    const server = host(range(1, 30));
+    const page = await openTranscript(server, 10, 1);
+    expect(page.ids()).toEqual(range(11, 30));
+    const key = ["agent-session-projection-infinite", page.sessionId, { limit: 10, branch_mode: "head" }];
+    page.queryClient.setQueryData<{ pages: AgentSessionProjectionResponse[]; pageParams: unknown[] }>(key, (current) => ({
+      pages: [current!.pages[0], { ...current!.pages[1], items: [] }],
+      pageParams: current!.pageParams,
+    }));
+    server.ids = range(1, 35);
+    server.revision = 2;
+    await page.refresh();
+    expect(page.ids()).toEqual(range(11, 35));
+    expect(page.data().pages.at(-1)?.transcript_revision).toBe(2);
   });
 });

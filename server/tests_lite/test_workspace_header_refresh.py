@@ -69,6 +69,8 @@ async def test_a_header_only_workspace_skips_the_transcript_and_reports_the_revi
     assert workspace["transcript_revision"] == 412
     assert workspace["session"]["id"] == str(session_id)
     assert workspace["projection"]["items"] == []
+    # The empty page read no rows, so it carries no revision of its own.
+    assert workspace["projection"]["transcript_revision"] is None
     assert workspace["control_only"] is False
 
 

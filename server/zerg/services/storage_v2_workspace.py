@@ -1994,6 +1994,14 @@ async def build_storage_v2_workspace(
         timing=timing,
         include_projection=include_projection,
     )
+    if workspace is not None and not include_projection:
+        # The empty page read no rows, so it vouches for no revision: a client
+        # that ever held it as its transcript would believe itself current
+        # with nothing on screen. The top-level revision still says where the
+        # transcript is.
+        projection = workspace.get("projection")
+        if isinstance(projection, dict):
+            workspace["projection"] = {**projection, "transcript_revision": None}
     if workspace is None or detail == DETAIL_FULL:
         return workspace
     return lite_workspace(workspace)
