@@ -1002,8 +1002,18 @@ export function buildTimelineModel(
 
   // Pass 2: flatten projection into a linear timeline of individual items.
   const items: TimelineItem[] = [];
-  const aliases = compactionAliases(
-    projectionItems.flatMap((projectionItem) => (projectionItem.kind === "event" && projectionItem.event ? [projectionItem.event] : [])),
+  // A compaction key is the provider's, unique only within its session (a
+  // `line:<offset>` or an Antigravity step), so it is scoped to the session
+  // like tool pairing: two sessions of a continuation thread never fold.
+  const sessionEvents = new Map<string, AgentEvent[]>();
+  for (const projectionItem of projectionItems) {
+    if (projectionItem.kind !== "event" || !projectionItem.event) continue;
+    const held = sessionEvents.get(projectionItem.session_id);
+    if (held) held.push(projectionItem.event);
+    else sessionEvents.set(projectionItem.session_id, [projectionItem.event]);
+  }
+  const aliasesBySession = new Map(
+    [...sessionEvents].map(([sessionId, sessionRows]) => [sessionId, compactionAliases(sessionRows)] as const),
   );
   const compactionAt = new Map<string, number>();
   const toolItems: ToolInteraction[] = [];
@@ -1036,7 +1046,8 @@ export function buildTimelineModel(
       continue;
     }
     if (event.interaction_kind === "compaction_boundary") {
-      const key = compactionKey(event, aliases);
+      const sessionKey = compactionKey(event, aliasesBySession.get(projectionItem.session_id) ?? new Map());
+      const key = sessionKey == null ? null : `${projectionItem.session_id}:${sessionKey}`;
       const at = key == null ? undefined : compactionAt.get(key);
       if (at === undefined) {
         if (key != null) compactionAt.set(key, items.length);
@@ -1269,7 +1280,14 @@ export function buildTimelineModel(
   const eventIdToRowId = new Map<AgentEventId, string>();
 
   for (const item of streamedItems) {
-    if (item.kind === "seam" || item.kind === "action" || item.kind === "compaction") continue;
+    if (item.kind === "seam" || item.kind === "action") continue;
+
+    if (item.kind === "compaction") {
+      // Not selectable, but a link to any of its records lands on its row.
+      const rowId = `event-${item.event.id}`;
+      for (const member of [item.event, ...(item.parts ?? [])]) eventIdToRowId.set(member.id, rowId);
+      continue;
+    }
 
     if (item.kind === "provider_notification") {
       const key = `provider_notification:${item.event.id}`;

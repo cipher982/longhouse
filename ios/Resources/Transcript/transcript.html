@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-JAkUzIqsSRTrEncmlanlsTmFQc1eFFPcLGiLTSnCkHA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-lL8s+v+ym5jGLr48l+sIe9ciFcun1DNro3Oo40qs8zU='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -5251,6 +5251,7 @@ summary:has(> .run-dot) {
 		const post = facts.post_tokens;
 		if (pre != null && post != null) parts.push(`${formatCompactTokens(pre)} → ${formatCompactTokens(post)} tokens`);
 		else if (pre != null) parts.push(`${formatCompactTokens(pre)} tokens`);
+		else if (post != null) parts.push(`${formatCompactTokens(post)} tokens after`);
 		if (facts.summary_tokens != null) parts.push(`${formatCompactTokens(facts.summary_tokens)}-token summary`);
 		if (facts.tokens_saved != null) parts.push(`${formatCompactTokens(facts.tokens_saved)} saved`);
 		if (facts.duration_ms != null && facts.duration_ms > 0) parts.push(formatTurnDuration(facts.duration_ms));
@@ -6262,7 +6263,14 @@ summary:has(> .run-dot) {
 			else eventIdToSelectionKey.set(event.id, `message:${event.id}`);
 		}
 		const items = [];
-		const aliases = compactionAliases(projectionItems.flatMap((projectionItem) => projectionItem.kind === "event" && projectionItem.event ? [projectionItem.event] : []));
+		const sessionEvents = /* @__PURE__ */ new Map();
+		for (const projectionItem of projectionItems) {
+			if (projectionItem.kind !== "event" || !projectionItem.event) continue;
+			const held = sessionEvents.get(projectionItem.session_id);
+			if (held) held.push(projectionItem.event);
+			else sessionEvents.set(projectionItem.session_id, [projectionItem.event]);
+		}
+		const aliasesBySession = new Map([...sessionEvents].map(([sessionId, sessionRows]) => [sessionId, compactionAliases(sessionRows)]));
 		const compactionAt = /* @__PURE__ */ new Map();
 		const toolItems = [];
 		for (const projectionItem of projectionItems) {
@@ -6295,7 +6303,8 @@ summary:has(> .run-dot) {
 				continue;
 			}
 			if (event.interaction_kind === "compaction_boundary") {
-				const key = compactionKey(event, aliases);
+				const sessionKey = compactionKey(event, aliasesBySession.get(projectionItem.session_id) ?? /* @__PURE__ */ new Map());
+				const key = sessionKey == null ? null : `${projectionItem.session_id}:${sessionKey}`;
 				const at = key == null ? void 0 : compactionAt.get(key);
 				if (at === void 0) {
 					if (key != null) compactionAt.set(key, items.length);
@@ -6491,7 +6500,12 @@ summary:has(> .run-dot) {
 		const selectionMap = /* @__PURE__ */ new Map();
 		const eventIdToRowId = /* @__PURE__ */ new Map();
 		for (const item of streamedItems) {
-			if (item.kind === "seam" || item.kind === "action" || item.kind === "compaction") continue;
+			if (item.kind === "seam" || item.kind === "action") continue;
+			if (item.kind === "compaction") {
+				const rowId = `event-${item.event.id}`;
+				for (const member of [item.event, ...item.parts ?? []]) eventIdToRowId.set(member.id, rowId);
+				continue;
+			}
 			if (item.kind === "provider_notification") {
 				const key = `provider_notification:${item.event.id}`;
 				const rowId = `event-${item.event.id}`;

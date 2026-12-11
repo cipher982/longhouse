@@ -68,6 +68,14 @@ describe("describeCompaction", () => {
     ).toMatchObject({ title: "Context microcompacted", detail: "42k saved", micro: true });
   });
 
+  it("shows the size after when the provider recorded only that", () => {
+    const described = describeCompaction({
+      content_text: "Conversation compacted",
+      compaction: { key: "m1", part: "marker", post_tokens: 6_243 },
+    });
+    expect(described.detail).toBe("6.2k tokens after");
+  });
+
   it("draws a row with no served object as a bare divider", () => {
     expect(describeCompaction({ content_text: "Conversation compacted [trigger=auto pre_tokens=155708]" })).toEqual({
       title: "Context compacted",
@@ -123,6 +131,26 @@ describe("compaction rows in the timeline", () => {
     const rows = presentTranscript({ items: [marker(1), summary(3), second] }).filter((row) => row.kind === "compaction");
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ body: `${SUMMARY}\n\nSecond block.` });
+  });
+
+  it("opens the one row for every record of the compaction", () => {
+    const model = buildTimelineModel([marker(1), event(2, { role: "assistant", content_text: "ok" }), summary(3)]);
+    expect(model.eventIdToRowId.get(1)).toBe("event-1");
+    expect(model.eventIdToRowId.get(3)).toBe("event-1");
+  });
+
+  it("keeps compactions of two sessions of a continuation thread apart under one key", () => {
+    // A key a provider mints from its own position (`line:<offset>`,
+    // Antigravity's step) is unique only within its session.
+    const inSession = (item: AgentSessionProjectionItem, sessionId: string): AgentSessionProjectionItem => ({ ...item, session_id: sessionId });
+    const seam = { kind: "seam", session_id: "s-2", timestamp: "2026-12-10T16:19:55Z" } as AgentSessionProjectionItem;
+    const model = buildTimelineModel([
+      inSession(marker(1, { key: "line:42" }), "s-1"),
+      seam,
+      inSession(marker(6, { key: "line:42" }), "s-2"),
+    ]);
+    expect(model.items.filter((item) => item.kind === "compaction")).toHaveLength(2);
+    expect(model.eventIdToRowId.get(6)).toBe("event-6");
   });
 
   it("keeps compactions with different keys apart, adjacent or not", () => {

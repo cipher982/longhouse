@@ -77,6 +77,8 @@ function detailLine(facts: AgentEventCompaction): string | null {
     parts.push(`${formatCompactTokens(pre)} → ${formatCompactTokens(post)} tokens`);
   } else if (pre != null) {
     parts.push(`${formatCompactTokens(pre)} tokens`);
+  } else if (post != null) {
+    parts.push(`${formatCompactTokens(post)} tokens after`);
   }
   if (facts.summary_tokens != null) parts.push(`${formatCompactTokens(facts.summary_tokens)}-token summary`);
   if (facts.tokens_saved != null) parts.push(`${formatCompactTokens(facts.tokens_saved)} saved`);
