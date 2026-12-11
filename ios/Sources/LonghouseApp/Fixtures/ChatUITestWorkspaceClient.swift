@@ -21,6 +21,7 @@ struct ChatUITestFixture: Sendable {
 
     var usesRealtimeStream: Bool {
         name.hasPrefix("assistant-stream") || name == "console-reconcile" || name.hasPrefix("claude-fidelity")
+            || name == ChatUITestWorkspaceClient.pagingFloodName
     }
 }
 
@@ -32,6 +33,7 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     private var events: [SessionEvent]
     private var realtimeContinuation: AsyncStream<SessionWorkspaceStream.Event>.Continuation?
     private var streamingAssistantEventID: Int?
+    private var pagingFloodArmed = false
 
     init(fixture: ChatUITestFixture, sessionID: String = "ui-test-chat-session") {
         self.sessionID = sessionID
@@ -54,6 +56,8 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             }
         } else if fixture.name == "benchmark-core" {
             seedEvents = TranscriptBenchmarkTrace.initialEvents()
+        } else if fixture.name == Self.pagingFloodName {
+            seedEvents = Self.pagingFloodEvents()
         } else if fixture.name == "tools" {
             seedEvents = Self.toolFixtureEvents()
         } else if fixture.name == "provider-notification" {
@@ -175,6 +179,16 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     ) async throws -> SessionMobileTailResponse {
         if let delayMs = UITestHooks.mobileTailDelayMs, delayMs > 0 {
             try? await Task.sleep(nanoseconds: UInt64(delayMs) * 1_000_000)
+        }
+        if fixtureName == Self.pagingFloodName {
+            var end = events.count
+            if let cursor {
+                guard let at = events.firstIndex(where: { $0.cursor == cursor }) else {
+                    throw LonghouseAPIError.requestFailed
+                }
+                end = at
+            }
+            return pagingResponse(id: id, range: max(0, end - limit)..<end, afterCursor: false)
         }
         let page = fixtureName == "benchmark-core"
             ? (events: events, pageOffset: 0)
@@ -424,6 +438,16 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
     ) {
         realtimeContinuation?.finish()
         realtimeContinuation = continuation
+        if fixtureName == Self.pagingFloodName, !pagingFloodArmed,
+           let trigger = UITestHooks.chatFixtureTriggerPath {
+            pagingFloodArmed = true
+            Task {
+                while !FileManager.default.fileExists(atPath: trigger) {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                }
+                self.floodAndFinishTheRunningCall()
+            }
+        }
         continuation.yield(.connected(SessionWorkspaceStream.Connected(
             session_id: sessionID,
             server_now_ms: Int64(Date().timeIntervalSince1970 * 1000)
@@ -458,6 +482,90 @@ actor ChatUITestWorkspaceClient: SessionWorkspaceClient {
             timestamp: ISO8601DateFormatter().string(from: Date())
         ))
         nextEventID += 1
+    }
+
+    // MARK: paging-flood
+
+    /// `paging-flood`: a call left running near the top of a run of 360 calls,
+    /// far above the latest window. On the trigger it finishes and 60 more
+    /// calls run, more than one window, while the reader holds every row.
+    nonisolated static let pagingFloodName = "paging-flood"
+
+    private static func pagingFloodEvents() -> [SessionEvent] {
+        var events = [
+            pagingMessage(1, role: "user", "Run every check in the repo and fix what fails."),
+            pagingMessage(2, role: "assistant", "Starting the integration suite in the background, then the rest."),
+            pagingCall(3, command: "make test-integration", state: .running),
+        ]
+        for id in 4...363 {
+            events.append(pagingCall(id, command: "make check-\(id)", state: .completed))
+        }
+        events.append(pagingMessage(364, role: "assistant", "First pass done; the integration suite is still running."))
+        return events
+    }
+
+    private func floodAndFinishTheRunningCall() {
+        if let at = events.firstIndex(where: { $0.id == "3" }) {
+            events[at] = Self.pagingCall(3, command: "make test-integration", state: .completed)
+        }
+        for id in 365...424 {
+            events.append(Self.pagingCall(id, command: "make check-\(id)", state: .completed))
+        }
+        events.append(Self.pagingMessage(425, role: "assistant", "Second pass done. The integration suite passed."))
+        nextEventID = 426
+        emitWorkspaceChanged()
+    }
+
+    private static func pagingMessage(_ id: Int, role: String, _ text: String) -> SessionEvent {
+        SessionEvent(
+            id: id, role: role, contentText: text, toolName: nil, toolInputJSON: nil,
+            toolOutputText: nil, toolCallId: nil, toolCallState: nil,
+            timestamp: fixedTimestamp(offset: id), inActiveContext: true, isHeadBranch: true,
+            inputOrigin: nil, cursor: "c\(id)"
+        )
+    }
+
+    private static func pagingCall(_ id: Int, command: String, state: ToolCallState) -> SessionEvent {
+        SessionEvent(
+            id: id, role: "assistant", contentText: nil, toolName: "Bash",
+            toolInputJSON: ["command": .string(command)],
+            toolOutputText: state == .running ? nil : "ok", toolCallId: "fixture-call-\(id)",
+            toolCallState: state, timestamp: fixedTimestamp(offset: id), inActiveContext: true,
+            isHeadBranch: true, inputOrigin: nil, cursor: "c\(id)"
+        ).withFixtureCallText()
+    }
+
+    /// Cursor paging as the host serves it: the rows before a cursor (or the
+    /// latest window), or the rows after one (a delta).
+    private func pagingResponse(id: String, range: Range<Int>, afterCursor: Bool) -> SessionMobileTailResponse {
+        let page = Array(events[range])
+        let hasMore = afterCursor ? range.upperBound < events.count : range.lowerBound > 0
+        let tail = Self.makeMobileTail(
+            sessionID: id,
+            events: page,
+            total: events.count,
+            pageOffset: range.lowerBound,
+            snapshotEventId: events.compactMap(\.legacyNumericId).max().map(String.init),
+            title: Self.titleForSession(fixtureName: fixtureName, sessionID: id)
+        )
+        var projection = tail.projection
+        projection.generationId = "fixture-generation"
+        projection.hasMore = hasMore
+        projection.nextCursor = hasMore ? (afterCursor ? page.last?.cursor : page.first?.cursor) : nil
+        return SessionMobileTailResponse(
+            session: tail.session,
+            projection: projection,
+            snapshotEventId: tail.snapshotEventId,
+            pageAnchor: afterCursor ? "start" : nil
+        )
+    }
+
+    func sessionMobileTailDelta(id: String, afterCursor: String, limit: Int) async throws -> SessionMobileTailResponse? {
+        guard fixtureName == Self.pagingFloodName else { return nil }
+        guard let at = events.firstIndex(where: { $0.cursor == afterCursor }) else {
+            throw LonghouseAPIError.requestFailed
+        }
+        return pagingResponse(id: id, range: (at + 1)..<min(events.count, at + 1 + limit), afterCursor: true)
     }
 
     private func emitWorkspaceChanged() {

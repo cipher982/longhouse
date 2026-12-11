@@ -585,6 +585,34 @@ final class SessionChatUITests: SessionChatUITestCase {
         attachScreenshot(app, named: "lite-row-loaded")
     }
 
+    /// A call still running 360 calls above the latest window finishes while
+    /// 60 more calls run, more than one window. The work row that holds it
+    /// stops saying "1 running", and every row the reader held stays.
+    func testCallRunningAboveTheLatestWindowFinishesAfterAFlood() {
+        let trigger = makeTrigger()
+        let app = launchChatFixture(name: "paging-flood", eventCount: 0, triggerPath: trigger.path)
+        waitForRenderedTranscript(app)
+        // The short transcript pulls in the older pages, the running call among them.
+        let running = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "1 running")).firstMatch
+        XCTAssertTrue(running.waitToExist(timeout: Self.webTranscriptTimeout))
+        attachScreenshot(app, named: "paging-flood-running")
+
+        fire(trigger)
+        let status = app.staticTexts["transcript-benchmark-status"]
+        XCTAssertTrue(waitForLabel(status, containing: ":425", timeout: Self.webTranscriptTimeout), status.label)
+        let finished = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !running.exists },
+            object: nil
+        )
+        let outcome = XCTWaiter().wait(for: [finished], timeout: Self.webTranscriptTimeout)
+        attachScreenshot(app, named: "paging-flood-after")
+        XCTAssertEqual(outcome, .completed, "the call above the window still reads as running")
+        let firstRequest = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@", "Run every check in the repo")).firstMatch
+        XCTAssertTrue(firstRequest.exists, "the oldest held row was dropped")
+    }
+
     func testTranscriptStartsPinnedToLatestMessage() {
         let app = launchChatFixture(eventCount: 120)
         let latestMessage = app.staticTexts["Assistant fixture message 119: streaming-style response with enough body to exercise row layout."]

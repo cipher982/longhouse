@@ -237,11 +237,15 @@ extension SessionViewModel {
                     self.activeTailRefreshToken = nil
                 }
             }
-            try await self.performRefreshTail(
+            // A join too big for one round shows what it read and reads on.
+            var rounds = 1
+            while try await self.performRefreshTail(
                 api: api,
                 sessionId: sessionId,
                 generation: generation
-            )
+            ), rounds < Self.maxJoinRounds {
+                rounds += 1
+            }
         }
         tailRefreshTask = task
 
@@ -290,11 +294,13 @@ extension SessionViewModel {
         return incomingCommit > existingCommit
     }
 
+    /// Returns true when the read joined only part of the rows between the
+    /// held ones and the latest window, so another round should read on.
     private func performRefreshTail(
         api: SessionWorkspaceClient,
         sessionId: String,
         generation: Int
-    ) async throws {
+    ) async throws -> Bool {
         guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
             throw CancellationError()
         }
@@ -312,7 +318,9 @@ extension SessionViewModel {
             if !read.isDelta {
                 heldTailGenerationId = tail.projection.generationId
                 heldTailHeadSessionId = tail.projection.headSessionId
-                lastFullTailReadAt = Date()
+                // An unfinished join reads the latest window again next round,
+                // not a delta after rows it has not reached.
+                lastFullTailReadAt = read.joinIncomplete ? nil : Date()
             }
             openWaterfall?.mark(
                 "request_finished",
@@ -352,14 +360,27 @@ extension SessionViewModel {
             let clearingBlockingLoadError = !hasLoadedTranscript
             let acceptedTranscriptPreview = detail?.transcriptPreview
             let acceptedTranscriptReadThrough = self.acceptedTranscriptReadThrough(for: tail.session)
-            let mergedEvents = mergeRefreshedTail(
-                read.freshItems.compactMap(\.event),
-                fullTailRead: !read.isDelta
-            )
-            let mergedProjectionItems = mergeRefreshedProjectionItems(
-                freshTailItems: read.freshItems,
-                mergedEvents: mergedEvents,
-                fullTailRead: !read.isDelta
+            var mergedEvents: [SessionEvent]
+            var mergedProjectionItems: [SessionProjectionItem]
+            if read.replacesHeld {
+                mergedEvents = read.freshItems.compactMap(\.event)
+                mergedProjectionItems = read.freshItems
+            } else {
+                mergedEvents = mergeRefreshedTail(
+                    read.freshItems.compactMap(\.event),
+                    fullTailRead: !read.isDelta
+                )
+                mergedProjectionItems = mergeRefreshedProjectionItems(
+                    freshTailItems: read.freshItems,
+                    mergedEvents: mergedEvents,
+                    fullTailRead: !read.isDelta
+                )
+            }
+            // Read after the tail, so these copies are the newest.
+            let rereadChangedRows = Self.putNewerCopies(
+                read.reread,
+                into: &mergedProjectionItems,
+                events: &mergedEvents
             )
             let refreshedLoadedCount: Int
             if read.isDelta {
@@ -381,16 +402,22 @@ extension SessionViewModel {
             // the cursor to just before the tail made every later older page
             // step back over everything already loaded.
             let keepsHeldHistory = read.isDelta
-                || (sameGeneration
+                || (sameGeneration && !read.replacesHeld
                     && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
                     && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
-            let refreshedNextCursor = keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor
-            let refreshedHasMore = keepsHeldHistory ? tailHasMore : tail.projection.hasMore
+            let refreshedNextCursor = read.replacesHeld
+                ? read.olderCursor
+                : (keepsHeldHistory ? tailNextCursor : tail.projection.nextCursor)
+            let refreshedHasMore = read.replacesHeld
+                ? read.olderHasMore
+                : (keepsHeldHistory ? tailHasMore : tail.projection.hasMore)
             let refreshedSnapshotEventId = keepsHeldHistory ? tailSnapshotEventId : tail.snapshotEventId
             let keepPrefetchedOlderTail = prefetchedOlderCursor == refreshedNextCursor
                 && prefetchedOlderSnapshotEventId == refreshedSnapshotEventId
             let shouldPublishTranscript =
                 !transcriptRowsReconciled
+                || rereadChangedRows
+                || read.replacesHeld
                 || incomingWorkspaceRevisionFingerprint == nil
                 || previousWorkspaceRevisionFingerprint != incomingWorkspaceRevisionFingerprint
                 || previousTranscriptReadThrough != acceptedTranscriptReadThrough
@@ -440,7 +467,11 @@ extension SessionViewModel {
                 tailSnapshotEventId = refreshedSnapshotEventId
                 tailNextCursor = refreshedNextCursor
                 tailHasMore = refreshedHasMore
-                if let incomingWorkspaceRevisionFingerprint {
+                if read.joinIncomplete {
+                    // The rows shown stop short of this revision: the next
+                    // round, or any wake, has to publish what it joins.
+                    lastWorkspaceRevisionFingerprint = nil
+                } else if let incomingWorkspaceRevisionFingerprint {
                     lastWorkspaceRevisionFingerprint = incomingWorkspaceRevisionFingerprint
                 }
                 if !keepPrefetchedOlderTail {
@@ -488,6 +519,7 @@ extension SessionViewModel {
                 queueCurrentPreviewBuild(sessionId: sessionId)
             }
             scheduleOlderPrefetch(api: api, sessionId: sessionId)
+            return read.joinIncomplete
         } catch {
             if isCurrentRoute(sessionId: sessionId, generation: generation) {
                 openWaterfall?.mark("request_failed", "error=\(error)")
@@ -502,20 +534,47 @@ extension SessionViewModel {
         /// with the new rows spliced in, shaped for the tail merge below.
         let freshItems: [SessionProjectionItem]
         let isDelta: Bool
+        /// Another generation or head session (a host rebuild): `freshItems`
+        /// is the new render read back to the oldest row held, and replaces
+        /// the held rows; older paging goes on from `olderCursor`.
+        var replacesHeld = false
+        var olderCursor: String? = nil
+        var olderHasMore: Bool? = nil
+        /// The join ran out of reads before the latest window: the rows it
+        /// read are shown and the next round reads on from them.
+        var joinIncomplete = false
+        /// Newer copies of tool calls held above `freshItems` that were still
+        /// running, read after the tail.
+        var reread: [SessionProjectionItem] = []
     }
 
     /// Rows a delta re-reads behind the newest one: tool calls near the tail
     /// still change state (running -> completed) after newer rows land.
     nonisolated static let deltaAnchorDepth = 20
-    /// How far back a running call may pull that anchor.
+    /// How far back a running call may pull that anchor. Calls further up are
+    /// read on their own (`rereadingRunningCallsAbove`).
     nonisolated static let deltaRunningWindow = 50
     /// A full tail read at least this often, as a correction for anything a
     /// run of deltas could miss.
     nonisolated static let fullTailReadInterval: TimeInterval = 60
+    /// Reads one round spends joining held rows to the latest window.
+    nonisolated static let maxJoinReads = 5
+    /// Rounds one refresh runs; a wake or poll continues past them.
+    nonisolated static let maxJoinRounds = 20
+    /// Reads one round spends on tool calls held above the read rows that
+    /// were still running.
+    nonisolated static let maxRunningRereads = 3
+    /// Rows each of those reads asks for: the call, and calls started beside it.
+    nonisolated static let runningRereadRows = 20
+
+    /// The held rows could not be joined to the latest window this round;
+    /// they stay as they are and the next refresh tries again.
+    struct TranscriptJoinInterrupted: Error {}
 
     private func readTail(api: SessionWorkspaceClient, sessionId: String) async throws -> TailRead {
         if let delta = await readTailDelta(api: api, sessionId: sessionId) {
-            return delta
+            let named = Set(delta.tail.projection.items.compactMap(\.event?.toolCallId))
+            return await rereadingRunningCallsAbove(delta, namedBy: named, api: api, sessionId: sessionId)
         }
         let tail = try await api.sessionMobileTail(
             id: sessionId,
@@ -525,48 +584,214 @@ extension SessionViewModel {
             snapshotEventId: nil,
             cursor: nil
         )
-        return await bridgeToHeldHistory(api: api, sessionId: sessionId, tail: tail)
+        let joined = try await joinHeldHistory(api: api, sessionId: sessionId, tail: tail)
+        return await rereadingRunningCallsAbove(joined, namedBy: nil, api: api, sessionId: sessionId)
     }
 
-    /// Older pages a full tail read may fetch to reach the rows held on screen.
-    nonisolated static let maxBridgePages = 5
-
-    /// More events than one window can arrive between reads (the phone slept
-    /// while an agent worked). Read back to the rows this screen holds so the
-    /// reader's history stays; without overlap the merge has to drop it.
-    private func bridgeToHeldHistory(
+    /// More rows can arrive between reads than one window holds (the phone
+    /// slept while an agent worked). The rows the reader loaded stay: the
+    /// latest window is joined to them by reading forward from the held rows
+    /// until its first row, so nothing between is skipped. A gap bigger than
+    /// one round joins what it read and asks for another round. Another
+    /// generation (a host rebuild) is read back as far as the oldest held row
+    /// instead. A failed read throws, and the held rows stay as they are.
+    private func joinHeldHistory(
         api: SessionWorkspaceClient,
         sessionId: String,
         tail: SessionMobileTailResponse
-    ) async -> TailRead {
-        let unbridged = TailRead(tail: tail, freshItems: tail.projection.items, isDelta: false)
-        let generation = routeLoadGeneration
+    ) async throws -> TailRead {
+        let latest = TailRead(tail: tail, freshItems: tail.projection.items, isDelta: false)
+        let held = lastWorkspaceProjectionItems
         guard hasLoadedTranscript, transcriptRowsReconciled,
               loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount),
-              !tail.projection.items.isEmpty
-        else { return unbridged }
-        var items = tail.projection.items
-        var cursor = tail.projection.nextCursor
-        for _ in 0..<Self.maxBridgePages {
-            let held = Set(lastWorkspaceProjectionItems.map(\.id))
-            if items.contains(where: { held.contains($0.id) }) {
-                return TailRead(tail: tail, freshItems: items, isDelta: false)
+              let firstLatestId = tail.projection.items.first?.id
+        else { return latest }
+        if tail.projection.generationId != heldTailGenerationId
+            || tail.projection.headSessionId != heldTailHeadSessionId {
+            return await readBackNewGeneration(api: api, sessionId: sessionId, tail: tail, held: held)
+        }
+        let heldIds = Set(held.map(\.id))
+        if tail.projection.items.contains(where: { heldIds.contains($0.id) }) { return latest }
+        // From the delta anchor: the last rows held are read again too.
+        guard let start = Self.deltaAnchorIndex(in: held), var cursor = held[start].event?.cursor else {
+            return latest
+        }
+        let generation = routeLoadGeneration
+        var rows = [held[start]]
+        for _ in 0..<Self.maxJoinReads {
+            guard let page = try await api.sessionMobileTailDelta(
+                id: sessionId,
+                afterCursor: cursor,
+                limit: olderPageLimit
+            ) else { throw TranscriptJoinInterrupted() }
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+                throw CancellationError()
             }
-            guard let pageCursor = cursor,
+            guard page.projection.generationId == tail.projection.generationId,
+                  page.projection.headSessionId == tail.projection.headSessionId
+            else { throw TranscriptJoinInterrupted() }
+            if let met = page.projection.items.firstIndex(where: { $0.id == firstLatestId }) {
+                rows += page.projection.items[..<met]
+                openWaterfall?.mark("join_met", "rows=\(rows.count - 1)")
+                return TailRead(tail: tail, freshItems: rows + tail.projection.items, isDelta: false)
+            }
+            rows += page.projection.items
+            guard page.projection.hasMore == true, let next = page.projection.nextCursor else {
+                // Read to the end without meeting the window's first row:
+                // these rows are the newer read of the same span.
+                return TailRead(tail: tail, freshItems: rows, isDelta: false)
+            }
+            cursor = next
+        }
+        openWaterfall?.mark("join_continues", "rows=\(rows.count - 1)")
+        return TailRead(tail: tail, freshItems: rows, isDelta: false, joinIncomplete: true)
+    }
+
+    /// The held rows belong to another render, so they cannot be joined by
+    /// row. Read the new render back to the oldest row held, so the rows the
+    /// reader was looking at are on screen again in their new form. A failed
+    /// read shows what was read: the old render's rows are gone either way.
+    private func readBackNewGeneration(
+        api: SessionWorkspaceClient,
+        sessionId: String,
+        tail: SessionMobileTailResponse,
+        held: [SessionProjectionItem]
+    ) async -> TailRead {
+        let generation = routeLoadGeneration
+        let oldestHeld = held.lazy.compactMap(\.event).first
+        var rows = tail.projection.items
+        var top = tail.projection
+        for _ in 0..<Self.maxJoinReads {
+            guard let oldestHeld,
+                  top.hasMore == true,
+                  let cursor = top.nextCursor,
+                  let topRow = rows.lazy.compactMap(\.event).first,
+                  topRow.isOrdered(before: oldestHeld) != true,
                   let page = try? await fetchOlderTail(
                       api: api,
                       sessionId: sessionId,
-                      offset: items.count,
+                      offset: rows.count,
                       snapshotEventId: tail.snapshotEventId,
-                      cursor: pageCursor
+                      cursor: cursor
                   ),
                   isCurrentRoute(sessionId: sessionId, generation: generation),
+                  page.projection.generationId == tail.projection.generationId,
+                  page.projection.headSessionId == tail.projection.headSessionId,
                   !page.projection.items.isEmpty
-            else { return unbridged }
-            items = page.projection.items + items
-            cursor = page.projection.nextCursor
+            else { break }
+            rows = page.projection.items + rows
+            top = page.projection
         }
-        return unbridged
+        openWaterfall?.mark("generation_read_back", "rows=\(rows.count)")
+        return TailRead(
+            tail: tail,
+            freshItems: rows,
+            isDelta: false,
+            replacesHeld: true,
+            olderCursor: top.nextCursor,
+            olderHasMore: top.hasMore
+        )
+    }
+
+    /// Rows above the ones a read covers keep the copy they had when they
+    /// left the window, so a tool call still running then would spin until a
+    /// reload. Each such call (for a delta, each one a new row names by call
+    /// id) is read again, a few per round; a failed read leaves the held copy
+    /// for the next round.
+    private func rereadingRunningCallsAbove(
+        _ read: TailRead,
+        namedBy named: Set<String>?,
+        api: SessionWorkspaceClient,
+        sessionId: String
+    ) async -> TailRead {
+        guard !read.replacesHeld,
+              named?.isEmpty != true,
+              loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount)
+        else { return read }
+        let held = lastWorkspaceProjectionItems
+        let covered = Set(read.freshItems.map(\.id))
+        let generation = routeLoadGeneration
+        var tried = Set<String>()
+        var reread: [SessionProjectionItem] = []
+        for _ in 0..<Self.maxRunningRereads {
+            guard let at = held.firstIndex(where: { item in
+                guard let event = item.event, event.toolCallState == .running,
+                      !covered.contains(item.id), !tried.contains(item.id)
+                else { return false }
+                guard let named else { return true }
+                return event.toolCallId.map(named.contains) == true
+            }) else { break }
+            tried.insert(held[at].id)
+            let page: SessionMobileTailResponse?
+            if let before = held[..<at].last(where: { $0.event?.cursor?.isEmpty == false })?.event?.cursor {
+                page = try? await api.sessionMobileTailDelta(
+                    id: sessionId,
+                    afterCursor: before,
+                    limit: Self.runningRereadRows
+                )
+            } else if let after = held[(at + 1)...].firstIndex(where: { $0.event?.cursor?.isEmpty == false }),
+                      let cursor = held[after].event?.cursor {
+                page = try? await api.sessionMobileTail(
+                    id: sessionId,
+                    limit: after - at,
+                    offset: 0,
+                    branchMode: "head",
+                    snapshotEventId: nil,
+                    cursor: cursor
+                )
+            } else {
+                continue
+            }
+            guard let page,
+                  isCurrentRoute(sessionId: sessionId, generation: generation),
+                  page.projection.generationId == read.tail.projection.generationId
+            else { break }
+            // A call this read covered that is still running waits for the next round.
+            tried.formUnion(page.projection.items.map(\.id))
+            reread += page.projection.items
+        }
+        guard !reread.isEmpty else { return read }
+        openWaterfall?.mark("running_reread", "rows=\(reread.count)")
+        var withReread = read
+        withReread.reread = reread
+        return withReread
+    }
+
+    /// Puts newer copies of rows in place, where the rows already are.
+    /// `keepFinishedCalls` refuses a copy that would show a finished call as
+    /// running again, for copies whose read time is unknown (a prefetched
+    /// page). Returns true when a row would render differently.
+    nonisolated static func putNewerCopies(
+        _ copies: [SessionProjectionItem],
+        into items: inout [SessionProjectionItem],
+        events: inout [SessionEvent],
+        keepFinishedCalls: Bool = false
+    ) -> Bool {
+        guard !copies.isEmpty else { return false }
+        var newer: [String: SessionProjectionItem] = [:]
+        for copy in copies { newer[copy.id] = copy }
+        var placed: [String: SessionEvent] = [:]
+        var changed = false
+        for index in items.indices {
+            guard let copy = newer[items[index].id] else { continue }
+            let held = items[index].event
+            if keepFinishedCalls,
+               let state = held?.toolCallState, state != .running,
+               copy.event?.toolCallState == .running {
+                continue
+            }
+            if held?.toolCallState != copy.event?.toolCallState
+                || held?.toolOutputText != copy.event?.toolOutputText
+                || held?.contentText != copy.event?.contentText {
+                changed = true
+            }
+            items[index] = copy
+            if let event = copy.event { placed[event.id] = event }
+        }
+        for index in events.indices {
+            if let event = placed[events[index].id] { events[index] = event }
+        }
+        return changed
     }
 
     /// Events after a settled row this screen holds, with the header, in one
@@ -823,7 +1048,34 @@ extension SessionViewModel {
         let expectedSnapshotEventId = tailSnapshotEventId
         let existingItemIds = Set(lastWorkspaceProjectionItems.map(\.id))
         let olderProjectionItems = tail.projection.items.filter { !existingItemIds.contains($0.id) }
+        // Rows the page shares with the held ones carry the server's copy,
+        // which is newer than one held since it slid out of the window or
+        // came from the cache (a call that finished since). It takes the
+        // held row's place.
+        var heldProjectionItems = lastWorkspaceProjectionItems
+        var heldEvents = lastWorkspaceEvents
+        let heldRowsChanged = Self.putNewerCopies(
+            tail.projection.items.filter { existingItemIds.contains($0.id) },
+            into: &heldProjectionItems,
+            events: &heldEvents,
+            keepFinishedCalls: true
+        )
         guard !olderProjectionItems.isEmpty else {
+            if heldRowsChanged {
+                let preview = detail?.transcriptPreview
+                advanceTranscriptInputRevision()
+                lastWorkspaceEvents = heldEvents
+                lastWorkspaceProjectionItems = heldProjectionItems
+                items = projectionItemsWithTranscriptPreview(
+                    heldProjectionItems,
+                    durableEvents: heldEvents,
+                    preview: preview
+                )
+                if transcriptRowsReconciled {
+                    transcriptRowsPublishedPreview = preview
+                }
+                saveCurrentCache()
+            }
             // An empty page is a stall signal, not permission for an older
             // response to replace the cursor a newer tail already owns.
             totalProjectionItemCount = max(totalProjectionItemCount, tail.projection.total)
@@ -848,8 +1100,8 @@ extension SessionViewModel {
 
         let existingEventIds = Set(lastWorkspaceEvents.map(\.id))
         let olderEvents = olderProjectionItems.compactMap(\.event).filter { !existingEventIds.contains($0.id) }
-        let combinedEvents = olderEvents + lastWorkspaceEvents
-        let combinedProjectionItems = olderProjectionItems + lastWorkspaceProjectionItems
+        let combinedEvents = olderEvents + heldEvents
+        let combinedProjectionItems = olderProjectionItems + heldProjectionItems
         let preview = detail?.transcriptPreview
         let buildInput = projectionItemsWithTranscriptPreview(
             combinedProjectionItems,
