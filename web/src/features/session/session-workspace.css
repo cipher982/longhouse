@@ -950,6 +950,8 @@ button.timeline-pane__status-chip:hover {
   min-width: 0;
   align-self: stretch;
   overflow-y: auto;
+  /* The page holds the reader's row itself (useTimelineScroll), the same way
+     in Chrome and Safari; browser anchoring beside it corrects each shift twice. */
   overflow-anchor: none;
   padding: var(--space-2) var(--space-4) var(--space-4);
   background:

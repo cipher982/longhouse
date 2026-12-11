@@ -20,6 +20,76 @@ interface UseTimelineScrollOptions {
 }
 
 const STICK_THRESHOLD = 24;
+/** Rows remembered after the reader's top row, so a row that vanishes has a successor. */
+const ANCHOR_FALLBACK_ROWS = 4;
+
+/**
+ * A row near the top of the viewport and where it sits in the scroll content
+ * (its offset from the content's top). The reader scrolling does not change
+ * that offset; only rows above it changing height do, which is exactly the
+ * movement to cancel. Comparing viewport positions instead would undo a
+ * scroll whose event has not fired yet.
+ */
+interface ReadingAnchor {
+  node: HTMLElement;
+  id: string;
+  offset: number;
+}
+
+const contentOffset = (container: HTMLElement, node: HTMLElement) =>
+  node.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop;
+
+/**
+ * The rows at the top of the viewport, nearest first: the innermost row that
+ * crosses the top edge (a work row opened above the reader holds many), then
+ * the top-level rows from there down.
+ */
+function readingAnchors(container: HTMLElement, rows: HTMLElement): ReadingAnchor[] {
+  const viewTop = container.getBoundingClientRect().top;
+  const children = rows.children;
+  let lo = 0;
+  let hi = children.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (children[mid].getBoundingClientRect().bottom > viewTop) hi = mid;
+    else lo = mid + 1;
+  }
+  const out: ReadingAnchor[] = [];
+  const take = (node: HTMLElement) => {
+    if (node.getBoundingClientRect().height <= 0) return;
+    out.push({ node, id: node.id, offset: contentOffset(container, node) });
+  };
+  const top = children[lo] as HTMLElement | undefined;
+  if (top) {
+    const inner = Array.from(top.querySelectorAll<HTMLElement>("[data-row-kind][id], [data-testid='session-timeline-row'][id]")).find(
+      (node) => node.getBoundingClientRect().bottom > viewTop && node.getBoundingClientRect().height > 0,
+    );
+    if (inner) take(inner);
+  }
+  for (let index = lo; index < children.length && out.length <= ANCHOR_FALLBACK_ROWS; index += 1) {
+    take(children[index] as HTMLElement);
+  }
+  return out;
+}
+
+/**
+ * Puts the remembered row back where it was in the content by scrolling the
+ * difference. False when no remembered row is still drawn.
+ */
+function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: ReadingAnchor[]): boolean {
+  for (const anchor of anchors) {
+    const node = anchor.node.isConnected && rows.contains(anchor.node)
+      ? anchor.node
+      : anchor.id
+        ? (document.getElementById(anchor.id) as HTMLElement | null)
+        : null;
+    if (!node || !rows.contains(node) || node.getBoundingClientRect().height <= 0) continue;
+    const shift = contentOffset(container, node) - anchor.offset;
+    if (Math.abs(shift) >= 0.5) container.scrollTop += shift;
+    return true;
+  }
+  return false;
+}
 
 export function useTimelineScroll({
   items,
@@ -37,6 +107,12 @@ export function useTimelineScroll({
   const topSentinelRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [rowsElement, setRowsElement] = useState<HTMLDivElement | null>(null);
+  const rowsRef = useRef<HTMLDivElement | null>(null);
+  rowsRef.current = rowsElement;
+  // The reader's place while they are away from the bottom. Browser scroll
+  // anchoring is off on the list (session-workspace.css): it would correct
+  // the same shift this does, a second time.
+  const anchorsRef = useRef<ReadingAnchor[]>([]);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const stripHoldRef = useRef(0);
@@ -84,6 +160,22 @@ export function useTimelineScroll({
     lastScrollHeightRef.current = container.scrollHeight;
     lastClientHeightRef.current = container.clientHeight;
   }, []);
+
+  const captureReadingAnchor = useCallback((container: HTMLDivElement) => {
+    const rows = rowsRef.current;
+    anchorsRef.current = rows ? readingAnchors(container, rows) : [];
+  }, []);
+
+  /** Away from the bottom, the row the reader was reading stays where it was. */
+  const holdReaderPlace = useCallback(
+    (container: HTMLDivElement): boolean => {
+      const rows = rowsRef.current;
+      const held = !wasAtBottomRef.current && rows !== null && holdReadingAnchor(container, rows, anchorsRef.current);
+      captureReadingAnchor(container);
+      return held;
+    },
+    [captureReadingAnchor],
+  );
 
   const pinToBottom = useCallback(
     (container: HTMLDivElement) => {
@@ -294,7 +386,12 @@ export function useTimelineScroll({
       // visible out of the box.
       pinToBottom(container);
     } else {
-      if (prependedCount > 0) {
+      // Away from the bottom, the reader's row holds still whatever changed
+      // above it: older pages arriving, a row folding into its card, a group
+      // collapsing, a tool block replaced by a shorter one. Without row
+      // geometry (a test DOM) the prepend compensation below stands in.
+      const held = holdReaderPlace(container);
+      if (prependedCount > 0 && !held) {
         const heightDelta = newScrollHeight - prevScrollHeightRef.current;
         // A mixed update also changes tail height. Anchor the first previously
         // visible row when its geometry is available so only the prepended
@@ -319,6 +416,7 @@ export function useTimelineScroll({
     }
 
     recordScrollGeometry(container);
+    captureReadingAnchor(container);
     prevScrollHeightRef.current = newScrollHeight;
     prevItemCountRef.current = items.length;
     prevFirstItemKeyRef.current = currentFirstKey;
@@ -327,7 +425,7 @@ export function useTimelineScroll({
     prevFirstRowIdRef.current =
       (rowsElement?.firstElementChild as HTMLElement | null)?.id || (items.length > 0 ? timelineItemRowId(items[0]) : null);
     prevFirstRowTopRef.current = timelineRowTop(prevFirstRowIdRef.current);
-  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement]);
+  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement, holdReaderPlace, captureReadingAnchor]);
 
   // Keep the viewport glued to the bottom whenever the scroller shrinks (e.g.
   // dock grows when Thinking/composer/attachments appear, or window resizes)
@@ -340,6 +438,9 @@ export function useTimelineScroll({
     recordScrollGeometry(container);
     const onResize = () => {
       if (!wasAtBottomRef.current) {
+        // A row above the reader changed height on its own (an image
+        // decoded, a body loaded, a transition ran).
+        holdReaderPlace(container);
         recordScrollGeometry(container);
         return;
       }
@@ -360,7 +461,7 @@ export function useTimelineScroll({
     observer.observe(container);
     if (rowsElement) observer.observe(rowsElement);
     return () => observer.disconnect();
-  }, [rowsElement, pinToBottom, recordScrollGeometry]);
+  }, [rowsElement, pinToBottom, recordScrollGeometry, holdReaderPlace]);
 
   // Track "at bottom" continuously so the next append or resize knows whether
   // to stick. Separate user upward scrolling from layout-induced gaps (dock
@@ -397,6 +498,7 @@ export function useTimelineScroll({
       }
 
       recordScrollGeometry(container);
+      captureReadingAnchor(container);
       setIsScrolledAway(!wasAtBottomRef.current && distance > 240);
       const anchorTop = timelineRowTop(prevFirstRowIdRef.current);
       if (anchorTop !== null) prevFirstRowTopRef.current = anchorTop;
@@ -417,7 +519,7 @@ export function useTimelineScroll({
       container.removeEventListener("scroll", onScroll);
       container.removeEventListener("scrollend", onScrollEnd);
     };
-  }, [pinToBottom, recordScrollGeometry]);
+  }, [pinToBottom, recordScrollGeometry, captureReadingAnchor]);
 
   // A new send always brings the tail into view, wherever the reader was:
   // the user just acted and expects to see their message land. Filtered or

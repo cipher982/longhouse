@@ -6,10 +6,12 @@ import { TAPE_EPOCH, type Item, type Step, type Tape } from "./tape";
 type Timed = Tape["steps"][number];
 
 let nextId = 800_000;
-const message = (at: number, text: string): Item =>
-  projectionEvent(makeEvent(nextId++, "assistant", new Date(TAPE_EPOCH + at).toISOString(), { content_text: text }), SESSION_ID);
+const message = (at: number | string, text: string): Item =>
+  projectionEvent(makeEvent(nextId++, "assistant", typeof at === "string" ? at : new Date(TAPE_EPOCH + at).toISOString(), { content_text: text }), SESSION_ID);
 const filler = (at: number, count: number, label: string): Item[] =>
   Array.from({ length: count }, (_, i) => message(at + i, `${label} ${i + 1}: the agent kept writing while the page was not reading.`));
+const LONG = (n: number) =>
+  Array.from({ length: n }, (_, i) => `Paragraph ${i + 1} of a long answer the reader has already scrolled past. It wraps over more than one line at the page width, so the row is tall.`).join("\n\n");
 
 const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>, index: number, at: number) => Timed[]): Timed[] => {
   let index = 0;
@@ -30,6 +32,7 @@ export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   restart: ["send_then_work", "thinking_then_tools"],
   flood: ["reader_away", "send_then_work"],
   evicted_call: ["thinking_then_tools"],
+  reflow: ["reader_away"],
 };
 
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
@@ -74,6 +77,19 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
     const end = steps[steps.length - 1].at;
     const batches = [0, 1, 2, 3].map((i) => ({ at: end + 300 + i * 400, step: { kind: "ingest", items: filler(end + 300 + i * 400, 5, `Batch ${i + 1} row`) } as Step }));
     return { ...tape, pageSize: 12, steps: [...steps, ...batches, { at: end + 2_000, step: done.step }] };
+  },
+  /**
+   * A row above the reader changes height (a tool block replaced by a shorter one, a summary folding into its card)
+   * while they read further down. Nothing held their place, so every row they were reading slid up.
+   */
+  reflow: (tape) => {
+    const at = (i: number) => `2026-04-15T12:30:${String(i).padStart(2, "0")}Z`;
+    const tall = message(at(0), LONG(8));
+    // Rows enough below it that the reader, 900 px up from the bottom, has it well above the viewport, and few enough
+    // that a delta read (the last 20 rows) carries its new copy.
+    const below = Array.from({ length: 16 }, (_, i) => message(at(i + 1), LONG(3).replace("Paragraph", `Row ${i + 1}. Paragraph`)));
+    const short = { ...tall, event: { ...tall.event!, content_text: "The long answer above, cut down to one line by a rewrite." } } as Item;
+    return { ...tape, before: [...tape.before, tall, ...below], steps: [{ at: 150, step: { kind: "ingest", items: [short] } }, ...tape.steps] };
   },
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {
