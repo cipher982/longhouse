@@ -59,8 +59,8 @@ def test_the_plan_runs_every_declared_reply_and_input_cell_and_every_cell_with_a
     # repeat_message runs only where a send links to its row by identity.
     want |= {"repeat_message:claude/helm", "repeat_message:claude/console", "repeat_message:pi/helm", "repeat_message:omp/helm"}
     want |= {"repeat_message:opencode/helm", "repeat_message:codex/helm"}
-    # compacting_state runs only where a real /compact can be held at the model: Claude and Codex Helm.
-    want |= {"compacting_state:claude/helm", "compacting_state:codex/helm"}
+    # compacting_state runs only where a real /compact can be held at the model: Claude, Codex and Pi Helm.
+    want |= {"compacting_state:claude/helm", "compacting_state:codex/helm", "compacting_state:pi/helm"}
     want |= {f"{scenario}:{cell}" for (cell, scenario) in KIND_EXPECTATIONS}
     assert set(plan.units) == want
     assert not plan.selected and not plan.mutated and not plan.extras

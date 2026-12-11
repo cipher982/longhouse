@@ -29,14 +29,18 @@ Cursor's CLI talks only to Cursor's servers, so its cell runs a fake cursor-agen
 scripted model, acting on what it is typed as Cursor's prompt does. That proves Longhouse's half (the exact command typed
 at an idle prompt, the session freed after), not Cursor's own handling of the command (``--real-cursor`` does that).
 
-``compacting_state`` (Claude and Codex Helm): after a warm-up message the harness sends ``/compact`` from Longhouse. The
-scripted model holds the provider's summary request behind a gate, so the compaction lasts as long as the harness needs to
-look: while it is held, the session's served state (``presentation.primary``, what the web header, session list and phone
-read) must say "Compacting context" (key ``compacting``), from Claude's own PreCompact hook or Codex's
-``contextCompaction`` item. Once the gate opens, the compaction row (``compaction_boundary``) must land in the served
-timeline and the state must stop saying compacting. The send itself is answered while the compaction is still held: the
-provider has the command once it starts compacting, so the route must accept it then and its receipt must read
-delivered, not wait for the compaction to end. OpenCode's runs in ``terminal_truth_compaction``.
+``compacting_state`` (Claude, Codex and Pi Helm): after a warm-up message the harness sends ``/compact`` from Longhouse.
+The scripted model holds the provider's summary request behind a gate, so the compaction lasts as long as the harness needs
+to look: while it is held, the session's served state (``presentation.primary``, what the web header, session list and
+phone read) must say "Compacting context" (key ``compacting``), from Claude's own PreCompact hook, Codex's
+``contextCompaction`` item or Pi's ``session_before_compact`` event. Once the gate opens, the compaction row
+(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting. The send itself is
+answered while the compaction is still held: the provider has the command once it starts compacting, so the route must
+accept it then and its receipt must read delivered while the summary is still held, not wait for the compaction to end.
+Afterwards the receipt still reads delivered and the session is free: a message sent after the compaction reaches the
+model. Pi keeps its most recent 20k tokens out of a compaction, so its cell sets ``compaction.keepRecentTokens`` to 1 in
+the scratch HOME's settings, or a one-message session would have nothing to compact. OpenCode's runs in
+``terminal_truth_compaction``.
 
 ``repeat_message`` (the cells in ``IDENTITY_LINK_CELLS``): the same words are sent twice
 through the app's input route, the second after the first turn ended. Each send's receipt must link to a transcript
@@ -103,10 +107,12 @@ CUSTOM_COMMAND = "ttcheck"
 COMPACT_REQUEST_MATCH = {
     "claude": "Your task is to create a detailed summary",
     "codex": "You are performing a CONTEXT CHECKPOINT COMPACTION",
+    "pi": "You are a context summarization assistant",  # Pi's summarization system prompt
 }
 COMPACT_HOLD_S = 150.0  # the gate's own timeout: the scripted model answers with a 504 after this
 COMPACT_SEEN_WAIT_S = 60.0  # /compact sent to the served state saying compacting
 COMPACT_END_WAIT_S = 90.0  # the gate opened to the compaction row served and the state moved on
+COMPACT_RECEIPT_WAIT_S = 10.0  # an accepted /compact to its receipt reading delivered, the summary still held
 # Console cells: Codex runs a command through the app-server request its TUI sends, as Helm does. The other providers'
 # contract cases are written for Helm (what their terminal reads), so their Console cells are not measured yet.
 CONSOLE_PROVIDERS = frozenset({"codex"})
@@ -227,7 +233,7 @@ def plan_compact_cell(spec: CellSpec, nonce: str) -> CommandPlan:
         return CommandPlan(
             spec,
             nonce,
-            not_measured="the compact scenario runs Claude and Codex Helm only (OpenCode's runs in the compaction scenario)",
+            not_measured="the compact scenario runs Claude, Codex and Pi Helm only (OpenCode's runs in the compaction scenario)",
         )
     plan = CommandPlan(spec, nonce)
     plan.turns = [
@@ -304,6 +310,22 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
             json.dumps(seen or {"last_primary": last})[:400],
         )
     )
+    # Still before the gate opens: the provider is compacting, so the command was delivered and the receipt says so now.
+    held = ""
+    deadline = time.monotonic() + COMPACT_RECEIPT_WAIT_S
+    while time.monotonic() < deadline:
+        held = compact_receipt(api, sid, request_id)
+        if held in ("delivered", "failed"):
+            break
+        time.sleep(0.5)
+    still_held = pas.model.served_requests([turn]) < 1
+    checks.append(
+        (
+            "while the summary is still held, the /compact receipt reads delivered",
+            held == "delivered" and still_held,
+            f"{held or 'no receipt'}{'' if still_held else ' (the summary was already served)'}",
+        )
+    )
     opened = 0
     with contextlib.suppress(OSError):
         request = urllib.request.Request(f"{pas.model.endpoint}/_scripted_model/gates/{plan.compact_gate}/open", data=b"{}", method="POST")
@@ -337,14 +359,33 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
             json.dumps(last)[:300],
         )
     )
-    receipt = ""
+    receipt = compact_receipt(api, sid, request_id)
+    # The provider took the command and compacted: the receipt says delivered, never "delivering" or failed.
+    checks.append(("after the compaction, the /compact receipt still reads delivered", receipt == "delivered", receipt or "no receipt"))
+    # The compaction is over, so nothing may still hold the session for it: the next message reaches the model.
+    end = send_input(api, sid, plan.end)
+    sends.append(end)
+    deadline = time.monotonic() + REPLY_WAIT_S
+    while time.monotonic() < deadline and pas.model.served_requests([f"{plan.spec.key}:end"]) < 1:
+        time.sleep(0.5)
+    checks.append(
+        (
+            "a message after the compaction reaches the model (the session was freed)",
+            pas.model.served_requests([f"{plan.spec.key}:end"]) >= 1,
+            str(end.get("status") or ""),
+        )
+    )
+    return checks
+
+
+def compact_receipt(api: RuntimeApi, sid: str, request_id: str) -> str:
+    """The delivery status of the send ``request_id`` names, as the app reads it ('' when there is none yet)."""
+
     got, inputs = api.get(f"/api/sessions/{sid}/inputs?client_request_id={request_id}", browser=True)
     with contextlib.suppress(ValueError, IndexError, AttributeError):
         found = json.loads(inputs)[0] if got == 200 else {}
-        receipt = str(found.get("delivery_status") or found.get("status") or "")
-    # The provider took the command and compacted: the receipt says delivered, never "delivering" or failed.
-    checks.append(("the /compact receipt reads delivered", receipt == "delivered", receipt or f"http {got}"))
-    return checks
+        return str(found.get("delivery_status") or found.get("status") or "")
+    return ""
 
 
 def plan_repeat_cell(spec: CellSpec, nonce: str) -> CommandPlan:
@@ -629,6 +670,21 @@ def write_custom_command(provider: str, workspace: Path, home: Path, marker: str
     return targets
 
 
+def keep_little_after_pi_compaction(home: Path) -> Path:
+    """Pi summarizes only what lies beyond its most recent ``keepRecentTokens`` (20k by default), so a one-message session
+    has nothing to compact and Pi answers "Nothing to compact". Keeping one token makes the warm-up summarizable."""
+
+    settings = home / ".pi" / "agent" / "settings.json"
+    current: dict[str, Any] = {}
+    with contextlib.suppress(OSError, ValueError):
+        loaded = json.loads(settings.read_text())
+        current = loaded if isinstance(loaded, dict) else {}
+    current["compaction"] = {**(current.get("compaction") or {}), "keepRecentTokens": 1}
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(current))
+    return settings
+
+
 def _helm_argv(pas: Any, provider: str, workspace: Path, binary: str) -> list[str]:
     argv = [str(pas.cli), provider, "--cwd", str(workspace), "--url", pas.proxy.url]
     if provider != "pi":  # `longhouse pi` takes no --token
@@ -860,6 +916,8 @@ def run_command_cell_in(
     out["custom_command_files"] = [str(p) for p in write_custom_command(provider, workspace, pas.home, plan.custom_marker)]
     if spec.scenario == "repeat_message" and provider == "claude" and spec.mode == "helm":
         out["slow_prompt_hook"] = str(write_slow_prompt_hook(workspace))
+    if spec.scenario == "compacting_state" and provider == "pi":
+        out["pi_settings"] = str(keep_little_after_pi_compaction(pas.home))
     recording, timing = pas.root / f"terminal-{provider}-{spec.scenario}.raw", pas.root / f"terminal-{provider}-{spec.scenario}.timing"
     api = RuntimeApi(pas.host.url, pas.host.token, workspace=workspace, device_id=pas.host.device_id)
     session: ProviderPtySession | None = None
