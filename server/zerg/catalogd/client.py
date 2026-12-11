@@ -147,6 +147,7 @@ _SAFE_RETRY_METHODS = {
     # write that committed answers conflict, and the materializer recomputes.
     "storage.session.transcript_chunks.read.v2",
     "storage.session.transcript_chunks.select.v2",
+    "storage.session.transcript_chunks.window.v2",
     "storage.session.transcript_chunks.known.batch.v2",
     "storage.session.transcript_chunks.unmaterialized.v2",
     "storage.session.transcript_chunks.write.v2",

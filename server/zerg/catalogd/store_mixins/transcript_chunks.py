@@ -40,6 +40,8 @@ MAX_TRANSCRIPT_CHUNK_WRITE = 4_096
 # Keys one select may probe or places it may cover: a commit probes a few ids
 # per new row; a first materialization probes nothing.
 MAX_TRANSCRIPT_CHUNK_PROBES = 8_192
+# One window or changes read returns at most this many index rows (64,000 rows of 64-row chunks).
+MAX_TRANSCRIPT_CHUNK_WINDOW = 1_000
 TRANSCRIPT_CHUNK_FIELDS = (
     "first_order",
     "first_row_id",
@@ -302,6 +304,89 @@ class TranscriptChunksMixin:
             )
         return {"conflict": False, "revision": commit_seq, "written": len(chunks)}
 
+    def window_transcript_chunks(
+        self,
+        *,
+        session_id: str,
+        before: tuple[str, str] | None,
+        min_rows: int,
+        since: int | None,
+        max_chunks: int,
+    ) -> dict[str, Any]:
+        """The index rows a window or changes read needs, oldest place first, from one snapshot.
+
+        Window (``since`` None): the chunks holding the newest ``min_rows``
+        rows before the place ``before`` (order, row id; None: the head),
+        walked newest first on ``(session_id, first_order, first_row_id)``.
+        Chunk place ranges do not overlap, so only the newest chunk can hold
+        rows at or after ``before``; its rows are not counted. ``more`` is
+        true when ``max_chunks`` stopped the walk first.
+
+        Changes (``since`` set): the chunks with a version above ``since``
+        (rows with a newer version live only there), by the
+        ``(session_id, version)`` index; ``more`` (and no chunks) when there
+        are over ``max_chunks`` of them.
+
+        Also the session's revision, owner, render generation and whether it
+        is retired, so the reader needs no second catalog read.
+        """
+
+        table = TranscriptChunk.__table__
+        sessions = StorageSession.__table__
+        tombstones = SessionTombstone.__table__
+        with _read_snapshot(self.engine) as connection:
+            deleted = connection.execute(select(tombstones.c.session_id).where(tombstones.c.session_id == session_id)).first()
+            session = (
+                connection.execute(
+                    select(sessions.c.owner_id, sessions.c.current_render_generation, sessions.c.raw_state, sessions.c.render_state).where(
+                        sessions.c.session_id == session_id
+                    )
+                )
+                .mappings()
+                .first()
+            )
+            if deleted is not None or session is None:
+                return {"found": False, "deleted": deleted is not None, "revision": 0, "chunks": [], "more": False}
+            result: dict[str, Any] = {
+                "found": True,
+                "deleted": False,
+                "owner_id": session["owner_id"],
+                "render_generation": session["current_render_generation"],
+                "retired": "retired" in (session["raw_state"], session["render_state"]),
+                "revision": _revision(connection, session_id),
+            }
+            if since is not None:
+                rows = (
+                    connection.execute(
+                        select(table)
+                        .where(table.c.session_id == session_id, table.c.version > since)
+                        .order_by(table.c.first_order, table.c.first_row_id)
+                        .limit(max_chunks + 1)
+                    )
+                    .mappings()
+                    .all()
+                )
+                more = len(rows) > max_chunks
+                return {**result, "chunks": [] if more else [_chunk_dto(row) for row in rows], "more": more}
+            query = select(table).where(table.c.session_id == session_id)
+            if before is not None:
+                order, row_id = before
+                query = query.where(or_(table.c.first_order < order, and_(table.c.first_order == order, table.c.first_row_id < row_id)))
+            query = query.order_by(table.c.first_order.desc(), table.c.first_row_id.desc())
+            picked: list[Any] = []
+            counted = 0
+            more = False
+            for row in connection.execute(query).mappings():
+                if counted >= min_rows:
+                    break
+                if len(picked) >= max_chunks:
+                    more = True
+                    break
+                picked.append(row)
+                straddles = before is not None and not picked[:-1] and (row["last_order"], row["last_row_id"]) >= before
+                counted += 0 if straddles else int(row["row_count"])
+            return {**result, "chunks": [_chunk_dto(row) for row in reversed(picked)], "more": more}
+
 
 def delete_session_transcript_chunks(connection, session_id: str) -> int:
     """Drop a deleted session's chunk index rows (its objects are then orphans the sweep removes)."""
@@ -312,6 +397,7 @@ def delete_session_transcript_chunks(connection, session_id: str) -> int:
 
 __all__ = [
     "MAX_TRANSCRIPT_CHUNK_PROBES",
+    "MAX_TRANSCRIPT_CHUNK_WINDOW",
     "MAX_TRANSCRIPT_CHUNK_WRITE",
     "TRANSCRIPT_CHUNK_FIELDS",
     "TRANSCRIPT_CHUNK_FILTER_HEX",

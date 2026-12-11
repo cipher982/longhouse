@@ -1739,6 +1739,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/sessions/{session_id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Session Transcript
+         * @description The session's stored rows: the tail, or the rows before a place (transcript-replica.md, contract 7).
+         */
+        get: operations["get_timeline_session_transcript_timeline_sessions__session_id__transcript_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/transcript/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Session Transcript Changes
+         * @description The change set from ``since`` to now, or ``reset: true`` past one page (transcript-replica.md, contract 6).
+         */
+        get: operations["get_timeline_session_transcript_changes_timeline_sessions__session_id__transcript_changes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/sessions/{session_id}/workspace": {
         parameters: {
             query?: never;
@@ -2473,6 +2513,46 @@ export interface paths {
          * @description Get the stitched lineage-path projection for a focused session.
          */
         get: operations["get_session_projection_agents_sessions__session_id__projection_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/transcript": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Transcript
+         * @description The session's stored rows: the tail, or the rows before a place (transcript-replica.md, contract 7).
+         */
+        get: operations["get_session_transcript_agents_sessions__session_id__transcript_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/transcript/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Transcript Changes
+         * @description The change set from ``since`` to now, or ``reset: true`` past one page (transcript-replica.md, contract 6).
+         */
+        get: operations["get_session_transcript_changes_agents_sessions__session_id__transcript_changes_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10577,6 +10657,41 @@ export interface components {
              */
             event_id?: number | null;
         };
+        /** TranscriptChangesResponse */
+        TranscriptChangesResponse: {
+            /** Base Revision */
+            base_revision: number;
+            /** Revision */
+            revision: number;
+            /** Rows */
+            rows: components["schemas"]["TranscriptRow"][];
+            /** Reset */
+            reset: boolean;
+        };
+        /** TranscriptRow */
+        TranscriptRow: {
+            /** Id */
+            id: string;
+            /** Order */
+            order: string;
+            /** Version */
+            version: number;
+            /** Hidden */
+            hidden?: boolean | null;
+            /** Body */
+            body: {
+                [key: string]: unknown;
+            };
+        };
+        /** TranscriptWindowResponse */
+        TranscriptWindowResponse: {
+            /** Revision */
+            revision: number;
+            /** Rows */
+            rows: components["schemas"]["TranscriptRow"][];
+            /** Has Older */
+            has_older: boolean;
+        };
         /**
          * TruthTier
          * @enum {string}
@@ -13363,6 +13478,8 @@ export interface operations {
                 include_state?: boolean;
                 /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
                 wake_rows?: boolean;
+                /** @description When true, each materialized commit arrives as a `transcript_changes` frame carrying its change set (session_id, base_revision, revision, rows, reset; transcript-replica.md), and the `connected` frame names the session's `materialized_revision`. Without it no such frame is sent. */
+                transcript_changes?: boolean;
             };
             header?: never;
             path: {
@@ -14089,6 +14206,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_transcript_timeline_sessions__session_id__transcript_get: {
+        parameters: {
+            query?: {
+                /** @description Max rows, hidden rows included */
+                limit?: number;
+                /** @description Exclusive place to read older rows before: <order>~<base64url of the row id, utf-8, unpadded> (the windowKey of replica.ts). Omit for the tail. */
+                before?: string | null;
+                /** @description full sends every tool body; lite cuts each to its collapsed preview */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptWindowResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_transcript_changes_timeline_sessions__session_id__transcript_changes_get: {
+        parameters: {
+            query: {
+                /** @description The replica's revision; every row version above it is returned */
+                since: number;
+                /** @description full sends every tool body; lite cuts each to its collapsed preview */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptChangesResponse"];
                 };
             };
             /** @description Validation Error */
@@ -15452,6 +15643,80 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionProjectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_transcript_agents_sessions__session_id__transcript_get: {
+        parameters: {
+            query?: {
+                /** @description Max rows, hidden rows included */
+                limit?: number;
+                /** @description Exclusive place to read older rows before: <order>~<base64url of the row id, utf-8, unpadded> (the windowKey of replica.ts). Omit for the tail. */
+                before?: string | null;
+                /** @description full sends every tool body; lite cuts each to its collapsed preview */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptWindowResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_transcript_changes_agents_sessions__session_id__transcript_changes_get: {
+        parameters: {
+            query: {
+                /** @description The replica's revision; every row version above it is returned */
+                since: number;
+                /** @description full sends every tool body; lite cuts each to its collapsed preview */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TranscriptChangesResponse"];
                 };
             };
             /** @description Validation Error */

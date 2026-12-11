@@ -2741,6 +2741,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_transcript_reads.py",
+      "providers": [
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_transcript_revision_sync.py",
       "providers": [
         "claude",

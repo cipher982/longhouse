@@ -303,6 +303,59 @@ def lite_projection(projection: dict[str, Any]) -> dict[str, Any]:
     return lite
 
 
+def lite_row_event(event: dict[str, Any]) -> dict[str, Any]:
+    """One stored row's event with its tool bodies cut as a lite page cuts them, every other field as stored.
+
+    A stored transcript row (``zerg.services.transcript_reads``) is read one
+    row at a time, so nothing is hoisted into a per-page table and no default
+    is dropped: the row keeps the full event shape and only the tool input,
+    output, target and presented inputs shrink, with the same flags
+    (``tool_input_truncated``, ``tool_output_truncated``,
+    ``tool_output_original_chars``, ``tool_output_failed``) a lite page sets.
+    """
+    out = dict(event)
+    is_edit = _is_edit(event) or _is_final_answer(event)
+    target = out.get("tool_target")
+    if isinstance(target, str) and len(target) > _INPUT_STRING_MAX_CHARS:
+        out["tool_target"] = target[: _INPUT_STRING_MAX_CHARS - 1] + "…"
+    full_input = event.get("tool_input_json")
+    if full_input is not None and not is_edit:
+        out["tool_input_json"], cut = truncate_tool_input(full_input)
+        if cut:
+            out["tool_input_truncated"] = True
+    output = event.get("tool_output_text")
+    if output:
+        preview = tool_output_preview(output)
+        if preview != output:
+            out["tool_output_text"] = preview
+            out["tool_output_truncated"] = True
+            original = event.get("tool_output_original_chars")
+            out["tool_output_original_chars"] = max(len(output), original if type(original) is int else 0)
+            if has_structured_failure(output):
+                out["tool_output_failed"] = True
+    presentation = event.get("tool_presentation")
+    if isinstance(presentation, dict):
+        presented = dict(presentation)
+        presented_input = presentation.get("tool_input_json")
+        if presented_input is not None and not is_edit:
+            presented["tool_input_json"], cut = truncate_tool_input(presented_input)
+            if cut:
+                out["tool_input_truncated"] = True
+        if presentation.get("children"):
+            children = []
+            for child in presentation["children"]:
+                if isinstance(child, dict):
+                    child_input, child_cut = truncate_tool_input(child.get("tool_input_json"))
+                    children.append({**child, "tool_input_json": child_input})
+                    if child_cut:
+                        out["tool_input_truncated"] = True
+                else:
+                    children.append(child)
+            presented["children"] = children
+        out["tool_presentation"] = presented
+    return out
+
+
 def lite_workspace(workspace: dict[str, Any]) -> dict[str, Any]:
     """Return a lite copy of a full workspace: lite projection, thread without its session copies."""
     lite = dict(workspace)
@@ -320,6 +373,7 @@ __all__ = [
     "DETAIL_MODES",
     "has_structured_failure",
     "lite_projection",
+    "lite_row_event",
     "lite_workspace",
     "tool_output_preview",
     "truncate_tool_input",

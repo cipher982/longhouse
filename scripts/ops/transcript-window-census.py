@@ -14,6 +14,18 @@ Runtime Host and read-only, how far today's reads are from that:
             (turn boundaries) and compare every row with the whole read. This
             is the materializer's premise: a suffix from a turn boundary
             reproduces the whole read.
+    materialized
+            For each session, read the stored rows (/transcript: the tail,
+            then every older page back to the first row, and
+            /transcript/changes?since=0) and compare them with a whole-session
+            projection read (forward, 1000-row pages, branch_mode=all, which
+            is what the materializer stores). Reports rows that differ
+            (by field), rows the projection has and the stored rows lack
+            (missing), stored rows the projection lacks (extra; hidden stored
+            rows are counted apart), rows out of order, pages that disagree
+            with each other or with /changes, and change reads that answered
+            reset. The first read of a session not yet materialized
+            materializes it; a 503 is retried after its Retry-After.
 
 Session ids come on stdin, one per line. Auth is this machine's device token
 against its enrolled Runtime Host, unless --url and LONGHOUSE_TOKEN say
@@ -21,23 +33,32 @@ otherwise.
 
     python3 scripts/ops/transcript-window-census.py window < ids.txt
     python3 scripts/ops/transcript-window-census.py suffix --boundaries 3 < ids.txt
+    python3 scripts/ops/transcript-window-census.py materialized --page 200 < ids.txt
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import collections
+import itertools
 import json
 import os
 import random
+import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC
+from datetime import datetime
 from pathlib import Path
 
 MACHINE_DIR = Path.home() / ".longhouse" / "machine"
 SYNTHETIC_PREFIXES = ("receipt:", "fact:", "run:", "sleep:")
 VOLATILE = ("cursor", "provisional_cursor")
+ISO_INSTANT = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})")
 
 
 def runtime_url() -> str | None:
@@ -70,8 +91,16 @@ class Host:
             f"{self.base}/{path}?{query}",
             headers={"X-Agents-Token": self.token, "User-Agent": "longhouse-window-census/1"},
         )
-        with urllib.request.urlopen(request, timeout=180) as response:
-            return json.load(response)
+        for attempt in range(12):
+            try:
+                with urllib.request.urlopen(request, timeout=180) as response:
+                    return json.load(response)
+            except urllib.error.HTTPError as exc:
+                # 503 + Retry-After: the session is being materialized on this first read.
+                if exc.code != 503 or attempt == 11 or not exc.headers.get("Retry-After"):
+                    raise
+                time.sleep(float(exc.headers["Retry-After"]))
+        raise AssertionError("unreachable")
 
     def rows(self, session_id: str, **params: object) -> dict:
         page = self.get(f"{session_id}/projection", **params)
@@ -180,11 +209,114 @@ def suffix_census(host: Host, ids: list[str], boundaries: int, examples: list) -
     return totals
 
 
+def place(row: dict) -> str:
+    """The wire form of a row's place (zerg.services.transcript_reads.encode_place)."""
+    encoded = base64.urlsafe_b64encode(str(row["id"]).encode("utf-8")).decode("ascii").rstrip("=")
+    return f"{row['order']}~{encoded}"
+
+
+def _normal(value: object) -> object:
+    if isinstance(value, dict):
+        # Absent and a model default (null, false, empty) are one value; 0 is not false here.
+        return {k: _normal(v) for k, v in value.items() if not (v is None or v is False or v == [] or v == {})}
+    if isinstance(value, list):
+        return [_normal(v) for v in value]
+    if isinstance(value, str):
+        value = re.sub(r"\?mt=[^&#\s]*$", "", value)
+        if ISO_INSTANT.fullmatch(value):
+            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC).isoformat()
+    return value
+
+
+def comparable(event: dict) -> dict:
+    """An event as two serializations of one row compare equal.
+
+    The agents projection goes through a response model (every optional
+    field present as null or false, timestamps re-serialized); a stored row
+    is the projection item as built. Signed URLs carry a per-read credential.
+    None of that is a difference in the row.
+    """
+    return _normal(event)  # type: ignore[return-value]
+
+
+def materialized_census(host: Host, ids: list[str], page: int, examples: list) -> collections.Counter:
+    totals: collections.Counter = collections.Counter()
+    for session_id in ids:
+        try:
+            whole = host.forward(session_id, branch_mode="all")
+            read = host.get(f"{session_id}/transcript", limit=page)
+            stored = list(read["rows"])
+            pages = 1
+            while read.get("has_older") and stored:
+                read = host.get(f"{session_id}/transcript", limit=page, before=place(stored[0]))
+                if not read["rows"]:
+                    totals["empty_older_page_with_has_older"] += 1
+                    break
+                stored[:0] = read["rows"]
+                pages += 1
+            changes = host.get(f"{session_id}/transcript/changes", since=0)
+        except Exception as exc:  # noqa: BLE001 - a census skips what it cannot read
+            print(f"skip {session_id}: {exc}", file=sys.stderr)
+            totals["skipped"] += 1
+            continue
+        totals["sessions"] += 1
+        totals["pages"] += pages
+        if whole and not stored:
+            totals["sessions_served_empty"] += 1
+        places = [(row["order"], row["id"]) for row in stored]
+        totals["out_of_order"] += sum(1 for a, b in itertools.pairwise(places) if a >= b)
+        totals["duplicate_ids"] += len(places) - len({row["id"] for row in stored})
+        if changes.get("reset"):
+            totals["changes_reset"] += 1
+        else:
+            by_id = {row["id"]: row for row in stored}
+            for row in changes["rows"]:
+                held = by_id.get(row["id"])
+                if (
+                    held is None
+                    or held["version"] != row["version"]
+                    or comparable(held["body"].get("event") or {}) != comparable(row["body"].get("event") or {})
+                ):
+                    totals["changes_disagree_with_pages"] += 1
+            totals["changes_missing_rows"] += len(set(by_id) - {row["id"] for row in changes["rows"]})
+        visible = {row["id"]: row for row in stored if not row.get("hidden")}
+        hidden = {row["id"] for row in stored if row.get("hidden")}
+        reference = {row["id"]: row for row in whole}
+        diverged = False
+        for row_id, row in reference.items():
+            if row_id not in visible:
+                totals["missing_hidden" if row_id in hidden else "missing"] += 1
+                diverged = True
+                if len(examples) < 20:
+                    examples.append(("missing", session_id[:8], row_id[:48], row.get("role"), row.get("timestamp")))
+                continue
+            totals["rows"] += 1
+            served = comparable(visible[row_id]["body"].get("event") or {})
+            fields = differing_fields(comparable(row), served)
+            if fields:
+                totals["diff_rows"] += 1
+                diverged = True
+                for field in fields:
+                    totals[f"field:{field}"] += 1
+                if len(examples) < 20:
+                    examples.append(("diff", session_id[:8], row_id[:48], fields[:4]))
+        for row_id in visible:
+            if row_id not in reference:
+                totals["extra"] += 1
+                diverged = True
+                if len(examples) < 20:
+                    examples.append(("extra", session_id[:8], row_id[:48], visible[row_id]["body"].get("event", {}).get("role")))
+        totals["hidden_rows"] += len(hidden)
+        totals["sessions_diverged"] += diverged
+    return totals
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=("window", "suffix"))
+    parser.add_argument("mode", choices=("window", "suffix", "materialized"))
     parser.add_argument("--url", default=None, help="Runtime Host URL (default: this machine's enrolled host)")
     parser.add_argument("--boundaries", type=int, default=3, help="turn boundaries per session (suffix mode)")
+    parser.add_argument("--page", type=int, default=200, help="rows per /transcript read (materialized mode)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     url = args.url or runtime_url()
@@ -195,7 +327,12 @@ def main() -> int:
     ids = [line.strip() for line in sys.stdin if line.strip()]
     host = Host(url.rstrip("/"), token)
     examples: list = []
-    totals = window_census(host, ids, examples) if args.mode == "window" else suffix_census(host, ids, args.boundaries, examples)
+    if args.mode == "window":
+        totals = window_census(host, ids, examples)
+    elif args.mode == "suffix":
+        totals = suffix_census(host, ids, args.boundaries, examples)
+    else:
+        totals = materialized_census(host, ids, args.page, examples)
     if args.json:
         print(json.dumps({"mode": args.mode, "totals": totals, "examples": examples}, indent=1))
     else:

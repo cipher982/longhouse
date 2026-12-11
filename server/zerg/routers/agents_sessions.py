@@ -39,6 +39,7 @@ from zerg.routers.agents_search import search_storage_v2_semantic_sessions
 from zerg.routers.agents_search import search_storage_v2_sessions
 from zerg.routers.backpressure import catalog_backpressure_headers
 from zerg.routers.backpressure import catalog_read_unavailable
+from zerg.services import transcript_reads
 from zerg.services.archive_transcript import ArchiveTranscriptUnavailable
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import canonical_timeline_snapshot
@@ -105,6 +106,7 @@ from zerg.services.storage_v2_workspace import build_storage_v2_projection
 from zerg.services.storage_v2_workspace import build_storage_v2_workspace
 from zerg.services.storage_v2_workspace import read_storage_v2_event_bodies
 from zerg.services.timeline_session_listing import TimelineSessionListParams
+from zerg.services.transcript_lite import DETAIL_MODES
 from zerg.services.worklog_day_export import WorklogDayExportResponse
 from zerg.services.worklog_day_export import WorklogV2Error
 from zerg.services.worklog_day_export import build_worklog_day_export_v2
@@ -1392,6 +1394,45 @@ async def get_session_projection(
     if projection is None:
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found")
     return projection
+
+
+@router.get("/sessions/{session_id}/transcript", response_model=transcript_reads.TranscriptWindowResponse)
+async def get_session_transcript(
+    session_id: UUID,
+    limit: int = Query(100, ge=1, le=transcript_reads.MAX_WINDOW_ROWS, description="Max rows, hidden rows included"),
+    before: Optional[str] = Query(None, max_length=4096, description=transcript_reads.WINDOW_BEFORE_DESCRIPTION),
+    detail: str = Query("full", description=transcript_reads.DETAIL_DESCRIPTION),
+    _auth: object = Depends(verify_agents_caller),
+    _single: None = Depends(require_single_tenant),
+):
+    """The session's stored rows: the tail, or the rows before a place (transcript-replica.md, contract 7)."""
+    if detail not in DETAIL_MODES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="detail must be one of: full, lite")
+    try:
+        place = transcript_reads.decode_place(before) if before is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return await transcript_reads.answer(
+        transcript_reads.read_window(session_id, owner_id=int(owner_id_from_caller(_auth)), limit=limit, before=place, detail=detail),
+        session_id,
+    )
+
+
+@router.get("/sessions/{session_id}/transcript/changes", response_model=transcript_reads.TranscriptChangesResponse)
+async def get_session_transcript_changes(
+    session_id: UUID,
+    since: int = Query(..., ge=0, description="The replica's revision; every row version above it is returned"),
+    detail: str = Query("full", description=transcript_reads.DETAIL_DESCRIPTION),
+    _auth: object = Depends(verify_agents_caller),
+    _single: None = Depends(require_single_tenant),
+):
+    """The change set from ``since`` to now, or ``reset: true`` past one page (transcript-replica.md, contract 6)."""
+    if detail not in DETAIL_MODES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="detail must be one of: full, lite")
+    return await transcript_reads.answer(
+        transcript_reads.read_changes(session_id, owner_id=int(owner_id_from_caller(_auth)), since=since, detail=detail),
+        session_id,
+    )
 
 
 @router.get("/sessions/{session_id}/workspace")

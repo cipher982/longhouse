@@ -49,6 +49,7 @@ from zerg.schemas.machines import MachineModelsResponse
 from zerg.schemas.machines import MachinesSummaryResponse
 from zerg.schemas.machines import WorkspaceSuggestion
 from zerg.schemas.machines import WorkspaceSuggestionsResponse
+from zerg.services import transcript_reads
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import enrolled_machines
 from zerg.services.catalog_read_gateway import machine_workspaces
@@ -995,6 +996,43 @@ async def get_timeline_session_projection(
     return projection if detail == DETAIL_FULL else lite_projection(projection)
 
 
+@router.get("/sessions/{session_id}/transcript", response_model=transcript_reads.TranscriptWindowResponse)
+async def get_timeline_session_transcript(
+    session_id: UUID,
+    limit: int = Query(100, ge=1, le=transcript_reads.MAX_WINDOW_ROWS, description="Max rows, hidden rows included"),
+    before: Optional[str] = Query(None, max_length=4096, description=transcript_reads.WINDOW_BEFORE_DESCRIPTION),
+    detail: str = Query("full", description=transcript_reads.DETAIL_DESCRIPTION),
+    current_user=Depends(get_current_browser_caller),
+):
+    """The session's stored rows: the tail, or the rows before a place (transcript-replica.md, contract 7)."""
+    if detail not in DETAIL_MODES:
+        raise HTTPException(status_code=400, detail="detail must be one of: full, lite")
+    try:
+        place = transcript_reads.decode_place(before) if before is not None else None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return await transcript_reads.answer(
+        transcript_reads.read_window(session_id, owner_id=int(current_user.owner_id), limit=limit, before=place, detail=detail),
+        session_id,
+    )
+
+
+@router.get("/sessions/{session_id}/transcript/changes", response_model=transcript_reads.TranscriptChangesResponse)
+async def get_timeline_session_transcript_changes(
+    session_id: UUID,
+    since: int = Query(..., ge=0, description="The replica's revision; every row version above it is returned"),
+    detail: str = Query("full", description=transcript_reads.DETAIL_DESCRIPTION),
+    current_user=Depends(get_current_browser_caller),
+):
+    """The change set from ``since`` to now, or ``reset: true`` past one page (transcript-replica.md, contract 6)."""
+    if detail not in DETAIL_MODES:
+        raise HTTPException(status_code=400, detail="detail must be one of: full, lite")
+    return await transcript_reads.answer(
+        transcript_reads.read_changes(session_id, owner_id=int(current_user.owner_id), since=since, detail=detail),
+        session_id,
+    )
+
+
 @router.get("/sessions/{session_id}/workspace")
 async def get_timeline_session_workspace(
     session_id: UUID,
@@ -1732,6 +1770,24 @@ def _projection_delta_from_workspace(workspace: object) -> dict | None:
     return delta
 
 
+# A materialized commit's change set (transcript-replica.md, contract 5), published
+# by the materializer on the session topic. Its fields are flat on the payload.
+TRANSCRIPT_CHANGES_KIND = "transcript_changes"
+_TRANSCRIPT_CHANGE_FIELDS = ("session_id", "base_revision", "revision", "rows", "reset")
+
+
+def _transcript_change_set(payload: dict | None, owner_id: int | None) -> dict | None:
+    """The SSE data of a ``transcript_changes`` message: the change set as published, its URLs signed for this reader."""
+    if not isinstance(payload, dict) or type(payload.get("revision")) is not int or type(payload.get("base_revision")) is not int:
+        return None
+    change = {name: payload[name] for name in _TRANSCRIPT_CHANGE_FIELDS if name in payload}
+    change["rows"] = (
+        transcript_reads.signed_change_rows(change.get("rows") or [], owner_id=owner_id) if owner_id else change.get("rows") or []
+    )
+    change["reset"] = payload.get("reset") is True
+    return change
+
+
 async def _live_catalog_workspace_stream(
     request: Request,
     *,
@@ -1748,6 +1804,8 @@ async def _live_catalog_workspace_stream(
     include_state: bool = False,
     transcript_revision: int | None = None,
     wake_rows: bool = False,
+    transcript_changes: bool = False,
+    materialized_revision: int | None = None,
 ):
     """Live-only invalidation stream; archive detail is fetched via a child.
 
@@ -1782,6 +1840,7 @@ async def _live_catalog_workspace_stream(
                 "runtime_epoch": runtime.runtime_epoch,
                 "admission": runtime.admission,
                 "transcript_revision": transcript_revision,
+                **({"materialized_revision": materialized_revision} if transcript_changes else {}),
             }
         ),
     }
@@ -1973,6 +2032,19 @@ async def _live_catalog_workspace_stream(
                 burst_lookup: tuple[int | None, int | None] | None = None
                 burst_messages = [message, *subscription.drain_nowait_messages()]
                 for message in burst_messages:
+                    if _workspace_change_kind(message.payload) == TRANSCRIPT_CHANGES_KIND:
+                        # Only a connection that asked for change sets hears of
+                        # one; to every other one the message does not exist.
+                        change = _transcript_change_set(message.payload, owner_id) if transcript_changes else None
+                        if change is not None:
+                            yield {"event": "transcript_changes", "id": str(message.seq), "data": json.dumps(change, default=str)}
+                            observe_push(
+                                f"{push_stream}_transcript_changes",
+                                earliest_publish([message]),
+                                session_id=str(session_id),
+                                subscribed_at=subscribed_at,
+                            )
+                        continue
                     preview = _workspace_transcript_preview_from_payload(message.payload)
                     if isinstance(preview, dict) and preview.get("kind") not in (None, "reply", "tool", "subagent"):
                         if preview.get("kind") not in accepted_preview_kinds:
@@ -2112,6 +2184,14 @@ async def stream_session_workspace(
             "wake says why in `rows_skipped`. Such a wake sends no `projection_delta`."
         ),
     ),
+    transcript_changes: bool = Query(
+        False,
+        description=(
+            "When true, each materialized commit arrives as a `transcript_changes` frame carrying its change set "
+            "(session_id, base_revision, revision, rows, reset; transcript-replica.md), and the `connected` frame names "
+            "the session's `materialized_revision`. Without it no such frame is sent."
+        ),
+    ),
     caller: Caller = Depends(get_current_browser_caller_short_lived),
 ) -> EventSourceResponse:
     """SSE stream that emits workspace_changed when the session's data mutates.
@@ -2158,5 +2238,9 @@ async def stream_session_workspace(
             include_state=include_state,
             transcript_revision=transcript_revision_of(owned_session),
             wake_rows=wake_rows,
+            transcript_changes=transcript_changes,
+            materialized_revision=(
+                await transcript_reads.materialized_revision(session_id, owner_id=int(caller.owner_id)) if transcript_changes else None
+            ),
         )
     )

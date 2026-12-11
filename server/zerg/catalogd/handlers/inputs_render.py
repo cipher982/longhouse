@@ -22,6 +22,7 @@ from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import CatalogRpcResponse
 from zerg.catalogd.store_mixins.render_shadow import REBUILD_INPUT_SECTIONS
 from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_PROBES
+from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_WINDOW
 from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_WRITE
 from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_FILTER_HEX
 from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_WRITE_FIELDS
@@ -444,6 +445,37 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
             return self._error(request, "invalid_request", "object_hashes must be 1 to 5000 SHA-256 hex digests")
         assert self._store is not None
         result = await self._run_read_store(self._store.transcript_chunks_known_batch, object_hashes=tuple(hashes))
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _window_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        """The chunk index rows one window or changes read needs (transcript-replica.md, contract 6 and 7)."""
+        params = request.params
+        session_id = params["session_id"]
+        before = params["before"]
+        min_rows = params["min_rows"]
+        since = params["since"]
+        max_chunks = params["max_chunks"]
+        if (
+            not _is_canonical_uuid(session_id)
+            or not (
+                before is None or (isinstance(before, list) and len(before) == 2 and all(isinstance(part, str) and part for part in before))
+            )
+            or type(min_rows) is not int
+            or min_rows < 0
+            or not (since is None or (type(since) is int and since >= 0))
+            or type(max_chunks) is not int
+            or not 1 <= max_chunks <= MAX_TRANSCRIPT_CHUNK_WINDOW
+        ):
+            return self._error(request, "invalid_request", "storage.session.transcript_chunks.window.v2 parameters are invalid")
+        assert self._store is not None
+        result = await self._run_read_store(
+            self._store.window_transcript_chunks,
+            session_id=session_id,
+            before=tuple(before) if before is not None else None,
+            min_rows=min_rows,
+            since=since,
+            max_chunks=max_chunks,
+        )
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _write_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
