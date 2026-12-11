@@ -13,6 +13,7 @@ what is served: the laptop render stays current until Phase 4.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import logging
 import os
@@ -66,8 +67,6 @@ REQUEST_TIMEOUT_SECONDS = 300.0
 # envelope at a time, so memory on both sides is one envelope's parse and
 # render; disk holds one copy of the epoch's raw while it rebuilds.
 SPOOL_DIRNAME = "normalizer-spool"
-# A spool outlives its request only when the process died mid-request.
-STALE_SPOOL_SECONDS = 6 * 3600.0
 # Background reads wait behind user and live work instead of failing fast.
 READ_QUEUE_SECONDS = 30.0
 SWEEP_IDLE_SECONDS = 60.0
@@ -315,17 +314,30 @@ def spool_dir() -> Path:
 
 
 def remove_stale_spools(directory: Path | None = None) -> int:
-    """Remove spools a dead process left behind; a live request never lasts this long."""
+    """Remove the spools of requests whose process is gone.
+
+    A spool's owner holds an exclusive flock on it until the request is
+    answered, and the kernel drops that lock when the owner dies, however it
+    dies. A spool no process holds is an orphan, whatever its age; one held by
+    any live process (the server, or a `db host-rebuild` beside it) is skipped.
+    """
     directory = directory or spool_dir()
     removed = 0
-    cutoff = time.time() - STALE_SPOOL_SECONDS
     for path in directory.glob("epoch-*"):
         try:
-            if path.stat().st_mtime < cutoff:
-                path.unlink()
-                removed += 1
+            fd = os.open(path, os.O_RDONLY)
         except OSError:
             continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(fd)
+            continue
+        try:
+            path.unlink(missing_ok=True)
+            removed += 1
+        finally:
+            os.close(fd)
     return removed
 
 
@@ -334,15 +346,29 @@ class EpochSpool:
 
     Records go first, end to end in request order (the normalizer finds each
     by adding up lengths), then each media blob once at the offset it is
-    named by. The file is removed when the request is answered.
+    named by. The file is removed when the request is answered; until then
+    its open handle holds the flock that marks it live, and opening a spool
+    removes every spool whose owner died.
     """
 
     def __init__(self, directory: Path | None = None) -> None:
-        fd, name = tempfile.mkstemp(prefix="epoch-", dir=directory or spool_dir())
+        directory = directory or spool_dir()
+        while True:
+            fd, name = tempfile.mkstemp(prefix="epoch-", dir=directory)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            # Another process's cleanup can lock and remove the file between
+            # its creation and our lock; then it is no longer ours to fill.
+            if os.fstat(fd).st_nlink:
+                break
+            os.close(fd)
         self.path = Path(name)
         self._file = os.fdopen(fd, "wb")
         self.size = 0
         self.media: dict[str, dict[str, int]] = {}
+        try:
+            remove_stale_spools(directory)
+        except OSError:
+            logger.warning("Could not clean the normalizer spool directory", exc_info=True)
 
     def add_records(self, records: Any) -> list[dict[str, int]]:
         assert not self.media, "records go before media"
@@ -361,12 +387,12 @@ class EpochSpool:
         self.size += len(data)
 
     def seal(self) -> None:
-        """Flush before the normalizer reads it."""
-        self._file.close()
+        """Flush before the normalizer reads it; the handle stays open to hold the lock."""
+        self._file.flush()
 
     def remove(self) -> None:
-        self._file.close()
         self.path.unlink(missing_ok=True)
+        self._file.close()
 
 
 @asynccontextmanager

@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import stat
+import subprocess
 import sys
 from datetime import timedelta
 from pathlib import Path
@@ -27,8 +28,10 @@ from tests_lite.test_agents_storage_v2 import _InlineRenderPool
 from tests_lite.test_agents_storage_v2 import _payload
 from tests_lite.test_agents_storage_v2 import _storage_v2_stack
 from zerg.config import get_settings
+from zerg.services.render_shadow import EpochSpool
 from zerg.services.render_shadow import NormalizerWorker
 from zerg.services.render_shadow import read_rebuild_inputs
+from zerg.services.render_shadow import remove_stale_spools
 from zerg.services.render_shadow import shadow_session
 from zerg.storage_v2.contracts import EnvelopeIdentity
 from zerg.storage_v2.contracts import envelope_id
@@ -1490,3 +1493,54 @@ async def test_non_gating_startup_starts_storage_lanes_and_searchd_side_by_side(
     assert order.index("raw_workers") < order.index("render_shadow")
     assert order.index("render_workers") < order.index("render_shadow")
     assert order.index("searchd") < order.index("search")
+
+
+# A process that opens a spool, says where, and holds it until its stdin
+# closes, then dies without removing it (a rebuild killed mid-run).
+SPOOL_OWNER = r"""
+import os, sys
+from pathlib import Path
+from zerg.services.render_shadow import EpochSpool
+spool = EpochSpool(Path(sys.argv[1]))
+spool.add_records([])
+spool.seal()
+print(spool.path, flush=True)
+sys.stdin.read()
+os._exit(0)
+"""
+
+
+def _spool_owner(directory: Path) -> tuple[subprocess.Popen, Path]:
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1])}
+    owner = subprocess.Popen(
+        [sys.executable, "-c", SPOOL_OWNER, str(directory)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+        text=True,
+    )
+    return owner, Path(owner.stdout.readline().strip())
+
+
+def test_a_dead_rebuild_spool_is_removed_when_the_next_spool_opens_but_a_live_one_stays(tmp_path):
+    other_process, theirs = _spool_owner(tmp_path)
+    ours = EpochSpool(tmp_path)
+    ours.seal()
+    dead, orphan = _spool_owner(tmp_path)
+    dead.stdin.close()
+    assert dead.wait(timeout=30) == 0
+    try:
+        assert orphan.exists()
+        fresh = EpochSpool(tmp_path)
+        # The dead process's spool is gone at once, whatever its age; the
+        # spools another live process and this one are writing or serving stay.
+        assert not orphan.exists()
+        assert theirs.exists() and ours.path.exists() and fresh.path.exists()
+        fresh.remove()
+        ours.remove()
+        assert sorted(tmp_path.iterdir()) == [theirs]
+    finally:
+        other_process.stdin.close()
+        other_process.wait(timeout=30)
+    assert remove_stale_spools(tmp_path) == 1
+    assert list(tmp_path.iterdir()) == []
