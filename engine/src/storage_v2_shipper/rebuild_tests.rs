@@ -669,9 +669,9 @@ fn worker_mismatches_in(
     let mut streamed = Vec::new();
     for line in String::from_utf8(output).unwrap().lines() {
         let value: Value = serde_json::from_str(line).unwrap();
-        if value["done"] == Value::from(true) {
+        if value["done"] == true {
             answers.push((value, std::mem::take(&mut streamed)));
-        } else if value["begin"] == Value::from(true) {
+        } else if value["begin"] == true {
             assert!(
                 streamed.is_empty(),
                 "an opening line after envelope answers"
