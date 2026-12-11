@@ -939,7 +939,12 @@ pub(super) fn extract_antigravity_events(
     //
     // - A copy: a background-task handle written again, right after itself or
     //   thousands of steps later, every field the same. It is the same record
-    //   and is read once.
+    //   and is read once when this parse has seen the first writing. A parse
+    //   resumed past the first writing (only the far copies) cannot tell it
+    //   from a real record and serves it under its offset id: a repeated row,
+    //   never a lost one. Its stamp does not tell them apart either: a second
+    //   run's handle can be stamped before the record written ahead of it
+    //   (c59e6d3d step 8921).
     // - A step from a second run of the conversation. After an Antigravity
     //   server restart one conversation ran twice at once, each run numbering
     //   its steps from where the conversation stood, and both appended to the
@@ -954,7 +959,7 @@ pub(super) fn extract_antigravity_events(
         (obj.step_index, max_step),
         (Some(step), Some(max)) if step <= max
     );
-    if reused && (pending.seen.contains(&print) || antigravity_late_copy(obj, step_clock)) {
+    if reused && pending.seen.contains(&print) {
         return;
     }
     let mut seen = std::mem::take(&mut pending.seen);
@@ -999,20 +1004,6 @@ pub(super) fn extract_antigravity_events(
     pending.max_step = obj.step_index.max(max_step);
     pending.step_clock = Some(timestamp);
     pending.seen = seen;
-}
-
-/// A copy whose first writing lies before what this parse can see (a resume
-/// point far past it): a background-task handle (`RUNNING`) under a reused
-/// step, stamped before records already handled. A record from a second run
-/// is stamped when it ran, never before the record ahead of it.
-fn antigravity_late_copy(obj: &RawLine, step_clock: Option<DateTime<Utc>>) -> bool {
-    let stamped = obj
-        .created_at
-        .as_deref()
-        .or(obj.timestamp.as_deref())
-        .and_then(parse_timestamp);
-    antigravity_status(obj) == Some("RUNNING")
-        && matches!((stamped, step_clock), (Some(stamped), Some(clock)) if stamped < clock)
 }
 
 #[allow(clippy::too_many_arguments)]

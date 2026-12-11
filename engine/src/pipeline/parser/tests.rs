@@ -5054,6 +5054,43 @@ fn test_antigravity_reused_steps_name_rows_alike_across_every_split() {
     }
 }
 
+/// The second run's background-task handle can be stamped before a record of
+/// the first run written ahead of it (c59e6d3d, 2026-12-07: step 8921 at
+/// 21:44:49 after step 8935 at 21:44:50). It is a real call's result, not a
+/// copy, and is served under its own id.
+#[test]
+fn test_antigravity_reused_running_handle_stamped_early_is_a_row() {
+    let conversation_id = "99999999-9999-4999-8999-999999999999";
+    let lines: Vec<String> = [
+        r#"{"step_index":8933,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T21:44:33Z","content":"Created At: 2026-12-07T16:44:33-05:00\nCompleted At: 2026-12-07T16:44:35-05:00\nCommand exited with code 0."}"#,
+        r#"{"step_index":8934,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T21:44:35Z","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"make check-a"}}]}"#,
+        r#"{"step_index":8935,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-12-07T21:44:50Z","content":"Created At: 2026-12-07T16:44:50-05:00\nCompleted At: 2026-12-07T16:44:53-05:00\nCommand exited with code 0."}"#,
+        r#"{"step_index":8920,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-07T21:44:37Z","content":"","tool_calls":[{"name":"run_command","args":{"CommandLine":"make check-b"}}]}"#,
+        r#"{"step_index":8921,"source":"MODEL","type":"GENERIC","status":"RUNNING","created_at":"2026-12-07T21:44:49Z","content":"Created At: 2026-12-07T16:44:49-05:00\nTool is running as a background task with task id: 99999999-9999-4999-8999-999999999999/task-8921\nTask Description: make check-b"}"#,
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = write_antigravity_transcript(dir.path(), conversation_id, &lines);
+    let whole = parse_session_file(&path, 0).unwrap();
+    let handle = whole
+        .events
+        .iter()
+        .find(|event| event.uuid.starts_with("antigravity-step-8921-at-"))
+        .expect("the second run's handle is a row");
+    assert_eq!(handle.role, Role::Tool);
+    assert!(handle
+        .tool_call_id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("antigravity-8920-at-")));
+    // Resumed right before it, as a shipper or host envelope may be.
+    let offset: u64 = lines[..4].iter().map(|line| line.len() as u64 + 1).sum();
+    let tail = parse_session_file(&path, offset).unwrap();
+    assert_eq!(tail.events.len(), 1);
+    assert_eq!(tail.events[0].uuid, handle.uuid);
+}
+
 #[test]
 fn test_antigravity_result_header_is_stripped_and_background_form_survives() {
     let dir = tempfile::tempdir().unwrap();
