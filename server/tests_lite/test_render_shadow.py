@@ -247,7 +247,7 @@ async def test_a_rebuild_that_differs_names_the_first_differing_field(monkeypatc
 async def test_an_envelope_without_a_witness_is_classified_without_calling_the_normalizer(monkeypatch, tmp_path):
     """A provider the host derives no witness for (its parse reads the laptop's disk) keeps its laptop render."""
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-shadow-old-") as stack:
-        session_id, _payload_unused = await _commit(stack, witnessed=False, provider="antigravity")
+        session_id, _payload_unused = await _commit(stack, witnessed=False, provider="opencode")
         worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="die", render=[]))
         try:
             results = await _shadow(stack, worker, session_id)
@@ -411,9 +411,9 @@ async def test_a_derived_witness_is_not_used_where_the_render_reads_a_value_the_
 async def test_old_unwitnessed_envelopes_of_derivable_providers_are_answered_again(monkeypatch, tmp_path):
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-candidates-") as stack:
         derivable, _ = await _commit(stack, witnessed=False, provider="codex")
-        other, _ = await _commit(stack, witnessed=False, provider="antigravity", source="brain.jsonl")
+        other, _ = await _commit(stack, witnessed=False, provider="opencode", source="opencode.db")
         rows = []
-        for session_id, provider in ((derivable, "codex"), (other, "antigravity")):
+        for session_id, provider in ((derivable, "codex"), (other, "opencode")):
             inputs = await read_rebuild_inputs(stack.catalog, session_id)
             raw = inputs["raw_objects"][0]
             rows.append(

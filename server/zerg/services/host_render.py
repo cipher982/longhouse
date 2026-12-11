@@ -200,6 +200,7 @@ async def host_rebuild_session(
         rows.sort(key=lambda row: row["range_start"])
         witnessed_starts = {row["range_start"] for row in rows if (epoch, row["range_start"]) in capture}
         derived = await epoch_witnesses(
+            raw_workers=raw_workers,
             render_workers=render_workers,
             inputs=inputs,
             served_objects=served_objects,

@@ -694,6 +694,7 @@ async def shadow_session(
         # Shipped by an engine from before capture witnesses: the host derives
         # a witness where the stored evidence fixes every field the render reads.
         derived = await epoch_witnesses(
+            raw_workers=raw_workers,
             render_workers=render_workers,
             inputs=inputs,
             served_objects=render_by_envelope,

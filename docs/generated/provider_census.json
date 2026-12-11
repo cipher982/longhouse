@@ -2196,10 +2196,10 @@
     {
       "path": "server/tests_lite/test_render_shadow.py",
       "providers": [
-        "antigravity",
         "claude",
         "codex",
-        "omp"
+        "omp",
+        "opencode"
       ]
     },
     {
@@ -3195,6 +3195,7 @@
     {
       "path": "server/zerg/services/derived_witness.py",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "omp",

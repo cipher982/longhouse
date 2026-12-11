@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::normalize::rebuild::*;
+use crate::pipeline::source::CapturedWitness;
 use crate::pipeline::source::CAPTURE_WITNESS_FACT_KIND;
 use crate::state::db::open_db;
 use std::fs;
@@ -45,6 +46,27 @@ fn fixture_sets() -> Vec<(&'static str, &'static str)> {
         ("golden/pi", "pi"),
         ("golden/omp", "omp"),
     ]
+}
+
+/// Copy a fixture tree to where the shipper reads it, dated a minute ago: a
+/// copy is a brand-new file, and the shipper holds back a never-shipped
+/// Antigravity source written in the last few seconds (its managed binding may
+/// not be recorded yet), which shipped no Antigravity fixture at all.
+fn copy_fixture_tree(source_root: &Path, copy_root: &Path) {
+    let mut tree_files = Vec::new();
+    files_in(source_root, &mut tree_files);
+    let written = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    for file in tree_files {
+        let target = copy_root.join(file.strip_prefix(source_root).unwrap());
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(&file, &target).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&target)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
 }
 
 fn is_transcript(path: &Path) -> bool {
@@ -503,13 +525,7 @@ fn render_does_not_depend_on_where_envelopes_were_cut() {
             for batch_bytes in [usize::MAX / 2, 512] {
                 let case = tempfile::tempdir().unwrap();
                 let copy_root = case.path().join("src");
-                let mut tree_files = Vec::new();
-                files_in(&source_root, &mut tree_files);
-                for file in tree_files {
-                    let target = copy_root.join(file.strip_prefix(&source_root).unwrap());
-                    fs::create_dir_all(target.parent().unwrap()).unwrap();
-                    fs::copy(&file, &target).unwrap();
-                }
+                copy_fixture_tree(&source_root, &copy_root);
                 let path = copy_root.join(relative);
                 renders.push(rows(&ship_all(&path, provider, case.path(), batch_bytes)));
             }
@@ -909,13 +925,7 @@ fn host_rebuild_from_shipped_envelopes_equals_laptop_render() {
             for batch_bytes in [usize::MAX / 2, 512] {
                 let case = tempfile::tempdir().unwrap();
                 let copy_root = case.path().join("src");
-                let mut tree_files = Vec::new();
-                files_in(&source_root, &mut tree_files);
-                for file in tree_files {
-                    let target = copy_root.join(file.strip_prefix(&source_root).unwrap());
-                    fs::create_dir_all(target.parent().unwrap()).unwrap();
-                    fs::copy(&file, &target).unwrap();
-                }
+                copy_fixture_tree(&source_root, &copy_root);
                 let path = copy_root.join(relative);
                 let shipped = ship_all(&path, provider, case.path(), batch_bytes);
                 checked += shipped.envelopes.len();
@@ -952,6 +962,183 @@ fn host_rebuild_from_shipped_envelopes_equals_laptop_render() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+// ---- Derived Antigravity witnesses ----
+
+/// What the Runtime Host derives for an Antigravity envelope shipped before
+/// capture witnesses (server `zerg/services/derived_witness.py`): the format
+/// from the bytes of the epoch's first envelope, the session id as the location, the
+/// epoch's opening as the clock. Its probe changes what the host does not
+/// store: the location, and the clock of a range past the stream's start.
+fn derived_antigravity_witnesses(
+    epoch: &[&StorageV2Envelope],
+    envelope: &StorageV2Envelope,
+) -> Option<(CapturedWitness, CapturedWitness)> {
+    let records: Vec<Vec<u8>> = epoch[0]
+        .records
+        .iter()
+        .map(|record| record.bytes().unwrap())
+        .collect();
+    let alone = epoch.len() == 1 && epoch[0].range_start == 0;
+    let one_value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).is_ok();
+    let first = records.first()?;
+    let format = if one_value(first) {
+        if !first[..first.len().saturating_sub(1)].contains(&b'\n') {
+            // One line: JSONL, unless it is a minified document alone in its epoch.
+            if records.len() > 1 || !alone {
+                "jsonl"
+            } else {
+                return None;
+            }
+        } else if alone && records.len() == 1 {
+            "json_document"
+        } else {
+            return None;
+        }
+    } else {
+        let opening = first
+            .split(|byte| *byte == b'\n')
+            .next()
+            .unwrap_or_default();
+        match serde_json::from_slice::<Value>(opening) {
+            Ok(Value::Object(_)) => "jsonl",
+            _ => return None,
+        }
+    };
+    let witness = |location: &str, clock: &str| -> CapturedWitness {
+        serde_json::from_value(serde_json::json!({
+            "identity": {"format": format, "location_session_id": location, "codex_rollout": false},
+            "fallback_time": clock,
+        }))
+        .unwrap()
+    };
+    let probe_clock = if envelope.range_start == 0 && epoch[0].range_start == 0 {
+        envelope.epoch_opened_at.clone()
+    } else {
+        "1970-01-02T00:00:00Z".to_string()
+    };
+    let probe_location = Uuid::new_v5(&Uuid::NAMESPACE_URL, b"derived-witness-probe").to_string();
+    Some((
+        witness(&envelope.session_id, &envelope.epoch_opened_at),
+        witness(&probe_location, &probe_clock),
+    ))
+}
+
+/// Wherever the host would accept a derived Antigravity witness (the probe
+/// renders the same, and no screenshot went unresolved), the render equals
+/// the one rendered from the witness the laptop captured. Legacy JSON
+/// documents (Gemini `logs.json` and session files) are always accepted.
+#[test]
+fn derived_antigravity_witness_renders_as_the_captured_one() {
+    let _guard = crate::console_adapter::agent_state_guard();
+    let scratch = tempfile::tempdir().unwrap();
+    let previous_home = std::env::var_os("LONGHOUSE_HOME");
+    unsafe {
+        std::env::set_var("LONGHOUSE_HOME", scratch.path().join("longhouse"));
+    }
+    let records_of = |rebuilt: &RebuiltRender| serde_json::to_value(&rebuilt.records).unwrap();
+    let mut failures = Vec::new();
+    let (mut accepted, mut documents, mut refused) = (0usize, 0usize, 0usize);
+    for (tree, provider) in fixture_sets()
+        .into_iter()
+        .filter(|(_, provider)| *provider == "antigravity")
+    {
+        let source_root = fixtures_root().join(tree);
+        let mut files = Vec::new();
+        files_in(&source_root, &mut files);
+        for fixture in files.into_iter().filter(|path| is_transcript(path)) {
+            let relative = fixture.strip_prefix(&source_root).unwrap();
+            for batch_bytes in [usize::MAX / 2, 512] {
+                let case = tempfile::tempdir().unwrap();
+                let copy_root = case.path().join("src");
+                copy_fixture_tree(&source_root, &copy_root);
+                let path = copy_root.join(relative);
+                let shipped = ship_all(&path, provider, case.path(), batch_bytes);
+                drop(case);
+                let mut epochs: Vec<Vec<&StorageV2Envelope>> = Vec::new();
+                for envelope in &shipped.envelopes {
+                    match epochs
+                        .iter_mut()
+                        .find(|epoch| epoch[0].source_epoch == envelope.source_epoch)
+                    {
+                        Some(epoch) => epoch.push(envelope),
+                        None => epochs.push(vec![envelope]),
+                    }
+                }
+                let name = format!("{tree}/{} (batch {batch_bytes})", relative.display());
+                for epoch in &epochs {
+                    // The host spools the whole stored epoch for every envelope of it.
+                    let stored = StoredSource::from_envelopes(epoch.iter().copied()).unwrap();
+                    for envelope in epoch {
+                        let captured = envelope_witness(envelope, |_| None).unwrap();
+                        let Some((derived, probe)) = derived_antigravity_witnesses(epoch, envelope)
+                        else {
+                            refused += 1;
+                            continue;
+                        };
+                        if derived.identity.format != captured.identity.format {
+                            failures.push(format!(
+                                "{name} range {}: derived format {:?}, captured {:?}",
+                                envelope.range_start,
+                                derived.identity.format,
+                                captured.identity.format
+                            ));
+                            continue;
+                        }
+                        let is_document = captured.identity.format
+                            == crate::pipeline::source::SourceFormat::JsonDocument;
+                        let real = rebuild_envelope(&stored, envelope, &captured).unwrap();
+                        let from_derived = rebuild_envelope(&stored, envelope, &derived).unwrap();
+                        let from_probe = rebuild_envelope(&stored, envelope, &probe).unwrap();
+                        let names_unknown_image = from_derived.records.iter().any(|record| {
+                            record
+                                .tool_output_text
+                                .as_deref()
+                                .is_some_and(|text| text.contains("[image unavailable: "))
+                        });
+                        if records_of(&from_derived) != records_of(&from_probe)
+                            || names_unknown_image
+                        {
+                            if is_document {
+                                failures.push(format!(
+                                    "{name}: a JSON document's derived render was refused"
+                                ));
+                            }
+                            refused += 1;
+                            continue;
+                        }
+                        accepted += 1;
+                        documents += usize::from(is_document);
+                        if records_of(&from_derived) != records_of(&real) {
+                            failures.push(format!(
+                                "{name} range {}..{}: accepted derived render differs:\n  captured {}\n  derived  {}",
+                                envelope.range_start,
+                                envelope.range_end,
+                                records_of(&real),
+                                records_of(&from_derived)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    unsafe {
+        match previous_home {
+            Some(value) => std::env::set_var("LONGHOUSE_HOME", value),
+            None => std::env::remove_var("LONGHOUSE_HOME"),
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} derived Antigravity witnesses render differently:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert!(documents > 0, "no JSON document was derived");
+    assert!(accepted > documents, "no JSONL envelope was derived");
+    eprintln!("derived Antigravity witnesses: {accepted} accepted ({documents} documents), {refused} refused");
 }
 
 // ---- Cursor store ----
