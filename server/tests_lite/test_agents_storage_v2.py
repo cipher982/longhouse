@@ -884,6 +884,10 @@ async def test_storage_v2_envelope_is_accepted_before_worker_warmup_and_replayed
             # The latency trace rides only on the session's own wake.
             session_payload = dict(session_msg.payload)
             trace = session_payload.pop("trace")
+            # Only the session's own wake names its commit, and whether it carries the rows.
+            commit_fields = {key: session_payload.pop(key) for key in ("transcript_revision", "catalog_commit_seq", "rows_skipped")}
+            assert commit_fields["catalog_commit_seq"] == commit_fields["transcript_revision"] > 0
+            assert commit_fields["rows_skipped"] == "new_transcript"
             assert trace["e"] == 40.0 and trace["u"] == 20.0 and trace["s"] >= 0
             assert session_payload == timeline_msg.payload
             assert session_msg.payload["kind"] == "ingest"
@@ -2359,7 +2363,14 @@ async def test_storage_v2_envelope_without_message_rows_still_wakes_clients(monk
             timeline_msg = await timeline_sub.next_message(timeout=0.1)
         assert session_msg is not None
         assert timeline_msg is not None
-        assert session_msg.payload == timeline_msg.payload
+        # Only the session's own wake names its commit (zerg.services.wake_rows).
+        session_payload = {
+            key: value
+            for key, value in session_msg.payload.items()
+            if key not in {"transcript_revision", "catalog_commit_seq", "rows_skipped"}
+        }
+        assert session_payload == timeline_msg.payload
+        assert type(session_msg.payload["transcript_revision"]) is int
         assert session_msg.payload["events_inserted"] == 2
 
         replay = await stack.client.post(

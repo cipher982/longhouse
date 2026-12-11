@@ -886,6 +886,109 @@ export function applyPushedProjectionDelta(
   return applied;
 }
 
+/** The rows one ingest commit added, as the wake carries them (`SessionWakeRows`). */
+export interface WakeRows extends AgentSessionProjectionResponse {
+  base_revision: number;
+  transcript_revision: number;
+  tool_states: Record<string, string>;
+  events_added: number;
+}
+
+/**
+ * Whether the rows a wake carries can be applied to the held transcript, and
+ * why not. "behind": the page holds an older revision than the one these rows
+ * follow (an earlier wake is still on its way, or a read is). Every other
+ * reason means the rows can't be trusted to continue what is held and the
+ * page reads instead.
+ */
+export type WakeRowsOutcome =
+  | { applied: true; fullReadDue: boolean }
+  | { applied: false; reason: string };
+
+function wakeRowsRefusal(tail: AgentSessionProjectionResponse, rows: WakeRows): string | null {
+  if (!rows.generation_id || tail.generation_id !== rows.generation_id) return "generation";
+  if (tail.head_session_id !== rows.head_session_id || (tail.path_session_ids?.length ?? 1) > 1) return "stitched";
+  const held = revisionOf(tail);
+  if (held === null) return "no_revision";
+  if (held < rows.base_revision) return "behind";
+  if (held !== rows.base_revision) return "revision";
+  // A notice placed after the last row (an error, a sleep, a failed turn) is
+  // placed by time on a read, possibly among the new rows.
+  const last = tail.items[tail.items.length - 1];
+  if (last && !last.event?.cursor) return "notice_tail";
+  const firstAt = rows.items.length > 0 ? Date.parse(rows.items[0].timestamp) : Number.NaN;
+  const heldKeys = new Set<string>();
+  for (const item of tail.items) {
+    const event = item.event;
+    if (!event) continue;
+    heldKeys.add(projectionItemKey(item));
+    // A provisional call row is finished or replaced by whatever follows it.
+    if (event.item?.kind === "tool_start") return "tool_start";
+    // A turn end anchors to the newest reply at or before it: a new row that
+    // early may take it over on a read.
+    const endedAt = event.turn_end?.ended_at ? Date.parse(event.turn_end.ended_at) : Number.NaN;
+    if (Number.isFinite(endedAt) && Number.isFinite(firstAt) && endedAt >= firstAt) return "turn_end";
+  }
+  if (rows.items.some((item) => heldKeys.has(projectionItemKey(item)))) return "already_held";
+  return null;
+}
+
+/**
+ * Applies the rows an ingest wake carried, in every held view of the session,
+ * or none: the rows continue the transcript only when the page holds exactly
+ * the revision they follow (`base_revision`), and then they move it to the
+ * next (`transcript_revision`). Held calls the commit finished take their new
+ * state, as a read now shows them. Rows already covered (the page is at or
+ * past their revision) apply as nothing.
+ */
+export function applyWakeRows(
+  queryClient: QueryClient,
+  sessionId: string,
+  rows: WakeRows,
+): WakeRowsOutcome {
+  const queries = projectionInfiniteQueries(queryClient, sessionId);
+  if (queries.length === 0) return { applied: false, reason: "no_view" };
+  const held = heldTranscriptRevision(queryClient, sessionId);
+  if (held !== null && held >= rows.transcript_revision) return { applied: true, fullReadDue: false };
+  let fullReadDue = false;
+  const plans: ProjectionInfiniteKey[] = [];
+  for (const query of queries) {
+    const queryKey = query.queryKey as ProjectionInfiniteKey;
+    const data = query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined;
+    const tail = tailPage(data);
+    if (!data || !tail) return { applied: false, reason: "no_tail" };
+    if (queryKey[2]?.branch_mode !== "head") return { applied: false, reason: "all_branches" };
+    const refusal = wakeRowsRefusal(tail, rows);
+    if (refusal) return { applied: false, reason: refusal };
+    fullReadDue = fullReadDue || fullTailReadDue(sessionId, tail);
+    plans.push(queryKey);
+  }
+  const states = rows.tool_states ?? {};
+  for (const queryKey of plans) {
+    queryClient.setQueryData<InfiniteData<AgentSessionProjectionResponse>>(queryKey, (current) => {
+      const tail = tailPage(current);
+      if (!current || !tail) return current;
+      const items = tail.items.map((item) => {
+        const event = item.event;
+        const state = event?.tool_name && event.tool_call_id ? states[event.tool_call_id] : undefined;
+        if (!event || !state || event.tool_call_state === state) return item;
+        return { ...item, event: { ...event, tool_call_state: state as typeof event.tool_call_state } };
+      });
+      const freshTail: AgentSessionProjectionResponse = {
+        ...tail,
+        items: [...items, ...rows.items],
+        total: (tail.total ?? 0) + (rows.events_added ?? 0),
+        transcript_revision: rows.transcript_revision,
+      };
+      return { pages: [...current.pages.slice(0, -1), freshTail], pageParams: current.pageParams };
+    });
+    // A row may finish a call held above the tail: read that call again.
+    const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), rows.items);
+    if (named) void rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
+  }
+  return { applied: true, fullReadDue };
+}
+
 /**
  * Hook to fetch distinct filters for sessions.
  */

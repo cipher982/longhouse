@@ -152,3 +152,113 @@ def test_an_ingest_during_a_read_gets_its_own_later_delta(monkeypatch) -> None:
     assert len(calls) == 2
     assert [delta["pubsub_seq"] for delta in deltas] == wakes
     assert deltas[-1]["delta"]["items"][0]["event"]["content_text"] == "read 2"
+
+
+def _wake_frames(monkeypatch, *, payload: dict, wake_rows: bool, build=None, include_state: bool = False) -> list[tuple[str, dict]]:
+    from zerg.services.session_pubsub import get_pubsub
+    from zerg.services.session_pubsub import reset_pubsub_for_test
+    from zerg.services.session_pubsub import topic_session
+
+    async def no_build(**_kwargs):
+        raise AssertionError("a wake that carries its rows needs no projection read")
+
+    def no_lookup(*_args, **_kwargs):
+        raise AssertionError("an ingest wake that names its commit needs no catalog lookup")
+
+    reset_pubsub_for_test()
+    monkeypatch.setattr(timeline_mod, "WORKSPACE_STREAM_CHANGE_WAIT_SECONDS", 0.05, raising=False)
+    monkeypatch.setattr(timeline_mod, "build_storage_v2_workspace", build or no_build)
+    monkeypatch.setattr(timeline_mod, "read_live_catalog_session", no_lookup)
+    session_id = uuid4()
+    get_pubsub().publish(
+        topic_session(str(session_id)), {"session_id": str(session_id), "kind": "ingest", "source": "storage_v2", **payload}
+    )
+
+    async def run() -> list[tuple[str, dict]]:
+        out = []
+        async for frame in timeline_mod._live_catalog_workspace_stream(
+            _Disconnect(8),
+            session_id=session_id,
+            skip_initial=True,
+            last_event_id=0,
+            owner_id=7,
+            heartbeat_interval_seconds=3600,
+            projection_delta=True,
+            include_state=include_state,
+            wake_rows=wake_rows,
+        ):
+            if frame.get("event") in {"workspace_changed", "projection_delta", "state_delta"}:
+                out.append((frame["event"], json.loads(frame["data"])))
+        return out
+
+    return asyncio.run(run())
+
+
+def test_an_ingest_wake_carries_its_commits_rows_and_no_delta_follows(monkeypatch) -> None:
+    from zerg.services.wake_rows import wake_rows_store
+
+    rows = {"base_revision": 40, "transcript_revision": 41, "items": [{"kind": "event", "event": {"id": "e1", "cursor": "c1"}}]}
+    token = wake_rows_store().put(rows)
+    states = []
+
+    async def header_only(**kwargs):
+        # The header still follows the wake; the transcript page is never read.
+        assert kwargs["include_projection"] is False
+        states.append(kwargs)
+        return {"session": {"id": "s"}, "transcript_revision": 41, "workspace_revision": "w"}
+
+    frames = _wake_frames(
+        monkeypatch,
+        payload={"transcript_revision": 41, "catalog_commit_seq": 41, "rows_token": token},
+        wake_rows=True,
+        build=header_only,
+        include_state=True,
+    )
+    assert [kind for kind, _ in frames] == ["workspace_changed", "state_delta"]
+    wake = frames[0][1]
+    assert wake["rows"] == rows
+    assert wake["transcript_revision"] == 41 and wake["catalog_commit_seq"] == 41
+    assert "projection_delta" not in wake and "rows_skipped" not in wake
+    assert wake["state_delta"] == "follows" and len(states) == 1
+
+
+def test_an_ingest_wake_without_rows_says_why_and_the_pushed_delta_follows(monkeypatch) -> None:
+    calls = []
+
+    async def build(**kwargs):
+        calls.append(kwargs)
+        return _workspace([_row(1, "c1", "old"), _row(2, "c2", "new")])
+
+    frames = _wake_frames(
+        monkeypatch, payload={"transcript_revision": 41, "catalog_commit_seq": 41, "rows_skipped": "user_row"}, wake_rows=True, build=build
+    )
+    assert [kind for kind, _ in frames] == ["workspace_changed", "projection_delta"]
+    wake = frames[0][1]
+    assert wake["rows_skipped"] == "user_row" and wake["projection_delta"] == "follows" and "rows" not in wake
+    assert wake["transcript_revision"] == 41 and len(calls) == 1
+
+
+def test_rows_that_aged_out_of_the_store_read_as_expired(monkeypatch) -> None:
+    async def build(**_kwargs):
+        return None
+
+    frames = _wake_frames(
+        monkeypatch, payload={"transcript_revision": 41, "catalog_commit_seq": 41, "rows_token": "gone"}, wake_rows=True, build=build
+    )
+    assert frames[0][1]["rows_skipped"] == "expired"
+
+
+def test_a_connection_that_did_not_ask_for_rows_sees_the_frame_it_always_did(monkeypatch) -> None:
+    from zerg.services.wake_rows import wake_rows_store
+
+    token = wake_rows_store().put({"base_revision": 1, "transcript_revision": 2, "items": []})
+
+    async def build(**_kwargs):
+        return _workspace([_row(1, "c1", "old"), _row(2, "c2", "new")])
+
+    frames = _wake_frames(
+        monkeypatch, payload={"transcript_revision": 2, "catalog_commit_seq": 2, "rows_token": token}, wake_rows=False, build=build
+    )
+    wake = frames[0][1]
+    assert "rows" not in wake and "rows_skipped" not in wake
+    assert wake["projection_delta"] == "follows" and wake["transcript_revision"] == 2

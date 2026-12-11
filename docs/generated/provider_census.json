@@ -2735,6 +2735,16 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_wake_rows.py",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_workspace_stream.py",
       "providers": [
         "claude",

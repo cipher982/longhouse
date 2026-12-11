@@ -1241,6 +1241,40 @@ def _workspace_catalog_commit_seq(payload: dict | None) -> int | None:
     return None
 
 
+def _workspace_transcript_revision(payload: dict | None) -> int | None:
+    """The transcript revision an ingest wake's own commit set, if it carries one."""
+    if not isinstance(payload, dict) or payload.get("kind") != "ingest":
+        return None
+    candidate = payload.get("transcript_revision")
+    return candidate if type(candidate) is int and candidate >= 0 else None
+
+
+def _workspace_wake_rows(payload: dict | None) -> str | None:
+    """The encoded rows of an ingest wake, while the store still holds them."""
+    from zerg.services.wake_rows import wake_rows_store
+
+    if not isinstance(payload, dict) or payload.get("kind") != "ingest" or type(payload.get("transcript_revision")) is not int:
+        return None
+    return wake_rows_store().get(payload.get("rows_token"))
+
+
+def _workspace_rows_skipped(payload: dict | None) -> str:
+    """Why an ingest wake carries no rows: the reason ingest gave, or that they aged out."""
+    if not isinstance(payload, dict):
+        return "unknown"
+    reason = payload.get("rows_skipped")
+    if isinstance(reason, str) and reason:
+        return reason
+    return "expired" if payload.get("rows_token") else "no_commit"
+
+
+def _with_wake_rows(data: str, rows_json: str | None) -> str:
+    """Splice already-encoded rows into a frame's JSON object, so many viewers share one encoding."""
+    if rows_json is None:
+        return data
+    return f'{data[:-1]},"rows":{rows_json}}}'
+
+
 def _workspace_latest_event_ts_ms(signature: tuple) -> int | None:
     latest_event_ts = signature[6] if len(signature) > 6 else None
     if latest_event_ts is None:
@@ -1713,6 +1747,7 @@ async def _live_catalog_workspace_stream(
     projection_delta: bool = False,
     include_state: bool = False,
     transcript_revision: int | None = None,
+    wake_rows: bool = False,
 ):
     """Live-only invalidation stream; archive detail is fetched via a child.
 
@@ -1947,7 +1982,8 @@ async def _live_catalog_workspace_stream(
                     preview_event_id = _workspace_preview_event_id(preview)
                     latest_event_id = -abs(preview_event_id) if preview_event_id is not None else 0
                     catalog_commit_seq = _workspace_catalog_commit_seq(message.payload)
-                    frame_transcript_revision: int | None = None
+                    # An ingest wake names the revision its own commit gave the transcript.
+                    frame_transcript_revision: int | None = _workspace_transcript_revision(message.payload)
                     # A live preview wake is provisional text that arrives before its durable write; it has no commit of its
                     # own. Looking up the current commit would only attach an unrelated one, and the lookup is a catalog read
                     # in a worker thread behind every other read on the host: on a busy host each preview frame waited for it
@@ -1961,7 +1997,14 @@ async def _live_catalog_workspace_stream(
                             burst_lookup = await _workspace_commit_lookup(session_id, owner_id)
                         catalog_commit_seq, frame_transcript_revision = burst_lookup
                     change_kind = _workspace_change_kind(message.payload)
-                    delta_follows = projection_delta and owner_id is not None and change_kind == "ingest"
+                    # The commit's rows, encoded once at ingest for every viewer (zerg.services.wake_rows).
+                    rows_json = _workspace_wake_rows(message.payload) if wake_rows and change_kind == "ingest" else None
+                    rows_skipped = (
+                        None
+                        if rows_json is not None or not wake_rows or change_kind != "ingest"
+                        else _workspace_rows_skipped(message.payload)
+                    )
+                    delta_follows = projection_delta and owner_id is not None and change_kind == "ingest" and rows_json is None
                     state_follows = include_state and owner_id is not None and change_kind != "transcript_preview"
                     if delta_follows:
                         delta_seq = message.seq
@@ -1989,25 +2032,29 @@ async def _live_catalog_workspace_stream(
                     yield {
                         "event": "workspace_changed",
                         "id": str(message.seq),
-                        "data": json.dumps(
-                            {
-                                "session_id": str(session_id),
-                                "stream_epoch": current_stream_epoch,
-                                "change_kind": change_kind,
-                                **({"projection_delta": "follows"} if delta_follows else {}),
-                                **({"state_delta": "follows"} if state_follows else {}),
-                                "latest_event_id": latest_event_id,
-                                "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
-                                "catalog_commit_seq": catalog_commit_seq,
-                                "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
-                                "pubsub_seq": message.seq,
-                                **({"replayed": True} if replayed else {}),
-                                # Ingest timing the browser echoes back on paint (zerg/speed/transcript_latency.py).
-                                **({"trace": message.payload["trace"]} if isinstance(message.payload.get("trace"), dict) else {}),
-                                **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
-                                "transcript_preview": preview,
-                                **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),
-                            }
+                        "data": _with_wake_rows(
+                            json.dumps(
+                                {
+                                    "session_id": str(session_id),
+                                    "stream_epoch": current_stream_epoch,
+                                    "change_kind": change_kind,
+                                    **({"projection_delta": "follows"} if delta_follows else {}),
+                                    **({"state_delta": "follows"} if state_follows else {}),
+                                    "latest_event_id": latest_event_id,
+                                    "server_now_ms": int(datetime.now(timezone.utc).timestamp() * 1000),
+                                    "catalog_commit_seq": catalog_commit_seq,
+                                    "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
+                                    "pubsub_seq": message.seq,
+                                    **({"replayed": True} if replayed else {}),
+                                    # Ingest timing the browser echoes back on paint (zerg/speed/transcript_latency.py).
+                                    **({"trace": message.payload["trace"]} if isinstance(message.payload.get("trace"), dict) else {}),
+                                    **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
+                                    "transcript_preview": preview,
+                                    **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),
+                                    **({"rows_skipped": rows_skipped} if rows_skipped else {}),
+                                }
+                            ),
+                            rows_json,
                         ),
                     }
                     observe_push(push_stream, published, session_id=str(session_id), subscribed_at=subscribed_at)
@@ -2057,6 +2104,14 @@ async def stream_session_workspace(
             "in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates."
         ),
     ),
+    wake_rows: bool = Query(
+        False,
+        description=(
+            "When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with "
+            "`base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest "
+            "wake says why in `rows_skipped`. Such a wake sends no `projection_delta`."
+        ),
+    ),
     caller: Caller = Depends(get_current_browser_caller_short_lived),
 ) -> EventSourceResponse:
     """SSE stream that emits workspace_changed when the session's data mutates.
@@ -2102,5 +2157,6 @@ async def stream_session_workspace(
             projection_delta=projection_delta,
             include_state=include_state,
             transcript_revision=transcript_revision_of(owned_session),
+            wake_rows=wake_rows,
         )
     )

@@ -126,6 +126,27 @@ HOPS: tuple[HopSpec, ...] = (
         "wake frame to the React commit holding the rows (delta wait or HTTP read)",
         "paint",
     ),
+    HopSpec(
+        "client_rows_via_wake",
+        "  rows that came with the wake",
+        "browser",
+        "wake frame to commit, for rows applied from the wake itself (n is their share)",
+        "paint",
+    ),
+    HopSpec(
+        "client_rows_via_delta",
+        "  rows from a pushed delta",
+        "browser",
+        "wake frame to commit, for rows from a projection_delta frame built after the wake",
+        "paint",
+    ),
+    HopSpec(
+        "client_rows_via_http",
+        "  rows read over HTTP",
+        "browser",
+        "wake frame to commit, for rows the browser read back (the fallback)",
+        "paint",
+    ),
     HopSpec("client_commit_to_paint", "Commit to paint", "browser", "React commit to the next paint", "paint"),
     HopSpec(
         "seen_to_paint", "Total: engine saw bytes to paint", "linked", "sum of the hops above for one row, both estimates included", "paint"
@@ -286,6 +307,7 @@ def observe_paint(
     wake_to_rows_ms: float,
     commit_to_paint_ms: float,
     via: str,
+    reason: str | None = None,
 ) -> dict[str, float | None]:
     """Observe the frame and browser hops of one painted row, and its linked totals."""
 
@@ -309,6 +331,8 @@ def observe_paint(
     _observe("frame_to_client", frame_to_client)
     _observe("client_wake_to_delta", wake_to_delta, session_id=session_id)
     _observe("client_wake_to_rows", wake_to_rows, session_id=session_id)
+    if via in {"wake", "delta", "http"}:
+        _observe(f"client_rows_via_{via}", wake_to_rows, session_id=session_id)
     _observe("client_commit_to_paint", commit_to_paint, session_id=session_id)
 
     chain = (engine_total, upload, server_total, publish_to_frame, frame_to_client, wake_to_rows, commit_to_paint)
@@ -330,9 +354,10 @@ def observe_paint(
         "provider_to_paint": provider_to_paint,
     }
     logger.info(
-        "transcript_latency session=%s via=%s %s",
+        "transcript_latency session=%s via=%s reason=%s %s",
         session_id,
         via,
+        reason or "-",
         " ".join(f"{name}={'-' if value is None else f'{value:.0f}'}" for name, value in hops.items()),
     )
     return hops

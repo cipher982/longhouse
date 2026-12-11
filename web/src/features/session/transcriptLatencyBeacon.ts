@@ -24,6 +24,10 @@ interface PendingRow {
   frameServerNowMs: number | null;
   wakeAt: number;
   deltaAt: number | null;
+  /** How the rows arrived: with the wake, in a pushed delta, or read (null until known). */
+  via: "wake" | "delta" | null;
+  /** Why they did not come with the wake: the wake's rows_skipped, or the page's own check. */
+  reason: string | null;
 }
 
 const MAX_PENDING = 16;
@@ -57,20 +61,37 @@ export function noteTranscriptWake(
     frameServerNowMs: frame.server_now_ms ?? null,
     wakeAt: performance.now(),
     deltaAt: null,
+    via: null,
+    reason: frame.rows ? null : (frame.rows_skipped ?? null),
   });
   if (pending.length > MAX_PENDING) pending = pending.slice(-MAX_PENDING);
 }
 
-/** A pushed projection delta was applied to the held transcript. */
+/** Pushed rows (from a wake, or a projection delta after one) were applied to the held transcript. */
 export function noteTranscriptDelta(
   sessionId: string,
   revision: number | null | undefined,
+  via: "wake" | "delta" = "delta",
 ): void {
   const now = performance.now();
   for (const row of pending) {
     if (row.sessionId !== sessionId || row.deltaAt !== null) continue;
     if (typeof revision === "number" && revision < row.revision) continue;
     row.deltaAt = now;
+    row.via = via;
+  }
+}
+
+/** The page could not use a wake's rows and reads them: say why, for the rows waiting on it. */
+export function noteTranscriptFallback(
+  sessionId: string,
+  revision: number,
+  reason: string,
+): void {
+  for (const row of pending) {
+    if (row.sessionId !== sessionId || row.deltaAt !== null || row.reason !== null) continue;
+    if (row.revision > revision) continue;
+    row.reason = reason;
   }
 }
 
@@ -124,7 +145,10 @@ function send(
       wake_to_rows_ms: Math.max(0, committedAt - row.wakeAt),
       commit_to_paint_ms: Math.max(0, paintedAt - committedAt),
       via:
-        row.deltaAt !== null && row.deltaAt <= committedAt ? "delta" : "http",
+        row.deltaAt !== null && row.deltaAt <= committedAt
+          ? (row.via ?? "delta")
+          : "http",
+      reason: row.reason ?? undefined,
     })),
   });
   const startedAt = performance.now();

@@ -8,6 +8,9 @@ const agentSessionMocks = vi.hoisted(() => ({
   useAgentSessionProjectionInfinite: vi.fn(),
   refreshAgentSessionProjectionTail: vi.fn(() => Promise.resolve(true)),
   applyPushedProjectionDelta: vi.fn(() => true),
+  applyWakeRows: vi.fn(
+    (): { applied: true; fullReadDue: boolean } | { applied: false; reason: string } => ({ applied: true, fullReadDue: false }),
+  ),
   pushedProjectionDeltaMayApply: vi.fn(() => true),
   // The revision of the held transcript tail; tests move it as reads land.
   heldTranscriptRevision: vi.fn((): number | null => 10),
@@ -375,6 +378,7 @@ describe("useSessionWorkspace", () => {
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        wakeRows: true,
         includeState: true,
         skipInitial: false,
         knownWorkspaceFingerprint: null,
@@ -391,6 +395,7 @@ describe("useSessionWorkspace", () => {
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        wakeRows: true,
         includeState: true,
         skipInitial: true,
         knownWorkspaceFingerprint: "sha256:workspace",
@@ -950,6 +955,86 @@ describe("useSessionWorkspace", () => {
       act(() => handlers()?.onProjectionDelta?.(delta(11)));
       await wait(2_100);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+    });
+
+    describe("rows on the wake", () => {
+      const rowsFor = (base: number, next: number) => ({ base_revision: base, transcript_revision: next, items: [], tool_states: {} });
+      const withRows = (base: number, next: number) => ingest(next, { rows: rowsFor(base, next) });
+      beforeEach(() => {
+        // The held transcript moves only when rows continue it exactly.
+        agentSessionMocks.applyWakeRows.mockImplementation((_client: unknown, _session: unknown, rows: unknown) => {
+          const { base_revision: base, transcript_revision: next } = rows as { base_revision: number; transcript_revision: number };
+          if (held !== null && held >= next) return { applied: true, fullReadDue: false };
+          if (held === base) {
+            held = next;
+            return { applied: true, fullReadDue: false };
+          }
+          return { applied: false, reason: held !== null && held < base ? "behind" : "revision" };
+        });
+      });
+
+      it("applies them with no read and no wait", async () => {
+        const handlers = capture();
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(10, 11)));
+        await wait(2_200);
+        expect(held).toBe(11);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      });
+
+      it("reads at once when they cannot continue what is held", async () => {
+        const handlers = capture();
+        held = 12;
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 13)));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
+
+      it("applies two commits' rows that arrive out of order, in order", async () => {
+        const handlers = capture();
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        expect(held).toBe(10);
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(10, 11)));
+        expect(held).toBe(12);
+        await wait(400);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      });
+
+      it("reads when the wake they follow never comes", async () => {
+        const handlers = capture();
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+        await wait(400);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
+
+      it("continues from a read that was running when they arrived", async () => {
+        const handlers = capture();
+        let finish: (value: boolean) => void = () => {};
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (finish = resolve)),
+        );
+        // A commit with no rows (a user's prompt) is read; the next commit's rows follow it.
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row" })));
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        held = 11;
+        await act(async () => finish(true));
+        await wait(400);
+        expect(held).toBe(12);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
+
+      it("runs the once-a-minute full read after the rows, not instead of them", async () => {
+        const handlers = capture();
+        agentSessionMocks.applyWakeRows.mockImplementationOnce(() => {
+          held = 11;
+          return { applied: true, fullReadDue: true };
+        });
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(10, 11)));
+        expect(held).toBe(11);
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
     });
 
     it("reads when a polled workspace snapshot reports a newer revision", async () => {

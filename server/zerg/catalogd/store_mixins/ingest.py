@@ -254,6 +254,71 @@ def _caller_session_id(connection, *, session_facts: dict, session_key: str, own
 _RAW_OBJECT_BY_ENVELOPE = select(LiveRawObject.__table__).where(LiveRawObject.__table__.c.envelope_id == bindparam("p_envelope_id"))
 
 
+def _render_append(
+    connection,
+    *,
+    render_manifest: dict[str, Any] | None,
+    publish_render: bool,
+    promoted: bool,
+    generation_replaced: bool,
+    predecessor_row: Any,
+    existing_session: Any,
+    existing_generation: Any,
+    session_key: str,
+    epoch_key: str,
+    range_start: int,
+    range_end: int,
+) -> dict[str, Any] | str:
+    """Whether this commit only appends rows to the transcript a reader already holds.
+
+    A dict when the render joined the generation that was already served, every
+    one of its rows sorts after every row already in it, and nothing else in the
+    commit replaced or reordered served rows: the revision before this commit
+    is then the one whose rows these follow. Otherwise the reason it is not, so
+    the wake that announces the commit can say why it carries no rows
+    (zerg/services/wake_rows.py).
+    """
+    if render_manifest is None:
+        return "no_render"
+    if not publish_render or promoted:
+        return "render_not_served"
+    if existing_session is None or existing_generation is None:
+        return "new_transcript"
+    generation_key = str(render_manifest["generation_id"])
+    if generation_replaced or str(existing_session.get("current_render_generation") or "") != generation_key:
+        return "new_generation"
+    if existing_generation["state"] != "current":
+        return "new_generation"
+    if predecessor_row is not None:
+        return "source_replaced"
+    previous_last = existing_generation["last_order_key"]
+    first = render_manifest["first_order_key"]
+    # A render with no rows appends nothing, which is still an append.
+    if first is not None and previous_last is not None and (first == previous_last or _maximum_order_key(previous_last, first) != first):
+        return "out_of_order"
+    # The read joins facts to rows by source position alone, across sources:
+    # a fact another source left at one of these positions would decorate
+    # these rows on a read, and only a read can say which one wins.
+    shared_positions = connection.execute(
+        select(SessionProviderFact.__table__.c.id)
+        .where(
+            SessionProviderFact.__table__.c.session_id == session_key,
+            SessionProviderFact.__table__.c.source_epoch != epoch_key,
+            SessionProviderFact.__table__.c.source_position >= range_start,
+            SessionProviderFact.__table__.c.source_position <= range_end,
+        )
+        .limit(1)
+    ).first()
+    if shared_positions is not None:
+        return "shared_positions"
+    return {
+        "generation_id": generation_key,
+        "previous_transcript_revision": int(existing_session.get("transcript_revision") or 0),
+        "previous_last_order_time_us": int(json.loads(str(previous_last))[0]) if previous_last is not None else None,
+        "events_added": int(render_manifest["event_count"] or 0),
+    }
+
+
 class IngestMixin:
     def open_source_epoch(
         self,
@@ -1814,6 +1879,21 @@ class IngestMixin:
                         for projector in projectors
                     ],
                 )
+            render_append = _render_append(
+                connection,
+                render_manifest=render_manifest,
+                publish_render=publish_render,
+                promoted=promoted,
+                generation_replaced=generation_replaced,
+                predecessor_row=predecessor_row,
+                existing_session=existing_session,
+                existing_generation=existing_generation,
+                session_key=session_key,
+                epoch_key=epoch_key,
+                range_start=range_start,
+                range_end=range_end,
+            )
+            written_facts: list[dict[str, Any]] | None = [] if isinstance(render_append, dict) else None
             _insert_provider_facts(
                 connection,
                 session_id=session_key,
@@ -1821,7 +1901,13 @@ class IngestMixin:
                 provider_facts=provider_facts,
                 commit_seq=commit_seq,
                 now=commit_time,
+                written=written_facts,
             )
+            if isinstance(render_append, dict):
+                if provider_facts and not written_facts:
+                    render_append = "fact_already_stored"
+                else:
+                    render_append["facts"] = written_facts
             _reconcile_delegation_from_task_notifications(
                 connection,
                 session_id=session_key,
@@ -1873,6 +1959,11 @@ class IngestMixin:
                 # Whether this envelope's render is now served (False while a
                 # host generation waits to cover the current one).
                 "render_served": bool(publish_render or promoted),
+                # The revision this commit gave the transcript, and whether its
+                # rows only append to what was served before it (see _render_append).
+                "commit_seq": str(commit_seq),
+                "transcript_revision": commit_seq,
+                "render_append": render_append,
             }
 
     def read_source_epoch_manifest(

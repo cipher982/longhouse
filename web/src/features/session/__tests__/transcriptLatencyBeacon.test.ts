@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   noteTranscriptCommit,
   noteTranscriptDelta,
+  noteTranscriptFallback,
   noteTranscriptWake,
   resetTranscriptLatencyBeacon,
 } from "../transcriptLatencyBeacon";
@@ -60,6 +61,23 @@ describe("transcriptLatencyBeacon", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("says a row came with its wake, or why it was read instead", () => {
+    noteTranscriptWake("s1", wake(8), 7);
+    noteTranscriptDelta("s1", 8, "wake");
+    noteTranscriptCommit("s1", 8);
+    noteTranscriptWake("s1", wake(9, { rows_skipped: "user_row" }), 8);
+    noteTranscriptCommit("s1", 9);
+    noteTranscriptWake("s1", wake(10), 9);
+    noteTranscriptFallback("s1", 10, "client:tool_start");
+    noteTranscriptCommit("s1", 10);
+    const samples = posts.flatMap((post) => post.samples as Array<Record<string, unknown>>);
+    expect(samples.map((sample) => [sample.via, sample.reason])).toEqual([
+      ["wake", undefined],
+      ["http", "user_row"],
+      ["http", "client:tool_start"],
+    ]);
   });
 
   it("times a pushed row from its wake to the paint after the commit that holds it", () => {

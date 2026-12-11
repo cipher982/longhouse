@@ -12,6 +12,7 @@ from collections import OrderedDict
 from datetime import UTC
 from datetime import datetime
 from time import monotonic
+from types import SimpleNamespace
 from typing import Any
 from typing import Literal
 from uuid import UUID
@@ -95,6 +96,8 @@ from zerg.storage_v2.render_objects import RenderObjectCorruptError
 from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import RenderObjectValidationError
 from zerg.storage_v2.render_objects import RenderRecord
+from zerg.storage_v2.render_objects import decode_render_object
+from zerg.storage_v2.render_objects import encode_render_object
 from zerg.storage_v2.tool_starts import superseded_tool_start_ids
 from zerg.utils import fast_json
 from zerg.utils.server_timing import ServerTimingRecorder
@@ -1373,8 +1376,14 @@ def _publish_storage_ingest_wake(
     events_inserted: int,
     parent_session_id: str | None = None,
     trace: dict[str, float | None] | None = None,
+    commit_fields: dict[str, object] | None = None,
 ) -> None:
-    """Wake the focused session and timeline subscribers after state-changing ingest work."""
+    """Wake the focused session and timeline subscribers after state-changing ingest work.
+
+    ``commit_fields`` ride only the focused session's wake: the commit's
+    transcript revision and catalog commit, and its rows or why it has none
+    (``zerg.services.wake_rows``).
+    """
     from zerg.services.session_pubsub import TOPIC_TIMELINE
     from zerg.services.session_pubsub import get_pubsub
     from zerg.services.session_pubsub import topic_session
@@ -1390,7 +1399,7 @@ def _publish_storage_ingest_wake(
     bus = get_pubsub()
     # The transcript latency trace (zerg/speed/transcript_latency.py) rides
     # only on the focused session's wake: that is the frame a viewer paints.
-    bus.publish(topic_session(session_id), {**payload, "trace": trace} if trace else payload)
+    bus.publish(topic_session(session_id), {**payload, **(commit_fields or {}), **({"trace": trace} if trace else {})})
     if parent_session_id and parent_session_id != session_id:
         bus.publish(
             topic_session(parent_session_id),
@@ -1405,6 +1414,90 @@ def _publish_storage_ingest_wake(
     # subscriber re-reads it too.
     timeline_payload = {**payload, "parent_session_id": parent_session_id} if parent_session_id else payload
     bus.publish(TOPIC_TIMELINE, timeline_payload)
+
+
+# A wake carries the rows of a commit this size at most; a bigger one is catch-up.
+_WAKE_ROWS_MAX_RECORDS = 200
+
+
+def _wake_wire_events(render_spec: RenderObjectSpec) -> list[dict[str, object]] | None:
+    """The commit's render records as the read serves them: its filters, order and wire shape.
+
+    Built from the sealed payload's own decoding, so the records are the ones a
+    read decodes. None when a record could not be served (the read skips it).
+    """
+    spec = decode_render_object(encode_render_object(render_spec))
+    decoded = SimpleNamespace(spec=spec)
+    keyed: list[tuple[tuple[int, str, str, str, str, int, int], dict[str, object]]] = []
+    for record in spec.records:
+        interaction_kind = getattr(record, "interaction_kind", None)
+        if interaction_kind not in {INTERACTION_PROVIDER_NOTIFICATION, INTERACTION_COMPACTION_BOUNDARY} and not semantic_event_included(
+            spec.provider,
+            role=record.role,
+            content_text=record.content_text,
+            interaction_kind=interaction_kind,
+            include_reasoning=True,
+        ):
+            continue
+        if record.branch_kind == "abandoned":
+            continue
+        try:
+            wire = _render_event_wire(spec.session_id, spec.render_generation, decoded, record, interaction_kind=interaction_kind)
+        except ValueError:
+            return None
+        keyed.append((_render_record_order_key(decoded, record), wire))
+    keyed.sort(key=lambda item: item[0])
+    events = [wire for _, wire in keyed]
+    superseded = superseded_tool_start_ids(events)
+    return [wire for wire in events if wire.get("event_id") not in superseded]
+
+
+def _wake_commit_fields(
+    committed: dict[str, Any],
+    *,
+    session_id: UUID,
+    owner_id: object,
+    provider: str,
+    lane: str,
+    render_spec: RenderObjectSpec | None,
+    media_refs: object,
+) -> dict[str, object]:
+    """What the focused session's wake says about its commit (see ``_publish_storage_ingest_wake``).
+
+    Never raises: rows are an optimization, and a wake without them makes the
+    client read.
+    """
+    from zerg.services.wake_rows import build_wake_rows
+    from zerg.services.wake_rows import encode_wake_rows
+
+    fields: dict[str, object] = {}
+    revision = committed.get("transcript_revision")
+    if type(revision) is int:
+        fields["transcript_revision"] = revision
+    if str(committed.get("commit_seq") or "").isdecimal():
+        fields["catalog_commit_seq"] = int(committed["commit_seq"])
+    if render_spec is None or type(revision) is not int:
+        fields["rows_skipped"] = "no_render"
+        return fields
+    if len(render_spec.records) > _WAKE_ROWS_MAX_RECORDS:
+        fields["rows_skipped"] = "too_many_rows"
+        return fields
+    try:
+        rows, skipped = build_wake_rows(
+            session_id=session_id,
+            owner_id=int(owner_id) if str(owner_id or "").isdecimal() else None,
+            provider=provider,
+            lane=lane,
+            commit=committed,
+            events=_wake_wire_events(render_spec),
+            records=list(render_spec.records),
+            media_refs=list(media_refs) if isinstance(media_refs, (list, tuple)) else None,
+        )
+    except Exception:  # noqa: BLE001 - see docstring
+        logger.warning("wake rows failed session=%s", session_id, exc_info=True)
+        rows, skipped = None, "error"
+    fields.update(encode_wake_rows(str(session_id), rows, skipped))
+    return fields
 
 
 async def _commit_admitted_envelope(
@@ -1713,6 +1806,15 @@ async def _commit_admitted_envelope(
                 events_inserted=int(render_manifest["event_count"] or 0) if render_manifest is not None else 0,
                 parent_session_id=parent_session_id if isinstance(parent_session_id, str) and parent_session_id else None,
                 trace=trace,
+                commit_fields=_wake_commit_fields(
+                    committed,
+                    session_id=spec.session_id,
+                    owner_id=owner_value,
+                    provider=spec.provider,
+                    lane=lane,
+                    render_spec=render_spec if render_manifest is not None else None,
+                    media_refs=parsed["media_refs"],
+                ),
             )
         timer.log_if_slow(lane)
         return committed_receipt

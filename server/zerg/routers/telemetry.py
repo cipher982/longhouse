@@ -467,7 +467,13 @@ class TranscriptPaintSample(BaseModel):
     wake_to_delta_ms: float | None = Field(None, ge=0, le=600_000, description="Wake frame to pushed rows arriving (browser clock)")
     wake_to_rows_ms: float = Field(..., ge=0, le=600_000, description="Wake frame to the React commit holding the rows (browser clock)")
     commit_to_paint_ms: float = Field(..., ge=0, le=600_000, description="That commit to the next paint (browser clock)")
-    via: Literal["delta", "http"] = "http"
+    via: Literal["wake", "delta", "http"] = "http"
+    reason: str | None = Field(
+        None,
+        max_length=64,
+        pattern=r"^[a-z_:.]+$",
+        description="Why the rows did not come with the wake: the wake's rows_skipped, or the client's own check",
+    )
 
 
 class TranscriptPaintBatch(BaseModel):
@@ -504,6 +510,7 @@ async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Reques
             wake_to_rows_ms=sample.wake_to_rows_ms,
             commit_to_paint_ms=sample.commit_to_paint_ms,
             via=sample.via,
+            reason=sample.reason,
         )
     response.headers[SERVER_MS_HEADER] = f"{(time.monotonic() - received_at) * 1000.0:.1f}"
     return {"accepted": len(batch.samples)}

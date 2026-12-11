@@ -1115,6 +1115,23 @@ export interface SessionWorkspaceStreamChange {
   replayed?: boolean;
   /** Ingest timing of a live envelope (ms): provider to seen, engine, upload, server. Echoed back on paint. */
   trace?: Record<string, number | null>;
+  /** The rows this ingest's commit added (opt-in `wakeRows`), already hydrated. */
+  rows?: SessionWakeRows | null;
+  /** Why an ingest wake carries no rows (opt-in `wakeRows`). */
+  rows_skipped?: string | null;
+}
+
+/**
+ * The rows one ingest commit appended, as a read at `transcript_revision`
+ * returns them (server: zerg/services/wake_rows.py). They continue the
+ * transcript at `base_revision`; `tool_states` are the new states of calls
+ * held before them that this commit finished.
+ */
+export interface SessionWakeRows extends AgentSessionProjectionResponse {
+  base_revision: number;
+  transcript_revision: number;
+  tool_states: Record<string, string>;
+  events_added: number;
 }
 
 /** The newest head rows, pushed after an ingest wake (opt-in). */
@@ -1167,11 +1184,16 @@ export function connectSessionWorkspaceStream(
     projectionDelta?: boolean;
     /** Ask for updated session header/state inline instead of refetching /workspace. */
     includeState?: boolean;
+    /** Ask for the rows an ingest commit added on the wake itself. */
+    wakeRows?: boolean;
   } = {},
 ): () => void {
   const params = new URLSearchParams();
   if (options.projectionDelta) {
     params.set("projection_delta", "true");
+  }
+  if (options.wakeRows) {
+    params.set("wake_rows", "true");
   }
   if (options.includeState) {
     params.set("include_state", "true");
@@ -1214,6 +1236,9 @@ export function connectSessionWorkspaceStream(
 
     eventSource.addEventListener("workspace_changed", (event: MessageEvent) => {
       const data = parseStreamEventData<SessionWorkspaceStreamChange>(event);
+      if (data?.rows) {
+        data.rows = hydrateLiteProjection(data.rows) as SessionWakeRows;
+      }
       if (data) {
         dispatchTimelineStreamEvent("workspace_changed", {
           session_id: data.session_id,

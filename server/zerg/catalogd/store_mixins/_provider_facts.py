@@ -401,6 +401,7 @@ def _insert_provider_facts(
     provider_facts: tuple[dict[str, Any], ...],
     commit_seq: int,
     now: datetime,
+    written: list[dict[str, Any]] | None = None,
 ) -> int:
     """One immutable row per (session, epoch, position, kind); repeats are no-ops.
 
@@ -408,6 +409,10 @@ def _insert_provider_facts(
     work still running at it (``turn.pending_background``), so the record is
     written once, from the whole transcript before it, and never recounted
     from whatever window a later read happens to carry.
+
+    ``written`` receives every row offered, sealed ones included, as the
+    session read serves them, when each one was new; it is left empty when
+    any row was already stored, because the read then serves the older row.
     """
     if not provider_facts:
         return 0
@@ -431,7 +436,19 @@ def _insert_provider_facts(
         for fact in provider_facts
     ]
     result = connection.execute(statement, rows)
-    return int(result.rowcount or 0)
+    inserted = int(result.rowcount or 0)
+    if written is not None and inserted == len(rows):
+        written.extend(
+            {
+                "kind": row["kind"],
+                "at": row["at"].isoformat() if isinstance(row["at"], datetime) else str(row["at"]),
+                "source_position": row["source_position"],
+                "source_epoch": source_epoch,
+                "payload": json.loads(row["payload_json"]),
+            }
+            for row in rows
+        )
+    return inserted
 
 
 _TURN_ENDING_KINDS = ("turn.end", "turn.duration")

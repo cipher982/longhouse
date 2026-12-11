@@ -9,6 +9,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   applyPushedProjectionDelta,
+  applyWakeRows,
   heldTranscriptRevision,
   pushedProjectionDeltaMayApply,
   refreshAgentSessionProjectionTail,
@@ -26,6 +27,7 @@ import {
 import {
   noteTranscriptCommit,
   noteTranscriptDelta,
+  noteTranscriptFallback,
   noteTranscriptWake,
 } from "./transcriptLatencyBeacon";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
@@ -52,6 +54,7 @@ import {
   type AgentSessionProjectionItem,
   type AgentSessionWorkspaceResponse,
   type SessionTranscriptPreview,
+  type SessionWakeRows,
   fetchSessionSubagents,
 } from "@/shared/api/agents";
 
@@ -60,6 +63,12 @@ const STREAM_FRAME_FRESHNESS_MS = 45_000;
 // reading them over HTTP. The server reads them in the background, usually in
 // well under a second; past this the push is late or lost.
 const PUSHED_DELTA_WAIT_MS = 2_000;
+// How long rows that follow a revision this page does not hold yet wait for
+// the wake (or read) that brings it before the page reads. Two commits of one
+// session can publish out of order by a few milliseconds.
+const WAKE_ROWS_GAP_WAIT_MS = 300;
+// Rows waiting for an earlier revision, at most (a burst of out-of-order wakes).
+const WAKE_ROWS_MAX_WAITING = 8;
 // Header refreshes start at most this often. A wake can arrive several times a
 // second during a turn; once each header read took ~0.2 s the lane ran back to
 // back (~2 reads a second per tab). The header is a status bar: a second of
@@ -512,6 +521,78 @@ export function useSessionWorkspace(
       return held === null || revision > held;
     };
 
+    // Rows a wake carried that follow a revision not held yet, by that revision.
+    const waitingRows = new Map<number, SessionWakeRows>();
+    let gapWait: number | null = null;
+    const stopGapWait = () => {
+      if (gapWait === null) return;
+      window.clearTimeout(gapWait);
+      gapWait = null;
+    };
+    /**
+     * Applies waiting rows that now continue the held transcript, in order.
+     * Rows the page already covers are dropped.
+     */
+    const drainWaitingRows = () => {
+      for (;;) {
+        const held = heldTranscriptRevision(queryClient, sessionId);
+        if (held === null) return;
+        for (const base of [...waitingRows.keys()]) {
+          const rows = waitingRows.get(base);
+          if (rows && rows.transcript_revision <= held) waitingRows.delete(base);
+        }
+        const next = waitingRows.get(held);
+        if (!next) break;
+        waitingRows.delete(held);
+        const outcome = applyWakeRows(queryClient, sessionId, next);
+        if (!outcome.applied) break;
+        noteTranscriptDelta(sessionId, next.transcript_revision, "wake");
+      }
+      if (waitingRows.size === 0) stopGapWait();
+    };
+    /**
+     * The rows an ingest wake carried. True when the page holds them now (or
+     * holds them on the way: they wait briefly for the revision they follow);
+     * false when they can't continue what is held, and the page reads.
+     */
+    const takeWakeRows = (rows: SessionWakeRows): boolean => {
+      const outcome = applyWakeRows(queryClient, sessionId, rows);
+      if (outcome.applied) {
+        latestReported = Math.max(latestReported, rows.transcript_revision);
+        noteTranscriptDelta(sessionId, rows.transcript_revision, "wake");
+        drainWaitingRows();
+        for (const queryKey of transcriptRefreshQueryKeys) {
+          void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+        }
+        if (transcript.retirePreview && !transcript.inFlight) retireReplyPreview();
+        // The once-a-minute full read that corrects drift no longer holds
+        // these rows back: it runs after them.
+        if (outcome.fullReadDue && !transcript.inFlight) runTranscript();
+        return true;
+      }
+      if (outcome.reason === "behind" && waitingRows.size < WAKE_ROWS_MAX_WAITING) {
+        waitingRows.set(rows.base_revision, rows);
+        latestReported = Math.max(latestReported, rows.transcript_revision);
+        // A read already running brings the revision these follow; otherwise
+        // the wake that does is a moment away, or lost.
+        if (!transcript.inFlight && gapWait === null) {
+          gapWait = window.setTimeout(() => {
+            gapWait = null;
+            if (disposed) return;
+            drainWaitingRows();
+            if (behind(latestReported)) {
+              waitingRows.clear();
+              noteTranscriptFallback(sessionId, latestReported, "client:gap");
+              runTranscript();
+            }
+          }, WAKE_ROWS_GAP_WAIT_MS);
+        }
+        return true;
+      }
+      noteTranscriptFallback(sessionId, rows.transcript_revision, `client:${outcome.reason}`);
+      return false;
+    };
+
     const runTranscript = () => {
       if (transcript.inFlight) {
         transcript.queued = true;
@@ -530,10 +611,14 @@ export function useSessionWorkspace(
         .then((tailRead) => {
           transcript.inFlight = false;
           if (disposed) return;
+          // Rows that arrived during the read continue what it brought.
+          drainWaitingRows();
           if (transcript.queued) {
             transcript.queued = false;
-            runTranscript();
-            return;
+            if (behind(latestReported)) {
+              runTranscript();
+              return;
+            }
           }
           if (transcript.retirePreview) retireReplyPreview();
           // Still behind what the server reported (the read failed, ran out
@@ -721,6 +806,16 @@ export function useSessionWorkspace(
           } else {
             runBase();
           }
+          // An ingest wake may carry the commit's rows: applied here, the
+          // revision it reports is held and nothing is read.
+          if (
+            data.change_kind === "ingest" &&
+            data.rows &&
+            typeof data.transcript_revision === "number" &&
+            takeWakeRows(data.rows)
+          ) {
+            return;
+          }
           // The attach frame and every wake after a catalog read carry the
           // revision. An ingest frame without one could not read the catalog,
           // so it reads to be safe; other frames without one are not about
@@ -746,7 +841,7 @@ export function useSessionWorkspace(
             if (deltaWait !== null) runTranscript();
             return;
           }
-          noteTranscriptDelta(sessionId, deltaRevision);
+          noteTranscriptDelta(sessionId, deltaRevision, "delta");
           // The rows are on the page (or were already). Stop waiting once
           // the held transcript reaches what the frames reported.
           if (deltaWait !== null && !behind(awaitedRevision)) {
@@ -806,6 +901,7 @@ export function useSessionWorkspace(
       {
         previewKinds: ["thinking"],
         projectionDelta: true,
+        wakeRows: true,
         includeState: true,
         skipInitial: workspaceReady,
         knownWorkspaceFingerprint: knownWorkspaceFingerprintRef.current,
@@ -824,6 +920,7 @@ export function useSessionWorkspace(
       if (base.timer !== null) window.clearTimeout(base.timer);
       if (workers.timer !== null) window.clearTimeout(workers.timer);
       stopWaitingForDelta();
+      stopGapWait();
       cleanup();
     };
   }, [

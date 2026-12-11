@@ -13361,6 +13361,8 @@ export interface operations {
                 projection_delta?: boolean;
                 /** @description When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates. */
                 include_state?: boolean;
+                /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
+                wake_rows?: boolean;
             };
             header?: never;
             path: {
