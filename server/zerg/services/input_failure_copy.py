@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 
 from zerg.generated.provider_brands import provider_display_name
+from zerg.services.provider_failure import classify_launch_failure
 from zerg.services.provider_failure import failure_class_of_code
 from zerg.services.provider_failure import failure_sentence
 
@@ -100,6 +101,10 @@ def input_failure_sentence(code: object, *, provider: object = None, detail: obj
     if str(code or "") == "run_failed":
         return failure_sentence("other", provider=provider, detail=detail)
     key = _ALIASES.get(str(code or ""), str(code or ""))
+    if key == "provider_launch_failed" and detail:
+        classified = classify_launch_failure(detail)
+        if classified:
+            return input_failure_sentence(classified, provider=provider, detail=detail)
     agent = provider_display_name(provider, fallback="The agent") if provider else "The agent"
     sentences = {
         "turn_ended": "The turn finished before your message arrived, so it was not added. Send it again to start a new turn.",

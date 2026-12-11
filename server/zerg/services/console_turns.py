@@ -999,6 +999,10 @@ async def _dispatch_committed_turn(
         if response_message.get("ok") is not True:
             error_code = response_error_code or "provider_launch_failed"
             error = str(detail.get("message") or response.error or "Console turn dispatch failed")
+            if error_code == "provider_launch_failed":
+                from zerg.services.provider_failure import classify_launch_failure
+
+                error_code = classify_launch_failure(error) or error_code
             if error_code in {
                 "turn_start_ambiguous",
                 "turn_start_outcome_unknown",
@@ -1290,6 +1294,10 @@ async def dispatch_catalog_claimed_turn(
             detail = message.get("error") if isinstance(message.get("error"), dict) else {}
             error_code = str(detail.get("code") or "provider_launch_failed")
             error = str(detail.get("message") or response.error or "Console turn dispatch failed")
+            if error_code == "provider_launch_failed":
+                from zerg.services.provider_failure import classify_launch_failure
+
+                error_code = classify_launch_failure(error) or error_code
             if error_code in {
                 "turn_start_ambiguous",
                 "turn_start_outcome_unknown",

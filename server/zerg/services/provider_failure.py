@@ -135,6 +135,20 @@ def classify_provider_failure(text: object, *, status_code: object = None) -> st
     return "other"
 
 
+# Failure classes specific enough to replace a generic `provider_launch_failed`
+# code when the provider CLI printed its own reason before exiting at startup.
+LAUNCH_FAILURE_CLASSES = frozenset({"machine_slept", "auth", "quota", "rate_limit", "model", "server", "network"})
+
+
+def classify_launch_failure(detail: object) -> str | None:
+    """Return a specific provider failure code when launch stderr names a known failure class."""
+
+    cls = classify_provider_failure(detail)
+    if cls in LAUNCH_FAILURE_CLASSES:
+        return failure_code(cls)
+    return None
+
+
 def failure_code(cls: str) -> str:
     return FAILURE_CODES.get(cls, FAILURE_CODES["other"])
 
@@ -229,9 +243,10 @@ def provider_words(detail: object, *, limit: int = 400) -> str:
     """The provider's message, on one line, without the wrapper text Longhouse adds around it."""
 
     text = " ".join(str(detail or "").split())
-    for prefix in ("run_failed:", "API error:"):
+    for prefix in ("run_failed:", "provider_launch_failed:", "API error:"):
         if text.lower().startswith(prefix.lower()):
             text = text[len(prefix) :].strip()
+    text = re.sub(r"^waiting for [A-Za-z0-9 _-]+ to become ready:\s*", "", text, flags=re.IGNORECASE)
     text = re.sub(r"^Codex turn ended with status \w+:\s*", "", text)
     if len(text) > limit:
         text = text[: limit - 1].rstrip() + "…"

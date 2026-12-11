@@ -138,6 +138,19 @@ export default function ModelPicker({
   };
   const pickOption = (option: Option) =>
     pick(option.kind === "default" ? "" : option.kind === "custom" ? option.model : option.row.model);
+  const optionModelId = (option: Option): string | null =>
+    option.kind === "default" ? (configuredDefault?.model ?? null) : option.kind === "custom" ? option.model : option.row.model;
+  const prefillQuery = (modelId: string) => {
+    setQuery(modelId);
+    setActiveKey(null);
+    requestAnimationFrame(() => {
+      const input = searchRef.current;
+      if (!input) return;
+      input.focus();
+      const end = modelId.length;
+      input.setSelectionRange(end, end);
+    });
+  };
 
   const selectedRow = models.find((row) => row.model.toLowerCase() === selectedModel.toLowerCase());
   const unlisted = modelsQuery.isSuccess && isUnlistedModel(models, selectedModel);
@@ -194,6 +207,8 @@ export default function ModelPicker({
             )
           }
           detail={`Not on ${thisMachine}'s list. ${providerLabel} may reject it.`}
+          onEdit={option.current ? () => prefillQuery(option.model) : undefined}
+          editLabel={option.current ? option.model : undefined}
           testId={option.current ? `${testId}-current` : `${testId}-custom`}
         />
       );
@@ -213,6 +228,8 @@ export default function ModelPicker({
           </>
         }
         trailing={row.last_used_at ? compactAgo(row.last_used_at) : null}
+        onEdit={() => prefillQuery(row.model)}
+        editLabel={row.model}
       />
     );
   };
@@ -264,6 +281,12 @@ export default function ModelPicker({
                 const next = options[(index + step + options.length) % options.length];
                 setActiveKey(next.key);
                 document.getElementById(`${listId}-${next.key}`)?.scrollIntoView({ block: "nearest" });
+              } else if (event.key === "Tab" && active) {
+                const modelId = optionModelId(active);
+                if (modelId && query.trim() !== modelId) {
+                  event.preventDefault();
+                  prefillQuery(modelId);
+                }
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 event.stopPropagation();
@@ -388,6 +411,8 @@ function OptionRow({
   caution = false,
   onPick,
   onHover,
+  onEdit,
+  editLabel,
   testId,
 }: {
   id: string;
@@ -399,11 +424,12 @@ function OptionRow({
   caution?: boolean;
   onPick: () => void;
   onHover: () => void;
+  onEdit?: () => void;
+  editLabel?: string;
   testId?: string;
 }) {
   return (
-    <button
-      type="button"
+    <div
       id={id}
       role="option"
       tabIndex={-1}
@@ -419,10 +445,26 @@ function OptionRow({
         <small>{detail}</small>
       </span>
       {trailing ? <span className="model-chip__option-when">{trailing}</span> : null}
+      {onEdit ? (
+        <button
+          type="button"
+          className="model-chip__option-edit"
+          tabIndex={-1}
+          aria-label={`Edit ${editLabel ?? "model id"}`}
+          title="Copy ID into search to edit"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.stopPropagation();
+            onEdit();
+          }}
+        >
+          <EditIcon />
+        </button>
+      ) : null}
       <span className="model-chip__option-mark" aria-hidden="true">
         {selected ? <CheckIcon /> : null}
       </span>
-    </button>
+    </div>
   );
 }
 
@@ -468,6 +510,21 @@ function CheckIcon() {
   return (
     <svg className="model-chip__check" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
       <path d="M3 7.5 5.8 10 11 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function EditIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
+      <path
+        d="M11.6 2.4a1.4 1.4 0 0 1 2 2L6.2 11.8l-3 .8.8-3 7.6-7.2Z"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

@@ -1781,6 +1781,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_input_failure_copy.py",
+      "providers": [
+        "codex",
+        "omp"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_internal_sessions.py",
       "providers": [
         "codex",

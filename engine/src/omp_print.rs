@@ -684,20 +684,33 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
 }
 
 /// The line of a provider's stderr that names its failure: the last one that
-/// starts with "error", else the last line that is not a stack frame or a
-/// numbered source excerpt.
+/// starts with "error", else the last substantive line (skipping stack frames,
+/// numbered source excerpts, and trailing CLI usage hints like "Run `omp models`").
 fn provider_error_line(tail: &str) -> Option<String> {
-    let mut lines = tail.lines().map(str::trim).filter(|line| {
-        !line.is_empty()
-            && !line.starts_with("at ")
-            && line
-                .split_once(" | ")
-                .is_none_or(|(gutter, _)| !gutter.trim().chars().all(|c| c.is_ascii_digit()))
-    });
+    let is_cli_hint = |line: &str| {
+        let lower = line.to_ascii_lowercase();
+        lower.starts_with("run `")
+            || lower.starts_with("try `")
+            || lower.starts_with("usage:")
+            || lower.starts_with("hint:")
+    };
+    let lines: Vec<&str> = tail
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty()
+                && !line.starts_with("at ")
+                && line
+                    .split_once(" | ")
+                    .is_none_or(|(gutter, _)| !gutter.trim().chars().all(|c| c.is_ascii_digit()))
+        })
+        .collect();
     lines
-        .clone()
-        .rfind(|line| line.to_ascii_lowercase().starts_with("error"))
-        .or_else(|| lines.next_back())
+        .iter()
+        .rev()
+        .find(|line| line.to_ascii_lowercase().starts_with("error"))
+        .or_else(|| lines.iter().rev().find(|line| !is_cli_hint(line)))
+        .or_else(|| lines.last())
         .map(|line| line.chars().take(500).collect())
 }
 
@@ -4620,6 +4633,17 @@ mod tests {
         assert_eq!(
             provider_error_line("Session refused\n    at open (/omp:1:1)\n").as_deref(),
             Some("Session refused")
+        );
+        // 2026-12-11 cinder: OMP printed the missing-model line followed by a CLI search hint.
+        let model_not_found = "Failed to load extension ~/.omp/plugins/sol-pi/index.ts\nModel \"global.openai.gpt-6.3-astra\" not found\n\nRun `omp models find <pattern>` to search, or `omp models` to list all.\n";
+        assert_eq!(
+            provider_error_line(model_not_found).as_deref(),
+            Some("Model \"global.openai.gpt-6.3-astra\" not found")
+        );
+        // If only a hint line was emitted, keep it rather than returning None.
+        assert_eq!(
+            provider_error_line("Run `omp models` to list all.\n").as_deref(),
+            Some("Run `omp models` to list all.")
         );
     }
     use crate::console_lifecycle::conformance::{

@@ -107,3 +107,18 @@ def test_attachment_limits_match_the_server_limits():
 
     assert f"{MAX_ATTACHMENT_BYTES // 1024 // 1024} MB" in input_failure_sentence("attachment_oversize")
     assert f"more than {MAX_ATTACHMENTS_PER_INPUT} images" in input_failure_sentence("too_many_attachments")
+
+
+def test_provider_launch_failed_reclassifies_model_not_found_and_preserves_provider_words():
+    raw = 'provider_launch_failed: waiting for OMP to become ready: Model "global.openai.gpt-6.3-astra" not found'
+    sentence = input_failure_message(raw, provider="omp")
+    assert sentence == (
+        "OMP could not use the model this session asked for. Pick a model your account can use, then send again. "
+        'OMP said: Model "global.openai.gpt-6.3-astra" not found'
+    )
+    # A generic launch error with no known provider failure class keeps the install/sign-in guidance.
+    generic = input_failure_message("provider_launch_failed: spawn failed", provider="omp")
+    assert (
+        generic
+        == "OMP could not start on the machine running this session. Check that it is installed and signed in there, then send again."
+    )

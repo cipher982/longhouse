@@ -258,6 +258,40 @@
   color: var(--color-text-muted);
 }
 
+.model-chip__option-edit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.1s, background-color 0.1s, color 0.1s;
+}
+
+.model-chip__option:hover .model-chip__option-edit,
+.model-chip__option.is-active .model-chip__option-edit,
+.model-chip__option-edit:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .model-chip__option-edit {
+    opacity: 0.8;
+  }
+}
+
+.model-chip__option-edit:hover {
+  background: var(--color-surface-well);
+  color: var(--color-text-primary);
+}
+
 .model-chip__option-mark {
   display: inline-flex;
   flex: none;

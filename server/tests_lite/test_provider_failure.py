@@ -155,3 +155,15 @@ def test_a_sleep_cut_off_is_described_once_with_the_machine_and_what_to_do():
     assert describe_failure(words)["headline"] == "Cut off: the machine went to sleep"
     # A run end reason names the class even when the words do not.
     assert describe_failure("odd", code="provider_rate_limited")["failure_class"] == "rate_limit"
+
+
+def test_launch_failure_with_model_not_found_classifies_and_strips_readiness_wrapper():
+    from zerg.services.provider_failure import classify_launch_failure
+    from zerg.services.provider_failure import provider_words
+
+    raw = 'waiting for OMP to become ready: Model "global.openai.gpt-6.3-astra" not found'
+    assert classify_launch_failure(raw) == "provider_model_unavailable"
+    assert provider_words(raw) == 'Model "global.openai.gpt-6.3-astra" not found'
+    # Generic spawn failures stay generic so they remain provider_launch_failed.
+    assert classify_launch_failure("spawn failed: ENOENT") is None
+    assert classify_launch_failure("process did not start") is None
