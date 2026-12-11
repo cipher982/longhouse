@@ -637,6 +637,40 @@ class RenderShadowEnvelope(CatalogBase):
     checked_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class TranscriptChunk(CatalogBase):
+    """One chunk of a session's materialized transcript (control-plane spec transcript-replica.md).
+
+    The rows themselves live in a zstd object at ``object_path``
+    (``zerg.storage_v2.materialized_transcript``); this row indexes it by its
+    first and last place (order, then row id) so a window read is an index
+    seek. ``version`` is the catalog ``commit_seq`` of the write that stored
+    the chunk; the session's materialized revision is its highest chunk
+    version. Rows are never deleted (a row no longer shown is a hidden
+    version), so a session's chunk set never empties once written.
+    """
+
+    __tablename__ = "transcript_chunks"
+
+    chunk_id = Column(Integer, primary_key=True, autoincrement=True)
+    session_id = Column(String(36), nullable=False)
+    first_order = Column(Text, nullable=False)
+    first_row_id = Column(Text, nullable=False)
+    last_order = Column(Text, nullable=False)
+    last_row_id = Column(Text, nullable=False)
+    version = Column(BigInteger, nullable=False)
+    row_count = Column(Integer, nullable=False)
+    object_path = Column(Text, nullable=False)
+    object_hash = Column(String(64), nullable=False)
+    compressed_size = Column(BigInteger, nullable=False)
+    uncompressed_size = Column(BigInteger, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (
+        Index("ix_transcript_chunks_session_first", "session_id", "first_order", "first_row_id"),
+        Index("ix_transcript_chunks_session_version", "session_id", "version"),
+    )
+
+
 __all__ = [
     "CatalogBase",
     "LegacyMigrationRun",
@@ -652,4 +686,5 @@ __all__ = [
     "SessionTombstone",
     "SourceEpoch",
     "StorageSession",
+    "TranscriptChunk",
 ]

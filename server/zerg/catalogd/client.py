@@ -143,6 +143,10 @@ _SAFE_RETRY_METHODS = {
     "storage.session.projector.raw_manifest.v2",
     "storage.session.render_manifest.v2",
     "storage.session.turn_index.v2",
+    # A transcript chunk write is guarded by its base revision: a replay of a
+    # write that committed answers conflict, and the materializer recomputes.
+    "storage.session.transcript_chunks.read.v2",
+    "storage.session.transcript_chunks.write.v2",
     "storage.session.render_objects.list.v2",
     "storage.session.render_objects.ids.v2",
     "storage.session.render_objects.read.v2",

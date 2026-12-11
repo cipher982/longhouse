@@ -332,6 +332,14 @@ CATALOGD_ROUTES: dict[str, _Route] = {
     ),
     "render.shadow.record.v2": _Route("_record_render_shadow", frozenset({"results"}), "render.shadow.record.v2 requires results"),
     "render.shadow.summary.v2": _Route("_render_shadow_summary", frozenset(), "render.shadow.summary.v2 accepts no parameters"),
+    "storage.session.transcript_chunks.read.v2": _Route(
+        "_read_transcript_chunks", frozenset({"session_id"}), "storage.session.transcript_chunks.read.v2 requires session_id"
+    ),
+    "storage.session.transcript_chunks.write.v2": _Route(
+        "_write_transcript_chunks",
+        frozenset({"session_id", "base_revision", "delete_chunk_ids", "chunks"}),
+        "storage.session.transcript_chunks.write.v2 requires session_id, base_revision, delete_chunk_ids and chunks",
+    ),
     "storage.render.host_commit.v2": _Route(
         "_commit_host_render_objects",
         frozenset({"session_id", "generation_id", "parser_revision", "ordering_revision", "objects", "promote"}),

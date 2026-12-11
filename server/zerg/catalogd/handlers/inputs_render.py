@@ -21,6 +21,8 @@ from zerg.catalogd.handlers.validators import _validate_render_manifest
 from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import CatalogRpcResponse
 from zerg.catalogd.store_mixins.render_shadow import REBUILD_INPUT_SECTIONS
+from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_WRITE
+from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_FIELDS
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.storage_v2.fields import canonical_text
@@ -359,6 +361,58 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
     async def _render_shadow_summary(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         assert self._store is not None
         result = await self._run_projector_read_store(self._store.render_shadow_summary)
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _read_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        session_id = request.params["session_id"]
+        if not _is_canonical_uuid(session_id):
+            return self._error(request, "invalid_request", "session_id must be a canonical UUID")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.read_transcript_chunks, session_id=session_id)
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _write_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        """Replace some of a session's transcript chunks, guarded by its revision (transcript-replica.md)."""
+        params = request.params
+        session_id = params["session_id"]
+        base_revision = params["base_revision"]
+        delete_chunk_ids = params["delete_chunk_ids"]
+        chunks = params["chunks"]
+        text_fields = ("first_order", "first_row_id", "last_order", "last_row_id", "object_path")
+        count_fields = ("row_count", "compressed_size", "uncompressed_size")
+        if (
+            not _is_canonical_uuid(session_id)
+            or type(base_revision) is not int
+            or base_revision < 0
+            or not isinstance(delete_chunk_ids, list)
+            or not all(type(chunk_id) is int for chunk_id in delete_chunk_ids)
+            or not isinstance(chunks, list)
+            or len(chunks) + len(delete_chunk_ids) > 2 * MAX_TRANSCRIPT_CHUNK_WRITE
+            or not all(
+                isinstance(chunk, dict)
+                and set(chunk) == set(TRANSCRIPT_CHUNK_FIELDS)
+                and all(isinstance(chunk[name], str) and chunk[name] for name in text_fields)
+                and all(type(chunk[name]) is int and chunk[name] > 0 for name in count_fields)
+                and _is_hash(chunk["object_hash"])
+                and chunk["object_path"].startswith(f"transcript/v1/{session_id}/")
+                and chunk["object_hash"] in chunk["object_path"]
+                for chunk in chunks
+            )
+        ):
+            return self._error(request, "invalid_request", "storage.session.transcript_chunks.write.v2 parameters are invalid")
+        assert self._store is not None
+        result = await self._run_store(
+            self._store.write_transcript_chunks,
+            lane=DERIVED,
+            session_id=session_id,
+            base_revision=base_revision,
+            delete_chunk_ids=tuple(delete_chunk_ids),
+            chunks=tuple(chunks),
+        )
+        if result.get("session_deleted"):
+            return self._error(request, "session_deleted", "session has a durable deletion fence")
+        if result.get("not_found"):
+            return self._error(request, "not_found", "session was not found")
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _insert_session_provider_facts(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

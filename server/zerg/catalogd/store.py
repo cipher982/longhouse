@@ -80,6 +80,7 @@ from zerg.catalogd.store_mixins.projectors import ProjectorsMixin
 from zerg.catalogd.store_mixins.render_shadow import RenderShadowMixin
 from zerg.catalogd.store_mixins.sessions import SessionsMixin
 from zerg.catalogd.store_mixins.storage import StorageMixin
+from zerg.catalogd.store_mixins.transcript_chunks import TranscriptChunksMixin
 from zerg.models.live_store import LiveArchiveOutbox
 
 __all__ = ["CatalogStore", "DEVICE_TOKEN_LIMIT_PER_OWNER"]
@@ -96,6 +97,7 @@ class CatalogStore(
     StorageMixin,
     ProjectorsMixin,
     RenderShadowMixin,
+    TranscriptChunksMixin,
     LegacyMigrationMixin,
 ):
     """Small product operations over the bounded catalog.
