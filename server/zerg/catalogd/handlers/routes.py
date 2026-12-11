@@ -336,6 +336,11 @@ CATALOGD_ROUTES: dict[str, _Route] = {
         "_read_transcript_chunks", frozenset({"session_id"}), "storage.session.transcript_chunks.read.v2 requires session_id"
     ),
     "storage.session.transcript_chunks.select.v2": _Route("_select_transcript_chunks"),
+    "storage.session.transcript_chunks.unmaterialized.v2": _Route(
+        "_list_unmaterialized_transcripts",
+        frozenset({"before", "limit"}),
+        "storage.session.transcript_chunks.unmaterialized.v2 requires before and limit",
+    ),
     "storage.session.transcript_chunks.known.batch.v2": _Route(
         "_transcript_chunks_known_batch",
         frozenset({"object_hashes"}),

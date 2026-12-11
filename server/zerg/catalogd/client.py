@@ -148,6 +148,7 @@ _SAFE_RETRY_METHODS = {
     "storage.session.transcript_chunks.read.v2",
     "storage.session.transcript_chunks.select.v2",
     "storage.session.transcript_chunks.known.batch.v2",
+    "storage.session.transcript_chunks.unmaterialized.v2",
     "storage.session.transcript_chunks.write.v2",
     "storage.session.render_objects.list.v2",
     "storage.session.render_objects.ids.v2",

@@ -83,6 +83,11 @@ def _session_state(connection, session_id: str) -> tuple[bool, bool]:
     return found, deleted
 
 
+def _iso(value: Any) -> str:
+    moment = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+    return (moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)).isoformat()
+
+
 def _index_columns():
     table = TranscriptChunk.__table__
     return [column for column in table.c if column.name not in {"id_filter", "created_at", "session_id"}]
@@ -200,6 +205,41 @@ class TranscriptChunksMixin:
             "reached_start": reached_start,
             "chunks": [_chunk_dto(row) for row in ordered],
         }
+
+    def list_unmaterialized_transcripts(self, *, before: tuple[str, str] | None, limit: int) -> dict[str, Any]:
+        """Sessions with a served render and no transcript chunks, most recently active first (the backfill's work list).
+
+        ``before`` is the ``(last_activity_at, session_id)`` of the last
+        session of the previous page; ``next`` is this page's, or None at the end.
+        """
+
+        table = TranscriptChunk.__table__
+        sessions = StorageSession.__table__
+        tombstones = SessionTombstone.__table__
+        activity = func.coalesce(sessions.c.last_activity_at, sessions.c.started_at)
+        statement = (
+            select(sessions.c.session_id, sessions.c.provider, activity.label("last_activity_at"))
+            .where(
+                sessions.c.current_render_generation.is_not(None),
+                sessions.c.render_state != "retired",
+                ~select(table.c.chunk_id).where(table.c.session_id == sessions.c.session_id).exists(),
+                ~select(tombstones.c.session_id).where(tombstones.c.session_id == sessions.c.session_id).exists(),
+            )
+            .order_by(activity.desc(), sessions.c.session_id.desc())
+            .limit(limit)
+        )
+        if before is not None:
+            at, session_id = before
+            moment = datetime.fromisoformat(at)
+            statement = statement.where(or_(activity < moment, and_(activity == moment, sessions.c.session_id < session_id)))
+        with _read_snapshot(self.engine) as connection:
+            rows = connection.execute(statement).mappings().all()
+        items = [
+            {"session_id": str(row["session_id"]), "provider": row["provider"], "last_activity_at": _iso(row["last_activity_at"])}
+            for row in rows
+        ]
+        last = items[-1] if len(items) == limit else None
+        return {"sessions": items, "next": [last["last_activity_at"], last["session_id"]] if last is not None else None}
 
     def transcript_chunks_known_batch(self, *, object_hashes: tuple[str, ...]) -> dict[str, Any]:
         """Which of these chunk object hashes an index row names (the orphan sweep's check)."""

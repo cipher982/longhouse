@@ -188,6 +188,8 @@ class TranscriptMaterializer:
         self._wake = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
+        # Set whenever a run ends (``settled``).
+        self._finished = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self.runs = 0
         self.published = 0
@@ -208,6 +210,30 @@ class TranscriptMaterializer:
 
     def pending(self) -> dict[str, str | None]:
         return dict(self._pending)
+
+    def busy(self, session_id: UUID | str) -> bool:
+        """Whether a session is waiting or running."""
+
+        key = str(session_id)
+        return key in self._pending or key in self._running
+
+    async def settled(self, session_ids: Sequence[UUID | str], *, timeout: float) -> bool:
+        """Wait until none of these sessions is waiting or running; False on timeout."""
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while any(self.busy(session_id) for session_id in session_ids):
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            self._finished.clear()
+            if not any(self.busy(session_id) for session_id in session_ids):
+                break
+            try:
+                await asyncio.wait_for(self._finished.wait(), remaining)
+            except TimeoutError:
+                return False
+        return True
 
     # ---- lifecycle
 
@@ -288,12 +314,87 @@ class TranscriptMaterializer:
                     logger.exception("transcript materializer: publishing the change set failed session_id=%s", key)
         finally:
             self._running.pop(key, None)
+            self._finished.set()
             self._wake.set()
+
+
+# ---------------------------------------------------------------- backfill
+
+# Sessions handed to the queue at a time, and the pause after each batch: the
+# backfill holds at most this many of the queue's slots' worth of work, so a
+# live commit waits behind at most one batch's runs.
+BACKFILL_BATCH = 4
+BACKFILL_PAUSE_SECONDS = 1.0
+BACKFILL_BATCH_TIMEOUT_SECONDS = 1_800.0
+# A full pass runs after a start (once the warm-up is over) and again daily,
+# for sessions that failed or gained a render since.
+BACKFILL_START_DELAY_SECONDS = 10 * 60
+BACKFILL_INTERVAL_SECONDS = 24 * 3_600
+
+
+async def backfill_transcripts(
+    catalog: Any,
+    queue: TranscriptMaterializer,
+    *,
+    batch: int = BACKFILL_BATCH,
+    pause_seconds: float = BACKFILL_PAUSE_SECONDS,
+    batch_timeout_seconds: float = BACKFILL_BATCH_TIMEOUT_SECONDS,
+    max_sessions: int | None = None,
+) -> dict[str, int]:
+    """Materialize every session with a served render and no chunks, most recently active first.
+
+    Walks ``storage.session.transcript_chunks.unmaterialized.v2`` page by
+    page, hands ``batch`` sessions at a time to the queue from the session
+    start, and waits for them before the next batch (throttled by the
+    queue's concurrency and ``pause_seconds``). Resumable by construction: a
+    materialized session leaves the list, so a pass after a restart starts
+    with what is left. A session that fails stays on the list for the next pass.
+    """
+
+    totals = {"sessions": 0, "batches": 0}
+    before: list[str] | None = None
+    while True:
+        page = await catalog.call("storage.session.transcript_chunks.unmaterialized.v2", {"before": before, "limit": batch})
+        sessions = [item["session_id"] for item in page.get("sessions") or ()]
+        if max_sessions is not None:
+            sessions = sessions[: max(0, max_sessions - totals["sessions"])]
+        if not sessions:
+            break
+        for session_id in sessions:
+            queue.enqueue(session_id, None)
+        await queue.settled(sessions, timeout=batch_timeout_seconds)
+        totals["sessions"] += len(sessions)
+        totals["batches"] += 1
+        before = page.get("next")
+        if before is None or (max_sessions is not None and totals["sessions"] >= max_sessions):
+            break
+        await asyncio.sleep(pause_seconds)
+    return totals
+
+
+async def run_transcript_backfill_loop() -> None:
+    """Backfill materialized transcripts after a start and daily, in the background (contract 3's first materialization)."""
+
+    from zerg.services.catalogd_supervisor import get_catalogd_projector_client
+
+    await asyncio.sleep(BACKFILL_START_DELAY_SECONDS)
+    while True:
+        try:
+            catalog = get_catalogd_projector_client()
+            if catalog is not None and _queue is not None:
+                totals = await backfill_transcripts(catalog, _queue)
+                logger.info("transcript backfill pass sessions=%d batches=%d", totals["sessions"], totals["batches"])
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("transcript backfill pass failed")
+        await asyncio.sleep(BACKFILL_INTERVAL_SECONDS)
 
 
 # ---------------------------------------------------------------- the process's queue
 
 _queue: TranscriptMaterializer | None = None
+_backfill: asyncio.Task[None] | None = None
 
 
 def get_transcript_materializer() -> TranscriptMaterializer | None:
@@ -308,16 +409,22 @@ def enqueue_transcript(session_id: UUID | str | None, from_place: str | None = N
     _queue.enqueue(session_id, from_place)
 
 
-def start_transcript_materializer() -> bool:
-    global _queue
+def start_transcript_materializer(*, backfill: bool = True) -> bool:
+    global _queue, _backfill
     if _queue is None:
         _queue = TranscriptMaterializer()
     _queue.start()
+    if backfill and (_backfill is None or _backfill.done()):
+        _backfill = asyncio.create_task(run_transcript_backfill_loop(), name="transcript-backfill")
     return True
 
 
 async def stop_transcript_materializer() -> None:
-    global _queue
+    global _queue, _backfill
+    if _backfill is not None:
+        _backfill.cancel()
+        await asyncio.gather(_backfill, return_exceptions=True)
+    _backfill = None
     if _queue is not None:
         await _queue.stop()
     _queue = None
@@ -328,6 +435,7 @@ __all__ = [
     "MAX_CHANGE_SET_BYTES",
     "TRANSCRIPT_CHANGES_KIND",
     "TranscriptMaterializer",
+    "backfill_transcripts",
     "earliest_place",
     "enqueue_transcript",
     "get_transcript_materializer",
@@ -335,6 +443,7 @@ __all__ = [
     "place_at",
     "place_of_key",
     "publish_transcript_changes",
+    "run_transcript_backfill_loop",
     "start_transcript_materializer",
     "stop_transcript_materializer",
     "transcript_changes_payload",

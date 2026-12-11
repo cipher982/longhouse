@@ -255,3 +255,65 @@ def test_enqueue_is_a_no_op_without_a_running_queue(monkeypatch):
     queue_module.enqueue_transcript(session_id, "a")
     queue_module.enqueue_transcript("not-a-uuid", "a")
     assert fake.pending() == {str(session_id): "a"}
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_materializes_sessions_without_chunks_newest_first_and_resumes(catalog, tmp_path):
+    from datetime import UTC
+    from datetime import datetime
+    from datetime import timedelta
+
+    from sqlalchemy import update
+
+    from zerg.catalogd.models import StorageSession
+    from zerg.services.transcript_materializer import backfill_transcripts
+
+    store = CatalogStore(catalog)
+    objects = ChunkObjects(tmp_path / "objects")
+    sessions = [FakeSession(uuid4()) for _ in range(5)]
+    by_id = {str(session.session_id): session for session in sessions}
+    now = datetime.now(UTC)
+    for age, session in enumerate(sessions):
+        _seed_session(catalog, session.session_id)
+        session.event("u1", _key(0), "user", f"prompt {age}")
+        with catalog.begin() as connection:
+            connection.execute(
+                update(StorageSession.__table__)
+                .where(StorageSession.__table__.c.session_id == str(session.session_id))
+                .values(last_activity_at=now - timedelta(hours=age))
+            )
+    order: list[str] = []
+
+    async def materialize(session_id, from_place):
+        assert from_place is None
+        order.append(str(session_id))
+        session = by_id[str(session_id)]
+        return await materialize_session(
+            session_id, None, owner_id=42, catalogd=StoreCatalog(store), objects=objects, project=session.project
+        )
+
+    class Catalog(StoreCatalog):
+        async def call(self, method, params, **kwargs):
+            if method == "storage.session.transcript_chunks.unmaterialized.v2":
+                before = tuple(params["before"]) if params["before"] is not None else None
+                return self.store.list_unmaterialized_transcripts(before=before, limit=params["limit"])
+            return await super().call(method, params, **kwargs)
+
+    # Already materialized: never handed out.
+    await materialize(sessions[1].session_id, None)
+    order.clear()
+    queue = TranscriptMaterializer(materialize=materialize, publish=lambda _result: None)
+    queue.start()
+    try:
+        first = await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0, max_sessions=2)
+        assert first == {"sessions": 2, "batches": 1}
+        assert order == [str(sessions[0].session_id), str(sessions[2].session_id)]
+        # A later pass (a restart, say) starts with what is left.
+        rest = await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0)
+        assert order[2:] == [str(sessions[3].session_id), str(sessions[4].session_id)]
+        assert rest["sessions"] == 2
+        assert await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0) == {"sessions": 0, "batches": 0}
+    finally:
+        await queue.stop()
+    for session in sessions:
+        assert store.read_transcript_chunks(session_id=str(session.session_id))["chunks"]

@@ -416,6 +416,28 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
         )
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _list_unmaterialized_transcripts(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        before = request.params["before"]
+        limit = request.params["limit"]
+        if (
+            type(limit) is not int
+            or not 1 <= limit <= 1_000
+            or not (
+                before is None or (isinstance(before, list) and len(before) == 2 and all(isinstance(part, str) and part for part in before))
+            )
+        ):
+            return self._error(request, "invalid_request", "before must be null or [last_activity_at, session_id] and limit 1 to 1000")
+        if before is not None:
+            try:
+                _parse_datetime(before[0], "before")
+            except ValueError as exc:
+                return self._error(request, "invalid_request", str(exc))
+        assert self._store is not None
+        result = await self._run_read_store(
+            self._store.list_unmaterialized_transcripts, before=tuple(before) if before is not None else None, limit=limit
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _transcript_chunks_known_batch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         hashes = request.params["object_hashes"]
         if not isinstance(hashes, list) or not 1 <= len(hashes) <= 5_000 or not all(_is_hash(value) for value in hashes):

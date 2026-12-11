@@ -528,7 +528,7 @@ async def _start_runtime_services(
 
             app.state.semantic_v2_projector_started = start_semantic_v2_projector()
             app.state.search_v2_projector_started = start_search_v2_projector()
-            app.state.transcript_materializer_started = start_transcript_materializer()
+            app.state.transcript_materializer_started = start_transcript_materializer(backfill=False)
             logger.info("Browser E2E catalog, storage, and search lanes are ready")
         elif live_store_configured():
             with _timed_startup_step("initialize_live_database"):
