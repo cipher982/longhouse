@@ -120,6 +120,45 @@ struct TranscriptPagingTests {
         #expect(model.items.map(\.id) == ids(1...700))
     }
 
+    /// Review of de1f5b4ea, finding 7: a read back from the latest window
+    /// that fails (here after a rebuild that moved every row) must leave the
+    /// held rows alone. It was swallowed, and the reader was left with the
+    /// latest window alone.
+    @Test
+    func aFailedReadBackKeepsTheHeldRows() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderPages(server)
+
+        await server.rebuild(moved: true)
+        await server.append(300)
+        await server.setOlderReadsFail(true)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(151...400))
+
+        await server.setOlderReadsFail(false)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(51...700))
+    }
+
+    /// Finding 8: a rebuild moved the rows, and the latest window still met
+    /// the held rows, so nothing read back past them; the older-page cursor
+    /// held from before the rebuild is refused (409 stale_generation). Paging
+    /// up finds that row by id and goes on from where it stands now. It was
+    /// dropped as an ordinary failure, and paging up stopped for good.
+    @Test
+    func pagingUpPastRowsARebuildMovedGoesOnFromWhereTheyStandNow() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderPages(server)
+
+        await server.rebuild(moved: true)
+        await server.append(10)
+        await model.reload(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(151...410))
+
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...410))
+    }
+
     // MARK: A3, a call that left the window while running
 
     /// The call at row 200 was running when the reader loaded it, 200 rows
@@ -212,6 +251,8 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
     private var movedBefore = 0
     private var revision = 1
     private var pagedReadsFail = false
+    /// Only reads of rows before a cursor fail (a read back, or an older page).
+    private var olderReadsFail = false
     private var holdLatest = false
     private var heldContinuations: [CheckedContinuation<Void, Never>] = []
     private let base: SessionWorkspaceResponse
@@ -266,6 +307,8 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
 
     func setPagedReadsFail(_ fail: Bool) { pagedReadsFail = fail }
 
+    func setOlderReadsFail(_ fail: Bool) { olderReadsFail = fail }
+
     func holdNextLatestRead() { holdLatest = true }
 
     func releaseLatestReads() {
@@ -295,7 +338,7 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
             let start = max(0, rows.count - limit)
             return response(start..<rows.count, hasMore: start > 0, nextCursor: start > 0 ? rows[start].event?.cursor : nil)
         }
-        if pagedReadsFail { throw URLError(.networkConnectionLost) }
+        if pagedReadsFail || olderReadsFail { throw URLError(.networkConnectionLost) }
         let end = try position(of: cursor)
         let start = max(0, end - limit)
         return response(start..<end, hasMore: start > 0, nextCursor: start > 0 ? rows[start].event?.cursor : nil)

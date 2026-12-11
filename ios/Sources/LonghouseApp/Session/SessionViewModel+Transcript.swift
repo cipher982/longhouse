@@ -196,9 +196,24 @@ extension SessionViewModel {
                 return await loadOlder(api: api, sessionId: sessionId, overlapDepth: overlapDepth + 1)
             }
             return added
-        } catch let LonghouseAPIError.structured(_, code, _) where code == "projection_drift" {
-            openWaterfall?.mark("older_drift")
-            try? await refreshTail(api: api, sessionId: sessionId, allowFailure: true)
+        } catch where Self.isStaleCursor(error) {
+            // A rebuild moved the row this cursor names (409 stale_generation):
+            // page on from where that row stands now.
+            guard overlapDepth < Self.maxOverlapPages,
+                  let renewed = await renewedCursor(for: requestCursor, api: api, sessionId: sessionId),
+                  isCurrentRoute(sessionId: sessionId, generation: generation),
+                  tailNextCursor == requestCursor
+            else {
+                openWaterfall?.mark("older_failed", "error=\(error)")
+                return nil
+            }
+            openWaterfall?.mark("older_cursor_renewed")
+            tailNextCursor = renewed
+            prefetchedOlderTail = nil
+            prefetchedOlderCursor = nil
+            prefetchedOlderSnapshotEventId = nil
+            isLoadingOlder = false
+            return await loadOlder(api: api, sessionId: sessionId, overlapDepth: overlapDepth + 1)
         } catch {
             // Older history is opportunistic; keep the visible tail stable.
             openWaterfall?.mark("older_failed", "error=\(error)")
@@ -612,7 +627,7 @@ extension SessionViewModel {
               let firstLatestId = tail.projection.items.first?.id
         else { return latest }
         if tail.projection.headSessionId != heldTailHeadSessionId {
-            return await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
+            return try await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
         }
         let heldIds = Set(held.map(\.id))
         if tail.projection.items.contains(where: { heldIds.contains($0.id) }) { return latest }
@@ -629,7 +644,7 @@ extension SessionViewModel {
             } catch where read == 0 && Self.isStaleCursor(error) {
                 // The held cursor's row did not keep its place in a rebuild:
                 // place the latest window by id instead.
-                return await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
+                return try await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
             }
             guard let page = next else { throw TranscriptJoinInterrupted() }
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
@@ -654,6 +669,35 @@ extension SessionViewModel {
         return TailRead(tail: tail, freshItems: rows, isDelta: false, joinIncomplete: true)
     }
 
+    /// The current cursor of the held row a refused cursor names (a rebuild
+    /// moved it): read back from the latest rows until that row, by id, which
+    /// is permanent. Nil when it is not within a round's reads, or a read fails.
+    private func renewedCursor(
+        for cursor: String?,
+        api: SessionWorkspaceClient,
+        sessionId: String
+    ) async -> String? {
+        guard let cursor,
+              let rowId = lastWorkspaceProjectionItems.first(where: { $0.event?.cursor == cursor })?.id
+        else { return nil }
+        var before: String? = nil
+        for _ in 0..<Self.maxJoinReads {
+            guard let page = try? await fetchOlderTail(
+                api: api,
+                sessionId: sessionId,
+                offset: 0,
+                snapshotEventId: nil,
+                cursor: before
+            ) else { return nil }
+            if let renewed = page.projection.items.first(where: { $0.id == rowId })?.event?.cursor {
+                return renewed
+            }
+            guard page.projection.hasMore == true, let next = page.projection.nextCursor else { return nil }
+            before = next
+        }
+        return nil
+    }
+
     /// The host's answer to a cursor whose row did not keep its place in a
     /// rebuild (409 `stale_generation`).
     nonisolated static func isStaleCursor(_ error: Error) -> Bool {
@@ -669,13 +713,14 @@ extension SessionViewModel {
     /// every held cursor). Read back from it until the oldest held row, so
     /// every held row comes back with a cursor that reads. A round that runs
     /// out first keeps the held rows above the oldest one it met, with newer
-    /// copies from there; one that meets none shows what it read.
+    /// copies from there; one that meets none shows what it read. A failed
+    /// read throws, and the held rows stay as they are.
     private func joinBack(
         api: SessionWorkspaceClient,
         sessionId: String,
         tail: SessionMobileTailResponse,
         held: [SessionProjectionItem]
-    ) async -> TailRead {
+    ) async throws -> TailRead {
         let generation = routeLoadGeneration
         let heldIds = Set(held.map(\.id))
         let oldestId = held.first { $0.event?.cursor?.isEmpty == false }?.id
@@ -683,18 +728,18 @@ extension SessionViewModel {
         var top = tail.projection
         var reached: Bool { oldestId.map { id in rows.contains { $0.id == id } } ?? false }
         for _ in 0..<Self.maxJoinReads {
-            guard !reached,
-                  top.hasMore == true,
-                  let cursor = top.nextCursor,
-                  let page = try? await fetchOlderTail(
-                      api: api,
-                      sessionId: sessionId,
-                      offset: rows.count,
-                      snapshotEventId: tail.snapshotEventId,
-                      cursor: cursor
-                  ),
-                  isCurrentRoute(sessionId: sessionId, generation: generation),
-                  page.projection.headSessionId == tail.projection.headSessionId,
+            guard !reached, top.hasMore == true, let cursor = top.nextCursor else { break }
+            let page = try await fetchOlderTail(
+                api: api,
+                sessionId: sessionId,
+                offset: rows.count,
+                snapshotEventId: tail.snapshotEventId,
+                cursor: cursor
+            )
+            guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
+                throw CancellationError()
+            }
+            guard page.projection.headSessionId == tail.projection.headSessionId,
                   !page.projection.items.isEmpty
             else { break }
             rows = page.projection.items + rows
