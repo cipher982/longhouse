@@ -1207,11 +1207,12 @@
   },
   "session_init": {
    "classification": "state:session_init",
-   "first_seen_version": null,
-   "last_seen_version": null,
+   "first_seen_version": "19.5.1",
+   "last_seen_version": "19.5.1",
    "entrypoints": [],
    "keys": [
     "agent",
+    "context",
     "id",
     "modelRole",
     "mountedTools",
