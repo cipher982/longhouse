@@ -178,6 +178,13 @@ async def _start_non_gating_runtime_services(app: FastAPI) -> None:
         app.state.semantic_v2_projector_started = False
         logger.exception("Failed to start semantic-v2 projector (non-fatal)")
     try:
+        from zerg.services.transcript_materializer import start_transcript_materializer
+
+        app.state.transcript_materializer_started = start_transcript_materializer()
+    except Exception:
+        app.state.transcript_materializer_started = False
+        logger.exception("Failed to start the transcript materializer (non-fatal)")
+    try:
         from zerg.services.search_v2_projector import start_search_v2_projector
 
         app.state.search_v2_projector_started = start_search_v2_projector()
@@ -517,9 +524,11 @@ async def _start_runtime_services(
                 app.state.searchd_ping = await start_searchd_supervisor()
             from zerg.services.search_v2_projector import start_search_v2_projector
             from zerg.services.semantic_v2_projector import start_semantic_v2_projector
+            from zerg.services.transcript_materializer import start_transcript_materializer
 
             app.state.semantic_v2_projector_started = start_semantic_v2_projector()
             app.state.search_v2_projector_started = start_search_v2_projector()
+            app.state.transcript_materializer_started = start_transcript_materializer()
             logger.info("Browser E2E catalog, storage, and search lanes are ready")
         elif live_store_configured():
             with _timed_startup_step("initialize_live_database"):
@@ -630,6 +639,12 @@ async def _start_runtime_services(
             except Exception:  # noqa: BLE001
                 logger.exception("Failed to stop semantic-v2 projector")
             try:
+                from zerg.services.transcript_materializer import stop_transcript_materializer
+
+                await stop_transcript_materializer()
+            except Exception:  # noqa: BLE001
+                logger.exception("Failed to stop the transcript materializer")
+            try:
                 from zerg.services.search_v2_projector import stop_search_v2_projector
 
                 await stop_search_v2_projector()
@@ -724,8 +739,10 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
 
         async def stop_semantic_projector() -> None:
             from zerg.services.semantic_v2_projector import stop_semantic_v2_projector
+            from zerg.services.transcript_materializer import stop_transcript_materializer
 
             await stop_semantic_v2_projector()
+            await stop_transcript_materializer()
 
         async def stop_search_projector() -> None:
             from zerg.services.search_v2_projector import stop_search_v2_projector
