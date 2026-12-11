@@ -572,7 +572,7 @@ jobs:
       !cancelled() && needs.plan.outputs.deploy == 'true' && needs.plan.outputs.dogfood == 'true' &&
       needs.plan.outputs.gated != 'true' && needs.build.result == 'success'
     runs-on: ci-deploy
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       CONTROL_PLANE_URL: https://control.longhouse.ai
       CONTROL_PLANE_ADMIN_TOKEN: ${{ secrets.CONTROL_PLANE_ADMIN_TOKEN }}

@@ -73,6 +73,8 @@ runs:
         REGISTRY_USERNAME: ${{ github.actor }}
         REGISTRY_PASSWORD: ${{ github.token }}
         DEPLOY_IMAGE_REF: ${{ inputs.image-ref }}
+        # Covers the control plane's 15-minute quiet period plus the converge itself.
+        RUNTIME_DEPLOY_TIMEOUT: "1500"
       run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "$DEPLOY_IMAGE_REF"
     # Read-only checks: unauthenticated GETs, no test tokens, nothing written to the tenant.
     - name: Smoke and health after
