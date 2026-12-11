@@ -21,8 +21,10 @@ from zerg.catalogd.handlers.validators import _validate_render_manifest
 from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import CatalogRpcResponse
 from zerg.catalogd.store_mixins.render_shadow import REBUILD_INPUT_SECTIONS
+from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_PROBES
 from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_WRITE
-from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_FIELDS
+from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_FILTER_HEX
+from zerg.catalogd.store_mixins.transcript_chunks import TRANSCRIPT_CHUNK_WRITE_FIELDS
 from zerg.catalogd.writer_lanes import DERIVED
 from zerg.catalogd.writer_lanes import INTERACTIVE
 from zerg.storage_v2.fields import canonical_text
@@ -371,6 +373,57 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
         result = await self._run_read_store(self._store.read_transcript_chunks, session_id=session_id)
         return CatalogRpcResponse(id=request.id, result=result)
 
+    async def _select_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        """The chunk index rows a partial materialization needs (``select_transcript_chunks``)."""
+        params = request.params
+        allowed = {"session_id", "since", "before", "before_limit", "cover", "probes", "pinned"}
+
+        def place(value: object) -> tuple[str, str] | None:
+            if value is None:
+                return None
+            if not isinstance(value, list) or len(value) != 2 or not all(isinstance(part, str) for part in value):
+                raise ValueError("a place is [order, row_id]")
+            return (value[0], value[1])
+
+        try:
+            if not set(params) <= allowed or "session_id" not in params or not _is_canonical_uuid(params["session_id"]):
+                raise ValueError("session_id is required and must be a canonical UUID")
+            since = place(params.get("since"))
+            before = place(params.get("before"))
+            before_limit = params.get("before_limit", 0)
+            cover = params.get("cover", [])
+            probes = params.get("probes", [])
+            pinned = params.get("pinned", False)
+            if type(before_limit) is not int or not 0 <= before_limit <= MAX_TRANSCRIPT_CHUNK_WRITE:
+                raise ValueError("before_limit is out of range")
+            if not isinstance(cover, list) or not isinstance(probes, list) or len(cover) + len(probes) > MAX_TRANSCRIPT_CHUNK_PROBES:
+                raise ValueError("cover and probes must be bounded lists")
+            covered = tuple(place(item) for item in cover)
+            if not all(isinstance(key, str) and key for key in probes) or type(pinned) is not bool:
+                raise ValueError("probes must be strings and pinned a boolean")
+        except ValueError as exc:
+            return self._error(request, "invalid_request", f"storage.session.transcript_chunks.select.v2: {exc}")
+        assert self._store is not None
+        result = await self._run_read_store(
+            self._store.select_transcript_chunks,
+            session_id=params["session_id"],
+            since=since,
+            before=before,
+            before_limit=before_limit,
+            cover=covered,
+            probes=tuple(probes),
+            pinned=pinned,
+        )
+        return CatalogRpcResponse(id=request.id, result=result)
+
+    async def _transcript_chunks_known_batch(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
+        hashes = request.params["object_hashes"]
+        if not isinstance(hashes, list) or not 1 <= len(hashes) <= 5_000 or not all(_is_hash(value) for value in hashes):
+            return self._error(request, "invalid_request", "object_hashes must be 1 to 5000 SHA-256 hex digests")
+        assert self._store is not None
+        result = await self._run_read_store(self._store.transcript_chunks_known_batch, object_hashes=tuple(hashes))
+        return CatalogRpcResponse(id=request.id, result=result)
+
     async def _write_transcript_chunks(self, request: CatalogRpcRequest) -> CatalogRpcResponse:
         """Replace some of a session's transcript chunks, guarded by its revision (transcript-replica.md)."""
         params = request.params
@@ -390,8 +443,12 @@ class InputsRenderHandlersMixin(_DaemonHandlerBase):
             or len(chunks) + len(delete_chunk_ids) > 2 * MAX_TRANSCRIPT_CHUNK_WRITE
             or not all(
                 isinstance(chunk, dict)
-                and set(chunk) == set(TRANSCRIPT_CHUNK_FIELDS)
+                and set(chunk) == set(TRANSCRIPT_CHUNK_WRITE_FIELDS)
                 and all(isinstance(chunk[name], str) and chunk[name] for name in text_fields)
+                and isinstance(chunk["id_filter"], str)
+                and len(chunk["id_filter"]) == TRANSCRIPT_CHUNK_FILTER_HEX
+                and all(char in "0123456789abcdef" for char in chunk["id_filter"])
+                and type(chunk["pinned"]) is bool
                 and all(type(chunk[name]) is int and chunk[name] > 0 for name in count_fields)
                 and _is_hash(chunk["object_hash"])
                 and chunk["object_path"].startswith(f"transcript/v1/{session_id}/")

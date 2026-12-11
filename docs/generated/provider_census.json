@@ -1991,6 +1991,22 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_materialized_transcript.py",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_materialized_transcript_projection.py",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_omp_qa_producers.py",
       "providers": [
         "codex",

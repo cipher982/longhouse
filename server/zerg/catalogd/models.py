@@ -6,10 +6,12 @@ may create or open storage-v2 catalog tables.
 """
 
 from sqlalchemy import BigInteger
+from sqlalchemy import Boolean
 from sqlalchemy import Column
 from sqlalchemy import DateTime
 from sqlalchemy import Index
 from sqlalchemy import Integer
+from sqlalchemy import LargeBinary
 from sqlalchemy import String
 from sqlalchemy import Text
 from sqlalchemy import UniqueConstraint
@@ -663,11 +665,18 @@ class TranscriptChunk(CatalogBase):
     object_hash = Column(String(64), nullable=False)
     compressed_size = Column(BigInteger, nullable=False)
     uncompressed_size = Column(BigInteger, nullable=False)
+    # A bloom filter of the chunk's row ids, synthesized causes and notice
+    # positions (``chunk_filter_keys``), and whether it holds a visible
+    # session-scoped row: what lets a live commit load only the chunks it needs.
+    id_filter = Column(LargeBinary, nullable=False)
+    pinned = Column(Boolean, nullable=False)
     created_at = Column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
         Index("ix_transcript_chunks_session_first", "session_id", "first_order", "first_row_id"),
+        Index("ix_transcript_chunks_session_last", "session_id", "last_order", "last_row_id"),
         Index("ix_transcript_chunks_session_version", "session_id", "version"),
+        Index("ix_transcript_chunks_object_hash", "object_hash"),
     )
 
 

@@ -181,6 +181,18 @@ class StoreCatalog:
         self.calls.append(method)
         if method == "storage.session.transcript_chunks.read.v2":
             return self.store.read_transcript_chunks(session_id=params["session_id"])
+        if method == "storage.session.transcript_chunks.select.v2":
+            return self.store.select_transcript_chunks(
+                session_id=params["session_id"],
+                since=tuple(params["since"]) if params.get("since") is not None else None,
+                before=tuple(params["before"]) if params.get("before") is not None else None,
+                before_limit=params.get("before_limit", 0),
+                cover=tuple(tuple(place) for place in params.get("cover", ())),
+                probes=tuple(params.get("probes", ())),
+                pinned=params.get("pinned", False),
+            )
+        if method == "storage.session.transcript_chunks.known.batch.v2":
+            return self.store.transcript_chunks_known_batch(object_hashes=tuple(params["object_hashes"]))
         if method == "storage.session.transcript_chunks.write.v2":
             if self.before_write is not None:
                 hook, self.before_write = self.before_write, None
@@ -562,7 +574,7 @@ async def test_a_write_from_another_process_in_between_is_refused_and_recomputed
             session_id=str(session.session_id),
             base_revision=index["revision"],
             delete_chunk_ids=tuple(chunk.chunk_id for chunk in plan.delete),
-            chunks=tuple(objects.put(str(session.session_id), rows) for rows in plan.write),
+            chunks=tuple(objects.put(str(session.session_id), rows)[0] for rows in plan.write),
         )
         assert written["conflict"] is False
 

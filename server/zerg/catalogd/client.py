@@ -146,6 +146,8 @@ _SAFE_RETRY_METHODS = {
     # A transcript chunk write is guarded by its base revision: a replay of a
     # write that committed answers conflict, and the materializer recomputes.
     "storage.session.transcript_chunks.read.v2",
+    "storage.session.transcript_chunks.select.v2",
+    "storage.session.transcript_chunks.known.batch.v2",
     "storage.session.transcript_chunks.write.v2",
     "storage.session.render_objects.list.v2",
     "storage.session.render_objects.ids.v2",

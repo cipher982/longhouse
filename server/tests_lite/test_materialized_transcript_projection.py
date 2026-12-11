@@ -10,6 +10,7 @@ that boundary on. The chunk RPCs run through a real catalogd.
 from __future__ import annotations
 
 import copy
+import json
 import os
 from datetime import UTC
 from datetime import datetime
@@ -291,8 +292,12 @@ async def test_chunk_rpcs_validate_swap_and_refuse_a_stale_base(tmp_path):
             "object_hash": "ab" * 32,
             "compressed_size": 10,
             "uncompressed_size": 20,
+            "id_filter": "00" * 256,
+            "pinned": False,
         }
         for bad in (
+            {**chunk, "id_filter": "00" * 255},
+            {**chunk, "pinned": 1},
             {**chunk, "object_path": f"render/v2/ab/{'ab' * 32}.zst"},
             {**chunk, "row_count": 0},
             {**chunk, "extra": 1},
@@ -385,3 +390,144 @@ async def test_materialize_session_end_to_end_through_catalogd(history, tmp_path
         assert (await materialize_session(history.session_id, history.key("call3"), catalogd=client, objects=objects))["rows"] == []
     finally:
         await _close(root, daemon, client)
+
+
+# ---------------------------------------------------------------- first materialization of a large Claude session
+
+
+def _claude_generation(session_id: UUID, *, objects: int, events_per_object: int, turn_events: int):
+    """A Claude render generation served by the real page reader: (manifests, decoded objects by path)."""
+    from zerg.storage_v2.render_objects import RenderObjectSpec
+    from zerg.storage_v2.render_objects import RenderRecord
+
+    manifests, decoded = [], {}
+    position = 0
+    for index in range(objects):
+        records = []
+        for _ in range(events_per_object):
+            role = "user" if position % turn_events == 0 else "assistant"
+            records.append(
+                RenderRecord(
+                    event_id=f"ev-{position}",
+                    order_time_us=T0 + position * 1_000,
+                    source_position=position,
+                    event_subordinal=0,
+                    role=role,
+                    content_text=f"{role} {position}",
+                    parent_uuid=f"parent-{position}" if role == "user" else None,
+                )
+            )
+            position += 1
+        spec = RenderObjectSpec(
+            session_id=session_id,
+            render_generation=GENERATION,
+            parser_revision="engine-parser-v7",
+            ordering_revision="semantic-order-v2",
+            machine_id="cinder",
+            provider="claude",
+            opaque_source_id="claude/session.jsonl",
+            source_epoch=EPOCH,
+            source_envelope_id=f"{index + 1000:064x}",
+            records=tuple(records),
+        )
+        path = f"render-{index}.zst"
+        decoded[path] = SimpleNamespace(spec=spec, object_hash=f"{index:064x}")
+
+        def key(record):
+            return [record.order_time_us, "cinder", "claude", "claude/session.jsonl", str(EPOCH), record.source_position, 0]
+
+        manifests.append(
+            {
+                "object_id": index + 1,
+                "object_path": path,
+                "object_hash": f"{index:064x}",
+                "source_envelope_id": f"{index + 1000:064x}",
+                "first_order_key": json.dumps(key(records[0])),
+                "last_order_key": json.dumps(key(records[-1])),
+                "event_count": len(records),
+                "uncompressed_size": 1_000,
+                "compressed_size": 300,
+            }
+        )
+    return manifests, decoded
+
+
+@pytest.mark.asyncio
+async def test_first_materialization_of_a_claude_session_decodes_each_object_about_once(monkeypatch):
+    """A start-anchored Claude read decodes its whole manifest window; pages that use the whole window keep the pass linear."""
+    import zerg.routers.agents_storage_v2 as storage_router
+
+    session_id = uuid4()
+    objects, per_object, window = 400, 8, 50
+    manifests, decoded = _claude_generation(session_id, objects=objects, events_per_object=per_object, turn_events=16)
+    monkeypatch.setattr(storage_router, "_RENDER_MANIFEST_LIMIT", window)
+
+    class Catalog:
+        async def call(self, method, params, **_kwargs):
+            assert method == "storage.session.render_manifest.v2" and params["anchor"] == "start"
+            after = json.loads(params["after_order_key"]) if params["after_order_key"] else None
+            selected = [item for item in manifests if after is None or json.loads(item["last_order_key"]) > after]
+            if params.get("object_cursor"):
+                edge = json.loads(params["object_cursor"])
+                selected = [item for item in selected if [*json.loads(item["first_order_key"]), str(item["object_id"])] > edge]
+            page = selected[: params["limit"]]
+            return {
+                "found": True,
+                "current_generation_id": str(GENERATION),
+                "generation": {
+                    "generation_id": str(GENERATION),
+                    "event_count": objects * per_object,
+                    "first_order_key": manifests[0]["first_order_key"],
+                },
+                "abandoned_events": 0,
+                "objects": page,
+                "objects_truncated": len(selected) > len(page),
+            }
+
+    class RenderPool:
+        reads = 0
+
+        async def read_many(self, items, **kwargs):
+            return [await self.read(path, object_hash, **kwargs) for path, object_hash in items]
+
+        async def read(self, path, *_args, **_kwargs):
+            RenderPool.reads += 1
+            return decoded[path]
+
+    session = SimpleNamespace(provider="claude", device_id=None, started_at=None, runtime_display=None, session_state=None)
+
+    async def resolve(_catalogd, sid, *, owner_id, timing, with_page=True):
+        storage = {"found": True, "session": {"current_render_generation": str(GENERATION), "owner_id": "42"}}
+        return sid, session, "1", storage, {"media_refs": []}
+
+    async def provenance(*_args):
+        return [], []
+
+    async def no_sleeps(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr(storage_router, "get_catalogd_client", lambda: Catalog())
+    monkeypatch.setattr(storage_router, "get_render_object_worker_pool", lambda: RenderPool())
+    monkeypatch.setattr(workspace, "_catalogd_or_unavailable", lambda: object())
+    monkeypatch.setattr(workspace, "_resolve_storage_v2_session", resolve)
+    monkeypatch.setattr(workspace, "_session_provenance", provenance)
+    monkeypatch.setattr(workspace, "_machine_sleeps", no_sleeps)
+    monkeypatch.setattr(materializer, "PAGE_EVENTS", 100)
+
+    # Before: a Claude page of PAGE_EVENTS events still decoded its whole window.
+    monkeypatch.setattr(materializer, "CLAUDE_PAGE_EVENTS", 100)
+    RenderPool.reads = 0
+    paged = await project_suffix(session_id=session_id, owner_id=42, boundary_key=None)
+    before = RenderPool.reads
+
+    monkeypatch.setattr(materializer, "CLAUDE_PAGE_EVENTS", 1_000_000)
+    RenderPool.reads = 0
+    whole = await project_suffix(session_id=session_id, owner_id=42, boundary_key=None)
+    after = RenderPool.reads
+
+    assert len(whole.rows) == objects * per_object
+    assert [row.item for row in whole.rows] == [row.item for row in paged.rows]
+    # Measured: about 4x the objects before (each 100-event page decoded a 50-object
+    # window of 400 events), about 1x after (the cut-off last turn is read twice).
+    assert before >= 3.5 * objects, before
+    assert after <= 1.1 * objects, after

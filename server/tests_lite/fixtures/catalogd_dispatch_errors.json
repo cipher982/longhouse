@@ -3262,6 +3262,91 @@
    "retryable": false
   }
  },
+ "storage.session.transcript_chunks.known.batch.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "object_hashes must be 1 to 5000 SHA-256 hex digests",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.known.batch.v2 requires object_hashes",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.known.batch.v2 requires object_hashes",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
+ "storage.session.transcript_chunks.read.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "session_id must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.read.v2 requires session_id",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.read.v2 requires session_id",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
+ "storage.session.transcript_chunks.select.v2": {
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.select.v2: session_id is required and must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.select.v2: session_id is required and must be a canonical UUID",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
+ "storage.session.transcript_chunks.write.v2": {
+  "declared_nulls": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.write.v2 parameters are invalid",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "empty": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.write.v2 requires session_id, base_revision, delete_chunk_ids and chunks",
+   "retry_after_ms": null,
+   "retryable": false
+  },
+  "extra": {
+   "code": "invalid_request",
+   "details": {},
+   "message": "storage.session.transcript_chunks.write.v2 requires session_id, base_revision, delete_chunk_ids and chunks",
+   "retry_after_ms": null,
+   "retryable": false
+  }
+ },
  "storage.session.turn_index.v2": {
   "declared_nulls": {
    "code": "invalid_request",

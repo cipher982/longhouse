@@ -189,6 +189,75 @@ async def sweep_orphan_render_files(
     return totals
 
 
+_TRANSCRIPT_FILE = re.compile(r"\A([0-9a-f]{64})\.zst\Z")
+
+
+def _transcript_files(root: Path, *, older_than: float) -> list[tuple[str, str, int]]:
+    """Every transcript chunk file under ``transcript/v1/<session>/<shard>`` older than the cutoff: (key, hash, size)."""
+
+    found: list[tuple[str, str, int]] = []
+    base = root / "transcript" / "v1"
+    if not base.is_dir():
+        return found
+    for session_dir in os.scandir(base):
+        if not session_dir.is_dir(follow_symlinks=False):
+            continue
+        for shard in os.scandir(session_dir.path):
+            if not shard.is_dir(follow_symlinks=False):
+                continue
+            for entry in os.scandir(shard.path):
+                match = _TRANSCRIPT_FILE.match(entry.name)
+                if match is None or not entry.is_file(follow_symlinks=False):
+                    continue
+                stat = entry.stat(follow_symlinks=False)
+                if stat.st_mtime < older_than:
+                    found.append((f"transcript/v1/{session_dir.name}/{shard.name}/{entry.name}", match.group(1), stat.st_size))
+    return found
+
+
+async def sweep_orphan_transcript_files(
+    catalog: CatalogClient,
+    store: FilesystemImmutableObjectStore,
+    *,
+    root: Path,
+    min_age_seconds: int = ORPHAN_MIN_AGE_SECONDS,
+    dry_run: bool = False,
+) -> dict:
+    """Delete materialized transcript chunk files no chunk index row names, older than ``min_age_seconds``.
+
+    A chunk becomes unnamed when a materializer write replaces it, when a
+    write that created it was refused and its own cleanup did not finish,
+    and when its session is deleted (the delete drops the index rows). Chunks
+    are derived from render and rebuilt by the materializer, so a lost chunk
+    costs a recompute, not history. The age margin covers a write in flight
+    (its object lands before the index row) and a reader holding an index read
+    that still names a replaced chunk.
+    """
+
+    totals = {"files_checked": 0, "orphans": 0, "orphan_bytes": 0, **_new_totals(), "error": None}
+    started = time.monotonic()
+    try:
+        files = await asyncio.to_thread(_transcript_files, root, older_than=time.time() - min_age_seconds)
+        for start in range(0, len(files), _KNOWN_BATCH):
+            batch = files[start : start + _KNOWN_BATCH]
+            answer = await catalog.call(
+                "storage.session.transcript_chunks.known.batch.v2",
+                {"object_hashes": sorted({sha for _key, sha, _size in batch})},
+                timeout_seconds=30.0,
+            )
+            known = set(answer["known"])
+            orphans = [item for item in batch if item[1] not in known]
+            totals["files_checked"] += len(batch)
+            totals["orphans"] += len(orphans)
+            totals["orphan_bytes"] += sum(size for _key, _sha, size in orphans)
+            if not dry_run:
+                await _delete_files(store, orphans, totals)
+    except Exception as exc:  # noqa: BLE001 - report the progress already made
+        totals["error"] = f"{type(exc).__name__}: {exc}"
+    totals["elapsed_seconds"] = round(time.monotonic() - started, 1)
+    return totals
+
+
 def _last_pass(root: Path) -> datetime | None:
     try:
         finished = json.loads((root / _MARKER).read_text())["finished_at"]
@@ -209,6 +278,7 @@ async def run_render_reclaim_pass(catalog: CatalogClient, root: Path) -> dict:
     result: dict = {"retired_before": retired_before.isoformat()}
     result["retired"] = await reclaim_retired_render(catalog, store, retired_before=retired_before, max_rows=None)
     result["orphans"] = await sweep_orphan_render_files(catalog, store, root=root)
+    result["transcript_orphans"] = await sweep_orphan_transcript_files(catalog, store, root=root)
     result["finished_at"] = datetime.now(UTC).isoformat()
     marker = root / _MARKER
     temporary = marker.with_suffix(".tmp")
@@ -242,16 +312,19 @@ async def run_render_reclaim_loop() -> None:
                     result = await run_render_reclaim_pass(catalog, root)
                 finally:
                     await catalog.close()
-                retired, orphans = result["retired"], result["orphans"]
+                retired, orphans, chunks = result["retired"], result["orphans"], result["transcript_orphans"]
                 logger.info(
-                    "render reclaim rows=%d files=%d bytes=%d orphans=%d orphan_bytes=%d unverifiable=%d errors=%s",
+                    "render reclaim rows=%d files=%d bytes=%d orphans=%d orphan_bytes=%d transcript_orphans=%d "
+                    "transcript_orphan_bytes=%d unverifiable=%d errors=%s",
                     retired["rows_deleted"],
                     retired["files_deleted"] + orphans["files_deleted"],
                     retired["bytes_freed"] + orphans["bytes_freed"],
                     orphans["files_deleted"],
                     orphans["bytes_freed"],
-                    retired["files_unverifiable"] + orphans["files_unverifiable"],
-                    [part["error"] for part in (retired, orphans) if part.get("error")],
+                    chunks["files_deleted"],
+                    chunks["bytes_freed"],
+                    retired["files_unverifiable"] + orphans["files_unverifiable"] + chunks["files_unverifiable"],
+                    [part["error"] for part in (retired, orphans, chunks) if part.get("error")],
                 )
         except asyncio.CancelledError:
             raise
@@ -266,4 +339,5 @@ __all__ = [
     "run_render_reclaim_loop",
     "run_render_reclaim_pass",
     "sweep_orphan_render_files",
+    "sweep_orphan_transcript_files",
 ]

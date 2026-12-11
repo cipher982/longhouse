@@ -72,6 +72,7 @@ from zerg.catalogd.store_mixins._storage_render import _storage_title_obligation
 from zerg.catalogd.store_mixins._storage_render import _title_anchor_replaceable
 from zerg.catalogd.store_mixins._storage_render import _title_anchor_replaceable_clause
 from zerg.catalogd.store_mixins._storage_render import _title_auth_failure_clause
+from zerg.catalogd.store_mixins.transcript_chunks import delete_session_transcript_chunks
 from zerg.models.live_store import LiveDeviceToken
 from zerg.models.live_store import LiveHeartbeatStamp
 from zerg.models.live_store import LiveSession
@@ -157,6 +158,9 @@ class StorageMixin:
                 .where(generations.c.session_id == session_key, generations.c.state != "superseded")
                 .values(state="superseded", superseded_at=deleted_at, updated_at=deleted_at, commit_seq=commit_seq)
             ).rowcount
+            # The materialized transcript is derived and has no history to
+            # keep: its index rows go now, its objects with the orphan sweep.
+            transcript_chunks = delete_session_transcript_chunks(connection, session_key)
             retired_media_refs = connection.execute(
                 update(media_refs)
                 .where(media_refs.c.session_id == session_key, media_refs.c.state == "active")
@@ -233,6 +237,7 @@ class StorageMixin:
                 "retired_render_objects": int(retired_render or 0),
                 "retired_render_generations": int(retired_generations or 0),
                 "retired_media_refs": int(retired_media_refs or 0),
+                "transcript_chunks_removed": transcript_chunks,
                 "live_rows_removed": live_deleted,
                 "commit_seq": str(commit_seq),
             }

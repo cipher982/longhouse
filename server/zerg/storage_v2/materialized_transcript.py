@@ -108,6 +108,17 @@ def encode_order(key: Sequence[Any]) -> str:
     )
 
 
+# A from place for a writer that cannot name one cheaply: after every row, so
+# the boundary is the start of the newest stored turn.
+CURRENT_TURN = "~"
+
+
+def time_order(order_time_us: int) -> str:
+    """The place just before every row at this time: a from place for a writer that knows only when."""
+
+    return f"{order_time_us + _I64_OFFSET:016x}"
+
+
 def synthesized_order(order_time_us: int, row_id: str) -> str:
     """Where a synthesized row stands: its own time, after the real rows of that microsecond, then by id."""
 
@@ -413,16 +424,24 @@ def _covered(row: StoredRow, suffix: Suffix) -> bool:
     return False
 
 
-def plan_changes(stored: Sequence[StoredRow], suffix: Suffix) -> list[StoredRow]:
+def suffix_ids(stored: Sequence[StoredRow], suffix: Suffix) -> list[str]:
+    """The frozen id of each row the suffix served (``assign_ids`` with the suffix's own cover rule)."""
+
+    return assign_ids(suffix.rows, stored, covered=lambda row: _covered(row, suffix))
+
+
+def plan_changes(stored: Sequence[StoredRow], suffix: Suffix, *, ids: Sequence[str] | None = None) -> list[StoredRow]:
     """The new row versions a suffix implies, ``version=None``, sorted by place.
 
     A served row is new, or changes when its order, body or hidden state
     differs from its stored version. A stored, visible row the suffix covers
     and did not return becomes hidden (its last body kept, so a reader can
-    still say what it was).
+    still say what it was). ``ids`` are ``suffix_ids(stored, suffix)`` when
+    the caller already has them.
     """
 
-    ids = assign_ids(suffix.rows, stored, covered=lambda row: _covered(row, suffix))
+    if ids is None:
+        ids = suffix_ids(stored, suffix)
     by_id = {row.id: row for row in stored}
     changed: dict[str, StoredRow] = {}
     returned: set[str] = set()
@@ -443,6 +462,101 @@ def plan_changes(stored: Sequence[StoredRow], suffix: Suffix) -> list[StoredRow]
             continue
         changed[row.id] = replace(row, version=None, hidden=True)
     return sorted(changed.values(), key=lambda row: row.place)
+
+
+# ---------------------------------------------------------------- what a partial read must load
+#
+# A live commit reads only the chunks from its turn boundary to the head. The
+# diff is exact against every stored row only if each stored row that could
+# change the result is loaded too. Outside the window those are: a row holding
+# an id a new row would take (a collision), a synthesized row the suffix
+# serves again (matched by its cause), a session-scoped synthesized row
+# (``_covered`` vouches for it from anywhere), and a provider notice at a
+# position the suffix hides session-wide. Each chunk index row carries a bloom
+# filter of the keys that find such rows, and a ``pinned`` flag for chunks
+# holding a visible session-scoped row, so the catalog can name the few chunks
+# to load without the materializer reading the rest.
+
+# 2,048 bits and 7 hashes for about 64 keys a chunk: a false positive costs one
+# extra chunk read and happens with probability (1 - e^(-7*64/2048))^7, about
+# 1.2e-5 per probe per chunk. A live commit probes a few new ids against a
+# 120k-row session's ~1,900 chunks: about 0.1 extra chunk reads per commit at
+# 10 probes. Dogfood's ~131k chunks cost 256 B each, about 34 MB of index.
+FILTER_BITS = 2_048
+FILTER_HASHES = 7
+
+
+def _filter_bits(key: str) -> list[int]:
+    digest = hashlib.blake2b(key.encode("utf-8"), digest_size=16).digest()
+    first = int.from_bytes(digest[:8], "big")
+    step = int.from_bytes(digest[8:], "big") | 1
+    return [(first + index * step) % FILTER_BITS for index in range(FILTER_HASHES)]
+
+
+def chunk_filter_keys(rows: Iterable[StoredRow]) -> set[str]:
+    """The keys a chunk's filter holds: each row id, each synthesized row's cause, each provider notice's position."""
+
+    keys: set[str] = set()
+    for row in rows:
+        keys.add(row.id)
+        if row.ident[0] == "s":
+            keys.add(synthesized_probe(str(row.ident[1])))
+        else:
+            event = row.body.get("event")
+            if isinstance(event, Mapping) and event.get("interaction_kind") == "provider_notification":
+                keys.add(notice_probe(int(row.ident[7])))
+    return keys
+
+
+def synthesized_probe(projected_id: str) -> str:
+    return f"s:{projected_id}"
+
+
+def notice_probe(position: int) -> str:
+    return f"n:{position}"
+
+
+def id_filter(keys: Iterable[str]) -> bytes:
+    bits = bytearray(FILTER_BITS // 8)
+    for key in keys:
+        for bit in _filter_bits(key):
+            bits[bit >> 3] |= 1 << (bit & 7)
+    return bytes(bits)
+
+
+def filter_may_hold(data: bytes, key: str) -> bool:
+    """False means the chunk holds no such key; True means it may."""
+
+    if len(data) != FILTER_BITS // 8:
+        return True
+    return all(data[bit >> 3] & (1 << (bit & 7)) for bit in _filter_bits(key))
+
+
+def chunk_pinned(rows: Iterable[StoredRow]) -> bool:
+    """Whether a chunk holds a visible session-scoped synthesized row: every suffix covers it, wherever it starts."""
+
+    return any(not row.hidden and row.ident[0] == "s" and str(row.ident[1]).startswith(_SESSION_SCOPED_PREFIXES) for row in rows)
+
+
+def probes_for(stored_ids: set[str], suffix: Suffix, ids: Sequence[str]) -> set[str]:
+    """What to look for outside the loaded chunks before a diff against them is exact.
+
+    For each served row the loaded rows did not match: the id it was given and
+    the id the projection gave it (a stored row elsewhere holding either
+    changes the name), and for a synthesized row its cause (a stored copy
+    elsewhere is the same row). And each position whose provider notice the
+    suffix hides session-wide.
+    """
+
+    probes = {notice_probe(position) for position in suffix.hidden_positions}
+    for row_id, served in zip(ids, suffix.rows, strict=True):
+        if row_id in stored_ids:
+            continue
+        probes.add(row_id)
+        probes.add(served.projected_id)
+        if served.key is None:
+            probes.add(synthesized_probe(served.projected_id))
+    return probes
 
 
 # ---------------------------------------------------------------- chunks
@@ -569,6 +683,23 @@ def turn_boundary(stored: Sequence[StoredRow], from_order: str) -> StoredRow | N
     return visible[index]
 
 
+def branch_reach_back(entries: Iterable[Mapping[str, Any]], boundary: Sequence[Any]) -> OrderKey | None:
+    """The earliest user record before ``boundary`` that shares a parent with a user record at or after it, or None.
+
+    Claude leaves a rewind as two user records with the same parent; the read
+    marks all but the last abandoned, but only among the records it read. A
+    suffix holding the later sibling must also hold the earlier one, or the
+    earlier one keeps its stored, unabandoned row. ``entries`` are turn index
+    entries (``order_key``, ``parent_uuid``).
+    """
+
+    edge = tuple(boundary)
+    keyed = [(tuple(entry["order_key"]), entry.get("parent_uuid")) for entry in entries if entry.get("parent_uuid")]
+    later = {parent for key, parent in keyed if key >= edge}
+    earlier = [key for key, parent in keyed if key < edge and parent in later]
+    return min(earlier) if earlier else None  # type: ignore[return-value]
+
+
 def apply_rows(stored: Iterable[StoredRow], changed: Iterable[StoredRow], *, version: int) -> list[StoredRow]:
     """Stored rows after a write at ``version``: what a reader of every chunk sees."""
 
@@ -590,6 +721,7 @@ def change_set(changed: Sequence[StoredRow], *, base_revision: int, revision: in
 
 __all__ = [
     "CHUNK_ROWS",
+    "CURRENT_TURN",
     "Chunk",
     "ChunkPlan",
     "OrderKey",
@@ -599,17 +731,27 @@ __all__ = [
     "apply_rows",
     "assign_ids",
     "body_hash",
+    "branch_reach_back",
     "change_set",
+    "chunk_filter_keys",
     "chunk_object_path",
+    "chunk_pinned",
     "cursor_order_key",
     "decode_chunk",
     "encode_chunk",
     "encode_order",
+    "filter_may_hold",
+    "id_filter",
+    "notice_probe",
     "plan_changes",
+    "probes_for",
     "rechunk",
     "served_rows",
     "stored_body",
+    "suffix_ids",
+    "synthesized_probe",
     "synthesized_order",
+    "time_order",
     "turn_boundary",
     "window_key",
 ]

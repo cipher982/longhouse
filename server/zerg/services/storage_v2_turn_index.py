@@ -142,16 +142,13 @@ async def _read_index(catalogd, session_id: UUID, owner_id: int) -> dict:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.") from exc
 
 
-async def _decode_index_turns(
-    index: dict,
-    *,
-    session_id: UUID,
-    branch_mode: str,
-) -> tuple[list[dict[str, object]], str | None, int, int, bool]:
-    """Decode turns from one already-read turn index payload."""
+async def index_user_entries(index: dict, *, session_id: UUID) -> tuple[list[dict[str, object]], list[dict], int]:
+    """(user-record entries, object descriptors, objects decoded) of one already-read turn index payload.
 
-    if index.get("found") is not True or index.get("retired") is True:
-        return [], None, 0, 0, False
+    Entries are ``{event_id, order_key, parent_uuid, branch_kind, turn, preview}``,
+    from the catalog where an object recorded them and decoded where it did not.
+    """
+
     generation_id = index.get("generation_id")
     objects = [item for item in index.get("objects") or [] if isinstance(item, dict)]
 
@@ -204,6 +201,22 @@ async def _decode_index_turns(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="The immutable render generation could not be verified.",
             ) from exc
+    return entries, objects, decoded_objects
+
+
+async def _decode_index_turns(
+    index: dict,
+    *,
+    session_id: UUID,
+    branch_mode: str,
+) -> tuple[list[dict[str, object]], str | None, int, int, bool]:
+    """Decode turns from one already-read turn index payload."""
+
+    if index.get("found") is not True or index.get("retired") is True:
+        return [], None, 0, 0, False
+    generation_id = index.get("generation_id")
+    entries, objects, decoded_objects = await index_user_entries(index, session_id=session_id)
+    pending = [item for item in objects if item.get("user_turns") is None]
 
     providers = {str(item.get("provider") or "") for item in objects}
     turns = build_turns(
