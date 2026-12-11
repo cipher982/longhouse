@@ -222,26 +222,38 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS runtime-host-builder
 WORKDIR /src
 COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
+COPY runtime-host/.cargo/config.toml runtime-host/.cargo/
 COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
 COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
-COPY .cargo/config.toml .cargo/
+COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/longhouse-search-core/
+COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
-    mkdir -p runtime-host/crates/longhouse-core/src/bin runtime-host/crates/longhouse-runtime/src \
+    mkdir -p runtime-host/crates/longhouse-core/src/bin \
+             runtime-host/crates/longhouse-runtime/src \
+             runtime-host/crates/longhouse-search-core/src \
+             runtime-host/crates/longhouse-searchd/src \
     && printf '' > runtime-host/crates/longhouse-core/src/lib.rs \
+    && printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs \
-    && CARGO_TARGET_DIR=/src/target-rh cargo build --manifest-path runtime-host/Cargo.toml \
-        --locked --profile ci --bin longhouse-runtime \
-    && rm -rf runtime-host/crates/longhouse-core/src runtime-host/crates/longhouse-runtime/src
+    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs \
+    && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
+        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd \
+    && cd /src && rm -rf runtime-host/crates/longhouse-core/src \
+                         runtime-host/crates/longhouse-runtime/src \
+                         runtime-host/crates/longhouse-search-core/src \
+                         runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
-    && CARGO_TARGET_DIR=/src/target-rh cargo build --manifest-path runtime-host/Cargo.toml \
-        --locked --profile ci --bin longhouse-runtime \
+    && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
+        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-runtime /out/longhouse-runtime \
-    && /out/longhouse-runtime --help > /dev/null
+    && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
+    && /out/longhouse-runtime --help > /dev/null \
+    && /out/longhouse-searchd --help > /dev/null
 
 # =============================================================================
 # Stage 4: Production Runtime
@@ -290,9 +302,11 @@ COPY --link --chown=1000:1000 server/ /app/
 COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dist
 COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
 COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
-# Prove both Rust binaries run on this base image (glibc, loader), not only in the builders.
+COPY --link --from=runtime-host-builder /out/longhouse-searchd /usr/local/bin/longhouse-searchd
+# Prove all Rust binaries run on this base image (glibc, loader), not only in the builders.
 RUN echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
-    && /usr/local/bin/longhouse-runtime --help > /dev/null
+    && /usr/local/bin/longhouse-runtime --help > /dev/null \
+    && /usr/local/bin/longhouse-searchd --help > /dev/null
 
 # Create the durable Runtime Host data root. User uploads live below this
 # volume; application source remains immutable and replaceable.

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -61,6 +62,29 @@ def searchd_paths() -> tuple[Path, Path]:
     socket_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(socket_directory, 0o700)
     return database_path, socket_directory / "searchd.sock"
+
+
+def _resolve_rust_searchd_bin() -> Path | None:
+    """Locate the Rust `longhouse-searchd` binary unless explicitly forced to Python."""
+    if os.getenv("LONGHOUSE_SEARCHD_IMPL", "").strip().lower() == "python":
+        return None
+    override = os.getenv("LONGHOUSE_SEARCHD_BIN", "").strip()
+    if override:
+        candidate = Path(override)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    found = shutil.which("longhouse-searchd")
+    if found:
+        return Path(found)
+    installed = Path("/usr/local/bin/longhouse-searchd")
+    if installed.is_file() and os.access(installed, os.X_OK):
+        return installed
+    repo_root = Path(__file__).resolve().parents[3]
+    for profile in ("release", "ci", "debug"):
+        local = repo_root / "runtime-host" / "target" / profile / "longhouse-searchd"
+        if local.is_file() and os.access(local, os.X_OK):
+            return local
+    return None
 
 
 def _searchd_inprocess_enabled() -> bool:
@@ -325,6 +349,17 @@ class SearchdSupervisor:
             backoff = min(5.0, backoff * 2)
 
     async def _spawn_process(self) -> asyncio.subprocess.Process:
+        rust_bin = _resolve_rust_searchd_bin()
+        if rust_bin is not None:
+            return await asyncio.create_subprocess_exec(
+                str(rust_bin),
+                "--database",
+                str(self.database_path),
+                "--socket",
+                str(self.socket_path),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
         return await asyncio.create_subprocess_exec(
             sys.executable,
             "-m",

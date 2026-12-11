@@ -64,6 +64,8 @@ pub struct CatalogRpcRequest {
     pub method: String,
     pub deadline_mono_ns: String,
     pub params: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,9 +81,9 @@ pub struct CatalogRpcErrorBody {
 pub struct CatalogRpcResponse {
     pub v: u32,
     pub id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<Value>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CatalogRpcErrorBody>,
 }
 
@@ -164,7 +166,88 @@ async fn read_response_frame(
     })
 }
 
-fn monotonic_ns_now() -> u64 {
+/// Encode one `CatalogRpcResponse` as `LHR2 + u32be length + compact UTF-8 JSON`.
+pub fn encode_response_frame(
+    response: &CatalogRpcResponse,
+) -> Result<Vec<u8>, CatalogRpcClientError> {
+    let payload = serde_json::to_vec(response).map_err(|err| CatalogRpcClientError::Protocol {
+        code: "internal".to_string(),
+        message: err.to_string(),
+    })?;
+    if payload.len() > MAX_PAYLOAD_BYTES {
+        return Err(CatalogRpcClientError::FrameTooLarge);
+    }
+    let mut frame = Vec::with_capacity(HEADER_BYTES + payload.len());
+    frame.extend_from_slice(MAGIC);
+    frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    frame.extend_from_slice(&payload);
+    Ok(frame)
+}
+
+/// Read one `CatalogRpcRequest` frame from a connected Unix stream.
+/// Returns `Ok(None)` on clean EOF at frame boundary.
+pub async fn read_request_frame(
+    stream: &mut UnixStream,
+) -> Result<Option<CatalogRpcRequest>, CatalogRpcClientError> {
+    let mut header = [0u8; HEADER_BYTES];
+    let mut read = 0usize;
+    while read < HEADER_BYTES {
+        let n = stream.read(&mut header[read..]).await.map_err(|err| {
+            CatalogRpcClientError::Unavailable(format!("read request header: {err}"))
+        })?;
+        if n == 0 {
+            if read == 0 {
+                return Ok(None);
+            }
+            return Err(CatalogRpcClientError::Unavailable(
+                "truncated request header".to_string(),
+            ));
+        }
+        read += n;
+    }
+    if &header[..4] != MAGIC {
+        return Err(CatalogRpcClientError::Protocol {
+            code: "invalid_request".to_string(),
+            message: "invalid frame magic".to_string(),
+        });
+    }
+    let len = u32::from_be_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    if len > MAX_PAYLOAD_BYTES {
+        return Err(CatalogRpcClientError::FrameTooLarge);
+    }
+    let mut payload = vec![0u8; len];
+    stream
+        .read_exact(&mut payload)
+        .await
+        .map_err(|err| CatalogRpcClientError::Unavailable(format!("read request body: {err}")))?;
+    let req: CatalogRpcRequest =
+        serde_json::from_slice(&payload).map_err(|err| CatalogRpcClientError::Protocol {
+            code: "invalid_request".to_string(),
+            message: format!("invalid request JSON: {err}"),
+        })?;
+    if req.v != PROTOCOL_VERSION {
+        return Err(CatalogRpcClientError::Protocol {
+            code: "unsupported_version".to_string(),
+            message: format!("unsupported protocol version {}", req.v),
+        });
+    }
+    Ok(Some(req))
+}
+
+/// Write one `CatalogRpcResponse` frame to a connected Unix stream.
+pub async fn write_response_frame(
+    stream: &mut UnixStream,
+    response: &CatalogRpcResponse,
+) -> Result<(), CatalogRpcClientError> {
+    let frame = encode_response_frame(response)?;
+    stream
+        .write_all(&frame)
+        .await
+        .map_err(|err| CatalogRpcClientError::Unavailable(format!("write response: {err}")))
+}
+
+/// Read Linux/Unix `CLOCK_MONOTONIC` in nanoseconds (matches Python `time.monotonic_ns()`).
+pub fn monotonic_ns_now() -> u64 {
     #[cfg(unix)]
     {
         let mut ts = libc::timespec {
@@ -271,6 +354,7 @@ impl CatalogClient {
             method: method.to_string(),
             deadline_mono_ns: deadline_ns.to_string(),
             params,
+            request_id: None,
         };
         let frame = encode_request_frame(&request)?;
 
@@ -346,6 +430,7 @@ mod tests {
             method: "ping.v2".to_string(),
             deadline_mono_ns: "12345".to_string(),
             params: json!({}),
+            request_id: None,
         };
         let frame = encode_request_frame(&req).unwrap();
         assert_eq!(&frame[..4], b"LHR2");

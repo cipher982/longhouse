@@ -1,0 +1,905 @@
+//! LHR2 RPC dispatcher, strict parameter validation, writer lane, and reader pool.
+
+use crate::dense::ResidentDenseIndex;
+use crate::store::{SearchStore, StoreError};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use longhouse_core::catalog_rpc::{
+    monotonic_ns_now, CatalogRpcErrorBody, CatalogRpcRequest, CatalogRpcResponse, PROTOCOL_VERSION,
+};
+use longhouse_search_core::episodes::{
+    decode_f32_le, validate_unit_vector, VectorValidity, ACTIVE_EMBEDDING_DIMS,
+    ACTIVE_EMBEDDING_MODEL,
+};
+use longhouse_search_core::visibility::SessionScopeFilter;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::sync::{mpsc, oneshot, Mutex};
+use uuid::Uuid;
+
+type WriterJob = Box<dyn FnOnce(&mut SearchStore) + Send + 'static>;
+
+pub struct SearchDaemonState {
+    pub writer_tx: mpsc::Sender<WriterJob>,
+    pub readers: Vec<Arc<Mutex<SearchStore>>>,
+    pub worklog_reader: Arc<Mutex<SearchStore>>,
+    pub dense: Arc<ResidentDenseIndex>,
+    pub store_id: String,
+    pub schema_generation: String,
+    pub e2e_reset_enabled: bool,
+    reader_rr: std::sync::atomic::AtomicUsize,
+}
+
+impl SearchDaemonState {
+    pub fn new(
+        writer_tx: mpsc::Sender<WriterJob>,
+        readers: Vec<SearchStore>,
+        worklog_reader: SearchStore,
+        dense: Arc<ResidentDenseIndex>,
+        store_id: String,
+        schema_generation: String,
+        e2e_reset_enabled: bool,
+    ) -> Self {
+        Self {
+            writer_tx,
+            readers: readers
+                .into_iter()
+                .map(|s| Arc::new(Mutex::new(s)))
+                .collect(),
+            worklog_reader: Arc::new(Mutex::new(worklog_reader)),
+            dense,
+            store_id,
+            schema_generation,
+            e2e_reset_enabled,
+            reader_rr: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    async fn run_write<F, T>(&self, f: F) -> Result<T, StoreError>
+    where
+        F: FnOnce(&mut SearchStore) -> Result<T, StoreError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (tx, rx) = oneshot::channel();
+        let job: WriterJob = Box::new(move |store| {
+            let _ = tx.send(f(store));
+        });
+        self.writer_tx
+            .send(job)
+            .await
+            .map_err(|_| StoreError::InvalidRequest("writer lane closed".into()))?;
+        rx.await
+            .map_err(|_| StoreError::InvalidRequest("writer lane dropped".into()))?
+    }
+
+    async fn run_read<F, T>(&self, f: F) -> Result<T, StoreError>
+    where
+        F: FnOnce(&mut SearchStore) -> Result<T, StoreError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let idx = self
+            .reader_rr
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % self.readers.len();
+        let reader = Arc::clone(&self.readers[idx]);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = reader.blocking_lock();
+            f(&mut guard)
+        })
+        .await
+        .map_err(|e| StoreError::InvalidRequest(format!("reader task failed: {e}")))?
+    }
+
+    async fn run_worklog<F, T>(&self, f: F) -> Result<T, StoreError>
+    where
+        F: FnOnce(&mut SearchStore) -> Result<T, StoreError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let reader = Arc::clone(&self.worklog_reader);
+        tokio::task::spawn_blocking(move || {
+            let mut guard = reader.blocking_lock();
+            f(&mut guard)
+        })
+        .await
+        .map_err(|e| StoreError::InvalidRequest(format!("worklog task failed: {e}")))?
+    }
+
+    pub async fn dispatch(&self, req: CatalogRpcRequest) -> CatalogRpcResponse {
+        let deadline_ns: u64 = match req.deadline_mono_ns.parse() {
+            Ok(v) => v,
+            Err(_) => {
+                return err_resp(
+                    &req.id,
+                    "invalid_request",
+                    "invalid deadline_mono_ns",
+                    false,
+                    json!({}),
+                );
+            }
+        };
+        if monotonic_ns_now() > deadline_ns {
+            return err_resp(
+                &req.id,
+                "deadline_exceeded",
+                "request deadline exceeded",
+                true,
+                json!({}),
+            );
+        }
+
+        let res = self
+            .dispatch_inner(&req.method, req.params, deadline_ns)
+            .await;
+        match res {
+            Ok(val) => CatalogRpcResponse {
+                v: PROTOCOL_VERSION,
+                id: req.id,
+                result: Some(val),
+                error: None,
+            },
+            Err(err) => err.into_response(&req.id),
+        }
+    }
+
+    async fn dispatch_inner(
+        &self,
+        method: &str,
+        params: Value,
+        deadline_ns: u64,
+    ) -> Result<Value, RpcDispatchError> {
+        match method {
+            "search.ping.v2" => {
+                let mut ping = self.run_read(|s| s.ping()).await?;
+                let cov = serde_json::to_value(self.dense.coverage()).unwrap_or(json!({}));
+                if let Some(obj) = ping.as_object_mut() {
+                    obj.insert("pid".into(), Value::from(std::process::id()));
+                    obj.insert("embedding_coverage".into(), cov);
+                    obj.insert("dense_index_ready".into(), Value::Bool(self.dense.ready()));
+                }
+                Ok(ping)
+            }
+            "search.coverage.v2" => {
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                Ok(self.run_read(move |s| s.search_coverage(&owner_id)).await?)
+            }
+            "search.index.object.v2" => {
+                validate_index_object(&params)?;
+                Ok(self.run_write(move |s| s.index_object(&params)).await?)
+            }
+            "search.index.objects.v2" => {
+                let objs = params
+                    .get("objects")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| RpcDispatchError::invalid("objects must be a list"))?
+                    .clone();
+                if objs.is_empty() || objs.len() > 256 {
+                    return Err(RpcDispatchError::invalid("objects batch size out of range"));
+                }
+                for o in &objs {
+                    validate_index_object(o)?;
+                }
+                Ok(self.run_write(move |s| s.index_objects(&objs)).await?)
+            }
+            "search.index.objects.reuse.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let generation_id = req_uuid(&params, "generation_id")?;
+                let desired_revision = req_revision(&params, "desired_revision")?;
+                let object_ids: Vec<String> = params
+                    .get("object_ids")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| RpcDispatchError::invalid("object_ids must be a list"))?
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| RpcDispatchError::invalid("object_id must be string"))
+                    })
+                    .collect::<Result<_, _>>()?;
+                let after_object_id = opt_str(&params, "after_object_id").map(str::to_string);
+                let through_end = params
+                    .get("through_end")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                Ok(self
+                    .run_write(move |s| {
+                        s.reuse_indexed_objects(
+                            &session_id,
+                            &generation_id,
+                            desired_revision,
+                            &object_ids,
+                            after_object_id.as_deref(),
+                            through_end,
+                        )
+                    })
+                    .await?)
+            }
+            "search.index.publish.v2" => {
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.publish_generation(&params)?;
+                        if out.get("device_identity_changed").and_then(Value::as_bool) == Some(true)
+                        {
+                            if let Some(sid) = params.get("session_id").and_then(Value::as_str) {
+                                let _ = dense.refresh_session_from_db(&s.conn, sid);
+                            }
+                        }
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            "search.embedding.write.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                let generation_id = req_uuid(&params, "generation_id")?;
+                let revision = req_revision(&params, "revision")?;
+                let model = req_str(&params, "model")?.to_string();
+                let dims = params
+                    .get("dims")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcDispatchError::invalid("dims invalid"))?
+                    as usize;
+                if model != ACTIVE_EMBEDDING_MODEL || dims != ACTIVE_EMBEDDING_DIMS {
+                    return Err(RpcDispatchError::code(
+                        "embedding_space_mismatch",
+                        "embedding space mismatch",
+                    ));
+                }
+                let complete = params
+                    .get("complete")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| RpcDispatchError::invalid("complete must be bool"))?;
+                let desired_ordinals: Option<Vec<i64>> =
+                    match params.get("desired_episode_ordinals") {
+                        Some(Value::Null) | None => None,
+                        Some(Value::Array(arr)) => Some(
+                            arr.iter()
+                                .map(|v| {
+                                    v.as_i64()
+                                        .ok_or_else(|| RpcDispatchError::invalid("ordinal invalid"))
+                                })
+                                .collect::<Result<_, _>>()?,
+                        ),
+                        _ => {
+                            return Err(RpcDispatchError::invalid(
+                                "desired_episode_ordinals invalid",
+                            ))
+                        }
+                    };
+                if complete != desired_ordinals.is_some() {
+                    return Err(RpcDispatchError::invalid(
+                        "complete requires desired_episode_ordinals",
+                    ));
+                }
+                let raw_eps = params
+                    .get("episodes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| RpcDispatchError::invalid("episodes must be a list"))?;
+                let mut parsed_eps = Vec::with_capacity(raw_eps.len());
+                for ep in raw_eps {
+                    let ord = ep
+                        .get("episode_ordinal")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| RpcDispatchError::invalid("episode_ordinal invalid"))?;
+                    let ev_s = ep
+                        .get("event_index_start")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| RpcDispatchError::invalid("event_index_start invalid"))?;
+                    let ev_e = ep
+                        .get("event_index_end")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| RpcDispatchError::invalid("event_index_end invalid"))?;
+                    let start_us = ep
+                        .get("start_order_time_us")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| RpcDispatchError::invalid("start_order_time_us invalid"))?;
+                    let hash = req_str(ep, "content_hash")?.to_string();
+                    let b64 = req_str(ep, "embedding")?;
+                    let bytes = B64
+                        .decode(b64)
+                        .map_err(|_| RpcDispatchError::invalid("embedding must be base64"))?;
+                    let vec = decode_f32_le(&bytes, dims)
+                        .ok_or_else(|| RpcDispatchError::invalid("embedding dims mismatch"))?;
+                    match validate_unit_vector(&vec) {
+                        VectorValidity::Valid => {}
+                        VectorValidity::NonFinite => {
+                            return Err(RpcDispatchError::invalid("embedding must be finite"))
+                        }
+                        VectorValidity::Unnormalized => {
+                            return Err(RpcDispatchError::invalid(
+                                "embedding must be L2-normalized",
+                            ))
+                        }
+                    }
+                    parsed_eps.push((ord, ev_s, ev_e, start_us, hash, bytes));
+                }
+                let raw_reused = params
+                    .get("reused_episodes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| RpcDispatchError::invalid("reused_episodes must be a list"))?;
+                let mut parsed_reused = Vec::with_capacity(raw_reused.len());
+                for ep in raw_reused {
+                    let ord = ep
+                        .get("episode_ordinal")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| {
+                            RpcDispatchError::invalid("reused episode_ordinal invalid")
+                        })?;
+                    let ev_s = ep
+                        .get("event_index_start")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| {
+                            RpcDispatchError::invalid("reused event_index_start invalid")
+                        })?;
+                    let ev_e = ep
+                        .get("event_index_end")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| {
+                            RpcDispatchError::invalid("reused event_index_end invalid")
+                        })?;
+                    let start_us = ep
+                        .get("start_order_time_us")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| {
+                            RpcDispatchError::invalid("reused start_order_time_us invalid")
+                        })?;
+                    let hash = req_str(ep, "content_hash")?.to_string();
+                    parsed_reused.push((ord, ev_s, ev_e, start_us, hash));
+                }
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.write_episode_embeddings(
+                            &session_id,
+                            &owner_id,
+                            &generation_id,
+                            revision,
+                            &model,
+                            dims,
+                            complete,
+                            desired_ordinals.as_deref(),
+                            &parsed_eps,
+                            &parsed_reused,
+                        )?;
+                        if complete {
+                            let _ = dense.refresh_session_from_db(&s.conn, &session_id);
+                        }
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            "search.embedding.hashes.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let model = req_str(&params, "model")?.to_string();
+                let dims = params
+                    .get("dims")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| RpcDispatchError::invalid("dims invalid"))?;
+                if model != ACTIVE_EMBEDDING_MODEL || dims as usize != ACTIVE_EMBEDDING_DIMS {
+                    return Err(RpcDispatchError::code(
+                        "embedding_space_mismatch",
+                        "embedding space mismatch",
+                    ));
+                }
+                Ok(self
+                    .run_read(move |s| s.read_episode_embedding_hashes(&session_id, &model, dims))
+                    .await?)
+            }
+            "search.embedding.source.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let exp_gen = opt_str(&params, "expected_generation_id").map(str::to_string);
+                let exp_rev = params.get("expected_revision").and_then(|v| {
+                    if v.is_null() {
+                        None
+                    } else {
+                        v.as_str()
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .or_else(|| v.as_i64())
+                    }
+                });
+                let after = match params.get("after") {
+                    Some(Value::Null) | None => None,
+                    Some(Value::Array(a)) if a.len() == 8 => Some((
+                        a[0].as_i64()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[0] invalid"))?,
+                        a[1].as_str()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[1] invalid"))?
+                            .to_string(),
+                        a[2].as_str()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[2] invalid"))?
+                            .to_string(),
+                        a[3].as_str()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[3] invalid"))?
+                            .to_string(),
+                        a[4].as_str()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[4] invalid"))?
+                            .to_string(),
+                        a[5].as_i64()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[5] invalid"))?,
+                        a[6].as_i64()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[6] invalid"))?,
+                        a[7].as_i64()
+                            .ok_or_else(|| RpcDispatchError::invalid("after[7] invalid"))?,
+                    )),
+                    _ => {
+                        return Err(RpcDispatchError::invalid(
+                            "embedding source cursor is invalid",
+                        ))
+                    }
+                };
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcDispatchError::invalid("limit invalid"))?
+                    as usize;
+                Ok(self
+                    .run_read(move |s| {
+                        s.read_embedding_source(
+                            &session_id,
+                            exp_gen.as_deref(),
+                            exp_rev,
+                            after.as_ref(),
+                            limit,
+                            deadline_ns,
+                        )
+                    })
+                    .await?)
+            }
+            "search.embedding.query.v2" => {
+                let model = req_str(&params, "model")?;
+                let dims = params
+                    .get("dims")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcDispatchError::invalid("dims invalid"))?
+                    as usize;
+                if model != self.dense.model || dims != self.dense.dims {
+                    return Err(RpcDispatchError::code(
+                        "embedding_space_mismatch",
+                        "the requested embedding model or dimensions do not match the resident index",
+                    ));
+                }
+                let owner_id = req_str(&params, "owner_id")?;
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcDispatchError::invalid("limit invalid"))?
+                    as usize;
+                let b64 = req_str(&params, "query_embedding")?;
+                let bytes = B64
+                    .decode(b64)
+                    .map_err(|_| RpcDispatchError::invalid("query_embedding must be base64"))?;
+                let mut query = decode_f32_le(&bytes, dims)
+                    .ok_or_else(|| RpcDispatchError::invalid("query_embedding dims mismatch"))?;
+                if !query.iter().all(|x| x.is_finite()) {
+                    return Err(RpcDispatchError::invalid("query_embedding must be finite"));
+                }
+                let norm: f64 = query
+                    .iter()
+                    .map(|&x| (x as f64) * (x as f64))
+                    .sum::<f64>()
+                    .sqrt();
+                if norm <= 1e-6 {
+                    return Err(RpcDispatchError::invalid("query vector must be nonzero"));
+                }
+                let inv = (1.0 / norm) as f32;
+                for x in &mut query {
+                    *x *= inv;
+                }
+                let exclude_envs: Option<Vec<String>> = params
+                    .get("exclude_environments")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    });
+                let filter = SessionScopeFilter {
+                    owner_id,
+                    device_id: opt_str(&params, "device_id"),
+                    project: opt_str(&params, "project"),
+                    provider: opt_str(&params, "provider"),
+                    environment: opt_str(&params, "environment"),
+                    exclude_environments: exclude_envs.as_deref(),
+                    since_iso: opt_str(&params, "since_iso"),
+                    include_origin_hidden: params
+                        .get("include_origin_hidden")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    include_test: params
+                        .get("include_test")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                };
+                let hits = self.dense.search(&query, &filter, limit).map_err(|code| {
+                    if code == "embedding_coverage_incomplete" {
+                        RpcDispatchError::with_details(
+                            code,
+                            "the active embedding corpus is incomplete",
+                            serde_json::to_value(self.dense.coverage()).unwrap_or(json!({})),
+                        )
+                    } else {
+                        RpcDispatchError::code(code, "the resident vector index is not loaded")
+                    }
+                })?;
+                let results: Vec<Value> = hits
+                    .into_iter()
+                    .map(|h| {
+                        json!({
+                            "session_id": h.session_id,
+                            "episode_ordinal": h.episode_ordinal,
+                            "score": h.score,
+                            "event_index_start": h.event_index_start,
+                            "event_index_end": h.event_index_end,
+                            "generation_id": h.generation_id,
+                            "start_order_time_us": if h.start_order_time_us < 0 { Value::Null } else { Value::from(h.start_order_time_us) },
+                            "device_id": h.device_id,
+                            "project": h.project,
+                            "provider": h.provider,
+                            "started_at": h.started_at,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "results": results,
+                    "coverage": self.dense.coverage(),
+                    "store_id": self.store_id,
+                    "schema_generation": self.schema_generation,
+                }))
+            }
+            "search.query.v2" => {
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                let device_id = opt_str(&params, "device_id").map(str::to_string);
+                let query = req_str(&params, "query")?.to_string();
+                let project = opt_str(&params, "project").map(str::to_string);
+                let provider = opt_str(&params, "provider").map(str::to_string);
+                let environment = opt_str(&params, "environment").map(str::to_string);
+                let window_start_us = params.get("window_start_us").and_then(Value::as_i64);
+                let window_end_us = params.get("window_end_us").and_then(Value::as_i64);
+                let limit = params
+                    .get("limit")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| RpcDispatchError::invalid("limit invalid"))?
+                    as usize;
+                let include_snippets = params
+                    .get("include_snippets")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let include_origin_hidden = params
+                    .get("include_origin_hidden")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let include_test = params
+                    .get("include_test")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                Ok(self
+                    .run_read(move |s| {
+                        s.search(
+                            &owner_id,
+                            device_id.as_deref(),
+                            &query,
+                            project.as_deref(),
+                            provider.as_deref(),
+                            environment.as_deref(),
+                            window_start_us,
+                            window_end_us,
+                            limit,
+                            include_snippets,
+                            include_origin_hidden,
+                            include_test,
+                            deadline_ns,
+                        )
+                    })
+                    .await?)
+            }
+            "search.context.v2" => {
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                let session_id = req_uuid(&params, "session_id")?;
+                let generation_id = req_uuid(&params, "generation_id")?;
+                let search_event_id = params.get("search_event_id").and_then(Value::as_i64);
+                let start_order_time_us = params.get("start_order_time_us").and_then(Value::as_i64);
+                if search_event_id.is_some() == start_order_time_us.is_some() {
+                    return Err(RpcDispatchError::invalid(
+                        "exactly one of search_event_id or start_order_time_us is required",
+                    ));
+                }
+                let before_turns = params
+                    .get("before_turns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let after_turns = params
+                    .get("after_turns")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as usize;
+                let max_content_bytes = params
+                    .get("max_content_bytes")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(2000) as usize;
+                Ok(self
+                    .run_read(move |s| {
+                        s.recall_context(
+                            &owner_id,
+                            &session_id,
+                            &generation_id,
+                            search_event_id,
+                            start_order_time_us,
+                            before_turns,
+                            after_turns,
+                            max_content_bytes,
+                            deadline_ns,
+                        )
+                    })
+                    .await?)
+            }
+            "worklog.day.v2" => {
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                let window_start_us = params
+                    .get("window_start_us")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| RpcDispatchError::invalid("window_start_us invalid"))?;
+                let window_end_us = params
+                    .get("window_end_us")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| RpcDispatchError::invalid("window_end_us invalid"))?;
+                let include_test = params
+                    .get("include_test")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let section = req_str(&params, "section")?.to_string();
+                let snapshot_id = opt_str(&params, "snapshot_id").map(str::to_string);
+                let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+                Ok(self
+                    .run_worklog(move |s| {
+                        s.worklog_day(
+                            &owner_id,
+                            window_start_us,
+                            window_end_us,
+                            include_test,
+                            &section,
+                            snapshot_id.as_deref(),
+                            offset,
+                            limit,
+                            deadline_ns,
+                        )
+                    })
+                    .await?)
+            }
+            "worklog.snapshot.release.v2" => {
+                let snapshot_id = req_uuid(&params, "snapshot_id")?;
+                let owner_id = req_str(&params, "owner_id")?.to_string();
+                Ok(self
+                    .run_worklog(move |s| Ok(s.release_worklog_snapshot(&snapshot_id, &owner_id)))
+                    .await?)
+            }
+            "search.session.reclassify_origin.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let origin_kind = req_str(&params, "origin_kind")?.to_string();
+                if !matches!(origin_kind.as_str(), "hatch_automation" | "test_or_canary") {
+                    return Err(RpcDispatchError::invalid("origin_kind invalid"));
+                }
+                let observed_at = opt_str(&params, "observed_at").map(str::to_string);
+                let seq = params
+                    .get("source_commit_seq")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.reclassify_session_origin(
+                            &session_id,
+                            &origin_kind,
+                            observed_at.as_deref(),
+                            seq,
+                        )?;
+                        let _ = dense.refresh_session_from_db(&s.conn, &session_id);
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            "search.session.reconcile_visibility.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let sys_hidden = params
+                    .get("system_hidden")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| RpcDispatchError::invalid("system_hidden invalid"))?;
+                let test_vis = params
+                    .get("test_scope_visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let user_hidden = params
+                    .get("user_hidden_from_timeline")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        RpcDispatchError::invalid("user_hidden_from_timeline invalid")
+                    })?;
+                let seq = params
+                    .get("source_commit_seq")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.reconcile_session_visibility(
+                            &session_id,
+                            sys_hidden,
+                            test_vis,
+                            user_hidden,
+                            seq,
+                        )?;
+                        let _ = dense.refresh_session_from_db(&s.conn, &session_id);
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            "search.session.delete.v2" => {
+                let session_id = req_uuid(&params, "session_id")?;
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.delete_session(&session_id)?;
+                        if out.get("changed").and_then(Value::as_bool) == Some(true) {
+                            let _ = dense.refresh_session_from_db(&s.conn, &session_id);
+                        }
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            "test.user_data.reset.v2" if self.e2e_reset_enabled => {
+                let dense = Arc::clone(&self.dense);
+                Ok(self
+                    .run_write(move |s| {
+                        let out = s.reset_e2e_user_data()?;
+                        let _ = dense.refresh_from_db(&s.conn);
+                        Ok(out)
+                    })
+                    .await?)
+            }
+            _ => Err(RpcDispatchError::code(
+                "unknown_method",
+                "searchd method is unknown",
+            )),
+        }
+    }
+}
+
+struct RpcDispatchError {
+    code: String,
+    message: String,
+    retryable: bool,
+    details: Value,
+}
+
+impl RpcDispatchError {
+    fn invalid(msg: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_request".into(),
+            message: msg.into(),
+            retryable: false,
+            details: json!({}),
+        }
+    }
+
+    fn code(code: impl Into<String>, msg: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: msg.into(),
+            retryable: false,
+            details: json!({}),
+        }
+    }
+
+    fn with_details(code: impl Into<String>, msg: impl Into<String>, details: Value) -> Self {
+        Self {
+            code: code.into(),
+            message: msg.into(),
+            retryable: false,
+            details,
+        }
+    }
+
+    fn into_response(self, id: &str) -> CatalogRpcResponse {
+        err_resp(id, &self.code, &self.message, self.retryable, self.details)
+    }
+}
+
+impl From<StoreError> for RpcDispatchError {
+    fn from(err: StoreError) -> Self {
+        match err {
+            StoreError::InvalidRequest(m) => Self::invalid(m),
+            StoreError::DeadlineExceeded => Self {
+                code: "deadline_exceeded".into(),
+                message: "search read deadline exceeded".into(),
+                retryable: true,
+                details: json!({}),
+            },
+            StoreError::RecordTooLarge(m) => Self::code("record_too_large", m),
+            StoreError::WorklogSnapshot { code, message } => Self {
+                code: code.into(),
+                message,
+                retryable: matches!(code, "snapshot_capacity" | "stale_snapshot"),
+                details: json!({}),
+            },
+            StoreError::Sqlite(e) => Self {
+                code: "internal".into(),
+                message: format!("sqlite error: {e}"),
+                retryable: false,
+                details: json!({}),
+            },
+        }
+    }
+}
+
+fn err_resp(
+    id: &str,
+    code: &str,
+    message: &str,
+    retryable: bool,
+    details: Value,
+) -> CatalogRpcResponse {
+    CatalogRpcResponse {
+        v: PROTOCOL_VERSION,
+        id: id.to_string(),
+        result: None,
+        error: Some(CatalogRpcErrorBody {
+            code: code.to_string(),
+            message: message.to_string(),
+            retryable,
+            retry_after_ms: None,
+            details,
+        }),
+    }
+}
+
+fn req_str<'a>(val: &'a Value, key: &str) -> Result<&'a str, RpcDispatchError> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| RpcDispatchError::invalid(format!("{key} must be a non-empty string")))
+}
+
+fn opt_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn req_uuid(val: &Value, key: &str) -> Result<String, RpcDispatchError> {
+    let raw = req_str(val, key)?;
+    Uuid::parse_str(raw)
+        .map(|u| u.to_string())
+        .map_err(|_| RpcDispatchError::invalid(format!("{key} must be a valid UUID")))
+}
+
+fn req_revision(val: &Value, key: &str) -> Result<i64, RpcDispatchError> {
+    match val.get(key) {
+        Some(Value::String(s)) => s.parse::<i64>().ok().filter(|&v| v >= 0).ok_or_else(|| {
+            RpcDispatchError::invalid(format!("{key} must be a decimal i63 string"))
+        }),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .filter(|&v| v >= 0)
+            .ok_or_else(|| RpcDispatchError::invalid(format!("{key} invalid"))),
+        _ => Err(RpcDispatchError::invalid(format!(
+            "{key} must be a decimal i63 string"
+        ))),
+    }
+}
+
+fn validate_index_object(val: &Value) -> Result<(), RpcDispatchError> {
+    let _ = req_uuid(val, "session_id")?;
+    let _ = req_uuid(val, "generation_id")?;
+    let obj_id = req_str(val, "object_id")?;
+    if obj_id.len() != 64
+        || !obj_id
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(RpcDispatchError::invalid(
+            "object_id must be a lowercase SHA-256 hash",
+        ));
+    }
+    let _ = req_revision(val, "desired_revision")?;
+    let _ = req_str(val, "provider")?;
+    Ok(())
+}

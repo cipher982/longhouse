@@ -1,0 +1,28 @@
+[package]
+name = "longhouse-searchd"
+version = "0.1.88"
+edition = "2021"
+description = "Rust searchd daemon: LHR2 UDS RPC server, SQLite FTS5 store, resident dense vector index, and render hydrator"
+license = "Apache-2.0"
+
+[[bin]]
+name = "longhouse-searchd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+libc = "0.2"
+longhouse-core = { path = "../longhouse-core" }
+longhouse-search-core = { path = "../longhouse-search-core" }
+parking_lot = "0.12"
+rusqlite = { version = "0.40", default-features = false, features = ["bundled", "cache", "fallible_uint", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+uuid = { version = "1", features = ["v4"] }
+zstd = { version = "0.13", default-features = false }

@@ -938,6 +938,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-search-core/src/ranking.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "scripts/ci/perf-soak.py",
       "providers": [
         "claude",

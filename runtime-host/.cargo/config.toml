@@ -1,0 +1,6 @@
+# Cargo settings for the Rust Runtime Host workspace (runtime-host/Cargo.toml).
+# Overrides the repo-root `.cargo/config.toml` (which strips FTS5/DBSTAT for engine/)
+# because `longhouse-searchd` and `longhouse-catalogd` require FTS5 and DBSTAT.
+
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_DBSTAT_VTAB"

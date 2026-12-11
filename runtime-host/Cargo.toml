@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/longhouse-core",
     "crates/longhouse-runtime",
+    "crates/longhouse-search-core",
+    "crates/longhouse-searchd",
 ]
 
 [profile.ci]
