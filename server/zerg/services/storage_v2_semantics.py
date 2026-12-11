@@ -31,6 +31,7 @@ from zerg.provider_contract.provider_interaction_semantics import provider_reaso
 from zerg.provider_contract.provider_interaction_semantics import seed_provider_interaction_sequence_context
 from zerg.provider_contract.provider_interaction_semantics import use_json_decoder
 from zerg.services.raw_object_workers import RawObjectWorkerPool
+from zerg.services.transcript_materializer import place_of_key
 from zerg.storage_v2.raw_objects import RawObjectSpec
 from zerg.storage_v2.render_objects import SEMANTIC_PROJECTION_VERSION
 from zerg.storage_v2.render_objects import RenderObjectSpec
@@ -661,7 +662,7 @@ async def repair_storage_session_semantic_projection(
     owner_id: str,
     generation_id: str,
     replay_below: int = 1,
-    changed: dict[str, int] | None = None,
+    changed: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Replay render objects from raw and make their classification final.
 
@@ -814,6 +815,11 @@ async def repair_storage_session_semantic_projection(
                     spec=recovered_spec,
                 )
                 counts["resealed"] += 1
+                # Where the earliest resealed row stands: the materializer's from place.
+                place = place_of_key(item.get("first_order_key"))
+                if place is not None:
+                    held = counts.get("resealed_from")
+                    counts["resealed_from"] = place if held is None else min(held, place)
             corrections.append(
                 {
                     "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,

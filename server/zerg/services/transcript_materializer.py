@@ -92,6 +92,31 @@ def earliest_place(places: Sequence[str | None]) -> str | None:
     return min(place for place in places if place is not None)
 
 
+# Commits that can move rows anywhere in the session: materialize all of it.
+_WHOLE_SESSION_COMMITS = frozenset({"new_transcript", "new_generation", "source_replaced"})
+
+
+def ingest_from_place(
+    committed: dict[str, Any], render_manifest: dict[str, Any] | None, provider_facts: Sequence[dict[str, Any]] | None
+) -> str | None:
+    """Where an ingest commit can first change the transcript.
+
+    Its render's first row, or the earliest of its provider facts (a turn end,
+    an API error, a background task notice, placed by time); the whole
+    session when the commit started the transcript, replaced the generation
+    or replaced a source (``render_append`` of ``storage.raw_object.commit.v2``).
+    """
+
+    append = committed.get("render_append")
+    if isinstance(append, str) and append in _WHOLE_SESSION_COMMITS:
+        return None
+    places: list[str | None] = []
+    if render_manifest is not None:
+        places.append(place_of_key(render_manifest.get("first_order_key")) or CURRENT_TURN)
+    places.extend(place_at(fact.get("at")) for fact in provider_facts or () if isinstance(fact, dict))
+    return earliest_place(places) if places else CURRENT_TURN
+
+
 def _earlier(held: str | None, new: str | None) -> str | None:
     return None if held is None or new is None else min(held, new)
 
@@ -306,6 +331,7 @@ __all__ = [
     "earliest_place",
     "enqueue_transcript",
     "get_transcript_materializer",
+    "ingest_from_place",
     "place_at",
     "place_of_key",
     "publish_transcript_changes",

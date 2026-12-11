@@ -63,6 +63,9 @@ from zerg.services.shape_canary import canary as shape_canary
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryError
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryPermanentError
 from zerg.services.storage_v2_semantics import enrich_render_interaction_kinds
+from zerg.services.transcript_materializer import CURRENT_TURN
+from zerg.services.transcript_materializer import enqueue_transcript
+from zerg.services.transcript_materializer import ingest_from_place
 from zerg.speed.transcript_latency import SERVER_MS_HEADER
 from zerg.speed.transcript_latency import SHIP_TRACE_HEADER
 from zerg.speed.transcript_latency import ShipTrace
@@ -906,8 +909,7 @@ async def put_storage_v2_media(
         if result.get("created") is True:
             _record_committed_storage_bytes(int(sealed.byte_size), source_bytes=int(sealed.byte_size))
         if result.get("changed"):
-            for affected_session_id in result.get("affected_session_ids") or ():
-                _publish_storage_ingest_wake(session_id=str(affected_session_id), provider="", events_inserted=0)
+            _announce_media_arrival(result.get("affected_session_ids") or ())
     except CatalogRemoteError as exc:
         _raise_catalog_error(exc)
     except CatalogUnavailable as exc:
@@ -1376,6 +1378,15 @@ class _CommitTimer:
         logger.warning("storage_envelope_commit took %.0fms: %s lane=%s", total_ms, breakdown, lane)
 
 
+def _announce_media_arrival(session_ids) -> None:
+    """Wake the pages of sessions whose rows name an image that just arrived, and re-materialize those rows."""
+
+    for session_id in session_ids:
+        _publish_storage_ingest_wake(session_id=str(session_id), provider="", events_inserted=0)
+        # The rows naming the image are not known here; they are almost always the newest.
+        enqueue_transcript(session_id, CURRENT_TURN)
+
+
 def _publish_storage_ingest_wake(
     *,
     session_id: str,
@@ -1592,6 +1603,7 @@ async def _commit_admitted_envelope(
                         provider=spec.provider,
                         events_inserted=0,
                     )
+                    enqueue_transcript(spec.session_id, ingest_from_place({}, None, parsed["provider_facts"]))
                 replayed_title = _select_provider_title(parsed["provider_facts"])
                 if replayed_title is not None:
                     await _apply_provider_title(
@@ -1823,6 +1835,11 @@ async def _commit_admitted_envelope(
                     media_refs=parsed["media_refs"],
                 ),
             )
+            enqueue_transcript(spec.session_id, ingest_from_place(committed, render_manifest, parsed["provider_facts"]))
+            if isinstance(parent_session_id, str) and parent_session_id and parent_session_id != str(spec.session_id):
+                # A child's delegation state is shown on the parent's rows of
+                # the turn that is running it; the parent cannot name the row.
+                enqueue_transcript(parent_session_id, CURRENT_TURN)
         timer.log_if_slow(lane)
         return committed_receipt
     except CatalogRemoteError as exc:

@@ -77,7 +77,15 @@ async def finish_input_receipt(
         catalogd = get_catalogd_client()
         if catalogd is None:
             return False
-        await catalogd.call("session.input.finish.v2", params, timeout_seconds=1.0)
+        result = await catalogd.call("session.input.finish.v2", params, timeout_seconds=1.0)
+        receipt = result.get("receipt") if isinstance(result, dict) else None
+        if isinstance(receipt, dict):
+            from zerg.services.transcript_materializer import enqueue_transcript
+            from zerg.services.transcript_materializer import place_at
+
+            # A link gives the delivered prompt its origin; a failure is a row of
+            # its own (session-scoped, so any place reaches it).
+            enqueue_transcript(receipt.get("session_id"), place_at(receipt.get("durable_event_at") or receipt.get("created_at")))
         return True
 
     try:

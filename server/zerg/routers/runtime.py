@@ -141,6 +141,23 @@ async def _admit_rejected_runtime_body(request: Request) -> None:
         enforce_runtime_request_lane(request, lifecycle=False)
 
 
+# Runtime events that change what a transcript shows: a run's terminal signal
+# (its end, a crash, a user close) and a Console invocation's stop notice.
+_TRANSCRIPT_EVENT_KINDS = frozenset({"terminal_signal", "invocation_closed"})
+
+
+def _enqueue_transcript_events(events_by_session: dict[str, list]) -> None:
+    """Re-materialize each session from the earliest applied event that ends a run or closes an invocation."""
+
+    from zerg.services.transcript_materializer import enqueue_transcript
+    from zerg.services.transcript_materializer import place_at
+
+    for session_id, session_events in events_by_session.items():
+        ended = [event.occurred_at for event in session_events if event.kind in _TRANSCRIPT_EVENT_KINDS]
+        if ended:
+            enqueue_transcript(session_id, place_at(min(ended)))
+
+
 router = APIRouter(prefix="/agents/runtime", tags=["agents"], route_class=_RuntimeBatchRoute)
 _catalog_db_dependency = catalog_db_dependency()
 
@@ -246,6 +263,7 @@ async def apply_runtime_observation_batch(
                 if event.session_id is None or event.runtime_key not in updated_runtime_keys:
                     continue
                 events_by_session.setdefault(str(event.session_id), []).append(event)
+            _enqueue_transcript_events(events_by_session)
             for session_id, session_events in events_by_session.items():
                 event = next(
                     (candidate for candidate in reversed(session_events) if _canary_runtime_marker(candidate) is not None),

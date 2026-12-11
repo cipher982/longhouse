@@ -408,7 +408,8 @@ class AccountsMixin:
                 else:
                     connection.execute(update(table).where(*where).values(woke_at=woke_at, received_at=received_at))
             commit_seq = _advance_commit_seq(connection, received_at)
-        return {"recorded": recorded, "commit_seq": str(commit_seq)}
+            affected = _sessions_working_across(connection, owner_id=owner_id, device_id=device_id, sleeps=sleeps) if sleeps else []
+        return {"recorded": recorded, "commit_seq": str(commit_seq), "affected_session_ids": affected}
 
     def read_machine_sleeps(self, *, owner_id: int, device_id: str, since: datetime, limit: int) -> dict[str, Any]:
         """Sleeps of one machine that ended at or after ``since``, oldest first."""
@@ -1289,3 +1290,36 @@ class AccountsMixin:
                 "revoked_at": now.isoformat(),
                 "commit_seq": str(commit_seq),
             }
+
+
+# A transcript shows a sleep only next to work done up to this long before it
+# (``_SLEEP_RECENT_WORK`` in ``zerg.services.storage_v2_workspace``).
+_SLEEP_RECENT_WORK = timedelta(minutes=15)
+_SLEEP_AFFECTED_LIMIT = 500
+
+
+def _sessions_working_across(connection, *, owner_id: int, device_id: str, sleeps: list[tuple[datetime, datetime]]) -> list[str]:
+    """Sessions of this machine whose transcript may show one of these sleeps: started before a wake, active near a sleep.
+
+    The transcript materializer re-reads them (``zerg.services.transcript_materializer``).
+    """
+
+    from zerg.catalogd.models import StorageSession
+    from zerg.models.live_store import LiveSessionCatalog
+
+    catalog = LiveSessionCatalog.__table__
+    storage = StorageSession.__table__
+    earliest = min(_as_aware_utc(slept_at) for slept_at, _woke in sleeps) - _SLEEP_RECENT_WORK
+    latest = max(_as_aware_utc(woke_at) for _slept, woke_at in sleeps)
+    rows = connection.execute(
+        select(catalog.c.session_id)
+        .join(storage, storage.c.session_id == catalog.c.session_id)
+        .where(
+            catalog.c.device_id == device_id,
+            storage.c.owner_id == str(owner_id),
+            catalog.c.started_at <= latest,
+            func.coalesce(catalog.c.last_activity_at, storage.c.last_activity_at) >= earliest,
+        )
+        .limit(_SLEEP_AFFECTED_LIMIT)
+    ).all()
+    return [str(row[0]) for row in rows]

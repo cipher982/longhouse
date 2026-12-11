@@ -128,6 +128,15 @@ class ConsoleTurnInterrupt:
 INVOCATION_CLEANUP_OUTCOMES = frozenset({"complete", "survivors", "unverified"})
 
 
+def _enqueue_failed_turn(session_id: UUID | str) -> None:
+    """A failed Console turn is a row of its own (a receipt failure, session-scoped): the materializer re-reads the head."""
+
+    from zerg.services.transcript_materializer import CURRENT_TURN
+    from zerg.services.transcript_materializer import enqueue_transcript
+
+    enqueue_transcript(session_id, CURRENT_TURN)
+
+
 async def _record_invocation_close_from_reply(
     catalog,
     *,
@@ -175,6 +184,11 @@ async def _record_invocation_close_from_reply(
             {"events": [event.model_dump(mode="json")]},
             timeout_seconds=1.0,
         )
+        from zerg.services.transcript_materializer import enqueue_transcript
+        from zerg.services.transcript_materializer import place_at
+
+        # The stop notice is a row placed when the invocation closed.
+        enqueue_transcript(session_id, place_at(event.occurred_at))
     except Exception:
         # The engine's retained close event remains the durable retry path.
         logger.warning("Failed to record Console invocation close notice from its reply", exc_info=True)
@@ -1051,6 +1065,8 @@ async def _dispatch_committed_turn(
             }
         },
     )
+    if state == SESSION_TURN_STATE_FAILED:
+        _enqueue_failed_turn(session_id)
     persisted_turn = dict(update_result.get("turn") or {})
     state = str(persisted_turn.get("state") or state)
     if update_result.get("applied") is False:
@@ -1357,6 +1373,8 @@ async def dispatch_catalog_claimed_turn(
             }
         },
     )
+    if state == SESSION_TURN_STATE_FAILED:
+        _enqueue_failed_turn(session_id)
     persisted_turn = dict(update_result.get("turn") or {})
     state = str(persisted_turn.get("state") or state)
     if update_result.get("applied") is False:
@@ -1589,7 +1607,7 @@ async def _mark_catalog_start_failed(
     device_id: str,
     error: str,
 ) -> dict[str, object]:
-    return await catalog.call(
+    result = await catalog.call(
         "session.console.turn.update.v2",
         {
             "turn": {
@@ -1608,3 +1626,5 @@ async def _mark_catalog_start_failed(
             }
         },
     )
+    _enqueue_failed_turn(session_id)
+    return result

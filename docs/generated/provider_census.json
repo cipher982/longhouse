@@ -2734,6 +2734,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_transcript_materializer_hooks.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_transcript_revision_sync.py",
       "providers": [
         "claude",

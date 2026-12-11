@@ -7,6 +7,7 @@ import logging
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from typing import Any
 from uuid import uuid4
 
 from zerg.catalogd.client import CatalogClient
@@ -128,7 +129,7 @@ class SemanticV2Projector:
             raise RuntimeError("Claude semantic projection is waiting for its current render generation")
         from zerg.services.session_pubsub import publish_session_transcript_rewrite
 
-        changed: dict[str, int] = {}
+        changed: dict[str, Any] = {}
         try:
             repaired = await repair_storage_session_semantic_projection(
                 catalog=self.catalog,
@@ -148,6 +149,11 @@ class SemanticV2Projector:
             # wake still follow what the page holds.
             if changed.get("resealed") or changed.get("rows_changed"):
                 publish_session_transcript_rewrite(session_id=session_id, provider="claude", source="semantic_projection")
+                from zerg.services.transcript_materializer import CURRENT_TURN
+                from zerg.services.transcript_materializer import enqueue_transcript
+
+                # From the earliest resealed object; a corrected count alone moves no row.
+                enqueue_transcript(session_id, changed.get("resealed_from") if changed.get("resealed") else CURRENT_TURN)
         if repaired.get("complete") is not True:
             raise RuntimeError("semantic projection repair did not converge")
         # A Claude session owes an AI title only once its semantic projection

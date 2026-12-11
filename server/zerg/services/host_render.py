@@ -478,6 +478,13 @@ async def host_rebuild_session(
         await _link_sends(catalog, session_id, link_candidates)
     if result["written"] and result["current"]:
         _wake_clients(session_id, provider=str(inputs.get("provider") or ""))
+    if result["current"] and (result["written"] or link_candidates):
+        from zerg.services.transcript_materializer import CURRENT_TURN
+        from zerg.services.transcript_materializer import enqueue_transcript
+
+        # A rebuilt generation can move any row: the whole session. Links
+        # alone change only the linked prompts, almost always the newest.
+        enqueue_transcript(session_id, None if result["written"] else CURRENT_TURN)
     logger.info(
         "host render session=%s generation=%s objects=%d written=%d current=%s unrebuilt_epochs=%d",
         session_id,
