@@ -44,7 +44,8 @@ let abortedByOwner
 // this copy records the delivery when it does.
 const awaitingTurn = new Map()
 // The owner's slash command this copy is running, until it either starts a
-// model turn (a prompt command such as /init, a skill) or finishes without one.
+// model turn (a prompt command such as /init, a skill), finishes without one,
+// or is reported submitted (still running past the refusal window).
 let runningCommand
 
 async function engineRun($, args, options) {
@@ -188,6 +189,10 @@ async function runCommand($, id, name, args) {
   if (over || running.settled) return
   // Still running: the watcher goes on to the next input meanwhile, as it does
   // for a queued prompt, and the outcome is recorded when the command ends.
+  // From here a turn that starts is not this command's: an owner prompt, a
+  // terminal prompt or a wake can open one while /compact runs, and claiming
+  // it would pin that turn on the command and drop the command's own outcome.
+  if (runningCommand === running) runningCommand = undefined
   reported = ack($, id, 'submitted')
   await reported
 }

@@ -331,6 +331,31 @@ describe("Longhouse Claude mod", () => {
     ]);
   });
 
+  it("never pins another turn on a long command that is still running", async () => {
+    // An owner prompt, a terminal prompt or a wake can open a turn while /compact runs.
+    let finish: () => void = () => undefined;
+    const compaction = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const mod = await loadMod([line({ id: "cmd-7", kind: "send", text: "/compact", state: "pending" })], {
+      commands: ["compact"],
+      runCommand: async () => {
+        await compaction;
+        return { text: "" };
+      },
+    });
+    await mod.fire("session.start");
+    await mod.settle();
+    await mod.fire("turn.start", { turnId: "turn-other", text: "typed in the terminal" });
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(mod.acks()).toEqual([
+      "claim --id cmd-7 --session session-1",
+      "ack --id cmd-7 --state submitted --session session-1",
+      "ack --id cmd-7 --state command_ran --detail compact --session session-1",
+    ]);
+  });
+
   it("reports a command Claude Code refused at once as failed, never as submitted", async () => {
     const mod = await loadMod([line({ id: "cmd-6", kind: "send", text: "/compact", state: "pending" })], {
       commands: ["compact"],
