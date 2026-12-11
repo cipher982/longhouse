@@ -160,6 +160,23 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   add("frames dropping live work", dropped.length, 0, "frames", first(dropped));
   add("frames with live work missing from the transcript", unshown.length, 0, "frames", first(unshown));
 
+  // 5b. A message the host served is drawn promptly: within 1.5 s of drawing time after its commit (a wait for a
+  // missing revision, a read and a frame), never parked until a later commit or the once-a-minute full read.
+  const late: Array<{ t: number; what: string }> = [];
+  for (const x of truth) {
+    if (x.step.kind !== "ingest" || x.step.served === false) continue;
+    for (const item of x.step.items) {
+      const event = item.event;
+      if (!event || event.role !== "assistant" || event.tool_name || !event.content_text?.trim()) continue;
+      const want = squash(event.content_text).slice(0, 40);
+      const since = drawnSince(x.t);
+      const at = frames.findIndex((f) => f.t >= x.t && f.rows.some((r) => squash(r.text).includes(want)));
+      if (at < 0) late.push({ t: frames[frames.length - 1].t, what: `"${want}" never drawn` });
+      else if (since(at) > 1_500) late.push({ t: frames[at].t, what: `"${want}" drawn ${Math.round(since(at))} ms after its commit` });
+    }
+  }
+  add("served messages drawn late", late.length, 0, "rows", first(late));
+
   // 6. The page does not pile up: at most one row of work between two messages.
   let pile = 0;
   let pileAt: string | undefined;

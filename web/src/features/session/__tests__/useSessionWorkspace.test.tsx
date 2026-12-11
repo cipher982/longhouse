@@ -760,6 +760,7 @@ describe("useSessionWorkspace", () => {
       });
     beforeEach(() => {
       held = 10;
+      queryClientMocks.invalidateQueries.mockReset();
       agentSessionMocks.heldTranscriptRevision.mockImplementation(() => held);
       // A read brings the held tail up to the newest revision the test reported.
       agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => Promise.resolve(true));
@@ -886,6 +887,52 @@ describe("useSessionWorkspace", () => {
       await wait(4_200);
       expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
     }, 15_000);
+
+    it("reads the whole tail next when a read lands and leaves the page behind", async () => {
+      // Dogfood 2026-12-11: a delta read that could not move the held tail
+      // (held rows the server no longer served) was repeated once a second for
+      // up to a minute while pushed rows waited on it.
+      const handlers = capture();
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
+      await flush();
+      await wait(1_100);
+      const calls = agentSessionMocks.refreshAgentSessionProjectionTail.mock.calls as unknown as Array<[unknown, string, { whole?: boolean }?]>;
+      expect(calls.map((call) => call[2]?.whole ?? false)).toEqual([false, true]);
+      // A whole read that falls short too backs off instead of spinning.
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 11;
+        return Promise.resolve(true);
+      });
+      await wait(1_000);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      await wait(1_100);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+      await wait(2_200);
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(3);
+    }, 10_000);
+
+    it("does not hold the transcript round for the subagent list", async () => {
+      const handlers = capture();
+      // The subagent list read hangs (it has no deadline of its own).
+      queryClientMocks.invalidateQueries.mockImplementation((filters?: unknown) => {
+        const key = (filters as { queryKey?: unknown[] } | undefined)?.queryKey;
+        return key?.[0] === "session-subagents" ? new Promise(() => {}) : Promise.resolve();
+      });
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = Math.max(held ?? 0, 11);
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(11)));
+      await flush();
+      agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+        held = 12;
+        return Promise.resolve(true);
+      });
+      act(() => handlers()?.onWorkspaceChanged?.(ingest(12)));
+      await flush();
+      expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      expect(held).toBe(12);
+    });
 
     it("recovers from a hung read on the next newer report", async () => {
       const handlers = capture();
@@ -1022,6 +1069,22 @@ describe("useSessionWorkspace", () => {
         await wait(400);
         expect(held).toBe(12);
         expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
+
+      it("reads within the gap wait when rows that came during a read still wait after it", async () => {
+        const handlers = capture();
+        let finish: (value: boolean) => void = () => {};
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (finish = resolve)),
+        );
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row" })));
+        // These follow 12, which neither the read nor any wake brings.
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(12, 13)));
+        held = 11;
+        await act(async () => finish(true));
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        await wait(400);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       });
 
       it("runs the once-a-minute full read after the rows, not instead of them", async () => {

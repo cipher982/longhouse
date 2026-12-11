@@ -103,6 +103,8 @@ export class Player {
   receipt: Record<string, unknown> | null = null;
   requestId: string | null = null;
   seq = 1;
+  /** The transcript revision the host serves (tapes with `revisions`). */
+  revision = 1;
   t0 = 0;
   fetchMs = FETCH_MS;
   tailSettleMs = 1_800;
@@ -129,6 +131,7 @@ export class Player {
     this.workspace.session.provider = tape.provider;
     for (const item of p.items) this.prepare(item);
     p.total = p.items.length;
+    if (tape.revisions) p.transcript_revision = this.revision;
     this.setActivity({ kind: "activity", state: "quiescent" });
   }
 
@@ -255,7 +258,17 @@ export class Player {
     } else if (step.kind === "ingest") {
       this.workspace.session.transcript_preview = null;
       if (this.receipt && step.items.some((i) => i.event?.role === "user")) this.receipt = { ...this.receipt, durable_event_id: "evt-user" };
-      if (step.served !== false) this.serve(step.items);
+      const base = this.revision;
+      const served = step.served !== false ? this.serve(step.items) : [];
+      if (this.tape.revisions) {
+        // Rows on the wake, as zerg/services/wake_rows.py sends them: they follow the revision before this commit.
+        const { items: _held, ...header } = structuredClone(this.workspace.projection);
+        const rows = served.length
+          ? { ...header, items: served, has_more: false, next_cursor: null, base_revision: base, transcript_revision: this.revision, tool_states: {}, events_added: served.length }
+          : null;
+        await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null, transcript_revision: this.revision, ...(rows ? { rows } : { rows_skipped: "no_render" }) });
+        return;
+      }
       const tail = this.workspace.projection.items.slice(-PUSH_WINDOW) as Item[];
       await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null, projection_delta: "follows" });
       const snapshot = structuredClone(this.workspace.projection);
@@ -288,6 +301,12 @@ export class Player {
       const box = this.page.locator(".session-chat-composer textarea");
       await box.fill(step.text);
       await box.press("Enter");
+    } else if (step.kind === "rewrite") {
+      const p = this.workspace.projection;
+      p.items = (p.items as Item[]).filter((item) => !item.event || !step.hide.includes(item.event.id));
+      p.total = p.items.length;
+      this.bumpRevision();
+      await this.emit("workspace_changed", { change_kind: "transcript_rewrite", latest_event_id: this.seq++, transcript_revision: this.revision });
     } else if (step.kind === "restart") {
       await this.page.evaluate(() => (window as unknown as Win).__stream.restart("epoch-2"));
     } else if (step.kind === "drop-stream") {
@@ -298,9 +317,10 @@ export class Player {
     }
   }
 
-  /** The host's page: a resent row replaces itself, as the projection does. */
-  serve(items: Item[]) {
+  /** The host's page: a resent row replaces itself, as the projection does. Returns the rows as served. */
+  serve(items: Item[]): Item[] {
     const list = this.workspace.projection.items as Item[];
+    const served: Item[] = [];
     for (const raw of items) {
       const item = structuredClone(raw);
       const origin = (item.event as any)?.input_origin;
@@ -309,8 +329,18 @@ export class Player {
       const at = list.findIndex((held) => held.event?.id === item.event?.id);
       if (at >= 0) list[at] = item;
       else list.push(item);
+      served.push(structuredClone(item));
     }
     this.workspace.projection.total = list.length;
+    this.bumpRevision();
+    return served;
+  }
+
+  /** A commit that changed served rows raises the revision every later page and wake carries. */
+  bumpRevision() {
+    if (!this.tape.revisions) return;
+    this.revision += 1;
+    this.workspace.projection.transcript_revision = this.revision;
   }
 
   async play(onMoment?: (label: string) => Promise<void>): Promise<Played> {

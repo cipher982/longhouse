@@ -255,6 +255,50 @@ describe("transcript revision on held pages", () => {
     expect(applyProjectionDelta(current, page(range(10, 27), { revision: 12 }), "c-9")).toBe(current);
   });
 
+  it("takes a newer delta that no longer serves a held row (a Claude settle pass hid it)", () => {
+    // Dogfood 2026-12-11: the held tail kept a row the server stopped serving,
+    // so every delta from the same anchor was taken for an older one and
+    // dropped, and the page sat behind its own reads for up to a minute.
+    const current = held(page(range(1, 25), { revision: 10 }));
+    const served = range(10, 26).filter((id) => id !== 20 && id !== 21);
+    const next = applyProjectionDelta(current, page(served, { revision: 12 }), "c-9");
+    expect(next?.pages.at(-1)?.items.map((item) => item.event?.id)).toEqual([...range(1, 9), ...served]);
+    expect(next?.pages.at(-1)?.transcript_revision).toBe(12);
+  });
+
+  it("catches up in one round when the server stopped serving a held row", async () => {
+    const queryClient = new QueryClient();
+    const sessionId = "settled";
+    const key = ["agent-session-projection-infinite", sessionId, { limit: 200, branch_mode: "head" }];
+    queryClient.setQueryData(key, held(page(range(1, 30), { revision: 20 })));
+    // A full read starts the once-a-minute clock, so the next round is a delta.
+    apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(1, 30), { revision: 20 }));
+    await refreshAgentSessionProjectionTail(queryClient, sessionId);
+    apiMocks.fetchAgentSessionProjection.mockClear();
+    apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(11, 31).filter((id) => id !== 25 && id !== 26), { revision: 23 }));
+    expect(await refreshAgentSessionProjectionTail(queryClient, sessionId)).toBe(true);
+    expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
+    expect(apiMocks.fetchAgentSessionProjection.mock.calls[0][1]).toMatchObject({ anchor: "start", cursor: "c-10" });
+    expect(heldTranscriptRevision(queryClient, sessionId)).toBe(23);
+    const ids = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)?.pages.at(-1)?.items.map((item) => item.event?.id);
+    expect(ids).not.toContain(25);
+    expect(ids).toContain(31);
+  });
+
+  it("reads the whole tail when asked, even where a delta would do", async () => {
+    const queryClient = new QueryClient();
+    const sessionId = "whole";
+    const key = ["agent-session-projection-infinite", sessionId, { limit: 200, branch_mode: "head" }];
+    queryClient.setQueryData(key, held(page(range(1, 30), { revision: 20 })));
+    apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(1, 30), { revision: 20 }));
+    await refreshAgentSessionProjectionTail(queryClient, sessionId);
+    apiMocks.fetchAgentSessionProjection.mockClear();
+    apiMocks.fetchAgentSessionProjection.mockResolvedValueOnce(page(range(1, 31), { revision: 22 }));
+    await refreshAgentSessionProjectionTail(queryClient, sessionId, { whole: true });
+    expect(apiMocks.fetchAgentSessionProjection.mock.calls[0][1]).toMatchObject({ anchor: "tail" });
+    expect(heldTranscriptRevision(queryClient, sessionId)).toBe(22);
+  });
+
   it("reports the lowest held tail revision, and null when one is unknown", () => {
     const queryClient = new QueryClient();
     expect(heldTranscriptRevision(queryClient, "rev")).toBeNull();

@@ -484,9 +484,16 @@ export function applyProjectionDelta(
   const anchorAt = tail.items.findIndex((item) => item.event?.cursor === anchorCursor);
   if (anchorAt < 0) return null;
   const kept = tail.items.slice(0, anchorAt + 1);
+  // Held rows the delta lacks mean a newer refresh landed first, unless both
+  // revisions are known: then the delta is the newer read (checked above), and
+  // the server no longer serves those rows. A Claude settle pass reclassifies a
+  // row it hides that way; keeping the held copy here left the page behind its
+  // own read, and every later delta from the same anchor was dropped the same
+  // way until a full read (dogfood 2026-12-11, rows parked 9-38 s).
+  const deltaIsNewer = tailRevision !== null && deltaRevision !== null;
   const deltaKeys = new Set(delta.items.map(projectionItemKey));
   const heldNewer = tail.items.slice(anchorAt + 1).some((item) => !deltaKeys.has(projectionItemKey(item)));
-  if (heldNewer && delta.items.length <= tail.items.length - kept.length) return data;
+  if (!deltaIsNewer && heldNewer && delta.items.length <= tail.items.length - kept.length) return data;
   // The tail page keeps its own older-direction cursor; the delta's points newer.
   const freshTail: AgentSessionProjectionResponse = {
     ...tail,
@@ -772,11 +779,14 @@ function isDeadlineAbort(error: unknown): boolean {
  * scrolled up through. A plain invalidation would refetch an infinite query
  * from its oldest stored page and then stop, dropping the live tail. The
  * whole tail is read instead when there is nothing to anchor on, when the
- * delta can't continue the held pages, or once a minute as a correction.
+ * delta can't continue the held pages, once a minute as a correction, or
+ * when the caller asks (`whole`: a delta round landed and left the page
+ * behind what was reported before it started).
  */
 export async function refreshAgentSessionProjectionTail(
   queryClient: QueryClient,
   sessionId: string,
+  { whole = false }: { whole?: boolean } = {},
 ): Promise<boolean> {
   const results = await Promise.all(
     projectionInfiniteQueries(queryClient, sessionId).map(async (query): Promise<boolean> => {
@@ -784,7 +794,7 @@ export async function refreshAgentSessionProjectionTail(
       const data = query.state.data as InfiniteData<AgentSessionProjectionResponse> | undefined;
       const tail = tailPage(data);
       const anchor = tail?.generation_id ? projectionDeltaAnchor(tail) : null;
-      const fullDue = fullTailReadDue(sessionId, tail);
+      const fullDue = whole || fullTailReadDue(sessionId, tail);
       if (!data || !anchor || fullDue) {
         return refreshTailInFull(queryClient, sessionId, queryKey);
       }

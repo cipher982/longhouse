@@ -388,6 +388,10 @@ export function useSessionWorkspace(
       retirePreview: false,
       // Consecutive failed rounds, for the retry backoff.
       failures: 0,
+      // The last round's read landed yet the page is still behind what was
+      // reported before it started: the next round reads the whole tail
+      // instead of the same delta again.
+      readWhole: false,
     };
     let disposed = false;
     let latestReported = 0;
@@ -556,6 +560,26 @@ export function useSessionWorkspace(
       if (waitingRows.size === 0) stopGapWait();
     };
     /**
+     * Rows wait at most WAKE_ROWS_GAP_WAIT_MS for the revision they follow;
+     * then the page reads. Never armed while a read runs: its end drains the
+     * rows and arms this if they still wait.
+     */
+    const armGapWait = () => {
+      if (gapWait !== null || waitingRows.size === 0) return;
+      gapWait = window.setTimeout(() => {
+        gapWait = null;
+        if (disposed) return;
+        drainWaitingRows();
+        // A read started meanwhile (a rewrite, a wake without rows) brings it.
+        if (transcript.inFlight) return;
+        if (behind(latestReported)) {
+          waitingRows.clear();
+          noteTranscriptFallback(sessionId, latestReported, "client:gap");
+          runTranscript();
+        }
+      }, WAKE_ROWS_GAP_WAIT_MS);
+    };
+    /**
      * The rows an ingest wake carried. True when the page holds them now (or
      * holds them on the way: they wait briefly for the revision they follow);
      * false when they can't continue what is held, and the page reads.
@@ -579,22 +603,10 @@ export function useSessionWorkspace(
         waitingRows.set(rows.base_revision, rows);
         latestReported = Math.max(latestReported, rows.transcript_revision);
         noteTranscriptFallback(sessionId, rows.transcript_revision, WAITING_REASON);
-        // A read already running brings the revision these follow; otherwise
-        // the wake that does is a moment away, or lost.
-        if (!transcript.inFlight && gapWait === null) {
-          gapWait = window.setTimeout(() => {
-            gapWait = null;
-            if (disposed) return;
-            drainWaitingRows();
-            // A read started meanwhile (a rewrite, a wake without rows) brings it.
-            if (transcript.inFlight) return;
-            if (behind(latestReported)) {
-              waitingRows.clear();
-              noteTranscriptFallback(sessionId, latestReported, "client:gap");
-              runTranscript();
-            }
-          }, WAKE_ROWS_GAP_WAIT_MS);
-        }
+        // A read already running brings the revision these follow, and its
+        // end arms the wait if it did not; otherwise the wake that does is a
+        // moment away, or lost.
+        if (!transcript.inFlight) armGapWait();
         return true;
       }
       noteTranscriptFallback(sessionId, rows.transcript_revision, `client:${outcome.reason}`);
@@ -609,18 +621,28 @@ export function useSessionWorkspace(
       stopWaitingForDelta();
       transcript.inFlight = true;
       transcript.covers = latestReported;
-      void Promise.all([
-        refreshAgentSessionProjectionTail(queryClient, sessionId),
-        ...transcriptRefreshQueryKeys.map((queryKey) =>
-          queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false }),
-        ),
-      ])
-        .then(([tailRead]) => tailRead, () => false)
+      const whole = transcript.readWhole;
+      transcript.readWhole = false;
+      // The subagent list is read beside the transcript, not as part of the
+      // round: the round holds pushed rows that wait on it, and that read has
+      // no deadline of its own.
+      for (const queryKey of transcriptRefreshQueryKeys) {
+        void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
+      }
+      void refreshAgentSessionProjectionTail(queryClient, sessionId, { whole })
+        .catch(() => false)
         .then((tailRead) => {
           transcript.inFlight = false;
           if (disposed) return;
           // Rows that arrived during the read continue what it brought.
           drainWaitingRows();
+          // The read landed and the page is still behind a revision reported
+          // before it started: whatever kept it (held rows the server no
+          // longer serves, a join it could not make), the same delta would
+          // keep it again.
+          transcript.readWhole = tailRead && transcript.covers > 0 && behind(transcript.covers);
+          // Named on the beacon, so a stall of this kind shows in transcript-latency.
+          if (transcript.readWhole) noteTranscriptFallback(sessionId, latestReported, "client:read_behind");
           if (transcript.queued) {
             transcript.queued = false;
             if (behind(latestReported)) {
@@ -637,7 +659,15 @@ export function useSessionWorkspace(
             transcript.failures = 0;
             return;
           }
-          transcript.failures = tailRead ? 0 : transcript.failures + 1;
+          // Rows that came during the read and follow a revision it did not
+          // bring wait as rows always do, then read.
+          if (waitingRows.size > 0 && !transcript.readWhole) {
+            armGapWait();
+            return;
+          }
+          // A read that landed and left the page behind counts as a failure
+          // for the backoff, and the retry reads the whole tail.
+          transcript.failures = tailRead && !transcript.readWhole ? 0 : transcript.failures + 1;
           if (retryTimer !== null) return;
           const delay = Math.min(
             TRANSCRIPT_RETRY_BASE_MS * 2 ** Math.max(0, transcript.failures - 1),

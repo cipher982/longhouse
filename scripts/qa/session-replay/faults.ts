@@ -30,6 +30,7 @@ const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>,
 export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   never_served: ["send_then_work", "commentary_between_calls", "thinking_then_tools", "reader_away", "failure_ends_turn"],
   restart: ["send_then_work", "thinking_then_tools"],
+  settle_rewrite: ["failure_mid_turn"],
   flood: ["reader_away", "send_then_work"],
   evicted_call: ["thinking_then_tools"],
   reflow: ["reader_away"],
@@ -90,6 +91,30 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
     const below = Array.from({ length: 16 }, (_, i) => message(at(i + 1), LONG(3).replace("Paragraph", `Row ${i + 1}. Paragraph`)));
     const short = { ...tall, event: { ...tall.event!, content_text: "The long answer above, cut down to one line by a rewrite." } } as Item;
     return { ...tape, before: [...tape.before, tall, ...below], steps: [{ at: 150, step: { kind: "ingest", items: [short] } }, ...tape.steps] };
+  },
+  /**
+   * 2026-12-11, dogfood host: a Claude settle pass reclassified rows the page held, so the host stopped serving them
+   * and raised the transcript revision. Every delta read after that lacked those rows; the page took it for an older
+   * read, kept what it held and stayed behind its own reads, and the rows the next commits pushed on the wake waited
+   * on it for up to a minute (9 to 38 s seen). The hidden rows are bookkeeping the page never draws.
+   */
+  settle_rewrite: (tape) => {
+    const end = tape.steps[tape.steps.length - 1].at;
+    const at = (ms: number) => new Date(TAPE_EPOCH + ms).toISOString();
+    const hidden = [0, 1].map((i) =>
+      projectionEvent(makeEvent(nextId++, "system", at(end + 300 + i), { interaction_kind: "provider_reasoning", item: { kind: "reasoning", visibility: "full" }, content_text: "" } as never), SESSION_ID),
+    );
+    return {
+      ...tape,
+      revisions: true,
+      steps: [
+        ...tape.steps,
+        { at: end + 300, step: { kind: "ingest", items: hidden } },
+        { at: end + 700, step: { kind: "rewrite", hide: hidden.map((item) => item.event!.id) } },
+        { at: end + 1_100, step: { kind: "ingest", items: [message(end + 1_100, "First reply after the settle pass, pushed on its wake.")] } },
+        { at: end + 1_700, step: { kind: "ingest", items: [message(end + 1_700, "Second reply after the settle pass, pushed on its wake.")] } },
+      ],
+    };
   },
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {

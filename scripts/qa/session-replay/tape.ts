@@ -35,7 +35,9 @@ export type Step =
   | { kind: "drop-stream" }
   | { kind: "reconnect" }
   /** The host restarts: the stream drops and comes back from a new server process (a new runtime epoch). */
-  | { kind: "restart" };
+  | { kind: "restart" }
+  /** The host rewrites stored rows (a Claude settle pass) and stops serving these; a rewrite wake follows. */
+  | { kind: "rewrite"; hide: Array<AgentEvent["id"]> };
 
 export interface Preview {
   kind: "tool" | "subagent" | "thinking" | "reply";
@@ -65,6 +67,11 @@ export interface Tape {
   sends?: string;
   /** The host serves the transcript in pages of this many rows; unset serves it whole. */
   pageSize?: number;
+  /**
+   * The host speaks transcript revisions as a Runtime Host does: every page and wake carries one, and an ingest wake
+   * carries the rows its commit added (rows on the wake) instead of a pushed delta.
+   */
+  revisions?: boolean;
 }
 
 /** Tape time zero. The player shifts every stamp at or after it to the moment it plays. */
