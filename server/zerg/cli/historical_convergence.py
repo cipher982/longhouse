@@ -226,7 +226,7 @@ def observe_targets(
         publication = _one(
             search,
             """SELECT generation_id, desired_revision, indexed_through, object_count, event_count, tombstoned
-               FROM session_index WHERE session_id = ?""",
+               FROM sessions WHERE session_id = ?""",
             (session_id,),
         )
         removed = current["lifecycle"] in {"tombstoned", "retired"}

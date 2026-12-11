@@ -23,7 +23,7 @@ failure mode this whole subsystem keeps having.
 
 Filters are applied **before** top-k, not after. The retired SQL query scopes
 by owner, project, provider, environment, device identity and recency through
-`session_index` (``store.py:919-939``); selecting a global top-k and filtering
+`sessions`; selecting a global top-k and filtering
 it afterwards returns a different, silently smaller answer.
 """
 
@@ -282,13 +282,14 @@ class ResidentEpisodeIndex:
         publications = connection.execute(
             """
             SELECT s.session_id, p.expected_episode_count
-            FROM session_index s
+            FROM sessions s
             LEFT JOIN embedding_publications p
               ON p.session_id = s.session_id
              AND p.model = ?
              AND p.dims = ?
              AND p.generation_id = s.generation_id
              AND p.revision = s.indexed_through
+            WHERE s.generation_id != ''
             ORDER BY s.session_id ASC
             """,
             (self._model, self._dims),
@@ -299,15 +300,15 @@ class ResidentEpisodeIndex:
                    e.start_order_time_us, e.event_index_start, e.event_index_end,
                    e.owner_id,
                    COALESCE(s.device_id, (
-                       SELECT e2.machine_id FROM events e2
-                       WHERE e2.session_id = s.session_id AND e2.generation_id = s.generation_id
-                       ORDER BY e2.order_time_us ASC, e2.event_key ASC LIMIT 1
+                       SELECT o2.machine_id FROM objects o2
+                       WHERE o2.sid = s.sid AND o2.generation_id = s.generation_id
+                       ORDER BY o2.oid ASC LIMIT 1
                    )) AS device_id,
                    e.content_hash, s.project, s.provider, s.environment, s.started_at,
                    s.hidden_from_default_timeline, s.test_scope_visible, s.user_hidden_from_timeline,
                    s.tombstoned
             FROM episode_embeddings e
-            JOIN session_index s
+            JOIN sessions s
               ON s.session_id = e.session_id
              -- Fenced on the published generation. Joining by session alone
              -- lets a vector from a superseded generation occupy top-k and then
@@ -351,10 +352,10 @@ class ResidentEpisodeIndex:
         if not self._loaded:
             return
         pub = connection.execute(
-            """SELECT s.session_id, p.expected_episode_count FROM session_index s
+            """SELECT s.session_id, p.expected_episode_count FROM sessions s
                  LEFT JOIN embedding_publications p ON p.session_id=s.session_id
                   AND p.model=? AND p.dims=? AND p.generation_id=s.generation_id
-                  AND p.revision=s.indexed_through WHERE s.session_id=?""",
+                  AND p.revision=s.indexed_through WHERE s.session_id=? AND s.generation_id != ''""",
             (self._model, self._dims, session_id),
         ).fetchone()
         with self._write_lock:
@@ -391,14 +392,14 @@ class ResidentEpisodeIndex:
                    e.start_order_time_us, e.event_index_start, e.event_index_end,
                    e.owner_id,
                    COALESCE(s.device_id, (
-                       SELECT e2.machine_id FROM events e2
-                       WHERE e2.session_id = s.session_id AND e2.generation_id = s.generation_id
-                       ORDER BY e2.order_time_us ASC, e2.event_key ASC LIMIT 1
+                       SELECT o2.machine_id FROM objects o2
+                       WHERE o2.sid = s.sid AND o2.generation_id = s.generation_id
+                       ORDER BY o2.oid ASC LIMIT 1
                    )) AS device_id,
                    e.content_hash, s.project, s.provider, s.environment, s.started_at,
                    s.hidden_from_default_timeline, s.test_scope_visible, s.user_hidden_from_timeline,
                    s.tombstoned
-            FROM episode_embeddings e JOIN session_index s
+            FROM episode_embeddings e JOIN sessions s
               ON s.session_id = e.session_id
              AND s.generation_id = e.generation_id AND s.indexed_through = e.revision
             WHERE e.model = ? AND e.dims = ? AND s.session_id = ?
@@ -407,19 +408,19 @@ class ResidentEpisodeIndex:
             (self._model, self._dims, session_id),
         ).fetchall()
         publications = connection.execute(
-            """SELECT s.session_id, p.expected_episode_count FROM session_index s
+            """SELECT s.session_id, p.expected_episode_count FROM sessions s
                  LEFT JOIN embedding_publications p ON p.session_id=s.session_id
                   AND p.model=? AND p.dims=? AND p.generation_id=s.generation_id
-                  AND p.revision=s.indexed_through WHERE s.session_id=?""",
+                  AND p.revision=s.indexed_through WHERE s.session_id=? AND s.generation_id != ''""",
             (self._model, self._dims, session_id),
         ).fetchall()
         valid_rows, session_coverage, _, _ = self._validate_coverage(publications, rows)
         if not session_coverage.integrity_ready:
             raise ValueError("committed session has invalid resident embedding rows")
-        # Index-only PK count (~1-2 ms even on a 16 GB corpus) instead of a
-        # full-table LEFT JOIN scan of session_index on every single session
-        # refresh (which took 14-60 s per session and timed out embedding writes).
-        expected_sessions = int(connection.execute("SELECT COUNT(*) FROM session_index").fetchone()[0])
+        # A count of the sessions table (a few ms) instead of a full-table
+        # LEFT JOIN scan on every single session refresh (which took 14-60 s per
+        # session and timed out embedding writes).
+        expected_sessions = int(connection.execute("SELECT COUNT(*) FROM sessions WHERE generation_id != ''").fetchone()[0])
         pub_row = publications[0] if publications else None
         with self._write_lock:
             self._apply_session_publication_locked(session_id, pub_row)
@@ -436,9 +437,10 @@ class ResidentEpisodeIndex:
             summary = connection.execute(
                 """SELECT COUNT(*) AS sessions, COUNT(p.session_id) AS published,
                           COALESCE(SUM(p.expected_episode_count), 0) AS expected
-                     FROM session_index s LEFT JOIN embedding_publications p
+                     FROM sessions s LEFT JOIN embedding_publications p
                        ON p.session_id=s.session_id AND p.model=? AND p.dims=?
-                      AND p.generation_id=s.generation_id AND p.revision=s.indexed_through""",
+                      AND p.generation_id=s.generation_id AND p.revision=s.indexed_through
+                    WHERE s.generation_id != ''""",
                 (self._model, self._dims),
             ).fetchone()
             expected_sessions = int(summary["sessions"])
@@ -448,11 +450,11 @@ class ResidentEpisodeIndex:
                 tuple(
                     str(row["session_id"])
                     for row in connection.execute(
-                        """SELECT s.session_id FROM session_index s
+                        """SELECT s.session_id FROM sessions s
                              LEFT JOIN embedding_publications p
                                ON p.session_id=s.session_id AND p.model=? AND p.dims=?
                               AND p.generation_id=s.generation_id AND p.revision=s.indexed_through
-                            WHERE p.session_id IS NULL ORDER BY s.session_id ASC LIMIT 20""",
+                            WHERE s.generation_id != '' AND p.session_id IS NULL ORDER BY s.session_id ASC LIMIT 20""",
                         (self._model, self._dims),
                     ).fetchall()
                 )

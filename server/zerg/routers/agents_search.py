@@ -715,7 +715,7 @@ async def search_storage_v2_episode_embeddings(
 ) -> _DenseQueryPayload:
     """Query the derived dense index through searchd, never its SQLite file.
 
-    Scoping is a SQL predicate against searchd's own session_index (owner,
+    Scoping is a SQL predicate against searchd's own sessions table (owner,
     project, provider, environment, recency), not an enumerated session id
     list -- a fixed-size id list caps out at real corpus scale (tens of
     thousands of sessions) well before it covers a tenant's full visible
@@ -956,7 +956,7 @@ async def _semantic_recall(
             _require_projection_coverage(timeout_seconds=timeout_seconds),
         )
 
-        # Scoping is a SQL predicate against searchd's own session_index
+        # Scoping is a SQL predicate against searchd's own sessions table
         # (owner/project/provider/environment/recency), not an enumerated
         # session id list -- an earlier version of this paginated the
         # owner's full visible listing client-side and passed ids as a

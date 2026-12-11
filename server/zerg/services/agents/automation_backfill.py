@@ -267,7 +267,7 @@ def reclassify_catalogd_origins(
     The agents-ORM write fixes the legacy timeline; the worklog projection reads
     the durable StorageSession via searchd, so the same reviewed IDs must also be
     reclassified through catalogd's single-writer transaction and through
-    searchd's ``session_index`` so the digest line flips without a re-publish.
+    searchd's ``sessions`` table so the digest line flips without a re-publish.
     Fail-loud per session: an error is reported, never swallowed.
     """
 
