@@ -92,15 +92,6 @@ class CatalogMeta:
     deployment_activation_at: datetime | None = None
 
 
-@dataclass(frozen=True, slots=True)
-class DeploymentActivation:
-    """Exact image/generation receipt that may reopen a restarted candidate."""
-
-    image_digest: str
-    generation: str
-    activated_at: datetime
-
-
 _catalog_metadata = MetaData()
 catalog_meta = Table(
     "catalog_meta",
@@ -744,37 +735,6 @@ def read_catalog_meta(engine: Engine, *, expected_schema_version: int | None = N
             f"PRAGMA user_version={user_version} does not match catalog metadata schema_version={metadata.schema_version}"
         )
     return metadata
-
-
-def read_deployment_activation(engine: Engine) -> DeploymentActivation | None:
-    """Read the complete activation receipt, or ``None`` for no evidence."""
-
-    with engine.connect() as connection:
-        row = connection.execute(
-            select(
-                catalog_meta.c.deployment_activation_image_digest,
-                catalog_meta.c.deployment_activation_generation,
-                catalog_meta.c.deployment_activation_at,
-            ).where(catalog_meta.c.singleton == 1)
-        ).one_or_none()
-    if row is None:
-        raise CatalogSchemaMismatchError("catalog_meta activation row is missing")
-    digest = row.deployment_activation_image_digest
-    generation = row.deployment_activation_generation
-    activated_at = row.deployment_activation_at
-    if not all(isinstance(value, str) and value.strip() for value in (digest, generation, activated_at)):
-        return None
-    try:
-        parsed_at = datetime.fromisoformat(activated_at)
-    except ValueError:
-        return None
-    if parsed_at.tzinfo is None:
-        return None
-    return DeploymentActivation(
-        image_digest=digest.strip(),
-        generation=generation.strip(),
-        activated_at=parsed_at,
-    )
 
 
 def _migrate_catalog_schema(engine: Engine, *, from_version: int) -> None:
@@ -1719,7 +1679,6 @@ __all__ = [
     "CATALOG_SCHEMA_MIGRATIONS",
     "CATALOG_SCHEMA_VERSION",
     "CatalogMeta",
-    "DeploymentActivation",
     "CatalogSchemaError",
     "CatalogSchemaMigrationError",
     "CatalogSchemaMismatchError",
@@ -1728,5 +1687,4 @@ __all__ = [
     "create_catalog_engine",
     "initialize_catalog_schema",
     "read_catalog_meta",
-    "read_deployment_activation",
 ]

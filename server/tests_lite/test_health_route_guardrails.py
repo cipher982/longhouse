@@ -196,7 +196,7 @@ def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeyp
     import asyncio
     import json
 
-    from zerg.routers import internal_deployments as dep
+    from zerg.services import served_reads as dep
 
     calls = []
 
@@ -207,8 +207,8 @@ def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeyp
     async def reads(_probe):
         return "served reads passed: detail 11111111-secret"
 
-    monkeypatch.setattr(dep, "_catalog_consistency_read", snapshot)
-    monkeypatch.setattr(dep, "_served_reads", reads)
+    monkeypatch.setattr(dep, "catalog_consistency_read", snapshot)
+    monkeypatch.setattr(dep, "served_reads", reads)
     monkeypatch.setattr("zerg.catalogd.schema.catalogd_ping_is_compatible", lambda _s: True)
     monkeypatch.setattr("zerg.services.catalogd_supervisor.catalogd_paths", lambda: ("db", "sock"))
     health_router._served_health_cache = None
@@ -222,7 +222,7 @@ def test_health_served_reports_only_a_verdict_and_reuses_a_recent_answer(monkeyp
     async def broken(_probe):
         raise RuntimeError("503 from catalog with secret-id")
 
-    monkeypatch.setattr(dep, "_served_reads", broken)
+    monkeypatch.setattr(dep, "served_reads", broken)
     health_router._served_health_cache = None
     failed = asyncio.run(health_router.health_served())
     fail_body = json.loads(failed.body)

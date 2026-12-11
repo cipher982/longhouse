@@ -33,7 +33,6 @@ from zerg.catalogd.handlers._base import CatalogDaemonError as CatalogDaemonErro
 from zerg.catalogd.handlers._base import CatalogReaderBusy as CatalogReaderBusy
 from zerg.catalogd.handlers._base import CatalogReadExpired as CatalogReadExpired
 from zerg.catalogd.handlers._base import CatalogWriterBusy as CatalogWriterBusy
-from zerg.catalogd.handlers._base import CatalogWriterClosed as CatalogWriterClosed
 from zerg.catalogd.handlers._base import CatalogWriterExpired as CatalogWriterExpired
 from zerg.catalogd.handlers.validators import _HEARTBEAT_FIELDS as _HEARTBEAT_FIELDS
 from zerg.catalogd.handlers.validators import _HEARTBEAT_OPTIONAL_INTEGER_FIELDS as _HEARTBEAT_OPTIONAL_INTEGER_FIELDS
@@ -89,7 +88,6 @@ from zerg.catalogd.schema import CatalogMeta
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.schema import read_catalog_meta
-from zerg.catalogd.schema import read_deployment_activation
 from zerg.catalogd.store import CatalogStore
 from zerg.catalogd.store import adopt_orphan_subagents_once
 from zerg.catalogd.store import release_human_roots_from_worker_flag_once
@@ -144,7 +142,6 @@ class CatalogDaemon(
         schema_generation: str = CATALOG_SCHEMA_GENERATION,
         checkpoint_interval_seconds: float = 30.0,
         runtime_boot_id: str | None = None,
-        wait_for_handoff: bool = False,
     ) -> None:
         self._e2e_reset_enabled = os.getenv("ENVIRONMENT", "").strip() == "test:e2e" and os.getenv("TESTING", "").strip().lower() in {
             "1",
@@ -168,7 +165,6 @@ class CatalogDaemon(
         self._schema_generation = schema_generation
         self._checkpoint_interval_seconds = checkpoint_interval_seconds
         self._runtime_boot_id = runtime_boot_id
-        self._wait_for_handoff = wait_for_handoff
         self._executor: WriterLanes | None = None
         self._read_executor: ThreadPoolExecutor | None = None
         self._control_read_executor: ThreadPoolExecutor | None = None
@@ -188,10 +184,6 @@ class CatalogDaemon(
         self._read_max_depth = CATALOG_INTERACTIVE_READ_WORKERS + CATALOG_INTERACTIVE_READ_QUEUE
         self._control_read_depth = 0
         self._writer_stats = CatalogWriterStats()
-        # Set whenever writer admission is open; a pending deployment starts closed.
-        self._writer_admission_opened = asyncio.Event()
-        if self._writer_stats.snapshot()["accepting"]:
-            self._writer_admission_opened.set()
         self._writer_derived_max_depth = max(
             1,
             int(os.getenv("CATALOGD_WRITER_DERIVED_MAX_DEPTH", str(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT))),
@@ -210,14 +202,6 @@ class CatalogDaemon(
         stage_started = time.perf_counter()
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         self._validate_socket_parent()
-        if self._wait_for_handoff:
-            # Warm candidate (B2): spawned before the permit, this process may
-            # touch the database only once the predecessor's catalogd let go.
-            from zerg.services.catalog_handoff import wait_for_handoff_from_env
-
-            await asyncio.to_thread(wait_for_handoff_from_env, self.lock_path)
-            _log_startup_stage("handoff_wait", stage_started)
-            stage_started = time.perf_counter()
         self._acquire_lock()
         _log_startup_stage("prepare_paths_and_lock", stage_started)
         try:
@@ -477,13 +461,6 @@ class CatalogDaemon(
                         retryable=True,
                         retry_after_ms=25,
                     )
-                except CatalogWriterClosed:
-                    response = self._error(
-                        message,
-                        "admission_closed",
-                        "catalog writer admission is closed",
-                        retryable=True,
-                    )
                 except CatalogWriterBusy:
                     response = self._error(
                         message,
@@ -553,20 +530,6 @@ class CatalogDaemon(
             if route.params is not None and set(request.params) != route.params:
                 return self._error(request, "invalid_request", route.invalid_message)
             return await getattr(self, route.handler)(request, **dict(route.kwargs))
-        if request.method in {"writer.admission.close.v2", "writer.admission.open.v2"}:
-            if request.params:
-                return self._error(request, "invalid_request", f"{request.method} accepts no parameters")
-            writer = self._close_writer_admission() if request.method == "writer.admission.close.v2" else self._open_writer_admission()
-            return CatalogRpcResponse(
-                id=request.id,
-                result={
-                    "ready": True,
-                    "writer_admission": {
-                        **writer,
-                        "max_depth": self._writer_max_depth,
-                    },
-                },
-            )
         if request.method == "writer.stats.v2":
             # Read-only and lock-cheap: no catalog read, so it answers even
             # while the writer and readers are saturated, which is when it
@@ -582,97 +545,11 @@ class CatalogDaemon(
                     "histograms": self._writer_stats.histograms(),
                 },
             )
-        if request.method == "writer.admission.activation.read.v2":
-            if request.params:
-                return self._error(request, "invalid_request", "activation read accepts no parameters")
-            activation = await self._run_control_read_store(read_deployment_activation, self._engine)
-            return CatalogRpcResponse(
-                id=request.id,
-                result={
-                    "ready": True,
-                    "activation": (
-                        {
-                            "image_digest": activation.image_digest,
-                            "generation": activation.generation,
-                            "activated_at": activation.activated_at.isoformat(),
-                        }
-                        if activation is not None
-                        else None
-                    ),
-                },
-            )
-        if request.method == "writer.admission.activation.record.v2":
-            if set(request.params) != {"image_digest", "generation"}:
-                return self._error(request, "invalid_request", "activation record requires image_digest and generation")
-            image_digest = request.params["image_digest"]
-            generation = request.params["generation"]
-            if (
-                not isinstance(image_digest, str)
-                or not image_digest.strip()
-                or len(image_digest.strip()) > 255
-                or not isinstance(generation, str)
-                or not generation.strip()
-                or len(generation.strip()) > 255
-            ):
-                return self._error(request, "invalid_request", "activation identity is invalid")
-            writer_before = self._writer_stats.snapshot()
-            if writer_before["accepting"]:
-                existing = await self._run_control_read_store(read_deployment_activation, self._engine)
-                if existing is not None and existing.image_digest == image_digest.strip() and existing.generation == generation.strip():
-                    return CatalogRpcResponse(
-                        id=request.id,
-                        result={
-                            "ready": True,
-                            "activation": {
-                                "image_digest": existing.image_digest,
-                                "generation": existing.generation,
-                                "activated_at": existing.activated_at.isoformat(),
-                            },
-                            "writer_admission": {
-                                **writer_before,
-                                "max_depth": self._writer_max_depth,
-                            },
-                        },
-                    )
-                return self._error(request, "conflict", "activation requires a closed writer or an exact existing receipt")
-            if writer_before["depth"] != 0 or writer_before["active_label"] is not None:
-                return self._error(request, "conflict", "activation requires a closed, idle writer")
-            result = await self._run_store(
-                self._record_deployment_activation,
-                image_digest=image_digest.strip(),
-                generation=generation.strip(),
-                allow_closed=True,
-            )
-            if result.get("conflict"):
-                return self._error(request, "conflict", str(result["conflict"]))
-            opened = self._open_writer_admission()
-            return CatalogRpcResponse(
-                id=request.id,
-                result={
-                    "ready": True,
-                    "activation": result["activation"],
-                    "writer_admission": {
-                        **opened,
-                        "max_depth": self._writer_max_depth,
-                    },
-                },
-            )
         if request.params:
             return self._error(request, "invalid_request", "catalog metadata methods accept empty params")
         metadata = await self._run_control_read_store(read_catalog_meta, self._engine)
         if request.method == "ping.v2":
             writer = self._writer_stats.snapshot()
-            activation = None
-            if (
-                metadata.deployment_activation_image_digest
-                and metadata.deployment_activation_generation
-                and metadata.deployment_activation_at is not None
-            ):
-                activation = {
-                    "image_digest": metadata.deployment_activation_image_digest,
-                    "generation": metadata.deployment_activation_generation,
-                    "activated_at": metadata.deployment_activation_at.isoformat(),
-                }
             result = {
                 "catalog_id": str(metadata.catalog_id),
                 "schema_generation": self._schema_generation,
@@ -687,15 +564,12 @@ class CatalogDaemon(
                     "derived_rejected": writer["derived_rejected"],
                     "peak_depth": writer["peak_depth"],
                     "max_depth": self._writer_max_depth,
-                    "accepting": writer["accepting"],
                     "active_label": writer["active_label"],
                     "active_age_ms": writer["active_age_ms"],
                     "rejected_busy": writer["rejected_busy"],
                     "expired_before_execution": writer["expired_before_execution"],
                 },
             }
-            if activation is not None:
-                result["deployment_activation"] = activation
             # Keep the idle ping shape compatible with older health probes;
             # once a write has happened, expose the bounded per-label series
             # and cumulative execution counters for trusted operators.
@@ -718,17 +592,14 @@ class CatalogDaemon(
             )
         return self._error(request, "unknown_method", f"unknown catalog method: {request.method}")
 
-    async def _run_store(self, operation, *args, allow_closed: bool = False, lane: str = PRIMARY, **kwargs):
+    async def _run_store(self, operation, *args, lane: str = PRIMARY, **kwargs):
         if self._executor is None:
             raise CatalogDaemonError("catalog executor is not ready")
         admission = self._writer_stats.admit(
             self._writer_max_depth,
-            allow_closed=allow_closed,
             lane=lane,
             derived_max_depth=self._writer_derived_max_depth,
         )
-        if admission == "closed":
-            raise CatalogWriterClosed("catalog writer admission is closed")
         if admission == "busy":
             raise CatalogWriterBusy("catalog writer queue is full")
         # Everything serialized here shares one thread, so a caller's latency is
@@ -1003,15 +874,6 @@ class CatalogDaemon(
         if not result.get("busy"):
             logger.info("catalogd reclaimed WAL file from %d bytes", wal_bytes)
 
-    def _open_writer_admission(self) -> dict:
-        snapshot = self._writer_stats.open_admission()
-        self._writer_admission_opened.set()
-        return snapshot
-
-    def _close_writer_admission(self) -> dict:
-        self._writer_admission_opened.clear()
-        return self._writer_stats.close_admission()
-
     async def _run_maintenance(self, operation, *args, **kwargs):
         if self._maintenance_executor is None:
             raise CatalogDaemonError("catalog maintenance executor is not ready")
@@ -1045,18 +907,11 @@ class CatalogDaemon(
         off the writer thread, and the writer only re-checks and writes the
         rows they found. A failure waits for the next start, as a steady-state
         drift always has.
-
-        On a cutover the scan also waits for writer admission to open. Its
-        writes already had to (see _run_startup_write), and run earlier the
-        scan (2.5 s of Python on a 41,672-session catalog) held this process's
-        GIL while the deployer's readiness and served-read probe waited on
-        catalog reads.
         """
 
         assert self._store is not None
         repair_started = time.perf_counter()
         try:
-            await self._writer_admission_opened.wait()
             stage_started = time.perf_counter()
             plan = await self._run_repair_scan(self._store.scan_projector_repairs)
             scan_ms = (time.perf_counter() - stage_started) * 1000.0
@@ -1122,11 +977,7 @@ class CatalogDaemon(
         )
 
     async def _run_startup_write(self, operation, *args, **kwargs):
-        # A pending deployment records its activation only on a closed, idle
-        # writer, and a drain waits for in-flight writes, so the repair writes
-        # only while admission is open: at runtime reopen on a cutover, at once
-        # on a plain restart. A full queue is load to wait out, not a reason to
-        # leave the ledger behind.
+        # A full queue is load to wait out, not a reason to leave the ledger behind.
         #
         # Derived lane: startup repair and statistics can be recomputed and
         # never outrank a heartbeat or an ingest. On the primary lane they
@@ -1134,8 +985,6 @@ class CatalogDaemon(
         while True:
             try:
                 return await self._run_store(operation, *args, lane=DERIVED, **kwargs)
-            except CatalogWriterClosed:
-                await asyncio.sleep(0.25)
             except CatalogWriterBusy:
                 await asyncio.sleep(0.05)
 
@@ -1148,7 +997,7 @@ class CatalogDaemon(
         """
         try:
             return await self._run_store(operation, *args, lane=DERIVED, **kwargs)
-        except (CatalogWriterBusy, CatalogWriterClosed):
+        except CatalogWriterBusy:
             return None
 
     async def _wal_trim_loop(self) -> None:

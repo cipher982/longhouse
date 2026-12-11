@@ -66,9 +66,9 @@ def _patch_serve(monkeypatch, tmp_path, *, config):
     fake_main.app = object()
     monkeypatch.setitem(sys.modules, "zerg.main", fake_main)
 
-    fake_uvicorn = ModuleType("uvicorn")
-    fake_uvicorn.run = lambda *args, **kwargs: uvicorn_calls.append((args, kwargs))
-    monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+    fake_server = ModuleType("zerg.cli.runtime_server")
+    fake_server.run_runtime_server = lambda *args, **kwargs: uvicorn_calls.append((args, kwargs))
+    monkeypatch.setitem(sys.modules, "zerg.cli.runtime_server", fake_server)
 
     monkeypatch.setattr(config_file_cli, "load_config", lambda: config)
     monkeypatch.setattr(

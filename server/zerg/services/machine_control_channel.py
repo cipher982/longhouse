@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 # codex.turn_start"). Short enough that an offline machine still fails fast.
 CAPABILITY_RECONNECT_GRACE_SECONDS = 5.0
 # How long a machine this process disconnected for its own handoff still reads
-# as connected here. A warm handoff finishes and this process exits in seconds.
+# as connected here. A shutting-down process exits in seconds.
 HANDOFF_PRESENCE_SECONDS = 60.0
 
 

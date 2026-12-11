@@ -62,8 +62,6 @@ _SAFE_RETRY_METHODS = {
     "ping.v2",
     "schema.v2",
     "writer.stats.v2",
-    "writer.admission.activation.read.v2",
-    "writer.admission.activation.record.v2",
     "session.alias.resolve.v2",
     "session.console.create.v2",
     "session.console.turn.enqueue.v2",
@@ -385,7 +383,7 @@ class CatalogClient:
     def _checkout(self, socket_path: Path) -> _Connection | None:
         """An idle connection to the process that owns this socket now, if any.
 
-        A restart or a warm handoff replaces the socket file, so a connection
+        A restart replaces the socket file, so a connection
         made to an older inode is dropped with the rest of that path's: its
         process is gone or going, and its peers were made to the same one.
         """

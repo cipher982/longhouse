@@ -128,7 +128,6 @@ from zerg.routers.device_tokens import agents_router as agents_device_tokens_rou
 from zerg.routers.device_tokens import router as device_tokens_router
 from zerg.routers.health import router as health_router
 from zerg.routers.heartbeat import router as heartbeat_router
-from zerg.routers.internal_deployments import router as internal_deployments_router
 from zerg.routers.internal_funnel import router as internal_funnel_router
 from zerg.routers.internal_machine_summary_token import router as internal_machine_summary_token_router
 from zerg.routers.machine_sign_in import router as machine_sign_in_router
@@ -373,7 +372,6 @@ api_app.include_router(health_router)
 # metrics on parent app (Prometheus expects /metrics at root)
 app.include_router(metrics_router)
 
-api_app.include_router(internal_deployments_router)
 api_app.include_router(internal_funnel_router)
 api_app.include_router(internal_machine_summary_token_router)
 app.mount("/api", api_app)

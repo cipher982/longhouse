@@ -3423,57 +3423,5 @@
    "retry_after_ms": null,
    "retryable": false
   }
- },
- "writer.admission.activation.read.v2": {
-  "empty": {
-   "ok": true
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "activation read accepts no parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
- "writer.admission.activation.record.v2": {
-  "empty": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "activation record requires image_digest and generation",
-   "retry_after_ms": null,
-   "retryable": false
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "activation record requires image_digest and generation",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
- "writer.admission.close.v2": {
-  "empty": {
-   "ok": true
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "writer.admission.close.v2 accepts no parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
- },
- "writer.admission.open.v2": {
-  "empty": {
-   "ok": true
-  },
-  "extra": {
-   "code": "invalid_request",
-   "details": {},
-   "message": "writer.admission.open.v2 accepts no parameters",
-   "retry_after_ms": null,
-   "retryable": false
-  }
  }
 }

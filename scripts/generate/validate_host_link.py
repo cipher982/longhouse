@@ -164,10 +164,7 @@ def validate(path: Path = SCHEMA) -> list[str]:
             if not isinstance(node, ast.Assign) or len(node.targets) != 1:
                 continue
             target = node.targets[0]
-            if not isinstance(target, ast.Name) or target.id not in {
-                "DEFAULT_DRAIN_HORIZONS_SECONDS",
-                "DEFAULT_PENDING_HORIZONS_SECONDS",
-            }:
+            if not isinstance(target, ast.Name) or target.id != "DEFAULT_DRAIN_HORIZONS_SECONDS":
                 continue
             runtime_horizons[target.id] = ast.literal_eval(node.value)
     except (OSError, SyntaxError, ValueError) as exc:
@@ -175,10 +172,9 @@ def validate(path: Path = SCHEMA) -> list[str]:
     else:
         schema_horizons = value.get("default_horizons_seconds")
         if isinstance(schema_horizons, dict):
-            for runtime_name, schema_name in (
-                ("DEFAULT_DRAIN_HORIZONS_SECONDS", "draining"),
-                ("DEFAULT_PENDING_HORIZONS_SECONDS", "pending"),
-            ):
+            # The runtime starts open and only ever closes as "draining"; "pending"
+            # defaults stay in the schema for clients, with no server counterpart.
+            for runtime_name, schema_name in (("DEFAULT_DRAIN_HORIZONS_SECONDS", "draining"),):
                 if runtime_horizons.get(runtime_name) != schema_horizons.get(schema_name):
                     errors.append(f"runtime {schema_name} claim defaults differ from schema")
     return errors

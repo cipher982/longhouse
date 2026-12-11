@@ -605,8 +605,7 @@ def serve(
         longhouse-server serve --host 0.0.0.0 --domain my.host.com # LAN + public domain
         longhouse-server serve --reload                            # Dev mode with auto-reload
     """
-    import uvicorn
-
+    from zerg.cli.runtime_server import run_runtime_server
     from zerg.utils.process_name import set_process_name
 
     set_process_name("lh-serve")
@@ -875,12 +874,9 @@ def serve(
         typer.echo("  The first start after an install or upgrade can take a minute.")
         _daemonize(host=host, port=port)
 
-    uvicorn.run(
-        "zerg.main:app",
+    uvicorn_options: dict = dict(
         host=host,
         port=port,
-        reload=reload,
-        workers=workers if not reload else 1,
         log_level="info",
         # Per-request access logs (presence/heartbeat polls) drown the
         # structured application records in the journal; uvicorn.error still
@@ -895,8 +891,9 @@ def serve(
         ws_ping_interval=None,
         # Session event streams never close on their own, so an unbounded
         # graceful shutdown waited out the whole deploy stop timeout (20 s)
-        # before SIGKILL. Writes are already drained by then; cut the streams
-        # and let clients reconnect to the new process.
+        # before SIGKILL. In-flight writes finish well inside this; the
+        # announcement on SIGTERM ends the streams, so clients reconnect to
+        # the new process.
         timeout_graceful_shutdown=5,
         # Uvicorn's default closes an idle keep-alive connection after 5 s. A
         # client or proxy reusing it at that moment gets a reset instead of an
@@ -905,6 +902,7 @@ def serve(
         # backend (e2e/spawn-test-backend.js) runs with the same value.
         timeout_keep_alive=HTTP_KEEP_ALIVE_SECONDS,
     )
+    run_runtime_server("zerg.main:app", reload=reload, **uvicorn_options)
 
 
 _SEVERITY_COLOR = {

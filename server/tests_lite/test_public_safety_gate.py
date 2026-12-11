@@ -46,7 +46,7 @@ def _run_serve(args, env):
             if var not in env:
                 os.environ.pop(var, None)
         with (
-            mock.patch("uvicorn.run") as uvicorn_run,
+            mock.patch("zerg.cli.runtime_server.run_runtime_server") as uvicorn_run,
             mock.patch("zerg.cli.serve._get_lan_ip", return_value=None),
             mock.patch("zerg.cli.acquisition.emit_acquisition_event_once"),
         ):

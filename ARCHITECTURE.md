@@ -40,6 +40,13 @@ These add to the product invariants in `VISION.md`.
   machine presence use liveness admission. Batches carrying bindings,
   interactions, wakes or execution ends use lifecycle admission with cooldowns.
   A malformed runtime body spends observation quota, never lifecycle quota.
+- **A Runtime Host restart is a plain stop and start.** Writes are open from
+  boot. On SIGTERM the server closes write admission at once (`runtime.admission`
+  in `/api/health` becomes `draining`, the host lifecycle published to clients
+  becomes `updating`, new writes get the typed 503 `runtime_restarting`) and
+  lets writes already admitted finish. The host agent that deploys it only
+  stops, starts and probes; the server has no deploy-time routes or handoff
+  state. Contract: `schemas/host_link.yml`.
 - **OMP coordination belongs to the main managed session.** Native subagents
   report blockers and results through OMP's parent channel and cannot send as
   their parent. Child lifecycle events leave the parent's turn identity

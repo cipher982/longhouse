@@ -14,14 +14,9 @@ class _Route:
     kwargs: tuple[tuple[str, Any], ...] = ()
 
 
-# Methods _dispatch answers itself after the table (writer admission and
-# catalog metadata).
+# Methods _dispatch answers itself after the table (catalog metadata).
 CATALOGD_INLINE_METHODS = frozenset(
     {
-        "writer.admission.close.v2",
-        "writer.admission.open.v2",
-        "writer.admission.activation.read.v2",
-        "writer.admission.activation.record.v2",
         "ping.v2",
         "schema.v2",
     }

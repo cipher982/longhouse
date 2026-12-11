@@ -19,10 +19,6 @@ class CatalogWriterBusy(CatalogDaemonError):
     pass
 
 
-class CatalogWriterClosed(CatalogDaemonError):
-    pass
-
-
 class CatalogReaderBusy(CatalogDaemonError):
     pass
 

@@ -6,11 +6,8 @@ import asyncio
 import json
 import logging
 import time
-from datetime import UTC
-from datetime import datetime
 from typing import Any
 
-from zerg.catalogd.handlers._base import CatalogDaemonError
 from zerg.catalogd.handlers._base import CatalogWriterBusy
 from zerg.catalogd.handlers._base import _DaemonHandlerBase
 from zerg.catalogd.handlers.validators import _STORAGE_PROVIDER_RE
@@ -1305,56 +1302,3 @@ class StorageProjectorsHandlersMixin(_DaemonHandlerBase):
             observed_at=observed_at,
         )
         return CatalogRpcResponse(id=request.id, result=result)
-
-    def _record_deployment_activation(self, *, image_digest: str, generation: str) -> dict[str, Any]:
-        if self._engine is None:
-            raise CatalogDaemonError("catalog engine is not ready")
-        now = datetime.now(UTC).isoformat()
-        with self._engine.begin() as connection:
-            row = (
-                connection.exec_driver_sql(
-                    """
-                SELECT deployment_activation_image_digest,
-                       deployment_activation_generation,
-                       deployment_activation_at
-                  FROM catalog_meta
-                 WHERE singleton = 1
-                """
-                )
-                .mappings()
-                .one_or_none()
-            )
-            if row is None:
-                raise CatalogDaemonError("catalog activation metadata is missing")
-            existing_digest = row["deployment_activation_image_digest"]
-            existing_generation = row["deployment_activation_generation"]
-            existing_at = row["deployment_activation_at"]
-            if any(value is not None for value in (existing_digest, existing_generation, existing_at)):
-                if not all(isinstance(value, str) and value.strip() for value in (existing_digest, existing_generation, existing_at)):
-                    return {"conflict": "catalog activation evidence is malformed"}
-                if existing_digest.strip() == image_digest and existing_generation.strip() == generation:
-                    return {
-                        "activation": {
-                            "image_digest": existing_digest.strip(),
-                            "generation": existing_generation.strip(),
-                            "activated_at": existing_at,
-                        }
-                    }
-            connection.exec_driver_sql(
-                """
-                UPDATE catalog_meta
-                   SET deployment_activation_image_digest = ?,
-                       deployment_activation_generation = ?,
-                       deployment_activation_at = ?,
-                       updated_at = ?
-                 WHERE singleton = 1
-                """,
-                (image_digest, generation, now, now),
-            )
-        return {
-            "activation": {
-                "image_digest": image_digest,
-                "generation": generation,
-                "activated_at": now,
-            }
-        }

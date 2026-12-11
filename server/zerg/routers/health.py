@@ -209,15 +209,15 @@ async def health_served():
         started = time.monotonic()
         try:
             from zerg.catalogd.schema import catalogd_ping_is_compatible
-            from zerg.routers.internal_deployments import _catalog_consistency_read
-            from zerg.routers.internal_deployments import _served_reads
             from zerg.services.catalogd_supervisor import catalogd_paths
+            from zerg.services.served_reads import catalog_consistency_read
+            from zerg.services.served_reads import served_reads
 
             _database_path, catalog_socket = catalogd_paths()
-            snapshot = await _catalog_consistency_read(catalog_socket)
+            snapshot = await catalog_consistency_read(catalog_socket)
             if not catalogd_ping_is_compatible(snapshot):
                 raise RuntimeError("catalog not ready")
-            await _served_reads(snapshot.get("probe_session"))
+            await served_reads(snapshot.get("probe_session"))
             status, body = 200, {"status": "pass"}
         except Exception as exc:  # noqa: BLE001 - any failure is the verdict; the detail stays in the log
             status, body = 503, {"status": "fail", "error": type(exc).__name__}

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import threading
 import time
 from bisect import bisect_left
@@ -67,8 +66,7 @@ class CatalogWriterStats:
         self._active_since: float | None = None
         self._rejected_busy = 0
         self._expired_before_execution = 0
-        self._accepting = os.getenv("LONGHOUSE_DEPLOYMENT_PENDING", "").strip() != "1"
-        self._opened_at: float | None = time.time() if self._accepting else None
+        self._opened_at: float | None = time.time()
         self._after_open = self._empty_after_open()
         # Lifetime histograms across all labels, on the server's log-spaced
         # bounds: the rolling deques above cannot be merged across minutes,
@@ -92,11 +90,10 @@ class CatalogWriterStats:
         self,
         max_depth: int,
         *,
-        allow_closed: bool = False,
         lane: str = PRIMARY,
         derived_max_depth: int = CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT,
     ) -> str:
-        """Atomically fence admission and account for an accepted writer.
+        """Atomically account for an accepted writer, or refuse it as busy.
 
         Primary work is bounded by `max_depth` counting primary work only, so
         derived work can never fill the queue a heartbeat needs. Derived work
@@ -104,8 +101,6 @@ class CatalogWriterStats:
         half full: it backs off whenever source or control writes are waiting.
         """
         with self._lock:
-            if not self._accepting and not allow_closed:
-                return "closed"
             primary_depth = self._depth - self._derived_depth
             if lane == DERIVED:
                 if self._derived_depth >= derived_max_depth or primary_depth * 2 >= max_depth:
@@ -140,19 +135,6 @@ class CatalogWriterStats:
             mean_ms = (sum(recent) / len(recent)) if recent else 0.0
             estimate = int(self._depth * mean_ms)
         return max(_WRITER_RETRY_AFTER_MIN_MS, min(_WRITER_RETRY_AFTER_MAX_MS, estimate))
-
-    def close_admission(self) -> dict:
-        with self._lock:
-            self._accepting = False
-            return self._snapshot_unlocked()
-
-    def open_admission(self) -> dict:
-        with self._lock:
-            if not self._accepting:
-                self._opened_at = time.time()
-                self._after_open = self._empty_after_open()
-            self._accepting = True
-            return self._snapshot_unlocked()
 
     @staticmethod
     def _empty_after_open() -> dict:
@@ -190,7 +172,6 @@ class CatalogWriterStats:
             "active_age_ms": active_age_ms,
             "rejected_busy": self._rejected_busy,
             "expired_before_execution": self._expired_before_execution,
-            "accepting": self._accepting,
             "after_open": self._after_open_unlocked(time.time()),
             "labels": labels,
             "write_chars_by_op": dict(self._write_chars),

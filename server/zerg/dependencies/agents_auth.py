@@ -215,7 +215,7 @@ def _validate_device_token_for_request(token: str) -> DeviceToken | None:
 # every envelope's own catalog work). A valid answer is reused for this long.
 # Every revoke goes through `_revoke_owned_token`, which clears this cache in
 # the API process that revoked; the TTL bounds the one case it cannot see, a
-# revoke served by another API process during a warm handoff. catalogd has no
+# revoke served by another API process. catalogd has no
 # other path that invalidates a token (owners are never deactivated).
 _DEVICE_TOKEN_CACHE_TTL_SECONDS = 10.0
 _DEVICE_TOKEN_CACHE_MAX_ENTRIES = 1024

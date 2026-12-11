@@ -8,36 +8,31 @@ from starlette.testclient import TestClient
 import zerg.services.runtime_admission as admission_module
 from zerg.middleware.json_compression import JSONCompressionMiddleware
 from zerg.middleware.runtime_write_admission import RuntimeWriteAdmissionMiddleware
+from zerg.services.runtime_admission import RuntimeAdmission
 
 BIG = {"rows": [{"id": index, "title": "session title " * 4} for index in range(200)]}
 
 
-class _Runtime:
+class _Runtime(RuntimeAdmission):
     def __init__(self, *, open_: bool = True):
-        self.open = open_
-        self.in_flight = 0
+        super().__init__()
+        self.runtime_epoch = "runtime-test"
         self.admitted = 0
+        if not open_:
+            self.begin_shutdown()
+
+    @property
+    def in_flight(self) -> int:
+        return self._in_flight
 
     async def try_admit(self, *, path):
-        if not self.open:
-            return False, {
-                "code": "runtime_restarting",
-                "retryable": True,
-                "runtime_epoch": "runtime-test",
-                "admission": "draining",
-                "claim": {"type": "host.lifecycle", "state": "updating"},
-                "path": path,
-            }
-        self.in_flight += 1
-        self.admitted += 1
-        return True, {}
-
-    async def release(self):
-        self.in_flight -= 1
+        admitted, details = await super().try_admit(path=path)
+        self.admitted += int(admitted)
+        return admitted, details
 
 
 def _client(monkeypatch, runtime: _Runtime) -> tuple[TestClient, list[int]]:
-    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(admission_module, "_RUNTIME_ADMISSION", runtime)
     seen_in_flight_while_streaming: list[int] = []
 
     async def big_json(request):
@@ -84,7 +79,7 @@ def test_rejected_asgi_request_consumes_a_still_sending_body_before_k1_response(
     import json
 
     runtime = _Runtime(open_=False)
-    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(admission_module, "_RUNTIME_ADMISSION", runtime)
     incoming = [
         {"type": "http.request", "body": b'{"first":', "more_body": True},
         {"type": "http.request", "body": b'"part","last":true}', "more_body": False},
@@ -138,7 +133,7 @@ def test_rejected_stalled_upload_gets_typed_response_and_closes_connection(monke
     from zerg.middleware import runtime_write_admission as admission_middleware
 
     runtime = _Runtime(open_=False)
-    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(admission_module, "_RUNTIME_ADMISSION", runtime)
     monkeypatch.setattr(admission_middleware, "_REQUEST_BODY_DISCARD_TIMEOUT_SECONDS", 0.01)
     receive_count = 0
     sent = []
@@ -185,7 +180,7 @@ def test_draining_browser_websocket_is_rejected_with_typed_unavailability(monkey
     import json
 
     runtime = _Runtime(open_=False)
-    monkeypatch.setattr(admission_module, "runtime_admission", lambda: runtime)
+    monkeypatch.setattr(admission_module, "_RUNTIME_ADMISSION", runtime)
     app_called = False
     sent = []
 

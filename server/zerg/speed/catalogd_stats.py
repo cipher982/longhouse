@@ -136,9 +136,6 @@ class CatalogdWriterCollector:
             gauge = GaugeMetricFamily(f"longhouse_catalog_writer_{field}", documentation)
             gauge.add_metric([], float(writer.get(field) or 0))
             yield gauge
-        accepting = GaugeMetricFamily("longhouse_catalog_writer_accepting", "Whether catalogd admits writes (1/0)")
-        accepting.add_metric([], 1.0 if writer.get("accepting") else 0.0)
-        yield accepting
         for field, documentation in (
             ("rejected_busy", "Writes catalogd refused because its queue was full"),
             ("expired_before_execution", "Writes that expired while waiting in the catalogd queue"),

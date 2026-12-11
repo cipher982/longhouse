@@ -79,9 +79,7 @@ def _timed_startup_step(name: str):
 async def _start_object_worker_pools() -> list[BaseException | None]:
     """Spawn one worker per raw and render lane; returns each pool's error or None.
 
-    Safe to call twice: a lane whose worker is up answers the second ping at
-    once, so a warm candidate that already spawned them before its permit pays
-    only the round trip after reopen.
+    Safe to call twice: a lane whose worker is up answers the second ping at once.
     """
     from zerg.services.raw_object_workers import get_raw_object_worker_pool
     from zerg.services.render_object_workers import get_render_object_worker_pool
@@ -93,34 +91,6 @@ async def _start_object_worker_pools() -> list[BaseException | None]:
             return_exceptions=True,
         )
     )
-
-
-# A warm candidate spawns its object workers before announcing warm. The spawn
-# is interpreter boot and imports, a few seconds on a loaded host; past this the
-# candidate announces warm anyway and the spawn finishes in the background.
-_WARM_OBJECT_WORKERS_WAIT_SECONDS = 30.0
-
-
-async def _prestart_object_workers_for_handoff(app: FastAPI) -> None:
-    """Warm candidate: spawn the object workers while the predecessor serves.
-
-    The cutover probe's transcript read is the first user-lane render read in
-    the process, and a ``spawn`` worker took 1.5-2 s to come up inside the
-    closed-writes window (david010, every probe 2.0-3.4 s). The workers read
-    and seal immutable objects only when asked, so spawning them early touches
-    no tenant data. Their background loops still start after reopen.
-    """
-    task = asyncio.create_task(_start_object_worker_pools(), name="object-workers-prestart")
-    app.state.object_workers_prestart_task = task
-    with _timed_startup_step("catalog_handoff_object_workers"):
-        done, _pending = await asyncio.wait({task}, timeout=_WARM_OBJECT_WORKERS_WAIT_SECONDS)
-    if not done:
-        logger.warning("Object workers still spawning after %.0fs; announcing warm anyway", _WARM_OBJECT_WORKERS_WAIT_SECONDS)
-        return
-    for error in task.result():
-        if isinstance(error, Exception):
-            # Not fatal: storage lane startup after reopen tries again and reports.
-            logger.warning("Object worker prestart failed: %s", error)
 
 
 async def _start_storage_lanes(app: FastAPI) -> None:
@@ -163,9 +133,9 @@ async def _start_searchd(app: FastAPI) -> None:
 
 async def _start_non_gating_runtime_services(app: FastAPI) -> None:
     """Start derived search and storage lanes without making readiness wait for them."""
-    # Side by side: live envelopes arriving right after warm-handoff reopen
-    # host-render without waiting behind searchd startup, and search comes back
-    # without waiting behind worker pool spawn (3.4 s on a large tenant).
+    # Side by side: live envelopes host-render without waiting behind searchd
+    # startup, and search comes back without waiting behind worker pool spawn
+    # (3.4 s on a large tenant).
     await asyncio.gather(_start_storage_lanes(app), _start_searchd(app))
 
     try:
@@ -329,120 +299,12 @@ async def lifespan(app: FastAPI):
     # Browser E2E runs with testing settings but owns a real catalogd,
     # storage workers and search lanes.
     owns_test_catalog = _settings.testing and _settings.environment == "test:e2e"
-    handoff = None
-    if not _settings.testing:
-        from zerg.services.catalog_handoff import catalog_handoff
-        from zerg.services.event_loop_lag import start_deploy_window_monitor
-        from zerg.services.runtime_admission import runtime_admission
-
-        pending_runtime = runtime_admission()
-        if pending_runtime.admission != "open":
-            app.state.deploy_window_loop_lag_task = start_deploy_window_monitor(lambda: pending_runtime.admission == "open")
-        handoff = catalog_handoff()
-    if handoff is not None:
-        # Warm candidate: boot and imports are done. catalogd is spawned now and
-        # waits on its own for the permit and the predecessor's lock, so its
-        # interpreter boot is outside the closed-writes window too. HTTP binds
-        # only after the permit (the predecessor has drained).
-        from zerg.services.catalogd_supervisor import start_catalogd_supervisor
-
-        app.state.catalogd_start_task = asyncio.create_task(
-            start_catalogd_supervisor(handoff=True, readiness_timeout_seconds=max(1.0, handoff.remaining_seconds())),
-            name="catalogd-handoff-start",
-        )
-        # Imports run in a thread while the loop runs the supervisor (which
-        # spawns catalogd and its gated reader) and spawns the object workers.
-        await asyncio.gather(
-            asyncio.to_thread(_preload_catalog_dependent_modules),
-            _prestart_object_workers_for_handoff(app),
-        )
-        # Pay for the first full collection of the import-time heap now, and
-        # keep those objects out of later ones: every canary cutover showed a
-        # 250-460 ms event-loop stall just after the catalog opened, while the
-        # deployer's readiness request waited on it.
-        import gc
-
-        with _timed_startup_step("catalog_handoff_gc_freeze"):
-            gc.collect()
-            gc.freeze()
-        with _timed_startup_step("catalog_handoff_permit"):
-            await handoff.wait_for_permit()
-        app.state.catalog_handoff_task = asyncio.create_task(
-            _complete_catalog_handoff(app, handoff, startup_started),
-            name="catalog-handoff",
-        )
-    else:
-        await _start_runtime_services(app, startup_started, owns_test_catalog=owns_test_catalog)
+    await _start_runtime_services(app, startup_started, owns_test_catalog=owns_test_catalog)
 
     yield  # Application is running
 
     shutdown_started = time.monotonic()
-    app.state.runtime_shutdown_started = True
     await _stop_runtime_services(app, shutdown_started, owns_test_catalog=owns_test_catalog)
-
-
-async def _complete_catalog_handoff(app: FastAPI, handoff, startup_started: float) -> None:
-    """Announce the bound port, wait for this process's catalogd, then start as usual."""
-    import os
-
-    try:
-        await handoff.announce_bound(int(os.getenv("LONGHOUSE_RUNTIME_PORT", "8000")))
-        with _timed_startup_step("catalog_handoff_catalogd"):
-            catalogd_ping = await app.state.catalogd_start_task
-        handoff.timings["catalogd_ready"] = round((time.monotonic() - handoff._started) * 1000, 1)
-        await _start_runtime_services(
-            app,
-            startup_started,
-            owns_test_catalog=False,
-            catalogd_ping=catalogd_ping,
-            defer_background_loops=True,
-        )
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # the deployer reads this through readiness
-        handoff.mark_failed(f"{type(exc).__name__}: {exc}")
-        # A failed candidate must not keep a pre-spawned catalogd that could
-        # still take the lock behind its 503s.
-        start_task = getattr(app.state, "catalogd_start_task", None)
-        if start_task is not None and not start_task.done():
-            start_task.cancel()
-            await asyncio.gather(start_task, return_exceptions=True)
-        from zerg.services.catalogd_supervisor import stop_catalogd_supervisor
-
-        await stop_catalogd_supervisor()
-        return
-    handoff.mark_ready()
-
-
-# Modules the catalog-dependent startup imports. A warm candidate imports them
-# before the permit, so first-import time does not stall the loop in the window.
-_CATALOG_DEPENDENT_MODULES = (
-    "zerg.routers.internal_deployments",
-    "zerg.services.live_control_catalog",
-    "zerg.services.storage_session_titles",
-    "zerg.services.single_tenant",
-    "zerg.models_config",
-    "zerg.services.searchd_supervisor",
-    "zerg.services.raw_object_workers",
-    "zerg.services.render_object_workers",
-    "zerg.services.render_shadow",
-    "zerg.services.host_render",
-    "zerg.services.semantic_v2_projector",
-    "zerg.services.search_v2_projector",
-    "zerg.services.embeddings_v2_projector",
-    "zerg.services.storage_telemetry_snapshot",
-)
-
-
-def _preload_catalog_dependent_modules() -> None:
-    import importlib
-
-    with _timed_startup_step("catalog_handoff_preload"):
-        for name in _CATALOG_DEPENDENT_MODULES:
-            try:
-                importlib.import_module(name)
-            except Exception:  # the real startup step reports it
-                logger.warning("Could not preload %s", name, exc_info=True)
 
 
 async def _start_runtime_services(
@@ -450,46 +312,16 @@ async def _start_runtime_services(
     startup_started: float,
     *,
     owns_test_catalog: bool,
-    catalogd_ping: dict | None = None,
-    defer_background_loops: bool = False,
 ) -> None:
     try:
         logger.info("Storage-v2 mode: retired cold database is not initialized or mounted")
         if not _settings.testing:
-            if catalogd_ping is not None:
-                app.state.catalogd_ping = catalogd_ping
-            else:
-                with _timed_startup_step("catalogd_supervisor"):
-                    from zerg.services.catalogd_supervisor import start_catalogd_supervisor
+            with _timed_startup_step("catalogd_supervisor"):
+                from zerg.services.catalogd_supervisor import start_catalogd_supervisor
 
-                    app.state.catalogd_ping = await start_catalogd_supervisor()
-            try:
-                from zerg.routers.internal_deployments import recover_runtime_startup
-
-                app.state.runtime_activation = await recover_runtime_startup()
-            except Exception:
-                # Missing or unavailable activation evidence must leave the
-                # runtime closed; it must not prevent read-only startup.
-                logger.exception("Failed to recover runtime activation")
+                app.state.catalogd_ping = await start_catalogd_supervisor()
             logger.info("Live catalog schema is owned by catalogd")
-            from zerg.services.runtime_admission import runtime_admission
-
-            runtime = runtime_admission()
-            if runtime.admission != "open":
-
-                async def start_non_gating_services_after_reopen() -> None:
-                    await runtime.wait_until_initial_open()
-                    if getattr(app.state, "runtime_shutdown_started", False):
-                        return
-                    await _start_non_gating_runtime_services(app)
-
-                app.state.deferred_non_gating_startup_task = asyncio.create_task(
-                    start_non_gating_services_after_reopen(),
-                    name="runtime-post-reopen-startup",
-                )
-                logger.info("Deferred derived search and storage worker startup until runtime reopen")
-            else:
-                await _start_non_gating_runtime_services(app)
+            await _start_non_gating_runtime_services(app)
         elif owns_test_catalog:
             # The browser E2E runtime needs the real catalog owner, storage and
             # search lanes, but none of the unrelated production projectors.
@@ -497,12 +329,6 @@ async def _start_runtime_services(
                 from zerg.services.catalogd_supervisor import start_catalogd_supervisor
 
                 app.state.catalogd_ping = await start_catalogd_supervisor()
-            try:
-                from zerg.routers.internal_deployments import recover_runtime_startup
-
-                app.state.runtime_activation = await recover_runtime_startup()
-            except Exception:
-                logger.exception("Failed to recover runtime activation")
             with _timed_startup_step("storage_v2_workers"):
                 from zerg.services.raw_object_workers import get_raw_object_worker_pool
                 from zerg.services.render_object_workers import get_render_object_worker_pool
@@ -581,36 +407,12 @@ async def _start_runtime_services(
                 except Exception as e:
                     logger.warning("Startup: WAL checkpoint loop failed (non-fatal): %s", e)
 
-        if defer_background_loops:
-            # A warm candidate's first iterations of these loops held its event
-            # loop for about a second right after the catalog opened, exactly
-            # when readiness, the probe and reopen arrive. None of them is
-            # needed before reopen, so they start then, like the non-gating
-            # services.
-            from zerg.services.runtime_admission import runtime_admission
-
-            async def start_background_loops_after_reopen() -> None:
-                await runtime_admission().wait_until_initial_open()
-                if getattr(app.state, "runtime_shutdown_started", False):
-                    return
-                await start_background_loops()
-
-            app.state.deferred_background_loops_task = asyncio.create_task(
-                start_background_loops_after_reopen(),
-                name="runtime-post-reopen-loops",
-            )
-        else:
-            await start_background_loops()
+        await start_background_loops()
 
         elapsed_ms = (time.monotonic() - startup_started) * 1000
         logger.info("Application startup complete elapsed_ms=%.1f", elapsed_ms)
     except Exception as e:
         logger.error(f"Error during startup: {e}")
-        for deferred_name in ("deferred_non_gating_startup_task", "deferred_background_loops_task"):
-            deferred_task = getattr(app.state, deferred_name, None)
-            if deferred_task is not None and not deferred_task.done():
-                deferred_task.cancel()
-                await asyncio.gather(deferred_task, return_exceptions=True)
         if not _settings.testing or owns_test_catalog:
             await _stop_storage_title_services(app)
             telemetry_task = getattr(app.state, "storage_telemetry_task", None)
@@ -672,20 +474,6 @@ async def _start_runtime_services(
 
 async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_test_catalog: bool) -> None:
     try:
-
-        async def stop_deferred_runtime_startup() -> None:
-            for name in (
-                "catalog_handoff_task",
-                "catalogd_start_task",
-                "object_workers_prestart_task",
-                "deferred_background_loops_task",
-                "deferred_non_gating_startup_task",
-                "deploy_window_loop_lag_task",
-            ):
-                task = getattr(app.state, name, None)
-                if task is not None and not task.done():
-                    task.cancel()
-                    await asyncio.gather(task, return_exceptions=True)
 
         async def stop_wal_checkpoints() -> None:
             from zerg.database import stop_wal_checkpoint_loop
@@ -765,18 +553,6 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
 
             await stop_catalogd_supervisor()
 
-        await _timed_shutdown_step("deferred_runtime_startup", stop_deferred_runtime_startup)
-        drained_for_cutover = False
-        if not _settings.testing:
-            from zerg.services.runtime_admission import runtime_admission
-
-            drained_for_cutover = runtime_admission().state in {"draining", "drained"}
-        if drained_for_cutover:
-            # A drained process has closed catalog writer admission, so no
-            # later step can commit a catalog write anyway. Releasing the
-            # catalog first lets a warm candidate open it while this process
-            # finishes the rest of its shutdown.
-            await _timed_shutdown_step("catalogd_supervisor", stop_catalogd)
         if not _settings.testing:
             await _timed_shutdown_step("wal_checkpoint_loop", stop_wal_checkpoints)
         await _timed_shutdown_step("websocket_topic_manager", stop_websocket_topic_manager)
@@ -790,8 +566,7 @@ async def _stop_runtime_services(app: FastAPI, shutdown_started: float, *, owns_
             await _timed_shutdown_step("embeddings_v2_projector", stop_embedding_projector)
             await _timed_shutdown_step("storage_v2_workers", stop_storage_workers)
             await _timed_shutdown_step("searchd_supervisor", stop_searchd)
-            if not drained_for_cutover:
-                await _timed_shutdown_step("catalogd_supervisor", stop_catalogd)
+            await _timed_shutdown_step("catalogd_supervisor", stop_catalogd)
         logger.info("Background services stopped elapsed_ms=%.1f", (time.monotonic() - shutdown_started) * 1000)
     except Exception as e:
         logger.error(f"Error during shutdown: {e}")

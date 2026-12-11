@@ -5,7 +5,7 @@ Two gaps measured on a disposable canary tenant (2026-12-09):
 - A failed Console turn start answered 502 with a typed JSON body. Cloudflare
   replaces any origin 502 or 504 with its own HTML page, so the browser saw an
   HTML error and re-sent the message as if the edge had dropped it.
-- A Console send in flight when a deploy's drain began held the departing
+- A Console send in flight when shutdown began held the departing
   process until the machine answered turn-start (7.7 s observed, up to the
   reply timeout), then failed to record that answer in the closed catalog and
   told the user it could not confirm the message was saved
@@ -16,9 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
-from datetime import timedelta
-from datetime import timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -108,24 +105,8 @@ async def test_failed_console_turn_start_is_a_typed_424(monkeypatch):
     assert detail["turn"]["state"] == "failed"
 
 
-def _drain_payload(runtime, *, grace_seconds: float) -> dict[str, object]:
-    return {
-        "request_id": "drain-request",
-        "deployment_id": "deployment",
-        "target_id": "target",
-        "generation": "7",
-        "deadline_utc": (datetime.now(timezone.utc) + timedelta(seconds=grace_seconds + 1)).isoformat(),
-        "grace_seconds": grace_seconds,
-        "runtime_epoch": runtime.runtime_epoch,
-    }
-
-
-async def _quiet_catalog(_operation: str) -> dict[str, object]:
-    return {"available": True, "state": "closed", "depth": 0, "accepting": False, "active_label": None}
-
-
 @pytest.mark.asyncio
-async def test_a_send_waiting_on_its_machine_does_not_hold_the_drain(monkeypatch):
+async def test_a_send_waiting_on_its_machine_does_not_hold_shutdown(monkeypatch):
     import zerg.services.console_turns as console_turns
     from zerg.services.console_turns import enqueue_catalog_console_turn
     from zerg.services.runtime_admission import RuntimeAdmission
@@ -170,12 +151,11 @@ async def test_a_send_waiting_on_its_machine_does_not_hold_the_drain(monkeypatch
     try:
         await asyncio.wait_for(machine.sent.wait(), 2)
         started = time.monotonic()
-        drained = await runtime.drain(_drain_payload(runtime, grace_seconds=5), attempt_id="attempt", catalog_probe=_quiet_catalog)
-        elapsed = time.monotonic() - started
-
-        assert drained["state"] == "drained"
-        assert elapsed < 1.0, elapsed
+        runtime.begin_shutdown()
         outcome = await asyncio.wait_for(sending, 1)
+        elapsed = time.monotonic() - started
+        assert elapsed < 1.0, elapsed
+        assert runtime.snapshot()["runtime_in_flight"] == 0
         # Stored and starting: the successor re-sends the same run_id.
         assert outcome.state == "starting"
         assert outcome.error is None

@@ -280,7 +280,6 @@ def _catalog_writer(rows: list, stats: dict[str, Any] | None, minutes: int) -> d
         "active_age_ms",
         "rejected_busy",
         "expired_before_execution",
-        "accepting",
     ):
         result[field] = writer.get(field)
     return result

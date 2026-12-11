@@ -307,52 +307,6 @@ def test_catalogd_paths_falls_back_to_short_private_runtime_dir(tmp_path, monkey
     assert socket_path.parent.stat().st_mode & 0o077 == 0
 
 
-@pytest.mark.asyncio
-async def test_handoff_supervisor_never_adopts_the_predecessor_and_opens_only_after_it_exits(supervisor_paths, tmp_path, monkeypatch):
-    """B2 warm candidate: one catalog writer, the predecessor's, until it exits."""
-    import json as _json
-    from datetime import datetime
-    from datetime import timedelta
-    from datetime import timezone
-
-    from zerg.runtime_boot import RUNTIME_BOOT_ID
-    from zerg.services import catalog_handoff as handoff_module
-
-    database_path, socket_path = supervisor_paths
-    predecessor = _external_catalogd(database_path, socket_path)
-    client = CatalogClient(socket_path)
-    handoff_dir = tmp_path / "handoff"
-    handoff_dir.mkdir()
-    monkeypatch.setenv("LONGHOUSE_CATALOG_HANDOFF_DIR", str(handoff_dir))
-    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_PENDING", "1")
-    monkeypatch.setenv("LONGHOUSE_DEPLOYMENT_ATTEMPT_ID", "a-warm")
-    monkeypatch.setenv("LONGHOUSE_CLAIM_CUTOFF", (datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat())
-    handoff_module.reset_catalog_handoff_for_tests(None)
-    # The handoff is the writer's; the read-only sibling's is in test_catalogd_reader.py.
-    supervisor = CatalogdSupervisor(database_path=database_path, socket_path=socket_path, handoff=True, reader_enabled=False)
-    try:
-        predecessor_pid = (await _eventually_new_ping(client, -1))["pid"]
-        start = asyncio.create_task(supervisor.start(readiness_timeout_seconds=30))
-        await asyncio.sleep(0.5)
-        assert not start.done(), "the predecessor's catalogd on the shared socket is not adopted"
-
-        (handoff_dir / "a-warm.permit").write_text(_json.dumps({"attempt_id": "a-warm"}))
-        await asyncio.sleep(0.5)
-        assert not start.done(), "the permit alone does not open a catalog the predecessor holds"
-        assert (await client.call("ping.v2"))["pid"] == predecessor_pid
-
-        await _terminate_and_wait(predecessor)
-        ping = await asyncio.wait_for(start, timeout=20)
-        assert ping["runtime_boot_id"] == RUNTIME_BOOT_ID
-        assert supervisor.ownership == "owned"
-    finally:
-        await supervisor.stop()
-        await client.close()
-        if predecessor.poll() is None:
-            await _terminate_and_wait(predecessor)
-        handoff_module.reset_catalog_handoff_for_tests(None)
-
-
 def test_external_catalogd_socket_env_gives_a_fresh_client_per_call(monkeypatch, tmp_path):
     from zerg.services import catalogd_supervisor
 

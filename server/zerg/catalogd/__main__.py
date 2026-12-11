@@ -20,9 +20,7 @@ async def _run(
     database_path: Path,
     socket_path: Path,
     runtime_boot_id: str | None,
-    wait_for_handoff: bool = False,
     reader: bool = False,
-    wait_for_start: bool = False,
 ) -> None:
     if reader:
         from zerg.catalogd.reader import CatalogReaderDaemon
@@ -31,7 +29,6 @@ async def _run(
             database_path=database_path,
             socket_path=socket_path,
             runtime_boot_id=runtime_boot_id,
-            wait_for_start=wait_for_start,
         )
     else:
         from zerg.catalogd.server import CatalogDaemon
@@ -40,7 +37,6 @@ async def _run(
             database_path=database_path,
             socket_path=socket_path,
             runtime_boot_id=runtime_boot_id,
-            wait_for_handoff=wait_for_handoff,
         )
     stop_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -93,16 +89,10 @@ def _serve_parser() -> argparse.ArgumentParser:
     parser.add_argument("--database", type=Path, required=True)
     parser.add_argument("--socket", type=Path, required=True)
     parser.add_argument("--runtime-boot-id")
-    parser.add_argument("--wait-for-handoff", action="store_true", help="warm candidate: wait for the permit and the free lock")
     parser.add_argument(
         "--reader",
         action="store_true",
         help="serve background reads from a read-only catalog (catalogd/reader.py); never writes or migrates",
-    )
-    parser.add_argument(
-        "--wait-for-start",
-        action="store_true",
-        help="reader only: boot, then wait for 'start' on stdin before touching the catalog (warm candidate)",
     )
     return parser
 
@@ -172,17 +162,13 @@ def main() -> int:
 
     configure_logging(os.getenv("LOG_LEVEL", "INFO"))
     try:
-        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.wait_for_handoff, args.reader, args.wait_for_start))
+        asyncio.run(_run(args.database, args.socket, args.runtime_boot_id, args.reader))
     except KeyboardInterrupt:
         return 0
     except Exception as exc:
         from zerg.catalogd.reader import CatalogReaderFenced
-        from zerg.catalogd.reader import CatalogReaderStartAbandoned
         from zerg.catalogd.schema import CatalogSchemaMismatchError
 
-        if args.reader and isinstance(exc, CatalogReaderStartAbandoned):
-            # The candidate it was warmed for stopped first: nothing to report.
-            return 0
         if args.reader and isinstance(exc, (CatalogReaderFenced, CatalogSchemaMismatchError)):
             _exit_stopped_reader(exc)
         raise

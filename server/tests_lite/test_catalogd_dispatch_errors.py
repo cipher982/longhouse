@@ -22,10 +22,8 @@ from zerg.catalogd.server import CatalogDaemon
 GOLDEN = Path(__file__).parent / "fixtures" / "catalogd_dispatch_errors.json"
 
 # Requests every method must reject or accept identically before and after a
-# dispatch refactor. The writer admission toggles run last, close before open,
-# so the store state the other methods see does not depend on them.
+# dispatch refactor.
 _CASES = {"extra": {"__unexpected__": 1}, "empty": {}}
-_LAST = ("writer.admission.close.v2", "writer.admission.open.v2")
 _UNKNOWN = ("nonexistent.method.v2", "test.user_data.reset.v2")
 
 
@@ -90,7 +88,7 @@ async def test_every_method_answers_malformed_and_null_params_exactly_as_recorde
     # Every recorded and every routed method, so one rewrite records a new
     # method's malformed cases too (the recorded set alone took two passes).
     routed = set(CatalogDaemon._METHODS) | set(CatalogDaemon._INLINE_METHODS)
-    methods = sorted((set(golden) | routed) - set(_LAST)) + list(_LAST)
+    methods = sorted(set(golden) | routed)
     requests = [(method, dict(params)) for method in methods for params in _CASES.values()]
     malformed = iter(await _run(daemon_paths, "malformed", requests))
     for method in methods:
