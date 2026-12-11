@@ -32,6 +32,8 @@ def test_parse_ship_trace_accepts_v1_and_rejects_anything_else():
     assert (trace.observed_at_ms, trace.latest_observed_at_ms, trace.enqueued_at_ms) == (100, 110, 120)
     assert (trace.started_at_ms, trace.sent_at_ms, trace.network_rtt_ms) == (130, 150, 40)
     assert parse_ship_trace("v1 o=1 l=2 q=3 s=4 t=5").network_rtt_ms is None
+    assert trace.admitted_at_ms is None
+    assert parse_ship_trace("v1 o=1 l=2 a=2 q=3 s=4 t=5").admitted_at_ms == 2
     for bad in (None, "", "v2 o=1 l=2 q=3 s=4 t=5", "v1 o=1 l=2", "v1 o=x l=2 q=3 s=4 t=5", "v1 junk", "v1 " + "o=1 " * 80):
         assert parse_ship_trace(bad) is None
 
@@ -43,9 +45,20 @@ def test_newest_row_is_the_latest_provider_time_in_ms():
 
 
 def test_observe_ingest_times_each_hop_on_one_clock_and_returns_the_row_trace():
-    hops = ("provider_to_seen", "engine_flush", "engine_wait", "engine_prepare", "engine_total", "upload", "server_host_render")
+    hops = (
+        "provider_to_seen",
+        "engine_flush",
+        "engine_coalesce",
+        "engine_file_wait",
+        "engine_wait",
+        "engine_prepare",
+        "engine_total",
+        "upload",
+        "server_host_render",
+    )
     before = {hop: (_count(hop), _sum_ms(hop)) for hop in hops}
-    trace = parse_ship_trace("v1 o=10000 l=10010 q=10025 s=10030 t=10045 n=60")
+    # Taken 15 ms after the first event, queued 10 ms later when the file's previous envelope was acknowledged.
+    trace = parse_ship_trace("v1 o=10000 l=10010 a=10015 q=10025 s=10030 t=10045 n=60")
     row = observe_ingest(
         trace,
         received_at=time.monotonic() - 0.05,
@@ -58,6 +71,8 @@ def test_observe_ingest_times_each_hop_on_one_clock_and_returns_the_row_trace():
     delta = {hop: (_count(hop) - before[hop][0], _sum_ms(hop) - before[hop][1]) for hop in hops}
     assert delta["provider_to_seen"] == (1, 20.0)
     assert delta["engine_flush"] == (1, 25.0)
+    assert delta["engine_coalesce"] == (1, 15.0)
+    assert delta["engine_file_wait"] == (1, 10.0)
     assert delta["engine_wait"] == (1, 5.0)
     assert delta["engine_prepare"] == (1, 15.0)
     assert delta["upload"] == (1, 30.0)

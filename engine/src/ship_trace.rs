@@ -1,7 +1,10 @@
 //! Per-envelope timing for the transcript latency trace.
 //!
 //! A live path job knows when the engine first saw the bytes it ships (the
-//! watcher or wake observation), when the job was queued and when it started.
+//! watcher or wake observation), when the scheduler took that observation,
+//! when the job was queued and when it started. The scheduler runs one job per
+//! file, so bytes written while the file's previous envelope is still on the
+//! wire are taken at once but queued only when that envelope is acknowledged.
 //! `run_path_job` scopes those stamps over the ship; the storage-v2 POST sends
 //! them, plus its own send time, as `X-Longhouse-Ship-Trace`. All of them are
 //! this machine's wall clock, so the server only ever subtracts one of them
@@ -33,6 +36,9 @@ pub struct ShipTrace {
     pub latest_observed_at_ms: i64,
     /// When the job was (last) queued.
     pub enqueued_at_ms: i64,
+    /// When the scheduler first took the observation. Before `enqueued_at_ms`
+    /// when the bytes waited on this file's previous job or a local retry.
+    pub admitted_at_ms: i64,
     /// When a worker started the job.
     pub started_at_ms: i64,
 }
@@ -56,9 +62,10 @@ static LAST_NETWORK: Mutex<Option<(i64, Instant)>> = Mutex::new(None);
 pub fn header_value(sent_at_ms: i64) -> Option<String> {
     let trace = current()?;
     let mut value = format!(
-        "v1 o={} l={} q={} s={} t={}",
+        "v1 o={} l={} a={} q={} s={} t={}",
         trace.observed_at_ms,
         trace.latest_observed_at_ms,
+        trace.admitted_at_ms,
         trace.enqueued_at_ms,
         trace.started_at_ms,
         sent_at_ms
@@ -103,11 +110,12 @@ mod tests {
         let trace = ShipTrace {
             observed_at_ms: 1,
             latest_observed_at_ms: 2,
+            admitted_at_ms: 2,
             enqueued_at_ms: 3,
             started_at_ms: 4,
         };
         let value = scope(trace, async { header_value(5) }).await.unwrap();
-        assert!(value.starts_with("v1 o=1 l=2 q=3 s=4 t=5"), "{value}");
+        assert!(value.starts_with("v1 o=1 l=2 a=2 q=3 s=4 t=5"), "{value}");
 
         record_round_trip(Duration::from_millis(120), Some("20.4"));
         let value = scope(trace, async { header_value(5) }).await.unwrap();

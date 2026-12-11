@@ -126,6 +126,9 @@ fn ship_trace_for(observation: &ObservationTrace) -> crate::ship_trace::ShipTrac
             .unwrap_or(observation.observed_at_ms)
             .max(observation.observed_at_ms),
         enqueued_at_ms: observation.enqueued_at_ms,
+        admitted_at_ms: observation
+            .admitted_at_ms
+            .unwrap_or(observation.enqueued_at_ms),
         started_at_ms: now_ms(),
     }
 }

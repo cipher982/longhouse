@@ -64,7 +64,27 @@ class HopSpec:
 # Report order is trip order. Indented sub-hops sit under the hop they split.
 HOPS: tuple[HopSpec, ...] = (
     HopSpec("provider_to_seen", "Provider row to engine saw it", "machine", "newest row time to the engine's newest file event", "ingest"),
-    HopSpec("engine_flush", "Engine watcher flush", "machine", "first file event to job queued (15 ms flush, wake coalescing)", "ingest"),
+    HopSpec(
+        "engine_flush",
+        "Engine flush and file wait",
+        "machine",
+        "first file event to job queued: the two hops below",
+        "ingest",
+    ),
+    HopSpec(
+        "engine_coalesce",
+        "Engine watcher flush",
+        "machine",
+        "first file event to the scheduler taking it (15 ms flush; Codex wake hold)",
+        "ingest",
+    ),
+    HopSpec(
+        "engine_file_wait",
+        "Engine wait on the file",
+        "machine",
+        "scheduler took it to job queued: this file's previous envelope still on the wire (one per file, in order), or a local retry",
+        "ingest",
+    ),
     HopSpec("engine_wait", "Engine scheduler wait", "machine", "job queued to a worker starting it", "ingest"),
     HopSpec(
         "engine_prepare", "Engine prepare and send", "machine", "worker start to POST sent: read, envelope, compress, SQLite", "ingest"
@@ -148,13 +168,14 @@ class ShipTrace:
     observed_at_ms: int
     latest_observed_at_ms: int
     enqueued_at_ms: int
+    admitted_at_ms: int | None
     started_at_ms: int
     sent_at_ms: int
     network_rtt_ms: int | None
 
 
 def parse_ship_trace(value: str | None) -> ShipTrace | None:
-    """Parse ``v1 o=.. l=.. q=.. s=.. t=.. [n=..]``; None for anything else."""
+    """Parse ``v1 o=.. l=.. [a=..] q=.. s=.. t=.. [n=..]``; None for anything else."""
 
     if not value or len(value) > 256:
         return None
@@ -175,6 +196,7 @@ def parse_ship_trace(value: str | None) -> ShipTrace | None:
             observed_at_ms=fields["o"],
             latest_observed_at_ms=fields["l"],
             enqueued_at_ms=fields["q"],
+            admitted_at_ms=fields.get("a"),
             started_at_ms=fields["s"],
             sent_at_ms=fields["t"],
             network_rtt_ms=fields.get("n"),
@@ -223,6 +245,9 @@ def observe_ingest(
 
     _observe("provider_to_seen", provider_ms, session_id=session_id)
     _observe("engine_flush", _plausible(trace.enqueued_at_ms - trace.observed_at_ms))
+    if trace.admitted_at_ms is not None:
+        _observe("engine_coalesce", _plausible(trace.admitted_at_ms - trace.observed_at_ms))
+        _observe("engine_file_wait", _plausible(trace.enqueued_at_ms - trace.admitted_at_ms))
     _observe("engine_wait", _plausible(trace.started_at_ms - trace.enqueued_at_ms))
     _observe("engine_prepare", _plausible(trace.sent_at_ms - trace.started_at_ms))
     _observe("engine_total", engine_total, session_id=session_id)

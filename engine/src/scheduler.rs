@@ -333,7 +333,13 @@ pub struct ObservationTrace {
     pub observed_at_ms: i64,
     pub latest_observed_at_ms: Option<i64>,
     pub wake_received_at_ms: Option<i64>,
+    /// When the job was (last) queued to run.
     pub enqueued_at_ms: i64,
+    /// When the scheduler first took this observation. Kept when the path is
+    /// re-queued, so `enqueued_at_ms - admitted_at_ms` is the time the bytes
+    /// waited on this file's previous job (one job runs per file, and the
+    /// Runtime Host accepts a source's ranges only in order) or a local retry.
+    pub admitted_at_ms: Option<i64>,
     pub session_id: Option<String>,
     pub turn_id: Option<String>,
     pub wake_reason: Option<String>,
@@ -551,6 +557,7 @@ impl PathScheduler {
             latest_observed_at_ms: None,
             wake_received_at_ms: None,
             enqueued_at_ms: now_ms(),
+            admitted_at_ms: None,
             session_id: None,
             turn_id: None,
             wake_reason: None,
@@ -581,6 +588,7 @@ impl PathScheduler {
             latest_observed_at_ms: Some(latest_observed_at_ms.max(observed_at_ms)),
             wake_received_at_ms: None,
             enqueued_at_ms: now_ms(),
+            admitted_at_ms: None,
             session_id: None,
             turn_id: None,
             wake_reason: None,
@@ -608,6 +616,9 @@ impl PathScheduler {
         estimated_bytes: Option<u64>,
     ) {
         observation.enqueued_at_ms = now_ms();
+        observation
+            .admitted_at_ms
+            .get_or_insert(observation.enqueued_at_ms);
         let urgent_managed_wake =
             priority == WorkPriority::Live && observation.source == "wake_socket";
         if let Some(ready) = self.ready_jobs.get_mut(&path) {
@@ -1138,6 +1149,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(111),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("progress".to_string()),
@@ -1175,6 +1187,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(201),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("turn_completed".to_string()),
@@ -1215,6 +1228,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(201),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("turn_completed".to_string()),
@@ -1241,6 +1255,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(150),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: None,
                 wake_reason: Some("binding".to_string()),
@@ -1257,6 +1272,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(201),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("turn_completed".to_string()),
@@ -1294,6 +1310,38 @@ mod tests {
         let rerun = scheduler.pop_launchable().unwrap();
         assert_eq!(rerun.priority, WorkPriority::Live);
         assert_eq!(rerun.observation.source, "fsevent");
+        assert_eq!(rerun.observation.observed_at_ms, 200);
+    }
+
+    /// Bytes written while the file's previous job is on the wire are taken at
+    /// once and queued only when that job completes. The trace keeps both
+    /// stamps, so the wait reads as waiting on the file, not as watcher flush.
+    #[test]
+    fn a_rerun_keeps_when_it_was_admitted_and_is_queued_when_the_path_frees() {
+        let mut scheduler = PathScheduler::new(2);
+        let path = PathBuf::from("/tmp/a.jsonl");
+
+        scheduler.enqueue_observed(path.clone(), "claude", WorkPriority::Live, "fsevent", 100);
+        let first = scheduler.pop_launchable().unwrap();
+        assert_eq!(
+            first.observation.admitted_at_ms,
+            Some(first.observation.enqueued_at_ms),
+            "a path that was free is queued the moment it is admitted"
+        );
+
+        let before_admission = now_ms();
+        scheduler.enqueue_observed(path.clone(), "claude", WorkPriority::Live, "fsevent", 200);
+        std::thread::sleep(Duration::from_millis(30));
+        scheduler.complete(&path, None);
+
+        let rerun = scheduler.pop_launchable().unwrap();
+        let admitted = rerun.observation.admitted_at_ms.unwrap();
+        assert!(admitted >= before_admission);
+        assert!(
+            rerun.observation.enqueued_at_ms - admitted >= 30,
+            "the wait on the in-flight job is enqueued - admitted: {:?}",
+            rerun.observation
+        );
         assert_eq!(rerun.observation.observed_at_ms, 200);
     }
 
@@ -1349,6 +1397,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(111),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("turn_completed".to_string()),
@@ -1386,6 +1435,7 @@ mod tests {
                 latest_observed_at_ms: None,
                 wake_received_at_ms: Some(111),
                 enqueued_at_ms: 0,
+                admitted_at_ms: None,
                 session_id: Some("session-123".to_string()),
                 turn_id: Some("turn-123".to_string()),
                 wake_reason: Some("progress".to_string()),
