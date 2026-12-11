@@ -2,7 +2,7 @@ import { Link } from "react-router";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
-import { IOS_TESTFLIGHT_URL } from "./links";
+import { IOS_TESTFLIGHT_URL, SIGNUP_URL } from "./links";
 
 export function FooterCTA() {
   const handleDownload = () => {
@@ -55,9 +55,9 @@ export function FooterCTA() {
             </Button>
           </div>
           <p className="landing-footer-subnote">
-            Hosted is $20 per month, with direct setup support.{" "}
+            Hosted is free during the alpha, no card needed.{" "}
             <a
-              href="https://control.longhouse.ai/signup"
+              href={SIGNUP_URL}
               onClick={() =>
                 trackAcquisitionEvent("hosted_signup_click", {
                   surface: "landing",

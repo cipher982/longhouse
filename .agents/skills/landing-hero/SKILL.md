@@ -5,9 +5,11 @@ description: Work on the landing page hero demo (real recorded provider terminal
 
 # Landing hero: recorded real-PTY demo
 
-The public site (`longhouse.ai`) is a static placeholder, but the hero code
-still builds and is tested in this repo (`/landing` renders it locally). Do not
-publish it or point QA at `longhouse.ai`.
+The public site (`longhouse.ai`) is this landing page, prerendered and served
+as static files by clifford-caddy; `make public-site` builds and publishes it
+(`DRY=1` stages only). The account pages under `longhouse.ai` (`/signup`,
+`/login`, `/dashboard`, `/terms`, ...) are the control plane's. `/landing`
+renders the page locally.
 
 ## What it is
 

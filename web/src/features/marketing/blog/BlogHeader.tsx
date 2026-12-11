@@ -1,6 +1,7 @@
 import { useNavigate } from "react-router";
 import { config } from "@/shared/lib/config";
 import { LandingHeader, type LandingNavLink } from "../landing/LandingHeader";
+import { SIGN_IN_URL, SIGNUP_URL } from "../landing/links";
 
 const BLOG_NAV_LINKS: LandingNavLink[] = [
   { label: "Home", href: "/" },
@@ -12,7 +13,7 @@ export function BlogHeader() {
 
   const handleSignIn = () => {
     if (config.demoMode) {
-      window.location.href = "https://control.longhouse.ai";
+      window.location.href = SIGN_IN_URL;
       return;
     }
     navigate("/login");
@@ -22,7 +23,7 @@ export function BlogHeader() {
     <LandingHeader
       navLinks={BLOG_NAV_LINKS}
       onSignIn={handleSignIn}
-      onGetStarted={() => window.location.assign("/#landing-install")}
+      onGetStarted={() => window.location.assign(SIGNUP_URL)}
     />
   );
 }

@@ -1,11 +1,8 @@
 import { lazy, useState } from "react";
-import { useNavigate } from "react-router";
-import { Button } from "@/shared/ui";
-import { config } from "@/shared/lib/config";
 import { AfterHydration } from "../AfterHydration";
 import { trackAcquisitionEvent } from "../analytics";
 import { HeroDemoFallback } from "../hero-demo/HeroDemoFallback";
-import { IOS_TESTFLIGHT_URL } from "./links";
+import { IOS_TESTFLIGHT_URL, SIGNUP_URL } from "./links";
 
 const INSTALL_COMMAND = "curl -fsSL https://get.longhouse.ai/install.sh | bash";
 const MAC_DOWNLOAD_URL = "/download/macos";
@@ -82,7 +79,6 @@ function CopyIcon({ copied }: { copied: boolean }) {
 }
 
 export function HeroSection() {
-  const navigate = useNavigate();
   const [copied, setCopied] = useState(false);
 
   const handleCopy = async () => {
@@ -146,14 +142,32 @@ export function HeroSection() {
 
         <div className="hero-install">
           <a
+            href={SIGNUP_URL}
+            className="hero-install-mac hero-install-hosted"
+            onClick={() =>
+              trackAcquisitionEvent("hosted_signup_click", {
+                surface: "landing",
+                placement: "hero",
+                plan: "hosted_starter",
+              })
+            }
+          >
+            <span className="hero-install-mac-text">
+              <span className="hero-install-mac-label">Get started free</span>
+              <span className="hero-install-mac-detail">
+                Hosted for you · no card needed
+              </span>
+            </span>
+          </a>
+          <a
             href={MAC_DOWNLOAD_URL}
-            className="hero-install-mac"
+            className="hero-install-ios"
             onClick={handleMacDownloadClick}
           >
             <AppleIcon />
             <span className="hero-install-mac-text">
               <span className="hero-install-mac-label">Download for macOS</span>
-              <span className="hero-install-mac-detail">
+              <span className="hero-install-ios-detail">
                 Free and open source · Apple silicon
               </span>
             </span>
@@ -210,21 +224,6 @@ export function HeroSection() {
         </div>
 
         <div className="hero-install-extras">
-          {config.demoMode && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                trackAcquisitionEvent("demo_open_click", {
-                  surface: "landing",
-                  placement: "hero",
-                });
-                navigate("/timeline");
-              }}
-            >
-              Open the live demo
-            </Button>
-          )}
           <a href="/docs" className="hero-install-docs">
             Read the setup guide
           </a>

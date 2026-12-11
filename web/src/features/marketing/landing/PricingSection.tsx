@@ -1,6 +1,7 @@
 import { CheckCircleIcon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
+import { SIGNUP_URL } from "./links";
 
 interface PricingTier {
   name: string;
@@ -29,7 +30,7 @@ export function PricingSection() {
       placement: "pricing",
       plan: "hosted_starter",
     });
-    window.location.href = "https://control.longhouse.ai/signup";
+    window.location.href = SIGNUP_URL;
   };
 
   const tiers: PricingTier[] = [
@@ -45,21 +46,21 @@ export function PricingSection() {
       ],
       ctaText: "Download for macOS",
       ctaAction: handleStartFree,
-      highlighted: true,
     },
     {
       name: "Hosted",
-      callout: "$20/month",
+      callout: "Free during the alpha",
       description:
-        "We run a private server for you, with direct setup support.",
+        "We run a private server for you. No card needed.",
       features: [
         "We run and patch the server; you install the agent where your work runs",
         "Your own address on longhouse.ai",
         "Your history and timeline stay reachable when your laptop is asleep",
         "Same web UI and Mac/Linux clients",
       ],
-      ctaText: "Get hosted",
+      ctaText: "Get started free",
       ctaAction: handleGetHosted,
+      highlighted: true,
     },
   ];
 
@@ -71,9 +72,9 @@ export function PricingSection() {
         </h2>
         <p className="landing-pricing-subhead">
           Longhouse&rsquo;s server holds your session archive and serves the web
-          UI. Run it on your own hardware for free, or pay $20 a month for a
-          private hosted server with direct setup support. Either way the agents
-          run on your machines.
+          UI. Run it on your own hardware, or let us host a private one for you,
+          free while Longhouse is in alpha. Either way the agents run on your
+          machines.
         </p>
 
         <div className="landing-pricing-grid">

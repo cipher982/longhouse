@@ -7,6 +7,8 @@ import { AfterHydration } from "../AfterHydration";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { useRootUiEffects } from "../useRootUiEffects";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
+import { SIGN_IN_URL, SIGNUP_URL } from "./links";
+import { trackAcquisitionEvent } from "../analytics";
 import "./landing.css";
 
 // Section components
@@ -65,14 +67,15 @@ export default function LandingPage() {
     return <Navigate to="/timeline" replace />;
   }
 
-  const scrollToInstall = () => {
-    document.getElementById("landing-install")?.scrollIntoView({ behavior: "smooth" });
+  const handleGetStarted = () => {
+    trackAcquisitionEvent("hosted_signup_click", { surface: "landing", placement: "header", plan: "hosted_starter" });
+    window.location.href = SIGNUP_URL;
   };
 
   const handleSignIn = () => {
     if (config.demoMode) {
-      // Demo site: go to the hosted control plane auth
-      window.location.href = "https://control.longhouse.ai";
+      // The public site: accounts are on longhouse.ai.
+      window.location.href = SIGN_IN_URL;
     } else {
       navigate("/login");
     }
@@ -81,7 +84,7 @@ export default function LandingPage() {
   return (
     <div className="landing-page">
       {/* Sticky Header */}
-      <LandingHeader onSignIn={handleSignIn} onGetStarted={scrollToInstall} />
+      <LandingHeader onSignIn={handleSignIn} onGetStarted={handleGetStarted} />
 
       {/* Particle background */}
       <div className="particle-bg" />

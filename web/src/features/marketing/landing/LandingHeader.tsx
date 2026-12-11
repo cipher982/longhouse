@@ -78,7 +78,7 @@ export function LandingHeader({ onSignIn, onGetStarted, navLinks = DEFAULT_NAV_L
             Sign In
           </Button>
           <Button variant="primary" size="sm" onClick={onGetStarted}>
-            Download
+            Get started
           </Button>
         </div>
 
@@ -121,7 +121,7 @@ export function LandingHeader({ onSignIn, onGetStarted, navLinks = DEFAULT_NAV_L
             Sign In
           </Button>
           <Button variant="primary" size="md" onClick={() => { onGetStarted?.(); setIsMobileMenuOpen(false); }} tabIndex={isMobileMenuOpen ? 0 : -1}>
-            Download
+            Get started
           </Button>
         </div>
       </div>
