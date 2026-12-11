@@ -892,9 +892,14 @@ impl PiHelmServer {
                     .expect("Pi Helm state mutex poisoned")
                     .pending
                     .remove(&request_id);
+                // The extension has the command and may still run it (a
+                // /compact did, as "failed", before the extension learned to
+                // answer once Pi has a command). Saying failed invites a resend
+                // that runs it twice; the outcome is unknown, as OMP's
+                // launcher says.
                 channel_error(
-                    "command_failed",
-                    "Pi extension did not acknowledge the command",
+                    "command_indeterminate",
+                    "Pi extension did not acknowledge the command; delivery outcome is unknown",
                 )
             }
         }

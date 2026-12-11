@@ -1625,8 +1625,8 @@ fn claude_command_turn(
 
 /// Mark a Helm send of a slash command with whether it opened a model turn,
 /// or as a command whose turn is unknown. A Pi extension submits the command
-/// through the editor and says whether a model turn began; an older extension
-/// says nothing.
+/// through the editor and says whether a model turn began, and says nothing
+/// for a command Pi is still running without one (a /compact compacting).
 fn mark_helm_command(
     result: &mut Value,
     command: &crate::slash_input::SlashCommand,

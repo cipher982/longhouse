@@ -172,6 +172,52 @@ describe("slash commands from the app", () => {
     expect(factories[1]).toBeUndefined();
   });
 
+  // Pi's editor whose submit handler runs `run` for the submitted text.
+  const editorRunning = (run: () => Promise<unknown>) => {
+    class FakeEditor {
+      onSubmit?: (text: string) => unknown;
+    }
+    const ctx = {
+      ui: {
+        setEditorComponent(factory: ((...args: unknown[]) => FakeEditor) | undefined) {
+          if (factory) factory("tui", "theme", "keys").onSubmit = () => run();
+        },
+      },
+    };
+    return { ctx, editor: async () => FakeEditor as never };
+  };
+  const forever = () => new Promise<void>(() => undefined);
+
+  it("reports /compact once Pi begins compacting, not when the compaction ends", async () => {
+    // Pi's /compact handler resolves only when the summary is written, a minute or more later.
+    const { ctx, editor } = editorRunning(forever);
+    let began: () => void = () => undefined;
+    const compacting = new Promise<void>((resolve) => {
+      began = resolve;
+    });
+    setTimeout(() => began(), 20);
+    const started = Date.now();
+    expect(await submitAsTyped(ctx, "/compact", editor, { compacting }, 5_000)).toBeUndefined();
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("fails a /compact Pi would not run with Pi's own reason", async () => {
+    const { ctx, editor } = editorRunning(async () => undefined);
+    await expect(
+      submitAsTyped(ctx, "/compact", editor, { refused: Promise.resolve("Compaction failed: Nothing to compact (session too small)") }),
+    ).rejects.toThrow("Nothing to compact");
+  });
+
+  it("reports a long command with no signal as Pi's once it neither finished nor opened a turn", async () => {
+    const { ctx, editor } = editorRunning(forever);
+    expect(await submitAsTyped(ctx, "/share", editor, {}, 30)).toBeUndefined();
+  });
+
+  it("says a turn began when the command opened one", async () => {
+    const { ctx, editor } = editorRunning(forever);
+    expect(await submitAsTyped(ctx, "/ttcheck", editor, { started: Promise.resolve() }, 5_000)).toBe(true);
+  });
+
   it("refuses when Pi has no editor", async () => {
     await expect(submitAsTyped({}, "/name x", async () => class {} as never)).rejects.toThrow("no editor");
   });

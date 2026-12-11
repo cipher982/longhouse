@@ -20,15 +20,40 @@ const loadCustomEditor = async (): Promise<EditorClass> =>
  * as a user message, so the text goes through the editor's own submit handler:
  * Pi wires its submit callback to a custom editor component, which is swapped
  * in for the call and out again.
+ *
+ * Resolves as soon as Pi has the command, never later: `true` when it opened
+ * a model turn, `false` when it finished without one, and `undefined` when it
+ * is still running without a turn. Pi's submit handler resolves only when the
+ * command is over, and some commands run long without a turn: /compact holds
+ * it for the whole compaction (a minute or more). Waiting for that made the
+ * launcher give up first, so a /compact from the app was never reported
+ * delivered. Pi says when a compaction begins (`session_before_compact`) and
+ * when one it would not run failed (`session_compact_failed`, "Nothing to
+ * compact"); a command with no such signal (an extension's own long command,
+ * /share) is Pi's once it neither finished nor opened a turn within
+ * `settleMs`, since Pi refuses nothing at submit.
  */
 const TURN_START_GRACE_MS = 300;
+export const COMMAND_SETTLE_MS = 1_500;
+
+export type CommandSignals = {
+  /** A model turn began (`agent_start`). */
+  started?: Promise<void>;
+  /** Pi began a compaction this command asked for (`session_before_compact`). */
+  compacting?: Promise<void>;
+  /** Pi would not run the compaction this command asked for: its reason. */
+  refused?: Promise<string>;
+};
+
+const never = new Promise<never>(() => undefined);
 
 export const submitAsTyped = async (
   ctx: unknown,
   text: string,
   editorClass: () => Promise<EditorClass> = loadCustomEditor,
-  started: Promise<void> = new Promise(() => undefined),
-) => {
+  signals: CommandSignals = {},
+  settleMs: number = COMMAND_SETTLE_MS,
+): Promise<boolean | undefined> => {
   const ui = (ctx as { ui?: { setEditorComponent?: (factory: unknown) => void } }).ui;
   if (typeof ui?.setEditorComponent !== "function") {
     throw new Error("this Pi has no editor to run a command in");
@@ -39,18 +64,34 @@ export const submitAsTyped = async (
     editor = new CustomEditor(tui, theme, keybindings);
     return editor;
   });
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  const after = <T>(ms: number, value: T) =>
+    new Promise<T>((done) => {
+      timers.push(setTimeout(() => done(value), ms));
+    });
   try {
     if (typeof editor?.onSubmit !== "function") throw new Error("Pi did not wire its submit handler to the editor");
-    // A command that opens a model turn resolves only when the turn is over;
-    // Pi has taken it once the turn begins.
     const ran = Promise.resolve(editor.onSubmit(text));
     void ran.catch(() => undefined);
-    const turn = started.then(() => true);
-    if (await Promise.race([ran.then(() => false), turn])) return true;
+    const turn = (signals.started ?? never).then(() => true as const);
+    const refused = (signals.refused ?? never).then((reason) => {
+      throw new Error(reason);
+    });
+    const running = "running" as const;
+    const first = await Promise.race([
+      ran.then(() => false as const),
+      turn,
+      refused,
+      (signals.compacting ?? never).then(() => running),
+      after(settleMs, running),
+    ]);
+    if (first === true) return true;
+    if (first === running) return undefined;
     // The command finished. One that expands to a prompt (a template) starts
     // its turn just after; give that a moment before saying none began.
-    return await Promise.race([turn, new Promise<boolean>((done) => setTimeout(() => done(false), TURN_START_GRACE_MS))]);
+    return await Promise.race([turn, refused, after(TURN_START_GRACE_MS, false as const)]);
   } finally {
+    for (const timer of timers) clearTimeout(timer);
     ui.setEditorComponent(undefined);
   }
 };
@@ -1225,6 +1266,10 @@ export default function (pi: ExtensionAPI) {
 
   // Sends waiting for the model turn their command opened to begin.
   const turnStartWaiters = new Set<() => void>();
+  // Slash commands waiting to learn whether the compaction they asked for began
+  // or was refused.
+  const compactionStartWaiters = new Set<() => void>();
+  const compactionRefusalWaiters = new Set<(reason: string) => void>();
   // A send waiting for the user message it starts (its `message_start`).
   let claimUserMessage: ((message: unknown) => void) | undefined;
   const nextUserMessage = (timeoutMs: number) =>
@@ -1259,15 +1304,30 @@ export default function (pi: ExtensionAPI) {
         // turn-boundary drain.
         if (!ctx.isIdle()) throw turnActive("Pi");
         if (SLASH_COMMAND.test(text) && typeof content === "string") {
+          // Replied once Pi has the command, not when it ends: a /compact
+          // runs for a minute or more, and the next command (an abort, which
+          // also cancels a compaction) must not wait behind it.
           let wake: () => void = () => undefined;
+          let compacting: () => void = () => undefined;
+          let refuse: (reason: string) => void = () => undefined;
           const started = new Promise<void>((resolveStarted) => {
             wake = resolveStarted;
             turnStartWaiters.add(wake);
           });
+          const compactionBegan = new Promise<void>((resolveBegan) => {
+            compacting = resolveBegan;
+            compactionStartWaiters.add(compacting);
+          });
+          const refused = new Promise<string>((resolveRefused) => {
+            refuse = resolveRefused;
+            compactionRefusalWaiters.add(refuse);
+          });
           try {
-            commandTurnStarted = await submitAsTyped(ctx, text, undefined, started);
+            commandTurnStarted = await submitAsTyped(ctx, text, undefined, { started, compacting: compactionBegan, refused });
           } finally {
             turnStartWaiters.delete(wake);
+            compactionStartWaiters.delete(compacting);
+            compactionRefusalWaiters.delete(refuse);
           }
         } else {
           // Idle, so the next user message Pi starts is this send's.
@@ -1397,16 +1457,30 @@ export default function (pi: ExtensionAPI) {
   // A compaction is a model call of its own with no output for a minute or
   // more; the session says "Compacting context" until it ends. The handlers
   // return nothing, so Pi compacts exactly as it would have.
-  pi.on("session_before_compact", async (_event, ctx) => {
+  // A manual compaction beginning is Pi's word that it took a /compact sent
+  // from the app (Pi fires this after it checked there is something to
+  // compact, before the summary call).
+  pi.on("session_before_compact", async (event, ctx) => {
     if (isChildSession(ctx)) return;
     emitActivity("compacting", undefined, ctx);
+    if ((event as { reason?: unknown })?.reason === "manual") for (const began of compactionStartWaiters) began();
   });
   const compactionOver = async (_event: unknown, ctx: ExtensionContext) => {
     if (isChildSession(ctx)) return;
     emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx);
   };
   pi.on("session_compact", compactionOver);
-  pi.on("session_compact_failed", compactionOver);
+  pi.on("session_compact_failed", async (event, ctx) => {
+    await compactionOver(event, ctx);
+    if (isChildSession(ctx)) return;
+    // A /compact Pi would not run ("Nothing to compact") fails its send with
+    // Pi's reason. One that fails after it began was delivered; its receipt
+    // stays so, and Pi shows the error in its terminal.
+    const failed = (event ?? {}) as { reason?: unknown; aborted?: unknown; errorMessage?: unknown };
+    if (failed.reason !== "manual" || failed.aborted === true) return;
+    const reason = typeof failed.errorMessage === "string" && failed.errorMessage ? failed.errorMessage : "Pi could not compact";
+    for (const refuse of compactionRefusalWaiters) refuse(reason);
+  });
   pi.on("ui_prompt_start", async (_event, ctx) => emitActivity("authority", undefined, ctx));
   pi.on("ui_prompt_end", async (_event, ctx) => emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx));
   // agent_end may precede retries, compaction or queued follow-ups.
