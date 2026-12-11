@@ -664,7 +664,7 @@ def _workspace_envelope(
         machine_sleeps=machine_sleeps,
     )
     events = page.get("events") if page is not None else []
-    latest_event_id = served_event_id(events[-1]) if events else None
+    latest_event_id = served_event_id(events[-1]) if isinstance(events, list) and events else None
     fingerprint_payload = {
         "session_commit_seq": session_commit_seq,
         "storage_commit_seq": storage.get("commit_seq") if storage is not None else None,
