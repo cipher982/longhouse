@@ -69,9 +69,6 @@ export const windowKey = (row: { order: string; id: string }) => `${row.order}\u
 
 const inWindow = (from: string | null, row: { order: string; id: string }) => from === null || windowKey(row) >= from;
 
-/** Older rows exist that the replica does not hold. */
-export const hasOlder = (replica: Replica<unknown>) => replica.from !== null;
-
 /** A replica from a tail read: the only way a replica starts, besides a disk copy. */
 export function replicaFromTail<Body>(read: WindowRead<Body>): Replica<Body> {
   const rows = [...read.rows].sort(byOrder);
@@ -146,11 +143,6 @@ export function prependOlder<Body>(replica: Replica<Body>, read: WindowRead<Body
     rows: [...byId.values()].filter((row) => inWindow(from, row)).sort(byOrder),
     from,
   };
-}
-
-/** The rows to show, oldest first. */
-export function visibleRows<Body>(replica: Replica<Body>): TranscriptRow<Body>[] {
-  return replica.rows.filter((row) => !row.hidden);
 }
 
 /** A replica as stored on disk is a replica: validate its shape, nothing more. */
