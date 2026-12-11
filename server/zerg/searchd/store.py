@@ -13,7 +13,6 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import UTC
 from datetime import datetime
-from datetime import timedelta
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -26,10 +25,7 @@ from zerg.searchd.hydration import RenderHydrator
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
-SCHEMA_GENERATION = "searchd-v6-render-references-time-ordered-fast-fts"
-SEARCHABLE_RETENTION_DAYS = 91
-SEARCHABLE_FAST_WINDOW_DAYS = 90
-SEARCHABLE_FAST_WINDOW_MARGIN_SECONDS = 300
+SCHEMA_GENERATION = "searchd-v7-narrow-time-keyed"
 _OBJECT_SET_DOMAIN = b"longhouse-search-object-set-v1\0"
 _WORKLOG_PAGE_BYTES = 700_000
 _WORKLOG_EVENT_CONTENT_BYTES = 128 * 1024
@@ -69,34 +65,29 @@ _SEARCHABLE_INTERACTION_SQL = (
 )
 
 
-# projection_membership holds one row per (session, object): the object is in
-# the session's projection from added_revision until removed_revision (NULL
-# while still a member). A pass writes only the objects it adds or removes, and
-# publication advances session_index.indexed_through, which is what makes a
-# staged row visible to readers. Before 2026-12-05 the table held one row per
-# object per revision, so every pass rewrote the whole session's membership.
+# A session row with no generation is staged, not published: index_objects
+# creates it with the session's first object so events can name it by integer.
+# Readers of published sessions (counts, coverage, embeddings) filter on this;
+# event queries need no filter because no object's generation equals ''.
+_PUBLISHED = "generation_id != ''"
+
+# An event's time is the high bits of its key, so a time needs no column.
+_ORDER_TIME_SQL = f"(e.key >> {_FAST_KEY_TIE_BITS})"
+
+
+# An object is a member of its session's projection from added_revision until
+# removed_revision (NULL while still a member). A pass writes only the objects it
+# adds or removes, and publication advances sessions.indexed_through, which is
+# what makes a staged object visible to readers.
 def _member_at(alias: str, revision: str) -> str:
     return f"{alias}.added_revision <= {revision} AND ({alias}.removed_revision IS NULL OR {alias}.removed_revision > {revision})"
 
 
-def _published_member_join(alias: str, revision: str) -> str:
-    """Membership filter for events already chosen; callers write it as CROSS JOIN.
-
-    sqlite_stat1 says a session has about 3 membership rows, so given a plain
-    JOIN the planner drives from membership and rescans the session's events
-    once per object. For a 23,688-object session on david010 (2026-12-08) the
-    hot-lane sync query ran over 60 s that way, holding the writer for every
-    publication, and 0.02 s with events first. CROSS JOIN fixes that order.
-    """
-
-    return (
-        f"projection_membership {alias}\n"
-        f"      ON {alias}.session_id = e.session_id\n"
-        f"     AND {alias}.object_id = e.source_object_id\n"
-        f"     AND {alias}.generation_id = e.generation_id\n"
-        f"     AND {_member_at(alias, revision)}"
-    )
-
+# The join condition that keeps an event only if its object is a published
+# member: the session's current generation, at its published revision. Callers
+# write `events e CROSS JOIN sessions s ON ... CROSS JOIN objects o ON <this>`
+# (or the same order from sessions) so every step is a primary-key lookup.
+_EVENT_IS_PUBLISHED = f"o.oid = e.oid AND o.generation_id = s.generation_id AND {_member_at('o', 's.indexed_through')}"
 
 _EVENT_COUNTS_SQL = f"""
         COALESCE(SUM(CASE WHEN e.role = 'user' AND {_ELIGIBLE_USER_EVENT_SQL}
@@ -111,143 +102,41 @@ _EVENT_COUNTS_SQL = f"""
         END), 0) AS is_sidechain
 """
 
-# Counts of one object's events, by the rowid range index_object just inserted
-# (one writer, AUTOINCREMENT): a primary-key range, not a scan of the session.
-_OBJECT_COUNTS_BY_ROWID_SQL = f"SELECT {_EVENT_COUNTS_SQL} FROM events e WHERE e.id BETWEEN ? AND ?"
+# Counts of one object's events, through the (oid, record_ordinal) index.
+_OBJECT_COUNTS_SQL = f"SELECT {_EVENT_COUNTS_SQL} FROM events e WHERE e.oid = ?"
 
-# Counts per object for a whole session's published events, for objects indexed
-# before counts were stored or whose events were reclassified since. One pass,
-# the same cost the publication aggregate used to pay every time.
+# Counts per object for a whole session's published events, for objects whose
+# events were reclassified since they were counted. One pass, the same cost the
+# publication aggregate used to pay every time.
 _SESSION_OBJECT_COUNTS_SQL = f"""
-    SELECT e.source_object_id AS object_id, {_EVENT_COUNTS_SQL}
-    FROM events e
-    CROSS JOIN {_published_member_join("m", "?")}
-    WHERE e.session_id = ? AND e.generation_id = ?
-    GROUP BY e.source_object_id
+    SELECT o.object_id AS object_id, {_EVENT_COUNTS_SQL}
+    FROM objects o
+    CROSS JOIN events e ON e.oid = o.oid
+    WHERE o.sid = ? AND o.generation_id = ? AND {_member_at("o", "?")}
+    GROUP BY o.oid
 """
 
 _OBJECT_COUNT_COLUMNS = ("user_messages", "assistant_messages", "tool_calls", "is_sidechain")
 
-# Published events in the hot window that the fast lane does not hold yet.
-_SEARCHABLE_MISSING_EVENTS_SQL = f"""
-    SELECT e.id AS source_event_id, e.order_time_us, e.session_id, e.generation_id,
-           e.source_object_id, e.record_ordinal, e.event_id, e.role, e.tool_name,
-           e.interaction_kind, e.title_eligible
-    FROM events e
-    CROSS JOIN {_published_member_join("m", "?")}
-    WHERE e.session_id = ? AND e.generation_id = ?
-      AND e.order_time_us >= ?
-      AND NOT EXISTS (SELECT 1 FROM searchable_events se WHERE se.source_event_id = e.id)
+_EXISTING_OBJECT_SQL = """
+    SELECT o.oid, s.session_id, s.provider, o.generation_id, o.projection_hash, o.event_count,
+           o.machine_id, o.opaque_source_id, o.source_epoch
+    FROM objects o JOIN sessions s ON s.sid = o.sid
+    WHERE o.object_id = ?
 """
-
-_ARCHIVE_SEARCH_SQL = f"""
-    SELECT e.id AS search_event_id, e.session_id, e.generation_id, e.source_object_id,
-           e.record_ordinal, e.event_id, e.order_time_us,
-           COALESCE(s.device_id, e.machine_id) AS device_id,
-           e.role, e.tool_name,
-            NULL AS content_snippet, NULL AS tool_output_snippet,
-           s.project, s.provider, s.environment, s.cwd, s.git_repo, s.started_at,
-           s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
-           s.origin_kind, s.indexed_through, s.event_count,
-           events_fts.rank AS rank
-    -- CROSS JOIN pins the join order so events_fts stays the outer loop and its
-    -- rank-ordered scan satisfies ORDER BY directly. SQLite is otherwise free to
-    -- reorder, and 3.51's planner does: it drives from session_index instead and
-    -- adds USE TEMP B-TREE FOR ORDER BY, sorting the whole match set. Production
-    -- runs 3.40 so this is latent there, but it degrades silently on upgrade.
-    FROM events_fts
-    CROSS JOIN events e ON e.id = events_fts.rowid
-    CROSS JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-    WHERE events_fts MATCH ? AND s.owner_id = ?
-      AND (? IS NULL OR COALESCE(s.device_id, e.machine_id) = ?)
-      AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
-           OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
-      AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-      AND COALESCE(s.tombstoned, 0) = 0
-      AND (? IS NULL OR s.project = ?)
-      AND (? IS NULL OR s.provider = ?)
-      AND (? IS NULL OR s.environment = ?)
-      AND (? IS NULL OR e.order_time_us >= ?)
-      AND (? IS NULL OR e.order_time_us < ?)
-      AND {_SEARCHABLE_INTERACTION_SQL}
-    ORDER BY events_fts.rank ASC
-    LIMIT ?
-"""
-
-_ARCHIVE_SEARCH_WITHOUT_SNIPPETS_SQL = _ARCHIVE_SEARCH_SQL.replace(
-    "snippet(events_fts, 0, '', '', ' … ', 24) AS content_snippet,\n"
-    "           snippet(events_fts, 1, '', '', ' … ', 24) AS tool_output_snippet,",
-    "NULL AS content_snippet,\n           NULL AS tool_output_snippet,",
-)
-
-# The archive FTS contains every retained generation so a full bm25 sort can
-# touch millions of matches before returning 125 rows. Keep the unbounded SQL
-# above as the correctness oracle, but serve interactive archive recall from a
-# recent candidate walk just like the published recent index. The response
-# reports when the walk saturated; callers never mistake a bounded ranking for
-# an exhaustive one.
-_ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL = f"""
-    WITH candidates AS (
-        SELECT e.id AS search_event_id, e.session_id, events_fts.rowid AS walk_rowid, bm25(events_fts) AS rank
-        FROM events_fts
-        JOIN events e ON e.id = events_fts.rowid
-        JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-        WHERE events_fts MATCH ? AND s.owner_id = ?
-          AND (? IS NULL OR COALESCE(s.device_id, e.machine_id) = ?)
-          AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
-               OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
-          AND COALESCE(s.user_hidden_from_timeline, 0) = 0
-          AND COALESCE(s.tombstoned, 0) = 0
-          AND (? IS NULL OR s.project = ?)
-          AND (? IS NULL OR s.provider = ?)
-          AND (? IS NULL OR s.environment = ?)
-          AND (? IS NULL OR e.order_time_us >= ?)
-          AND (? IS NULL OR e.order_time_us < ?)
-          AND {_SEARCHABLE_INTERACTION_SQL}
-          AND events_fts.rowid < ?
-        ORDER BY events_fts.rowid DESC
-        LIMIT ?
-    ), session_best AS (
-        SELECT search_event_id, rank,
-               ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY rank ASC, search_event_id DESC) AS session_rank
-        FROM candidates
-    ), top AS (
-        SELECT search_event_id, rank, (SELECT COUNT(*) FROM candidates) AS candidate_count,
-               (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
-        FROM session_best
-        WHERE session_rank = 1
-        ORDER BY rank ASC, search_event_id DESC
-        LIMIT ?
-    )
-    SELECT t.search_event_id, e.session_id, e.generation_id, e.source_object_id,
-           e.record_ordinal, e.event_id, e.order_time_us,
-           COALESCE(s.device_id, e.machine_id) AS device_id,
-           e.role, e.tool_name,
-           NULL AS content_snippet, NULL AS tool_output_snippet,
-           s.project, s.provider, s.environment, s.cwd, s.git_repo, s.started_at,
-           s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
-           s.origin_kind, s.indexed_through, s.event_count,
-           t.rank AS rank, t.candidate_count AS candidate_count, t.walk_floor AS walk_floor
-    FROM top t
-    JOIN events e ON e.id = t.search_event_id
-    JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    ORDER BY t.rank ASC
-"""
-
-_ARCHIVE_BOUNDED_SEARCH_SQL = _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL
 
 # Ranking the whole match set costs time linear in matches, not in results: a
 # term matching 2.2M rows spent 3.4s scoring rows nobody would ever see. FTS5
-# walks a doclist in rowid order with early exit, and `source_event_id` is the
-# archive `events.id`, so a reverse-rowid walk yields the most recent matches
+# walks a doclist in rowid order with early exit, and the rowid is the event's
+# time-ordered key, so a reverse-rowid walk yields the most recent matches
 # without touching the rest of the doclist. bm25() evaluated during that walk
-# scores only the rows actually visited.
+# scores only the rows actually visited. A time window is a bound on the same
+# rowid, so a narrow window walks only its own part of the doclist.
 #
 # Filters live inside the walk rather than after it. Applied afterwards they
 # made narrow windows *slower* — SQLite ranked everything, then scanned for
-# survivors and often could not fill the limit at all.
+# survivors and often could not fill the limit at all. They reach scope by
+# integer key: the event's sid and oid, never a string.
 #
 # The walk stops at _CANDIDATE_CEILING. When it returns fewer rows than that,
 # it provably saw every match and the ranking is exact; callers learn which
@@ -258,66 +147,58 @@ _ARCHIVE_BOUNDED_SEARCH_SQL = _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL
 # real events carry multi-KB tool output, so snippetting a full candidate window
 # cost seconds and still blew the deadline on hosted data even after the
 # ranking fix. Snippetting the final page instead keeps that cost flat.
-_SEARCHABLE_SEARCH_SQL = f"""
+#
+# CROSS JOIN pins the join order so events_fts stays the outer loop and its
+# rowid-ordered scan satisfies ORDER BY directly. SQLite is otherwise free to
+# reorder, and 3.51's planner does: it drives from sessions instead and adds
+# USE TEMP B-TREE FOR ORDER BY, sorting the whole match set.
+_SEARCH_SQL = f"""
     WITH candidates AS (
-        -- Eligibility filters sit inside the capped walk: filtering after the
-        -- LIMIT let newer matches from other projects crowd out every eligible
-        -- hit. ORDER BY rowid DESC on time-ordered fast_key rowids keeps the
-        -- early-exit plan and makes the walk newest-first.
-        --
-        -- The archive `events` row is read only when a device filter needs its
-        -- machine id: a join here faulted one wide row per candidate.
-        SELECT e.source_event_id AS search_event_id, e.session_id, searchable_fts.rowid AS walk_rowid,
-               bm25(searchable_fts) AS rank
-        FROM searchable_fts
-        JOIN searchable_events e ON e.fast_key = searchable_fts.rowid
-        JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        WHERE searchable_fts MATCH ?
-          AND e.owner_id = ?
-          AND (? IS NULL OR COALESCE(s.device_id, (SELECT source.machine_id FROM events source WHERE source.id = e.source_event_id)) = ?)
-          AND (? = 1 OR COALESCE(e.hidden_from_default_timeline, 0) = 0
-               OR (? = 1 AND COALESCE(e.test_scope_visible, 0) = 1))
-          AND COALESCE(e.user_hidden_from_timeline, 0) = 0
-          AND COALESCE(e.tombstoned, 0) = 0
-          AND (? IS NULL OR e.project = ?)
-          AND (? IS NULL OR e.provider = ?)
-          AND (? IS NULL OR e.environment = ?)
-          AND (? IS NULL OR e.order_time_us >= ?)
-          AND (? IS NULL OR e.order_time_us < ?)
+        SELECT events_fts.rowid AS search_event_id, e.sid, bm25(events_fts) AS rank
+        FROM events_fts
+        CROSS JOIN events e ON e.key = events_fts.rowid
+        CROSS JOIN sessions s ON s.sid = e.sid
+        CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+        WHERE events_fts MATCH ? AND s.owner_id = ?
+          AND (? IS NULL OR COALESCE(s.device_id, o.machine_id) = ?)
+          AND (? = 1 OR COALESCE(s.hidden_from_default_timeline, 0) = 0
+               OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
+          AND COALESCE(s.user_hidden_from_timeline, 0) = 0
+          AND COALESCE(s.tombstoned, 0) = 0
+          AND (? IS NULL OR s.project = ?)
+          AND (? IS NULL OR s.provider = ?)
+          AND (? IS NULL OR s.environment = ?)
           AND {_SEARCHABLE_INTERACTION_SQL}
-          AND searchable_fts.rowid < ?
-        ORDER BY searchable_fts.rowid DESC
+          AND events_fts.rowid >= ? AND events_fts.rowid < ?
+        ORDER BY events_fts.rowid DESC
         LIMIT ?
     ), session_best AS (
-        SELECT c.search_event_id, c.rank,
-               ROW_NUMBER() OVER (PARTITION BY c.session_id ORDER BY c.rank ASC, c.search_event_id DESC) AS session_rank
-        FROM candidates c
+        SELECT search_event_id, rank,
+               ROW_NUMBER() OVER (PARTITION BY sid ORDER BY rank ASC, search_event_id DESC) AS session_rank
+        FROM candidates
     ), top AS (
-        SELECT b.search_event_id, b.rank,
-               (SELECT COUNT(*) FROM candidates) AS candidate_count,
-               (SELECT MIN(walk_rowid) FROM candidates) AS walk_floor
-        FROM session_best b
-        WHERE b.session_rank = 1
-        ORDER BY b.rank ASC, b.search_event_id DESC
+        SELECT search_event_id, rank, (SELECT COUNT(*) FROM candidates) AS candidate_count,
+               (SELECT MIN(search_event_id) FROM candidates) AS walk_floor
+        FROM session_best
+        WHERE session_rank = 1
+        ORDER BY rank ASC, search_event_id DESC
         LIMIT ?
     )
-    SELECT t.search_event_id, e.session_id, e.generation_id, e.source_object_id,
-           e.record_ordinal, e.event_id, e.order_time_us,
-           COALESCE(s.device_id, source.machine_id) AS device_id,
+    SELECT t.search_event_id, s.session_id, s.generation_id, o.object_id AS source_object_id,
+           e.record_ordinal, e.event_id, {_ORDER_TIME_SQL} AS order_time_us,
+           COALESCE(s.device_id, o.machine_id) AS device_id,
            e.role, e.tool_name,
-            NULL AS content_snippet, NULL AS tool_output_snippet,
+           NULL AS content_snippet, NULL AS tool_output_snippet,
            s.project, s.provider, s.environment, s.cwd, s.git_repo, s.started_at,
            s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
            s.origin_kind, s.indexed_through, s.event_count,
            t.rank AS rank, t.candidate_count AS candidate_count, t.walk_floor AS walk_floor
-     FROM top t
-     JOIN searchable_events e ON e.source_event_id = t.search_event_id
-     LEFT JOIN events source ON source.id = e.source_event_id
-     JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
+    FROM top t
+    JOIN events e ON e.key = t.search_event_id
+    JOIN sessions s ON s.sid = e.sid
+    JOIN objects o ON o.oid = e.oid
     ORDER BY t.rank ASC
 """
-
-_SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 
 # Contentless FTS5 indexes the walk reads postings from. A term's postings are
 # split across every segment, and a newest-first walk reads part of each one.
@@ -325,7 +206,7 @@ _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL = _SEARCHABLE_SEARCH_SQL
 # into one, the recall eval's cold reads per lexical search fell from 25.7 MB
 # to 16.1 MB at p50 (54.0 to 43.4 at p95) and cold search time from 0.89 s to
 # 0.46 s at p50 (3.09 to 1.73 at p95). searchd merges in bounded slices.
-_FTS_TABLES = ("events_fts", "searchable_fts")
+_FTS_TABLES = ("events_fts",)
 
 
 def _decode_fts_structure(block: bytes) -> tuple[int, bool, int, int]:
@@ -379,16 +260,13 @@ def _decode_fts_structure(block: bytes) -> tuple[int, bool, int, int]:
 # walk returned the same requested page in 0.3s warm on that corpus and keeps
 # broad terms honestly marked ``recent_bounded``; rare terms remain exact
 # because the walk still exhausts their whole match set.
-#
-# The fast lane has its own contentless FTS postings. It therefore never walks
-# archive postings just to reject them after a session-ordered rebuild.
 _CANDIDATE_CEILING = 10_000
 
 # The walk runs in chunks, newest first, each resuming below the previous
 # chunk's lowest rowid. A chunk returns its own top page with bm25 scores, which
 # are corpus-wide, so the best page of the union is exactly the page one 10K
 # walk would have ranked. Chunking only lets the walk stop on time: on david010
-# (2026-12-08) a cold page cache faulted 50-60 MiB of `events` rows per 10K
+# (2026-12-08) a cold page cache faulted 50-60 MiB of event rows per 10K
 # candidates, and random reads ran at 1-60 MB/s depending on host IO load, so a
 # single walk took 1-50 s and the lane failed at the 5 s route fuse. Chunks
 # start small and double, so the first page is cheap even on a cold, contended
@@ -408,15 +286,12 @@ _WALK_CHUNK = 4_096
 # saturated walk carries.
 _WALK_SHARE_OF_DEADLINE = 0.5
 _ROWID_CEILING = (1 << 63) - 1
+_ROWID_FLOOR = -(1 << 63)
 
 
 def _walk_order(row: sqlite3.Row) -> tuple[float, int]:
     return (float(row["rank"]), -int(row["search_event_id"]))
 
-
-# Focused plan tests and diagnostic tooling use this name for the all-history
-# correctness lane. Interactive recent recall uses _SEARCHABLE_SEARCH_SQL.
-_SEARCH_SQL = _ARCHIVE_SEARCH_SQL
 
 _CLEAN_RECALL_TURN_PREDICATE = f"""
        e.role IN ('user', 'assistant')
@@ -424,70 +299,62 @@ _CLEAN_RECALL_TURN_PREDICATE = f"""
        AND {_SEARCHABLE_INTERACTION_SQL}
 """
 
+# Neighbors are ordered by key, which is time order, so each walk is a range on
+# the session's (sid, key) index with no sort.
 _CONTEXT_TARGET_SQL = f"""
     WITH hit AS (
-        SELECT e.session_id, e.generation_id, e.order_time_us, e.event_key,
-               s.event_count, s.indexed_through
+        SELECT e.sid, e.key, s.generation_id, s.event_count, s.indexed_through
         FROM events e
-        JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-        CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-        WHERE e.id = ? AND e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
+        CROSS JOIN sessions s ON s.sid = e.sid
+        CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+        WHERE e.key = ? AND s.session_id = ? AND s.generation_id = ? AND s.owner_id = ?
     )
-    SELECT e.id AS search_event_id, e.order_time_us, e.event_key, hit.event_count
+    SELECT e.key AS search_event_id, {_ORDER_TIME_SQL} AS order_time_us, hit.event_count
     FROM hit
-    JOIN events e ON e.session_id = hit.session_id AND e.generation_id = hit.generation_id
-    CROSS JOIN {_published_member_join("m", "hit.indexed_through")}
+    CROSS JOIN events e ON e.sid = hit.sid AND e.key >= hit.key
+    CROSS JOIN objects o ON o.oid = e.oid AND o.generation_id = hit.generation_id AND {_member_at("o", "hit.indexed_through")}
     WHERE {_CLEAN_RECALL_TURN_PREDICATE}
-      AND (e.order_time_us, e.event_key) >= (hit.order_time_us, hit.event_key)
-    ORDER BY e.order_time_us ASC, e.event_key ASC
+    ORDER BY e.key ASC
     LIMIT 1
 """
 
 # Same target row, located by transcript position instead of event id. The
 # semantic lane knows where an episode starts in the published ordering but not
 # which searchd row that is, so it anchors on the first event at or after that
-# position. Ordering matches _CONTEXT_ROWS_SQL so the neighbour walk stays
-# consistent with a lexical hit's.
+# position (the time shifted into key space). Ordering matches _CONTEXT_ROWS_SQL
+# so the neighbour walk stays consistent with a lexical hit's.
 _CONTEXT_TARGET_BY_POSITION_SQL = f"""
-    SELECT e.id AS search_event_id, e.order_time_us, e.event_key, s.event_count
-    FROM events e
-    JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-    WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
-      AND e.order_time_us >= ?
+    SELECT e.key AS search_event_id, {_ORDER_TIME_SQL} AS order_time_us, s.event_count
+    FROM sessions s
+    CROSS JOIN events e ON e.sid = s.sid
+    CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+    WHERE s.session_id = ? AND s.generation_id = ? AND s.owner_id = ?
+      AND e.key >= ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
-    ORDER BY e.order_time_us ASC, e.event_key ASC
+    ORDER BY e.key ASC
     LIMIT 1
 """
 
 # Every field the clean projection reads, in the order the embeddings projector
-# assembled its records. That projector sorted catalog records by
-# (order_time, machine, provider, source, epoch, position, subordinal) and then
-# numbered them, so reproducing this order here reproduces its clean indices.
-# `source_position` is stored zero-padded, which sorts identically to the
-# projector's integer compare.
-#
-# Positions compare as row values, `(order_time_us, event_key) > (?, ?)`. The
-# spelled-out `t > ? OR (t = ? AND k > ?)` form made SQLite plan a MULTI-INDEX
-# OR plus a temp B-tree sort over every later event of the session; on
-# david010 (2026-12-08) one recall card took 7-11 s on a large session and
-# every recall hit the 5 s route fuse. The row value is one range on
-# ix_search_events_session_generation_order, already in ORDER BY order: 0 ms,
-# same rows.
+# assembled its records. Neighbors are keyed by the single `key` column, so a
+# position is one comparison. The spelled-out `t > ? OR (t = ? AND k > ?)` form
+# of the old (time, event_key) pair made SQLite plan a MULTI-INDEX OR plus a temp
+# B-tree sort over every later event of the session; on david010 (2026-12-08)
+# one recall card took 7-11 s on a large session.
 _CONTEXT_ROWS_SQL = f"""
-     SELECT e.id AS search_event_id, e.event_id, e.source_object_id, e.record_ordinal,
-            e.order_time_us, e.role, e.tool_name
-    FROM events e
-    JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-    CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-    WHERE e.session_id = ? AND e.generation_id = ? AND s.owner_id = ?
+     SELECT e.key AS search_event_id, e.event_id, o.object_id AS source_object_id, e.record_ordinal,
+            {_ORDER_TIME_SQL} AS order_time_us, e.role, e.tool_name
+    FROM sessions s
+    CROSS JOIN events e ON e.sid = s.sid
+    CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+    WHERE s.session_id = ? AND s.generation_id = ? AND s.owner_id = ?
       AND {_CLEAN_RECALL_TURN_PREDICATE}
       AND {{position_predicate}}
-    ORDER BY e.order_time_us {{direction}}, e.event_key {{direction}}
+    ORDER BY e.key {{direction}}
     LIMIT ?
 """
-_CONTEXT_BEFORE_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="(e.order_time_us, e.event_key) <= (?, ?)", direction="DESC")
-_CONTEXT_AFTER_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="(e.order_time_us, e.event_key) > (?, ?)", direction="ASC")
+_CONTEXT_BEFORE_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="e.key <= ?", direction="DESC")
+_CONTEXT_AFTER_SQL = _CONTEXT_ROWS_SQL.format(position_predicate="e.key > ?", direction="ASC")
 
 
 class WorklogPageTooLarge(RuntimeError):
@@ -511,12 +378,11 @@ class _WorklogSnapshot:
     expires_mono: float
 
 
-# events_fts/searchable_fts use FTS5's contentless_delete=1 (45cfa8cdf/
-# b438d9bdd, 2026-09-24). SQLite parses that option but rejects it before
+# events_fts uses FTS5's contentless_delete=1 (45cfa8cdf/b438d9bdd,
+# 2026-09-24). SQLite parses that option but rejects it before
 # 3.43 with `OperationalError: unrecognized option: "contentless_delete"` --
 # confirmed live on a candidate qualification host still linking Debian
-# bookworm's stdlib build (3.40.1). Both fts5 tables share this floor, so one
-# constant covers searchd's whole schema. The runtime image's pinned
+# bookworm's stdlib build (3.40.1). The runtime image's pinned
 # pysqlite3 build (docker/runtime.dockerfile, stage pysqlite-builder) is the
 # remedy; zerg.bootstrap_sqlite aliases sqlite3 to it when present.
 MIN_SQLITE_VERSION = (3, 43, 0)
@@ -653,7 +519,7 @@ def _carry_over_embeddings(connection: sqlite3.Connection, previous: Path) -> in
 
 # A search runs several chunked FTS statements on one connection; with
 # SQLite's 2 MB default each statement re-read the same FTS structure, docsize
-# and session_index pages. Measured on a copy of david010's store (SQLite
+# and sessions pages. Measured on a copy of david010's store (SQLite
 # 3.51.3, real SearchStore.search, 25 results): 64 MB cut bytes read per search
 # by 15-52% (226.7 -> 193.6 MB, 87.8 -> 42.1 MB, 129.3 -> 95.1 MB). searchd
 # opens four read connections, so at most 256 MB, filled only as used.
@@ -690,7 +556,7 @@ WAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024
 OPTIMIZE_INTERVAL_SECONDS = 86_400
 # A passive checkpoint after every publication copied each pass's pages into
 # the database file at once, so a page touched by consecutive passes (FTS
-# segments, b-tree interiors, session_index) was written once per pass. At most
+# segments, b-tree interiors, sessions) was written once per pass. At most
 # one explicit checkpoint a minute lets those writes coalesce. The WAL stays
 # bounded regardless: SQLite's automatic checkpoint still runs at 1,000 pages
 # and journal_size_limit truncates the file after a checkpoint.
@@ -730,138 +596,12 @@ def _existing_store_is_incompatible(connection: sqlite3.Connection) -> bool:
         return True
 
 
-def _add_missing_episode_columns(connection: sqlite3.Connection) -> None:
-    """Add nullable episode columns in place rather than rebuilding the store.
-
-    Discarding is the store's normal answer to a schema change, and it is the
-    right answer when existing rows would be wrong. A nullable locator is not
-    that: old rows are merely incomplete, and they say so — a match with no
-    locator reports unavailable evidence. Rebuilding to avoid a NULL would mean
-    re-publishing every session and re-embedding every episode, which on the
-    real corpus is a 17GB index and 82k embedding calls to add one derivable
-    integer.
-    """
-
-    columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(episode_embeddings)").fetchall()}
-    if "start_order_time_us" not in columns:
-        connection.execute("ALTER TABLE episode_embeddings ADD COLUMN start_order_time_us INTEGER")
-
-
-def _add_missing_object_count_columns(connection: sqlite3.Connection) -> None:
-    """Per-object message counts, so publication sums objects instead of reading every event.
-
-    NULL means not yet counted (an object indexed before these columns, or one
-    whose events were reclassified); publication counts those in one pass over
-    the session and stores the result.
-    """
-
-    columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(indexed_objects)").fetchall()}
-    for column in _OBJECT_COUNT_COLUMNS:
-        if column not in columns:
-            connection.execute(f"ALTER TABLE indexed_objects ADD COLUMN {column} INTEGER")
-
-
-def _add_missing_visibility_columns(connection: sqlite3.Connection) -> None:
-    """Add nullable visibility columns in place rather than rebuilding the store.
-
-    ``hidden_from_default_timeline`` drives worklog/search visibility and is
-    derivable from the storage session facts at publish time. Old rows predate
-    the classification and remain NULL until re-published; consumers treat NULL
-    as "not hidden". ``origin_kind`` is carried for diagnostics only.
-    """
-
-    additive = {
-        "hidden_from_default_timeline": "INTEGER",
-        "test_scope_visible": "INTEGER NOT NULL DEFAULT 0",
-        "user_hidden_from_timeline": "INTEGER NOT NULL DEFAULT 0",
-        "source_commit_seq": "INTEGER NOT NULL DEFAULT 0",
-        "tombstoned": "INTEGER NOT NULL DEFAULT 0",
-    }
-    for table in ("session_index", "searchable_events"):
-        columns = {str(row["name"]) for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
-        for name, declaration in additive.items():
-            if name not in columns:
-                connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
-        if "user_state" in columns:
-            connection.execute(
-                f"UPDATE {table} SET user_hidden_from_timeline = 1 "
-                "WHERE user_state IN ('archived', 'snoozed') AND COALESCE(user_hidden_from_timeline, 0) = 0"
-            )
-            connection.execute(f"UPDATE {table} SET tombstoned = 1 WHERE user_state = 'deleted' AND COALESCE(tombstoned, 0) = 0")
-            connection.execute(f"ALTER TABLE {table} DROP COLUMN user_state")
-    columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(session_index)").fetchall()}
-    if "origin_kind" not in columns:
-        connection.execute("ALTER TABLE session_index ADD COLUMN origin_kind TEXT")
-
-
-def _add_missing_device_columns(connection: sqlite3.Connection) -> None:
-    """Add nullable canonical device identity without discarding old rows.
-
-    Older derived rows retain their storage machine identity in ``events``.
-    Queries fall back to that retained fact when ``device_id`` is NULL, so a
-    store upgrade scopes immediately rather than waiting for reprojection.
-    """
-
-    columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(session_index)").fetchall()}
-    if "device_id" not in columns:
-        connection.execute("ALTER TABLE session_index ADD COLUMN device_id TEXT")
-
-
 def _discard_derived_store(path: Path) -> None:
     for candidate in (path, Path(f"{path}-wal"), Path(f"{path}-shm")):
         candidate.unlink(missing_ok=True)
 
 
-def _migrate_membership_to_revision_ranges(connection: sqlite3.Connection) -> int | None:
-    """Rewrite per-revision membership rows as one revision range per object.
-
-    The old table copied every object's row at each revision and deleted the
-    previous revision's copies at publish, through a secondary index on a
-    random sha256 key; on david010 that was 51-62% of searchd's WAL frames.
-    Old rows map directly: an object's range starts at the lowest revision it
-    was admitted to and is still open. A pass that was in flight at upgrade
-    fails its hash check at publish and retries, which repairs its rows.
-    The copy is one statement over the membership table only, not a reindex:
-    david010's 304,163 rows took 1.2 s on cube-ws (2026-12-05).
-    """
-
-    columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(projection_membership)").fetchall()}
-    if "desired_revision" not in columns:
-        return None
-    connection.execute("BEGIN IMMEDIATE")
-    try:
-        connection.execute("ALTER TABLE projection_membership RENAME TO projection_membership_by_revision")
-        connection.execute(
-            """
-            CREATE TABLE projection_membership (
-                session_id TEXT NOT NULL,
-                object_id TEXT NOT NULL,
-                generation_id TEXT NOT NULL,
-                added_revision INTEGER NOT NULL,
-                removed_revision INTEGER,
-                PRIMARY KEY(session_id, object_id)
-            ) WITHOUT ROWID
-            """
-        )
-        copied = connection.execute(
-            """
-            INSERT INTO projection_membership(session_id, object_id, generation_id, added_revision)
-            SELECT session_id, object_id, MAX(generation_id), MIN(desired_revision)
-            FROM projection_membership_by_revision
-            GROUP BY session_id, object_id
-            """
-        ).rowcount
-        connection.execute("DROP TABLE projection_membership_by_revision")
-        connection.execute("COMMIT")
-    except BaseException:
-        connection.execute("ROLLBACK")
-        raise
-    logger.info("searchd migrated %d projection memberships to revision ranges", copied)
-    return copied
-
-
 def _initialize_schema(connection: sqlite3.Connection) -> None:
-    _migrate_membership_to_revision_ranges(connection)
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS search_meta (
@@ -872,114 +612,12 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL,
             fts_analyzed_pages INTEGER
         );
-        CREATE TABLE IF NOT EXISTS indexed_objects (
-            object_id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            event_count INTEGER NOT NULL,
-            projection_hash TEXT NOT NULL,
-            indexed_at TEXT NOT NULL,
-            user_messages INTEGER,
-            assistant_messages INTEGER,
-            tool_calls INTEGER,
-            is_sidechain INTEGER
-        );
-        CREATE INDEX IF NOT EXISTS ix_indexed_objects_generation
-            ON indexed_objects(session_id, generation_id, object_id);
-        CREATE TABLE IF NOT EXISTS projection_membership (
-            session_id TEXT NOT NULL,
-            object_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            added_revision INTEGER NOT NULL,
-            removed_revision INTEGER,
-            PRIMARY KEY(session_id, object_id)
-        ) WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_key TEXT NOT NULL UNIQUE,
-            session_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            source_object_id TEXT NOT NULL,
-            record_ordinal INTEGER NOT NULL,
-            event_id TEXT NOT NULL,
-            order_time_us INTEGER NOT NULL,
-            opaque_source_id TEXT NOT NULL,
-            source_epoch TEXT NOT NULL,
-            source_position TEXT NOT NULL,
-            event_subordinal INTEGER NOT NULL,
-            role TEXT NOT NULL,
-            tool_name TEXT,
-            tool_call_id TEXT,
-            thread_id TEXT,
-            branch_kind TEXT,
-            provider TEXT NOT NULL,
-            interaction_kind TEXT NOT NULL DEFAULT 'provider_system',
-            title_eligible INTEGER NOT NULL DEFAULT 0,
-            machine_id TEXT NOT NULL,
-            project TEXT,
-            environment TEXT NOT NULL,
-            cwd TEXT,
-            git_repo TEXT
-        );
-        CREATE INDEX IF NOT EXISTS ix_search_events_session_generation_order
-            ON events(session_id, generation_id, order_time_us, event_key);
-        CREATE INDEX IF NOT EXISTS ix_search_events_worklog
-            ON events(order_time_us, session_id, role);
-        CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
-            content_text,
-            tool_output_text,
-            content='',
-            contentless_delete=1,
-            tokenize='unicode61 remove_diacritics 2'
-        );
-        CREATE VIRTUAL TABLE IF NOT EXISTS searchable_fts USING fts5(
-            content_text,
-            tool_output_text,
-            content='',
-            contentless_delete=1,
-            tokenize='unicode61 remove_diacritics 2'
-        );
-        -- Metadata and text are separate tables on purpose.
-        --
-        -- The candidate walk reads owner/project/environment/time — about 20
-        -- bytes — but when those lived on the same row as the event text it had
-        -- to touch the whole record to reach them. Rows average 2.4 KB, so a
-        -- broad query faulted 36-93 MB of page cache to answer with 5 results,
-        -- and on a volume where a random read costs 600 us that is seconds.
-        --
-        -- Splitting them keeps the walk on narrow rows. Text is read only for
-        -- the page actually returned, through the FTS index that now owns it.
-        CREATE TABLE IF NOT EXISTS searchable_events (
-            source_event_id INTEGER PRIMARY KEY,
-            fast_key INTEGER NOT NULL UNIQUE,
-            owner_id TEXT NOT NULL,
-            project TEXT,
-            provider TEXT NOT NULL,
-            environment TEXT NOT NULL,
-            order_time_us INTEGER NOT NULL,
-            session_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            source_object_id TEXT NOT NULL,
-            record_ordinal INTEGER NOT NULL,
-            event_id TEXT NOT NULL,
-            role TEXT NOT NULL,
-            tool_name TEXT,
-            interaction_kind TEXT NOT NULL DEFAULT 'provider_system',
-            title_eligible INTEGER NOT NULL DEFAULT 0,
-            indexed_through INTEGER NOT NULL,
-            event_count INTEGER NOT NULL,
-            hidden_from_default_timeline INTEGER,
-            test_scope_visible INTEGER NOT NULL DEFAULT 0,
-            user_hidden_from_timeline INTEGER NOT NULL DEFAULT 0,
-            source_commit_seq INTEGER NOT NULL DEFAULT 0,
-            tombstoned INTEGER NOT NULL DEFAULT 0
-        );
-        CREATE INDEX IF NOT EXISTS ix_searchable_events_session
-            ON searchable_events(session_id, generation_id, source_object_id);
-        CREATE INDEX IF NOT EXISTS ix_searchable_events_window
-            ON searchable_events(order_time_us);
-        CREATE TABLE IF NOT EXISTS session_index (
-            session_id TEXT PRIMARY KEY,
+        -- One row per session: scope, visibility and counts live here and
+        -- nowhere else, so a visibility change writes one row. `sid` is the
+        -- integer every other table names a session by.
+        CREATE TABLE IF NOT EXISTS sessions (
+            sid INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL UNIQUE,
             generation_id TEXT NOT NULL,
             owner_id TEXT NOT NULL,
             desired_revision INTEGER NOT NULL,
@@ -1006,8 +644,65 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             published_at TEXT NOT NULL,
             device_id TEXT
         );
-        CREATE INDEX IF NOT EXISTS ix_session_index_owner_revision
-            ON session_index(owner_id, indexed_through, session_id);
+        CREATE INDEX IF NOT EXISTS ix_sessions_owner_revision
+            ON sessions(owner_id, indexed_through, session_id);
+        -- One row per render object: the per-source facts every event of it
+        -- shares, its stored message counts, and its membership in the session's
+        -- projection. The object is a member from added_revision until
+        -- removed_revision (NULL while still a member); publication advances
+        -- sessions.indexed_through, which is what makes a staged object visible
+        -- to readers.
+        CREATE TABLE IF NOT EXISTS objects (
+            oid INTEGER PRIMARY KEY,
+            object_id TEXT NOT NULL UNIQUE,
+            sid INTEGER NOT NULL,
+            generation_id TEXT NOT NULL,
+            machine_id TEXT NOT NULL,
+            opaque_source_id TEXT NOT NULL,
+            source_epoch TEXT NOT NULL,
+            event_count INTEGER NOT NULL,
+            projection_hash TEXT NOT NULL,
+            indexed_at TEXT NOT NULL,
+            user_messages INTEGER,
+            assistant_messages INTEGER,
+            tool_calls INTEGER,
+            is_sidechain INTEGER,
+            added_revision INTEGER NOT NULL,
+            removed_revision INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS ix_objects_session ON objects(sid, object_id);
+        -- `key` is order_time_us << 11 | tie. It is the primary key and the
+        -- full-text rowid, so a time window is a rowid range and a walk by
+        -- descending rowid is a walk from newest to oldest. Text is not stored
+        -- here; the render object holds it.
+        --
+        -- Rows are narrow on purpose. The candidate walk used to fault one wide
+        -- row per candidate (2.4 KB each, 36-93 MB for a broad query) to read
+        -- twenty bytes of it. Everything per session or per source lives on
+        -- sessions and objects, reached by integer key.
+        CREATE TABLE IF NOT EXISTS events (
+            key INTEGER PRIMARY KEY,
+            sid INTEGER NOT NULL,
+            oid INTEGER NOT NULL,
+            record_ordinal INTEGER NOT NULL,
+            source_position INTEGER NOT NULL,
+            event_subordinal INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            interaction_kind TEXT NOT NULL DEFAULT 'provider_system',
+            title_eligible INTEGER NOT NULL DEFAULT 0,
+            tool_name TEXT,
+            branch_kind TEXT,
+            event_id TEXT NOT NULL,
+            UNIQUE(oid, record_ordinal)
+        );
+        CREATE INDEX IF NOT EXISTS ix_events_session ON events(sid, key);
+        CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+            content_text,
+            tool_output_text,
+            content='',
+            contentless_delete=1,
+            tokenize='unicode61 remove_diacritics 2'
+        );
         CREATE TABLE IF NOT EXISTS episode_embeddings (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             session_id TEXT NOT NULL,
@@ -1046,12 +741,6 @@ def _initialize_schema(connection: sqlite3.Connection) -> None:
             ON embedding_publications(model, dims, generation_id, revision);
         """
     )
-    _add_missing_episode_columns(connection)
-    _add_missing_visibility_columns(connection)
-    _add_missing_device_columns(connection)
-    _add_missing_object_count_columns(connection)
-    if "fts_analyzed_pages" not in {str(row["name"]) for row in connection.execute("PRAGMA table_info(search_meta)").fetchall()}:
-        connection.execute("ALTER TABLE search_meta ADD COLUMN fts_analyzed_pages INTEGER")
     now = datetime.now(UTC).isoformat()
     existing = connection.execute("SELECT schema_version, schema_generation, store_id FROM search_meta WHERE singleton = 1").fetchone()
     if existing is None:
@@ -1079,10 +768,9 @@ class SearchStore:
         """The database size at the FTS tables' last ANALYZE, kept across restarts.
 
         ANALYZE of a table with no index reads all of it; analysis_limit does
-        not bound it. Starting from 0 in every process re-analyzed both FTS
-        data tables on the first publication after each start: 5.4 GB read and
-        about 18 s on david010's 14 GB store (2026-12-10). A store analyzed
-        before this column existed counts as analyzed at its current size.
+        not bound it. Starting from 0 in every process re-analyzed the FTS
+        data table on the first publication after each start: 5.4 GB read and
+        about 18 s on david010's 14 GB store (2026-12-10).
         """
 
         row = self.connection.execute("SELECT fts_analyzed_pages FROM search_meta WHERE singleton = 1").fetchone()
@@ -1090,10 +778,7 @@ class SearchStore:
             return int(row[0])
         analyzed = (
             self.connection.execute("SELECT COUNT(*) FROM sqlite_schema WHERE name = 'sqlite_stat1'").fetchone()[0]
-            and self.connection.execute(
-                "SELECT COUNT(DISTINCT tbl) FROM sqlite_stat1 WHERE tbl IN ('events_fts_data', 'searchable_fts_data')"
-            ).fetchone()[0]
-            == 2
+            and self.connection.execute("SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'events_fts_data'").fetchone()[0] == 1
         )
         return int(self.connection.execute("PRAGMA page_count").fetchone()[0]) if analyzed else 0
 
@@ -1127,12 +812,6 @@ class SearchStore:
     def startup_maintenance(self) -> None:
         """Run SQLite's bounded planner refresh outside interactive requests."""
 
-        cutoff = _searchable_cutoff_us()
-        self.connection.execute(
-            "DELETE FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE order_time_us < ?)",
-            (cutoff,),
-        )
-        self.connection.execute("DELETE FROM searchable_events WHERE order_time_us < ?", (cutoff,))
         self.connection.execute("PRAGMA optimize=0x10002")
         self._last_optimize_mono = time.monotonic()
 
@@ -1142,11 +821,9 @@ class SearchStore:
         if os.getenv("ENVIRONMENT", "").strip() != "test:e2e" or os.getenv("TESTING", "").strip().lower() not in _TRUTHY_ENV:
             raise ValueError("E2E search reset is available only in test:e2e")
         tables = (
-            "session_index",
-            "searchable_events",
-            "projection_membership",
+            "sessions",
             "events",
-            "indexed_objects",
+            "objects",
             "episode_embeddings",
             "embedding_publications",
         )
@@ -1154,7 +831,6 @@ class SearchStore:
         self.connection.execute("BEGIN IMMEDIATE")
         try:
             self.connection.execute("DELETE FROM events_fts")
-            self.connection.execute("DELETE FROM searchable_fts")
             for table in tables:
                 cursor = self.connection.execute(f"DELETE FROM {table}")
                 cleared[table] = max(0, cursor.rowcount)
@@ -1185,7 +861,7 @@ class SearchStore:
         return {"vectors": max(0, vectors), "publications": max(0, publications)}
 
     def ping(self) -> dict[str, object]:
-        row = self.connection.execute("SELECT COUNT(*) AS count FROM session_index").fetchone()
+        row = self.connection.execute(f"SELECT COUNT(*) AS count FROM sessions WHERE {_PUBLISHED}").fetchone()
         metadata = self.connection.execute("SELECT store_id FROM search_meta WHERE singleton = 1").fetchone()
         return {
             "ready": True,
@@ -1210,14 +886,14 @@ class SearchStore:
         row = self.connection.execute(
             """
             SELECT COUNT(*) AS sessions, MIN(started_at) AS oldest, MAX(started_at) AS newest
-            FROM session_index WHERE owner_id = ?
+            FROM sessions WHERE owner_id = ?
             """,
             (owner_id,),
         ).fetchone()
         providers = [
             str(entry["provider"])
             for entry in self.connection.execute(
-                "SELECT DISTINCT provider FROM session_index WHERE owner_id = ? AND provider IS NOT NULL ORDER BY provider",
+                "SELECT DISTINCT provider FROM sessions WHERE owner_id = ? AND provider IS NOT NULL ORDER BY provider",
                 (owner_id,),
             ).fetchall()
         ]
@@ -1320,10 +996,7 @@ class SearchStore:
         )
         # Identity replays may need to inspect the render object, but never while
         # holding the writer transaction open.
-        existing_before = self.connection.execute(
-            "SELECT session_id, generation_id, projection_hash, event_count FROM indexed_objects WHERE object_id = ?",
-            (object_id,),
-        ).fetchone()
+        existing_before = self.connection.execute(_EXISTING_OBJECT_SQL, (object_id,)).fetchone()
         stored_hash = (
             self._stored_object_projection_hash(existing=existing_before, object_id=object_id)
             if existing_before is not None
@@ -1352,13 +1025,7 @@ class SearchStore:
         source_epoch: str,
         records: list[dict[str, Any]],
     ) -> dict[str, object]:
-        existing = self.connection.execute(
-            """
-            SELECT session_id, generation_id, projection_hash, event_count
-            FROM indexed_objects WHERE object_id = ?
-            """,
-            (object_id,),
-        ).fetchone()
+        existing = self.connection.execute(_EXISTING_OBJECT_SQL, (object_id,)).fetchone()
         if existing is not None:
             exact = existing["projection_hash"] == projection_hash and int(existing["event_count"]) == len(records)
             if not exact:
@@ -1374,42 +1041,57 @@ class SearchStore:
             # replay. It is deliberately excluded from the object
             # identity hash, so a control row can be reclassified without
             # duplicating the object or poisoning the derived index.
-            self._update_existing_object_semantics(
-                session_id=session_id,
-                generation_id=generation_id,
-                object_id=object_id,
-                provider=provider,
-                records=records,
-            )
+            oid = int(existing["oid"])
+            self._update_existing_object_semantics(oid=oid, provider=provider, records=records)
             self.connection.execute(
-                "UPDATE indexed_objects SET projection_hash = ?, indexed_at = ? WHERE object_id = ?",
-                (projection_hash, now, object_id),
+                "UPDATE objects SET projection_hash = ?, indexed_at = ? WHERE oid = ?",
+                (projection_hash, now, oid),
             )
-            self._admit_member(
-                session_id=session_id,
-                generation_id=generation_id,
-                object_id=object_id,
-                revision=desired_revision,
-            )
+            self._admit_member(oid=oid, revision=desired_revision)
             return {
                 "created": False,
                 "exact_replay": True,
                 "identity_upgraded": not exact,
                 "event_count": len(records),
             }
-        first_event_id: int | None = None
-        last_event_id: int | None = None
+        # The session row exists from its first object, so events can name it by
+        # integer. Until publication it carries no generation: every reader of
+        # published sessions filters on `_PUBLISHED`, and no event joins to it.
+        session = self.connection.execute("SELECT sid FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        if session is None:
+            sid = self.connection.execute(
+                """
+                INSERT INTO sessions(
+                    session_id, generation_id, owner_id, desired_revision, indexed_through, object_count, object_set_hash,
+                    event_count, user_messages, assistant_messages, tool_calls, is_sidechain,
+                    provider, environment, started_at, published_at
+                ) VALUES (?, '', '', 0, 0, 0, '', 0, 0, 0, 0, 0, ?, ?, '', '')
+                """,
+                (session_id, provider, environment),
+            ).lastrowid
+        else:
+            sid = int(session["sid"])
+        oid = self.connection.execute(
+            """
+            INSERT INTO objects(
+                object_id, sid, generation_id, machine_id, opaque_source_id, source_epoch,
+                event_count, projection_hash, indexed_at, added_revision
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                object_id,
+                sid,
+                generation_id,
+                machine_id,
+                opaque_source_id,
+                source_epoch,
+                len(records),
+                projection_hash,
+                now,
+                desired_revision,
+            ),
+        ).lastrowid
         for record in records:
-            preimage = "\0".join(
-                (
-                    generation_id,
-                    object_id,
-                    str(record["event_id"]),
-                    str(record["source_position"]),
-                    str(record["event_subordinal"]),
-                )
-            ).encode()
-            event_key = hashlib.sha256(preimage).hexdigest()
             # searchd receives parser-owned semantic facts from the
             # storage projector. It has no complete raw-provider window,
             # so sequence-dependent controls must be resolved upstream;
@@ -1422,88 +1104,39 @@ class SearchStore:
                 interaction_kind=record.get("interaction_kind"),
                 source_surface="provider_file",
             )
+            key = self._allocate_fast_key(int(record["order_time_us"]))
             self.connection.execute(
                 """
                 INSERT INTO events(
-                    event_key, session_id, generation_id, source_object_id,
-                    record_ordinal, event_id, order_time_us, opaque_source_id,
-                    source_epoch, source_position, event_subordinal,
-                    role, tool_name,
-                    tool_call_id, thread_id, branch_kind,
-                    provider, interaction_kind, title_eligible,
-                    machine_id, project, environment, cwd, git_repo
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    key, sid, oid, record_ordinal, source_position, event_subordinal,
+                    role, interaction_kind, title_eligible, tool_name, branch_kind, event_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    event_key,
-                    session_id,
-                    generation_id,
-                    object_id,
+                    key,
+                    sid,
+                    oid,
                     record["record_ordinal"],
-                    record["event_id"],
-                    record["order_time_us"],
-                    opaque_source_id,
-                    source_epoch,
-                    f"{record['source_position']:020d}",
+                    record["source_position"],
                     record["event_subordinal"],
                     record["role"],
-                    record.get("tool_name"),
-                    record.get("tool_call_id"),
-                    record.get("thread_id"),
-                    record.get("branch_kind"),
-                    provider,
                     interaction["interaction_kind"],
                     1 if interaction["title_eligible"] else 0,
-                    machine_id,
-                    project,
-                    environment,
-                    cwd,
-                    git_repo,
+                    record.get("tool_name"),
+                    record.get("branch_kind"),
+                    record["event_id"],
                 ),
             )
-            event_id = self.connection.execute("SELECT last_insert_rowid()").fetchone()[0]
-            first_event_id = event_id if first_event_id is None else first_event_id
-            last_event_id = event_id
             if _is_fts_indexable_event(
                 role=str(record["role"]),
                 interaction_kind=interaction["interaction_kind"],
                 title_eligible=bool(interaction["title_eligible"]),
             ):
-                self.connection.execute(
-                    "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                    (
-                        event_id,
-                        record.get("content_text"),
-                        _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
-                    ),
-                )
-        if first_event_id is None:
-            counts = dict.fromkeys(_OBJECT_COUNT_COLUMNS, 0)
-        else:
-            counts = dict(self.connection.execute(_OBJECT_COUNTS_BY_ROWID_SQL, (first_event_id, last_event_id)).fetchone())
+                self._insert_fts(key, record)
+        counts = dict(self.connection.execute(_OBJECT_COUNTS_SQL, (oid,)).fetchone())
         self.connection.execute(
-            """
-            INSERT INTO indexed_objects(
-                object_id, session_id, generation_id,
-                event_count, projection_hash, indexed_at,
-                user_messages, assistant_messages, tool_calls, is_sidechain
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                object_id,
-                session_id,
-                generation_id,
-                len(records),
-                projection_hash,
-                now,
-                *(int(counts[column]) for column in _OBJECT_COUNT_COLUMNS),
-            ),
-        )
-        self._admit_member(
-            session_id=session_id,
-            generation_id=generation_id,
-            object_id=object_id,
-            revision=desired_revision,
+            "UPDATE objects SET user_messages = ?, assistant_messages = ?, tool_calls = ?, is_sidechain = ? WHERE oid = ?",
+            (*(int(counts[column]) for column in _OBJECT_COUNT_COLUMNS), oid),
         )
         return {"created": True, "exact_replay": False, "event_count": len(records)}
 
@@ -1527,7 +1160,7 @@ class SearchStore:
         self.connection.execute("BEGIN IMMEDIATE")
         try:
             published = self.connection.execute(
-                "SELECT generation_id, desired_revision, owner_id FROM session_index WHERE session_id = ?",
+                f"SELECT generation_id, desired_revision, owner_id FROM sessions WHERE session_id = ? AND {_PUBLISHED}",
                 (session_id,),
             ).fetchone()
             if published is None:
@@ -1708,7 +1341,7 @@ class SearchStore:
             params += (dims,)
         rows = self.connection.execute(sql, params).fetchall()
         published = self.connection.execute(
-            "SELECT generation_id, desired_revision FROM session_index WHERE session_id = ?",
+            f"SELECT generation_id, desired_revision FROM sessions WHERE session_id = ? AND {_PUBLISHED}",
             (session_id,),
         ).fetchone()
         # JSON object keys are strings; the projector converts them back to ordinals.
@@ -1730,7 +1363,7 @@ class SearchStore:
         """Read one fenced page of the semantic projection used for embedding."""
 
         published = self.connection.execute(
-            "SELECT generation_id, desired_revision, owner_id, provider, event_count FROM session_index WHERE session_id = ?",
+            f"SELECT generation_id, desired_revision, owner_id, provider, event_count FROM sessions WHERE session_id = ? AND {_PUBLISHED}",
             (session_id,),
         ).fetchone()
         if published is None:
@@ -1741,39 +1374,31 @@ class SearchStore:
             raise ValueError("embedding source generation changed during pagination")
         if expected_revision is not None and expected_revision != revision:
             raise ValueError("embedding source revision changed during pagination")
-        cursor_sql = ""
-        params: list[object] = [session_id]
-        if after is not None:
-            cursor_sql = """
-               AND (e.order_time_us, e.machine_id, e.provider,
-                    e.opaque_source_id, e.source_epoch, e.source_position,
-                    e.event_subordinal, e.record_ordinal) > (?, ?, ?, ?, ?, ?, ?, ?)
-            """
-            # Match index_object's sortable TEXT encoding. Binding the wire
-            # integer compares against unpadded text, skipping tied rows for
-            # nonzero positions and replaying them for position zero.
-            params.extend((*after[:5], f"{after[5]:020d}", *after[6:]))
-        params.append(limit + 1)
-        rows = self.connection.execute(
+        # Keys run in time order, so the cursor's time is a key range on the
+        # session's index and rows arrive grouped by microsecond. The
+        # projector's order inside one microsecond (machine, provider, source,
+        # epoch, position, subordinal, ordinal) is applied here, one group at
+        # a time, instead of sorting the whole session in SQL.
+        first_key = _ROWID_FLOOR if after is None else after[0] << _FAST_KEY_TIE_BITS
+        cursor = self.connection.execute(
             f"""
-            SELECT e.order_time_us, e.machine_id, e.provider,
-                   e.opaque_source_id, e.source_epoch, e.source_position,
-                    e.event_subordinal, e.record_ordinal, e.role,
-                    e.source_object_id, e.interaction_kind, e.tool_name
-              FROM session_index s
-              JOIN events e
-                ON e.session_id = s.session_id
-               AND e.generation_id = s.generation_id
-              CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-             WHERE s.session_id = ?
-             {cursor_sql}
-             ORDER BY e.order_time_us, e.machine_id, e.provider,
-                      e.opaque_source_id, e.source_epoch, e.source_position,
-                      e.event_subordinal, e.record_ordinal
-             LIMIT ?
+            SELECT {_ORDER_TIME_SQL} AS order_time_us, o.machine_id, s.provider,
+                   o.opaque_source_id, o.source_epoch, e.source_position,
+                   e.event_subordinal, e.record_ordinal, e.role,
+                   o.object_id AS source_object_id, e.interaction_kind, e.tool_name
+              FROM sessions s
+              CROSS JOIN events e ON e.sid = s.sid
+              CROSS JOIN objects o
+                ON o.oid = e.oid AND o.generation_id = s.generation_id AND {_member_at("o", "s.indexed_through")}
+             WHERE s.session_id = ? AND e.key >= ?
+             ORDER BY e.key
             """,
-            tuple(params),
-        ).fetchall()
+            (session_id, first_key),
+        )
+        try:
+            rows = _embedding_source_order(cursor, after=after, want=limit + 1)
+        finally:
+            cursor.close()
         total = int(published["event_count"])
         hydration = self._hydrator.hydrate([dict(row) for row in rows[:limit]], byte_budget=_EMBEDDING_SOURCE_PAGE_BYTES)
         hydrated_rows = hydration.rows
@@ -1835,21 +1460,22 @@ class SearchStore:
     def _update_existing_object_semantics(
         self,
         *,
-        session_id: str,
-        generation_id: str,
-        object_id: str,
+        oid: int,
         provider: str,
         records: list[dict[str, Any]],
     ) -> None:
         """Apply a semantic correction and sync FTS rows while preserving immutable event rows.
 
-        Only records whose classification changed are written. A changed row
-        that is already in the recent lane is corrected there too, because
-        publication no longer rebuilds that lane from scratch.
+        Only records whose classification changed are written.
         """
 
+        stored = {
+            int(row["record_ordinal"]): row
+            for row in self.connection.execute(
+                "SELECT key, record_ordinal, interaction_kind, title_eligible FROM events WHERE oid = ?", (oid,)
+            ).fetchall()
+        }
         for record in records:
-            ordinal = int(record["record_ordinal"])
             interaction = classify_provider_interaction(
                 provider,
                 role=str(record.get("role") or ""),
@@ -1858,86 +1484,63 @@ class SearchStore:
                 source_surface="provider_file",
             )
             title_eligible_flag = 1 if interaction["title_eligible"] else 0
-            row = self.connection.execute(
-                """
-                SELECT id, interaction_kind, title_eligible FROM events
-                 WHERE session_id = ?
-                   AND generation_id = ?
-                   AND source_object_id = ?
-                   AND record_ordinal = ?
-                """,
-                (session_id, generation_id, object_id, ordinal),
-            ).fetchone()
+            row = stored.get(int(record["record_ordinal"]))
             if row is None or (row["interaction_kind"], int(row["title_eligible"])) == (
                 interaction["interaction_kind"],
                 title_eligible_flag,
             ):
                 continue
-            event_id = int(row["id"])
-            indexable = _is_fts_indexable_event(
+            key = int(row["key"])
+            self.connection.execute(
+                "UPDATE events SET interaction_kind = ?, title_eligible = ? WHERE key = ?",
+                (interaction["interaction_kind"], title_eligible_flag, key),
+            )
+            self.connection.execute(
+                "UPDATE objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL WHERE oid = ?",
+                (oid,),
+            )
+            self.connection.execute("DELETE FROM events_fts WHERE rowid = ?", (key,))
+            if _is_fts_indexable_event(
                 role=str(record.get("role") or ""),
                 interaction_kind=interaction["interaction_kind"],
                 title_eligible=bool(interaction["title_eligible"]),
-            )
-            self.connection.execute(
-                "UPDATE events SET interaction_kind = ?, title_eligible = ? WHERE id = ?",
-                (interaction["interaction_kind"], title_eligible_flag, event_id),
-            )
-            self.connection.execute(
-                "UPDATE indexed_objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL "
-                "WHERE object_id = ?",
-                (object_id,),
-            )
-            self.connection.execute("DELETE FROM events_fts WHERE rowid = ?", (event_id,))
-            if indexable:
-                self.connection.execute(
-                    "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                    (
-                        event_id,
-                        record.get("content_text"),
-                        _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
-                    ),
-                )
-            searchable = self.connection.execute(
-                "SELECT fast_key, source_object_id, record_ordinal FROM searchable_events WHERE source_event_id = ?",
-                (event_id,),
-            ).fetchone()
-            if searchable is None:
-                continue
-            self.connection.execute(
-                "UPDATE searchable_events SET interaction_kind = ?, title_eligible = ? WHERE source_event_id = ?",
-                (interaction["interaction_kind"], title_eligible_flag, event_id),
-            )
-            self.connection.execute("DELETE FROM searchable_fts WHERE rowid = ?", (int(searchable["fast_key"]),))
-            if indexable:
-                self._insert_searchable_fts(int(searchable["fast_key"]), dict(searchable))
+            ):
+                self._insert_fts(key, record)
+
+    def _insert_fts(self, key: int, record: dict[str, Any]) -> None:
+        self.connection.execute(
+            "INSERT INTO events_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
+            (
+                key,
+                record.get("content_text"),
+                _fts_tool_text(record.get("tool_input_text"), record.get("tool_output_text")),
+            ),
+        )
 
     def _stored_object_projection_hash(self, *, existing: sqlite3.Row, object_id: str) -> str | None:
+        """Recompute an indexed object's identity hash from its rows and its render object."""
+
         session_id = str(existing["session_id"])
         generation_id = str(existing["generation_id"])
         event_count = int(existing["event_count"])
         rows = self.connection.execute(
-            """
-            SELECT event_id, record_ordinal, order_time_us, source_position, source_object_id,
-                   event_subordinal, role, tool_name, tool_call_id, thread_id, branch_kind,
-                   provider, interaction_kind, machine_id, opaque_source_id, source_epoch
-            FROM events
-            WHERE session_id = ? AND generation_id = ? AND source_object_id = ?
-            ORDER BY record_ordinal ASC
+            f"""
+            SELECT e.event_id, e.record_ordinal, {_ORDER_TIME_SQL} AS order_time_us, e.source_position,
+                   e.event_subordinal, e.role, e.tool_name, e.branch_kind, e.interaction_kind,
+                   ? AS source_object_id
+            FROM events e
+            WHERE e.oid = ?
+            ORDER BY e.record_ordinal ASC
             """,
-            (session_id, generation_id, object_id),
+            (object_id, int(existing["oid"])),
         ).fetchall()
         if len(rows) != event_count:
             return None
-        hydration = self._hydrator.hydrate([dict(row) for row in rows], byte_budget=64 * 1024 * 1024)
+        hydration = self._hydrator.hydrate([dict(row) for row in rows], byte_budget=64 * 1024 * 1024, include_identity=True)
         rows = hydration.rows
         if not hydration.complete:
             return None
         if not rows:
-            return None
-        first = rows[0]
-        immutable_fields = ("provider", "machine_id", "opaque_source_id", "source_epoch")
-        if any(any(row[field] != first[field] for field in immutable_fields) for row in rows[1:]):
             return None
         records = [
             {
@@ -1961,10 +1564,10 @@ class SearchStore:
             session_id=session_id,
             generation_id=generation_id,
             object_id=object_id,
-            provider=str(first["provider"]),
-            machine_id=str(first["machine_id"]),
-            opaque_source_id=str(first["opaque_source_id"]),
-            source_epoch=str(first["source_epoch"]),
+            provider=str(existing["provider"]),
+            machine_id=str(existing["machine_id"]),
+            opaque_source_id=str(existing["opaque_source_id"]),
+            source_epoch=str(existing["source_epoch"]),
             records=records,
         )
 
@@ -2002,64 +1605,52 @@ class SearchStore:
         missing: list[str] = []
         removed = 0
         revision = desired_revision
-        bounds = ["m.session_id = ?"]
-        params: list[object] = [session_id]
+        bounds = ["o.sid = ?"]
+        params: list[object] = []
         if after_object_id is not None:
-            bounds.append("m.object_id > ?")
+            bounds.append("o.object_id > ?")
             params.append(after_object_id)
         if not through_end:
             if not object_ids:
                 return {"reused": reused, "missing": missing, "removed": removed}
-            bounds.append("m.object_id <= ?")
+            bounds.append("o.object_id <= ?")
             params.append(object_ids[-1])
         self.connection.execute("BEGIN IMMEDIATE")
         try:
+            sid_row = self.connection.execute("SELECT sid FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            if sid_row is None:
+                self.connection.execute("COMMIT")
+                return {"reused": reused, "missing": list(object_ids), "removed": removed}
             members = {
                 str(row["object_id"]): row
                 for row in self.connection.execute(
                     f"""
-                    SELECT m.object_id, m.generation_id, m.added_revision, m.removed_revision,
-                           o.event_count, o.session_id AS indexed_session_id, o.generation_id AS indexed_generation_id
-                    FROM projection_membership m
-                    LEFT JOIN indexed_objects o ON o.object_id = m.object_id
+                    SELECT o.oid, o.object_id, o.generation_id, o.added_revision, o.removed_revision, o.event_count
+                    FROM objects o
                     WHERE {" AND ".join(bounds)}
                     """,
-                    tuple(params),
+                    (int(sid_row["sid"]), *params),
                 ).fetchall()
             }
             for object_id in object_ids:
                 member = members.pop(object_id, None)
-                if member is not None and member["indexed_session_id"] == session_id and member["indexed_generation_id"] == generation_id:
-                    added = int(member["added_revision"])
-                    closed = member["removed_revision"]
-                    if added > revision or (closed is not None and int(closed) <= revision) or member["generation_id"] != generation_id:
-                        self._admit_member(session_id=session_id, generation_id=generation_id, object_id=object_id, revision=revision)
-                    reused[object_id] = int(member["event_count"])
-                    continue
-                row = self.connection.execute(
-                    """
-                    SELECT event_count FROM indexed_objects
-                    WHERE object_id = ? AND session_id = ? AND generation_id = ?
-                    """,
-                    (object_id, session_id, generation_id),
-                ).fetchone()
-                if row is None:
+                if member is None or member["generation_id"] != generation_id:
                     # Either never indexed, or indexed under a different
                     # session/generation. Both mean the projector must do the
                     # real work; identity conflicts stay `index_object`'s job.
                     missing.append(object_id)
                     continue
-                self._admit_member(session_id=session_id, generation_id=generation_id, object_id=object_id, revision=revision)
-                reused[object_id] = int(row["event_count"])
+                added = int(member["added_revision"])
+                closed = member["removed_revision"]
+                if added > revision or (closed is not None and int(closed) <= revision):
+                    self._admit_member(oid=int(member["oid"]), revision=revision)
+                reused[object_id] = int(member["event_count"])
             # Whatever is left in range was not listed for this revision.
-            for object_id, member in members.items():
+            for member in members.values():
                 added = int(member["added_revision"])
                 closed = member["removed_revision"]
                 if added <= revision and (closed is None or int(closed) > revision):
-                    self.connection.execute(
-                        "UPDATE projection_membership SET removed_revision = ? WHERE session_id = ? AND object_id = ?",
-                        (revision, session_id, object_id),
-                    )
+                    self.connection.execute("UPDATE objects SET removed_revision = ? WHERE oid = ?", (revision, int(member["oid"])))
                     removed += 1
             self.connection.execute("COMMIT")
         except BaseException:
@@ -2067,24 +1658,17 @@ class SearchStore:
             raise
         return {"reused": reused, "missing": missing, "removed": removed}
 
-    def _admit_member(self, *, session_id: str, generation_id: str, object_id: str, revision: int) -> None:
+    def _admit_member(self, *, oid: int, revision: int) -> None:
         """Make one object a member at ``revision``; writes nothing if it already is."""
 
         self.connection.execute(
             """
-            INSERT INTO projection_membership(session_id, object_id, generation_id, added_revision)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT(session_id, object_id) DO UPDATE SET
-                generation_id = excluded.generation_id,
-                added_revision = MIN(added_revision, excluded.added_revision),
-                removed_revision = CASE
-                    WHEN removed_revision <= excluded.added_revision THEN NULL
-                    ELSE removed_revision END
-            WHERE added_revision > excluded.added_revision
-               OR removed_revision <= excluded.added_revision
-               OR generation_id != excluded.generation_id
+            UPDATE objects SET
+                added_revision = MIN(added_revision, ?),
+                removed_revision = CASE WHEN removed_revision <= ? THEN NULL ELSE removed_revision END
+            WHERE oid = ? AND (added_revision > ? OR removed_revision <= ?)
             """,
-            (session_id, object_id, generation_id, revision),
+            (revision, revision, oid, revision, revision),
         )
 
     def publish_generation(
@@ -2113,23 +1697,26 @@ class SearchStore:
     ) -> dict[str, object]:
         now = datetime.now(UTC).isoformat()
         previous = self.connection.execute(
-            "SELECT device_id FROM session_index WHERE session_id = ?",
+            f"SELECT device_id FROM sessions WHERE session_id = ? AND {_PUBLISHED}",
             (session_id,),
         ).fetchone()
         device_identity_changed = previous is not None and previous["device_id"] != device_id
         self.connection.execute("BEGIN IMMEDIATE")
         try:
-            objects = self.connection.execute(
-                f"""
-                SELECT m.object_id, o.event_count, o.user_messages, o.assistant_messages, o.tool_calls, o.is_sidechain
-                FROM projection_membership m
-                JOIN indexed_objects o
-                  ON o.object_id = m.object_id AND o.session_id = m.session_id AND o.generation_id = m.generation_id
-                WHERE m.session_id = ? AND m.generation_id = ? AND {_member_at("m", "?")}
-                ORDER BY m.object_id ASC
-                """,
-                (session_id, generation_id, desired_revision, desired_revision),
-            ).fetchall()
+            sid_row = self.connection.execute("SELECT sid FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            objects = (
+                self.connection.execute(
+                    f"""
+                    SELECT o.oid, o.object_id, o.event_count, o.user_messages, o.assistant_messages, o.tool_calls, o.is_sidechain
+                    FROM objects o
+                    WHERE o.sid = ? AND o.generation_id = ? AND {_member_at("o", "?")}
+                    ORDER BY o.object_id ASC
+                    """,
+                    (int(sid_row["sid"]), generation_id, desired_revision, desired_revision),
+                ).fetchall()
+                if sid_row is not None
+                else []
+            )
             indexed_event_count = sum(int(row["event_count"]) for row in objects)
             indexed_object_set_hash = _object_set_hash([str(row["object_id"]) for row in objects])
             if len(objects) != object_count or indexed_event_count != event_count or indexed_object_set_hash != object_set_hash:
@@ -2141,12 +1728,11 @@ class SearchStore:
                     "indexed_events": indexed_event_count,
                     "indexed_object_set_hash": indexed_object_set_hash,
                 }
-            aggregates = self._published_counts(
-                objects, session_id=session_id, generation_id=generation_id, desired_revision=desired_revision
-            )
+            sid = int(sid_row["sid"]) if sid_row is not None else 0
+            aggregates = self._published_counts(objects, sid=sid, generation_id=generation_id, desired_revision=desired_revision)
             self.connection.execute(
                 """
-                INSERT INTO session_index(
+                INSERT INTO sessions(
                     session_id, generation_id, owner_id, desired_revision, indexed_through,
                     object_count, object_set_hash, event_count,
                     user_messages, assistant_messages, tool_calls, is_sidechain,
@@ -2167,26 +1753,26 @@ class SearchStore:
                     tool_calls=excluded.tool_calls,
                     is_sidechain=excluded.is_sidechain,
                     hidden_from_default_timeline=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
+                        WHEN excluded.source_commit_seq >= sessions.source_commit_seq
                         THEN excluded.hidden_from_default_timeline
-                        ELSE session_index.hidden_from_default_timeline END,
+                        ELSE sessions.hidden_from_default_timeline END,
                     test_scope_visible=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
+                        WHEN excluded.source_commit_seq >= sessions.source_commit_seq
                         THEN excluded.test_scope_visible
-                        ELSE session_index.test_scope_visible END,
+                        ELSE sessions.test_scope_visible END,
                     origin_kind=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
+                        WHEN excluded.source_commit_seq >= sessions.source_commit_seq
                         THEN excluded.origin_kind
-                        ELSE session_index.origin_kind END,
+                        ELSE sessions.origin_kind END,
                     user_hidden_from_timeline=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
+                        WHEN excluded.source_commit_seq >= sessions.source_commit_seq
                         THEN excluded.user_hidden_from_timeline
-                        ELSE session_index.user_hidden_from_timeline END,
-                    source_commit_seq=MAX(session_index.source_commit_seq, excluded.source_commit_seq),
+                        ELSE sessions.user_hidden_from_timeline END,
+                    source_commit_seq=MAX(sessions.source_commit_seq, excluded.source_commit_seq),
                     tombstoned=CASE
-                        WHEN excluded.source_commit_seq >= session_index.source_commit_seq
+                        WHEN excluded.source_commit_seq >= sessions.source_commit_seq
                         THEN excluded.tombstoned
-                        ELSE session_index.tombstoned END,
+                        ELSE sessions.tombstoned END,
                     project=excluded.project,
                     provider=excluded.provider,
                     environment=excluded.environment,
@@ -2225,36 +1811,14 @@ class SearchStore:
                     device_id,
                 ),
             )
-            self._drop_departed_objects(session_id=session_id, generation_id=generation_id, revision=desired_revision)
+            if sid_row is not None:
+                self._drop_departed_objects(sid=sid, generation_id=generation_id, revision=desired_revision)
             self.connection.execute(
                 """
                 DELETE FROM embedding_publications
                 WHERE session_id = ? AND (generation_id != ? OR revision != ?)
                 """,
                 (session_id, generation_id, desired_revision),
-            )
-            effective_visibility = self.connection.execute(
-                """
-                SELECT hidden_from_default_timeline, test_scope_visible,
-                       user_hidden_from_timeline, source_commit_seq, tombstoned
-                FROM session_index WHERE session_id = ?
-                """,
-                (session_id,),
-            ).fetchone()
-            self._sync_searchable_session(
-                session_id=session_id,
-                generation_id=generation_id,
-                desired_revision=desired_revision,
-                owner_id=owner_id,
-                project=project,
-                provider=provider,
-                environment=environment,
-                event_count=event_count,
-                hidden_from_default_timeline=bool(effective_visibility["hidden_from_default_timeline"]),
-                test_scope_visible=bool(effective_visibility["test_scope_visible"]),
-                user_hidden_from_timeline=bool(effective_visibility["user_hidden_from_timeline"]),
-                source_commit_seq=int(effective_visibility["source_commit_seq"]),
-                tombstoned=bool(effective_visibility["tombstoned"]),
             )
             self.connection.execute("COMMIT")
         except BaseException:
@@ -2269,15 +1833,13 @@ class SearchStore:
             "maintenance": maintenance,
         }
 
-    def _published_counts(
-        self, objects: list[sqlite3.Row], *, session_id: str, generation_id: str, desired_revision: int
-    ) -> dict[str, int]:
+    def _published_counts(self, objects: list[sqlite3.Row], *, sid: int, generation_id: str, desired_revision: int) -> dict[str, int]:
         """Sum the members' stored counts; count any member without them in one session pass first."""
 
         counts = {str(row["object_id"]): {column: row[column] for column in _OBJECT_COUNT_COLUMNS} for row in objects}
         if any(value is None for entry in counts.values() for value in entry.values()):
             for row in self.connection.execute(
-                _SESSION_OBJECT_COUNTS_SQL, (desired_revision, desired_revision, session_id, generation_id)
+                _SESSION_OBJECT_COUNTS_SQL, (sid, generation_id, desired_revision, desired_revision)
             ).fetchall():
                 object_id = str(row["object_id"])
                 if object_id not in counts:
@@ -2285,8 +1847,7 @@ class SearchStore:
                 fresh = {column: int(row[column]) for column in _OBJECT_COUNT_COLUMNS}
                 counts[object_id] = fresh
                 self.connection.execute(
-                    "UPDATE indexed_objects SET user_messages = ?, assistant_messages = ?, tool_calls = ?, is_sidechain = ? "
-                    "WHERE object_id = ?",
+                    "UPDATE objects SET user_messages = ?, assistant_messages = ?, tool_calls = ?, is_sidechain = ? WHERE object_id = ?",
                     (*fresh.values(), object_id),
                 )
             for entry in counts.values():
@@ -2301,172 +1862,41 @@ class SearchStore:
             "is_sidechain": max((int(entry["is_sidechain"]) for entry in counts.values()), default=0),
         }
 
-    def _drop_departed_objects(self, *, session_id: str, generation_id: str, revision: int) -> int:
+    def _drop_departed_objects(self, *, sid: int, generation_id: str, revision: int) -> int:
         """Delete objects whose membership ended at or before this publication.
 
         That is every object a pass closed at or before ``revision`` and every
-        object of an older generation. Their events, both full-text indexes
-        and the recent lane go in the same transaction. Nothing is read when no
-        object left, which is the ordinary append.
+        object of an older generation. Their events and full-text rows go in
+        the same transaction. Nothing is read when no object left, which is the
+        ordinary append.
         """
 
-        departed = "m.session_id = ? AND (m.removed_revision <= ? OR (m.generation_id != ? AND m.added_revision <= ?))"
-        params = (session_id, revision, generation_id, revision)
-        count = int(self.connection.execute(f"SELECT COUNT(*) FROM projection_membership m WHERE {departed}", params).fetchone()[0])
+        departed = "o.sid = ? AND (o.removed_revision <= ? OR (o.generation_id != ? AND o.added_revision <= ?))"
+        params = (sid, revision, generation_id, revision)
+        count = int(self.connection.execute(f"SELECT COUNT(*) FROM objects o WHERE {departed}", params).fetchone()[0])
         if not count:
             return 0
-        self._delete_events(
-            f"session_id = ? AND source_object_id IN (SELECT m.object_id FROM projection_membership m WHERE {departed})",
-            (session_id, *params),
-        )
-        self.connection.execute(
-            f"DELETE FROM indexed_objects WHERE object_id IN (SELECT m.object_id FROM projection_membership m WHERE {departed})",
-            params,
-        )
-        self.connection.execute(
-            "DELETE FROM projection_membership "
-            "WHERE session_id = ? AND (removed_revision <= ? OR (generation_id != ? AND added_revision <= ?))",
-            params,
-        )
+        self._delete_events(f"oid IN (SELECT o.oid FROM objects o WHERE {departed})", params)
+        self.connection.execute(f"DELETE FROM objects WHERE oid IN (SELECT o.oid FROM objects o WHERE {departed})", params)
         return count
 
-    def _sync_searchable_session(
-        self,
-        *,
-        session_id: str,
-        generation_id: str,
-        desired_revision: int,
-        owner_id: str,
-        project: str | None,
-        provider: str,
-        environment: str,
-        event_count: int,
-        hidden_from_default_timeline: bool = False,
-        test_scope_visible: bool = False,
-        user_hidden_from_timeline: bool = False,
-        source_commit_seq: int = 0,
-        tombstoned: bool = False,
-    ) -> None:
-        """Bring one session's recent discovery corpus to this publication, writing only differences.
+    def _allocate_fast_key(self, order_time_us: int) -> int:
+        """The key of a new event: its time in the high bits, a tie-break in the low 11.
 
-        The lane must hold exactly the published members' events inside the
-        recent window, with the session's current scope and visibility. Rows
-        of objects that left were deleted with their events. This adds rows for
-        published events that have none (normally just the new objects, but
-        any gap heals the same way), moves session-level columns only on rows
-        whose values differ, and drops rows of another generation.
-
-        ``indexed_through``, ``event_count`` and, unless visibility changed,
-        ``source_commit_seq`` on a row record the publication that inserted
-        it. Nothing reads them from this table; served revision and counts
-        come from ``session_index``. Rewriting them on every publication was
-        the whole-session rewrite this replaces.
+        An event keeps this key for life, as its primary key and its full-text
+        rowid, so rowid order is time order whenever the event was indexed.
         """
 
-        cutoff = _searchable_cutoff_us()
-        self.connection.execute(
-            "DELETE FROM searchable_fts WHERE rowid IN "
-            "(SELECT fast_key FROM searchable_events WHERE session_id = ? AND generation_id != ?)",
-            (session_id, generation_id),
-        )
-        self.connection.execute(
-            "DELETE FROM searchable_events WHERE session_id = ? AND generation_id != ?",
-            (session_id, generation_id),
-        )
-        scope = (
-            owner_id,
-            project,
-            provider,
-            environment,
-            1 if hidden_from_default_timeline else 0,
-            1 if test_scope_visible else 0,
-            1 if user_hidden_from_timeline else 0,
-            1 if tombstoned else 0,
-        )
-        self.connection.execute(
-            """
-            UPDATE searchable_events
-               SET owner_id = ?, project = ?, provider = ?, environment = ?,
-                   hidden_from_default_timeline = ?, test_scope_visible = ?,
-                   user_hidden_from_timeline = ?, tombstoned = ?, source_commit_seq = ?
-             WHERE session_id = ?
-               AND (owner_id IS NOT ? OR project IS NOT ? OR provider IS NOT ? OR environment IS NOT ?
-                    OR hidden_from_default_timeline IS NOT ? OR test_scope_visible IS NOT ?
-                    OR user_hidden_from_timeline IS NOT ? OR tombstoned IS NOT ?)
-            """,
-            (*scope, source_commit_seq, session_id, *scope),
-        )
-        rows = self.connection.execute(
-            _SEARCHABLE_MISSING_EVENTS_SQL,
-            (desired_revision, desired_revision, session_id, generation_id, cutoff),
-        ).fetchall()
-        for row in rows:
-            fast_key = self._allocate_fast_key(int(row["order_time_us"]))
-            self.connection.execute(
-                "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment, order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id, role, tool_name, interaction_kind, title_eligible, indexed_through, event_count, hidden_from_default_timeline, test_scope_visible, user_hidden_from_timeline, source_commit_seq, tombstoned) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    row["source_event_id"],
-                    fast_key,
-                    owner_id,
-                    project,
-                    provider,
-                    environment,
-                    row["order_time_us"],
-                    row["session_id"],
-                    row["generation_id"],
-                    row["source_object_id"],
-                    row["record_ordinal"],
-                    row["event_id"],
-                    row["role"],
-                    row["tool_name"],
-                    row["interaction_kind"],
-                    row["title_eligible"],
-                    desired_revision,
-                    event_count,
-                    1 if hidden_from_default_timeline else 0,
-                    1 if test_scope_visible else 0,
-                    1 if user_hidden_from_timeline else 0,
-                    source_commit_seq,
-                    1 if tombstoned else 0,
-                ),
-            )
-            if _is_fts_indexable_event(
-                role=str(row["role"]),
-                interaction_kind=row["interaction_kind"],
-                title_eligible=bool(row["title_eligible"]),
-            ):
-                self._insert_searchable_fts(fast_key, dict(row))
-        self.connection.execute(
-            "DELETE FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE order_time_us < ?)",
-            (cutoff,),
-        )
-        self.connection.execute("DELETE FROM searchable_events WHERE order_time_us < ?", (cutoff,))
-
-    def _insert_searchable_fts(self, fast_key: int, row: dict[str, Any]) -> None:
-        hydrated = self._hydrator.hydrate([row], byte_budget=1 << 60).rows
-        if hydrated:
-            self.connection.execute(
-                "INSERT INTO searchable_fts(rowid, content_text, tool_output_text) VALUES (?, ?, ?)",
-                (
-                    fast_key,
-                    hydrated[0].get("content_text"),
-                    _fts_tool_text(hydrated[0].get("tool_input_text"), hydrated[0].get("tool_output_text")),
-                ),
-            )
-
-    def _allocate_fast_key(self, order_time_us: int) -> int:
         if order_time_us >= _FAST_KEY_MAX_ORDER_TIME_US:
-            raise ValueError("fast search order_time_us must be less than 2**52 (valid through approximately 2112)")
+            raise ValueError("event order_time_us must be less than 2**52 (valid through approximately 2112)")
         candidate_time = order_time_us
         while True:
             if candidate_time >= _FAST_KEY_MAX_ORDER_TIME_US:
-                raise ValueError("fast search order_time_us ran out of rowid key space before 2**52")
+                raise ValueError("event order_time_us ran out of rowid key space before 2**52")
             base = candidate_time << _FAST_KEY_TIE_BITS
             used = {
                 int(row[0]) - base
-                for row in self.connection.execute(
-                    "SELECT fast_key FROM searchable_events WHERE fast_key >= ? AND fast_key < ?", (base, base + _FAST_KEY_TIE_LIMIT)
-                )
+                for row in self.connection.execute("SELECT key FROM events WHERE key >= ? AND key < ?", (base, base + _FAST_KEY_TIE_LIMIT))
             }
             for tie in range(_FAST_KEY_TIE_LIMIT):
                 if tie not in used:
@@ -2496,7 +1926,6 @@ class SearchStore:
         fts_query, query_token_count, compiled_token_count = self._compile_fts_query(query)
         if not fts_query:
             return {"results": [], "query_token_count": query_token_count, "compiled_token_count": compiled_token_count}
-        use_searchable_corpus = window_start_us is not None and window_start_us >= _fast_scope_cutoff_us()
         include_hidden_flag = 1 if include_origin_hidden else 0
         include_test_flag = 1 if include_test else 0
         filter_params = (
@@ -2512,23 +1941,19 @@ class SearchStore:
             provider,
             environment,
             environment,
-            window_start_us,
-            window_start_us,
-            window_end_us,
-            window_end_us,
         )
+        # The window is a rowid range on the walk: keys are time-ordered.
+        first_key = _ROWID_FLOOR if window_start_us is None else window_start_us << _FAST_KEY_TIE_BITS
+        end_key = _ROWID_CEILING if window_end_us is None else window_end_us << _FAST_KEY_TIE_BITS
         candidate_ceiling = max(limit, _CANDIDATE_CEILING)
-        if use_searchable_corpus:
-            sql = _SEARCHABLE_SEARCH_SQL if include_snippets else _SEARCHABLE_SEARCH_WITHOUT_SNIPPETS_SQL
-        else:
-            sql = _ARCHIVE_BOUNDED_SEARCH_SQL if include_snippets else _ARCHIVE_BOUNDED_SEARCH_WITHOUT_SNIPPETS_SQL
+        sql = _SEARCH_SQL
         walk_stop_ns = None if deadline_ns is None else started_ns + int(max(0, deadline_ns - started_ns) * _WALK_SHARE_OF_DEADLINE)
 
         # The walk is exact only when it ran out of matches. It is
         # `recent_bounded` when it stopped first, at the candidate ceiling or
         # at its share of the deadline.
         best: dict[str, sqlite3.Row] = {}
-        cursor = _ROWID_CEILING
+        cursor = end_key
         examined = 0
         exhausted = False
         walk_stop: str | None = None
@@ -2543,7 +1968,7 @@ class SearchStore:
                 walk_stop = "deadline"
                 break
             chunk_started_ns = time.monotonic_ns()
-            chunk = self.connection.execute(sql, (*filter_params, cursor, take, limit)).fetchall()
+            chunk = self.connection.execute(sql, (*filter_params, first_key, cursor, take, limit)).fetchall()
             ns_per_candidate = (time.monotonic_ns() - chunk_started_ns) / take
             chunk_size = min(chunk_size * 2, _WALK_CHUNK)
             if not chunk:
@@ -2592,7 +2017,7 @@ class SearchStore:
             "results": [{k: v for k, v in row.items() if k not in ("candidate_count", "walk_floor")} for row in result_rows],
             "query_token_count": query_token_count,
             "compiled_token_count": compiled_token_count,
-            "search_scope": "published_recent" if use_searchable_corpus else "published_archive",
+            "search_scope": "published",
             "ranking_scope": ranking_scope,
             "candidates_examined": examined,
             "walk_stop": walk_stop,
@@ -2613,8 +2038,8 @@ class SearchStore:
     ) -> dict[str, object]:
         """Return bounded clean neighbor evidence from the hit's published generation.
 
-        A hit is located either by its searchd event id (lexical) or by its
-        position in the published ordering (semantic episodes, which know where
+        A hit is located either by its searchd event id, the event's key
+        (lexical), or by its position in the published ordering (semantic episodes, which know where
         they start but not which row that is).
         """
 
@@ -2626,7 +2051,7 @@ class SearchStore:
         elif start_order_time_us is not None:
             target = self.connection.execute(
                 _CONTEXT_TARGET_BY_POSITION_SQL,
-                (session_id, generation_id, owner_id, start_order_time_us),
+                (session_id, generation_id, owner_id, start_order_time_us << _FAST_KEY_TIE_BITS),
             ).fetchone()
         else:
             return {
@@ -2643,9 +2068,9 @@ class SearchStore:
                 "total_events": 0,
             }
         total_events = int(target["event_count"])
-        position = (int(target["order_time_us"]), str(target["event_key"]))
-        before = self.connection.execute(_CONTEXT_BEFORE_SQL, (session_id, generation_id, owner_id, *position, before_turns + 1)).fetchall()
-        after = self.connection.execute(_CONTEXT_AFTER_SQL, (session_id, generation_id, owner_id, *position, after_turns)).fetchall()
+        position = int(target["search_event_id"])
+        before = self.connection.execute(_CONTEXT_BEFORE_SQL, (session_id, generation_id, owner_id, position, before_turns + 1)).fetchall()
+        after = self.connection.execute(_CONTEXT_AFTER_SQL, (session_id, generation_id, owner_id, position, after_turns)).fetchall()
         hydration = self._hydrator.hydrate(
             [dict(row) for row in reversed(before)] + [dict(row) for row in after],
             byte_budget=max_content_bytes * (before_turns + after_turns + 1),
@@ -2691,7 +2116,6 @@ class SearchStore:
         pages = int(self.connection.execute("PRAGMA page_count").fetchone()[0])
         if pages >= FTS_STATISTICS_GROWTH_FACTOR * self._fts_analyzed_pages:
             self.connection.execute("ANALYZE events_fts_data")
-            self.connection.execute("ANALYZE searchable_fts_data")
             # The first ANALYZE creates sqlite_stat1, so record the size after it.
             pages = int(self.connection.execute("PRAGMA page_count").fetchone()[0])
             self.connection.execute("UPDATE search_meta SET fts_analyzed_pages = ? WHERE singleton = 1", (pages,))
@@ -2788,6 +2212,8 @@ class SearchStore:
             window_end_us=window_end_us,
             include_test=include_test,
         )
+        # Pages are read in time order; the export lists each session's events together.
+        events.sort(key=lambda item: (item["session_id"], item["search_event_id"]))
         total_bytes = sum(len(canonical_json(item).encode("utf-8")) for item in (*sessions, *events))
         if total_bytes > _WORKLOG_SNAPSHOT_BYTES:
             raise WorklogSnapshotError("export_too_large", "worklog snapshot exceeds the compatibility export budget")
@@ -2830,15 +2256,20 @@ class SearchStore:
         first_order_us = cursor["first_order_us"] if cursor is not None else None
         cursor_started_at = cursor["started_at"] if cursor is not None else None
         cursor_session_id = cursor["session_id"] if cursor is not None else None
+        # The window is a key range on events, so the day's work is read from
+        # the primary key and joined up to its sessions; no session is visited
+        # unless it has an event inside the window.
+        # `+e.sid` keeps SQLite from satisfying the GROUP BY by scanning the
+        # whole (sid, key) index in place of the key range.
         rows = self.connection.execute(
             f"""
             WITH active AS (
-                SELECT e.session_id,
-                       MIN(e.order_time_us) AS first_event_us,
-                       MAX(e.order_time_us) AS last_event_us,
+                SELECT e.sid,
+                       MIN({_ORDER_TIME_SQL}) AS first_event_us,
+                       MAX({_ORDER_TIME_SQL}) AS last_event_us,
                         MIN(CASE
                              WHEN {_CLEAN_RECALL_TURN_PREDICATE}
-                           THEN e.order_time_us
+                           THEN {_ORDER_TIME_SQL}
                        END) AS first_message_us,
                         SUM(CASE
                              WHEN {_CLEAN_RECALL_TURN_PREDICATE}
@@ -2846,16 +2277,16 @@ class SearchStore:
                        END) AS message_count,
                        COUNT(*) AS day_event_count
                 FROM events e
-                JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-                CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-                WHERE s.owner_id = ?
-                  AND e.order_time_us >= ? AND e.order_time_us < ?
+                CROSS JOIN sessions s ON s.sid = e.sid
+                CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+                WHERE e.key >= ? AND e.key < ?
+                  AND s.owner_id = ?
                   AND (? = 1 OR s.environment NOT IN ('test', 'e2e'))
                   AND (COALESCE(s.hidden_from_default_timeline, 0) = 0
                        OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
                   AND COALESCE(s.user_hidden_from_timeline, 0) = 0
                   AND COALESCE(s.tombstoned, 0) = 0
-                GROUP BY e.session_id
+                GROUP BY +e.sid
             )
             SELECT s.session_id, s.project, s.provider, s.cwd, s.git_repo, s.started_at,
                    s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
@@ -2863,7 +2294,7 @@ class SearchStore:
                    active.first_message_us, active.message_count, active.day_event_count,
                    COALESCE(active.first_message_us, active.first_event_us) AS first_order_us
             FROM active
-            JOIN session_index s ON s.session_id = active.session_id
+            JOIN sessions s ON s.sid = active.sid
             WHERE (? IS NULL OR
                    (COALESCE(active.first_message_us, active.first_event_us), s.started_at, s.session_id)
                    > (?, ?, ?))
@@ -2871,9 +2302,9 @@ class SearchStore:
             LIMIT ?
             """,
             (
+                window_start_us << _FAST_KEY_TIE_BITS,
+                window_end_us << _FAST_KEY_TIE_BITS,
                 owner_id,
-                window_start_us,
-                window_end_us,
                 1 if include_test else 0,
                 1 if include_test else 0,
                 first_order_us,
@@ -2895,42 +2326,34 @@ class SearchStore:
         cursor: dict[str, Any] | None,
         limit: int,
     ) -> dict[str, object]:
-        cursor_values = _event_cursor_values(cursor)
+        # Pages walk the window's keys in order; the cursor is the last key seen.
+        first_key = window_start_us << _FAST_KEY_TIE_BITS
+        if cursor is not None:
+            first_key = max(first_key, int(cursor["search_event_id"]) + 1)
         rows = self.connection.execute(
             f"""
-            SELECT e.session_id, e.role, e.source_object_id, e.record_ordinal, e.order_time_us,
-                   e.machine_id, e.provider, e.opaque_source_id, e.source_epoch,
-                   e.source_position, e.event_subordinal, e.event_key,
-                   s.indexed_through, s.generation_id
+            SELECT s.session_id, e.role, o.object_id AS source_object_id, e.record_ordinal,
+                   {_ORDER_TIME_SQL} AS order_time_us, e.key AS search_event_id
             FROM events e
-            JOIN session_index s ON s.session_id = e.session_id AND s.generation_id = e.generation_id
-            CROSS JOIN {_published_member_join("m", "s.indexed_through")}
-            WHERE s.owner_id = ?
-              AND e.order_time_us >= ? AND e.order_time_us < ?
-               AND {_CLEAN_RECALL_TURN_PREDICATE}
+            CROSS JOIN sessions s ON s.sid = e.sid
+            CROSS JOIN objects o ON {_EVENT_IS_PUBLISHED}
+            WHERE e.key >= ? AND e.key < ?
+              AND s.owner_id = ?
+              AND {_CLEAN_RECALL_TURN_PREDICATE}
               AND (? = 1 OR s.environment NOT IN ('test', 'e2e'))
               AND (COALESCE(s.hidden_from_default_timeline, 0) = 0
                    OR (? = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
               AND COALESCE(s.user_hidden_from_timeline, 0) = 0
               AND COALESCE(s.tombstoned, 0) = 0
-              AND (? IS NULL OR
-                   (e.session_id, e.order_time_us, e.machine_id, e.provider,
-                    e.opaque_source_id, e.source_epoch, e.source_position,
-                    e.event_subordinal, e.event_key)
-                   > (?, ?, ?, ?, ?, ?, ?, ?, ?))
-            ORDER BY e.session_id ASC, e.order_time_us ASC, e.machine_id ASC, e.provider ASC,
-                     e.opaque_source_id ASC, e.source_epoch ASC,
-                     e.source_position ASC, e.event_subordinal ASC, e.event_key ASC
+            ORDER BY e.key ASC
             LIMIT ?
             """,
             (
+                first_key,
+                window_end_us << _FAST_KEY_TIE_BITS,
                 owner_id,
-                window_start_us,
-                window_end_us,
                 1 if include_test else 0,
                 1 if include_test else 0,
-                cursor_values[0],
-                *cursor_values,
                 limit + 1,
             ),
         ).fetchall()
@@ -2964,21 +2387,15 @@ class SearchStore:
         changed = False
         self.connection.execute("BEGIN IMMEDIATE")
         try:
-            self.connection.execute(
-                "DELETE FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE session_id = ?)",
-                (session_id,),
-            )
-            for table in (
-                "session_index",
-                "searchable_events",
-                "projection_membership",
-                "indexed_objects",
-                "episode_embeddings",
-                "embedding_publications",
-            ):
+            row = self.connection.execute("SELECT sid FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            if row is not None:
+                sid = int(row["sid"])
+                changed = self._delete_events("sid = ?", (sid,)) > 0
+                changed = self.connection.execute("DELETE FROM objects WHERE sid = ?", (sid,)).rowcount > 0 or changed
+                changed = self.connection.execute("DELETE FROM sessions WHERE sid = ?", (sid,)).rowcount > 0 or changed
+            for table in ("episode_embeddings", "embedding_publications"):
                 cursor = self.connection.execute(f"DELETE FROM {table} WHERE session_id = ?", (session_id,))
                 changed = changed or cursor.rowcount > 0
-            changed = self._delete_events("session_id = ?", (session_id,)) > 0 or changed
             self.connection.execute("COMMIT")
         except BaseException:
             self.connection.execute("ROLLBACK")
@@ -2986,21 +2403,14 @@ class SearchStore:
         return {"deleted": True, "changed": changed}
 
     def _delete_events(self, predicate: str, params: tuple[object, ...]) -> int:
-        """Keep contentless FTS postings in lockstep with event deletion."""
+        """Keep contentless FTS postings in lockstep with event deletion.
+
+        The predicate selects by `sid` or `oid`, so both statements walk an index.
+        """
 
         count = int(self.connection.execute(f"SELECT COUNT(*) FROM events WHERE {predicate}", params).fetchone()[0])
         if count:
-            self.connection.execute(f"DELETE FROM events_fts WHERE rowid IN (SELECT id FROM events WHERE {predicate})", params)
-            self.connection.execute(
-                f"DELETE FROM searchable_fts WHERE rowid IN ("
-                f"SELECT fast_key FROM searchable_events WHERE source_event_id IN (SELECT id FROM events WHERE {predicate})"
-                f")",
-                params,
-            )
-            self.connection.execute(
-                f"DELETE FROM searchable_events WHERE source_event_id IN (SELECT id FROM events WHERE {predicate})",
-                params,
-            )
+            self.connection.execute(f"DELETE FROM events_fts WHERE rowid IN (SELECT key FROM events WHERE {predicate})", params)
             self.connection.execute(f"DELETE FROM events WHERE {predicate}", params)
         return count
 
@@ -3015,9 +2425,8 @@ class SearchStore:
         """Reclassify a session's hidden origin in the derived worklog/search index.
 
         Mirrors the catalogd-side reclassify so the worklog line and default
-        search drop the session without waiting for a re-publish. ``session_index``
-        and ``searchable_events`` both carry the hidden flag; old rows keep NULL
-        until re-published, so the same bounded flip is written to both.
+        search drop the session without waiting for a re-publish. Visibility
+        lives on the session row only, so this is one bounded row write.
         """
 
         normalized = str(origin_kind or "").strip().lower().replace("-", "_")
@@ -3028,19 +2437,16 @@ class SearchStore:
         self.connection.execute("BEGIN IMMEDIATE")
         try:
             current_source_commit_seq = self.connection.execute(
-                "SELECT source_commit_seq FROM session_index WHERE session_id = ?",
+                "SELECT source_commit_seq FROM sessions WHERE session_id = ?",
                 (str(session_id),),
             ).fetchone()
             stale_source_commit_seq = bool(
                 current_source_commit_seq is not None and int(current_source_commit_seq["source_commit_seq"] or 0) > source_commit_seq
             )
-            # session_index carries the session's newest sequence. Recent-lane
-            # rows keep the sequence of their last visibility write, so they
-            # follow session_index's verdict rather than their own.
-            for table in ("session_index",) if stale_source_commit_seq else ("session_index", "searchable_events"):
+            if not stale_source_commit_seq:
                 cursor = self.connection.execute(
-                    f"""
-                    UPDATE {table}
+                    """
+                    UPDATE sessions
                     SET hidden_from_default_timeline = 1,
                         test_scope_visible = 0,
                         source_commit_seq = MAX(source_commit_seq, ?)
@@ -3055,7 +2461,7 @@ class SearchStore:
                 changed_rows += int(cursor.rowcount or 0)
             cursor = self.connection.execute(
                 """
-                UPDATE session_index
+                UPDATE sessions
                 SET origin_kind = ?
                 WHERE session_id = ?
                   AND source_commit_seq <= ?
@@ -3090,40 +2496,32 @@ class SearchStore:
         changed_rows = 0
         self.connection.execute("BEGIN IMMEDIATE")
         try:
-            current = self.connection.execute(
-                "SELECT source_commit_seq FROM session_index WHERE session_id = ?",
-                (session_id,),
-            ).fetchone()
-            # Recent-lane rows keep the sequence of their last visibility
-            # write; session_index holds the newest one and decides staleness.
-            stale = current is not None and int(current["source_commit_seq"] or 0) > source_commit_seq
-            for table in ("session_index",) if stale else ("session_index", "searchable_events"):
-                cursor = self.connection.execute(
-                    f"""
-                    UPDATE {table}
-                    SET hidden_from_default_timeline = ?, test_scope_visible = ?, user_hidden_from_timeline = ?,
-                        source_commit_seq = ?
-                    WHERE session_id = ?
-                      AND source_commit_seq <= ?
-                      AND (COALESCE(hidden_from_default_timeline, 0) != ?
-                           OR COALESCE(test_scope_visible, 0) != ?
-                           OR COALESCE(user_hidden_from_timeline, 0) != ?
-                           OR source_commit_seq < ?)
-                    """,
-                    (
-                        target,
-                        int(test_scope_visible),
-                        int(user_hidden_from_timeline),
-                        source_commit_seq,
-                        session_id,
-                        source_commit_seq,
-                        target,
-                        int(test_scope_visible),
-                        int(user_hidden_from_timeline),
-                        source_commit_seq,
-                    ),
-                )
-                changed_rows += int(cursor.rowcount or 0)
+            cursor = self.connection.execute(
+                """
+                UPDATE sessions
+                SET hidden_from_default_timeline = ?, test_scope_visible = ?, user_hidden_from_timeline = ?,
+                    source_commit_seq = ?
+                WHERE session_id = ?
+                  AND source_commit_seq <= ?
+                  AND (COALESCE(hidden_from_default_timeline, 0) != ?
+                       OR COALESCE(test_scope_visible, 0) != ?
+                       OR COALESCE(user_hidden_from_timeline, 0) != ?
+                       OR source_commit_seq < ?)
+                """,
+                (
+                    target,
+                    int(test_scope_visible),
+                    int(user_hidden_from_timeline),
+                    source_commit_seq,
+                    session_id,
+                    source_commit_seq,
+                    target,
+                    int(test_scope_visible),
+                    int(user_hidden_from_timeline),
+                    source_commit_seq,
+                ),
+            )
+            changed_rows += int(cursor.rowcount or 0)
             self.connection.execute("COMMIT")
         except BaseException:
             self.connection.execute("ROLLBACK")
@@ -3180,17 +2578,6 @@ def _fts_tool_text(tool_input_text: object, tool_output_text: object) -> str | N
     return inp or out or None
 
 
-def _searchable_cutoff_us() -> int:
-    return int((datetime.now(UTC) - timedelta(days=SEARCHABLE_RETENTION_DAYS)).timestamp() * 1_000_000)
-
-
-def _fast_scope_cutoff_us() -> int:
-    return int(
-        (datetime.now(UTC) - timedelta(days=SEARCHABLE_FAST_WINDOW_DAYS, seconds=SEARCHABLE_FAST_WINDOW_MARGIN_SECONDS)).timestamp()
-        * 1_000_000
-    )
-
-
 def _fts_query(raw: str) -> str:
     tokens = re.findall(r"\w+", raw, flags=re.UNICODE)
     if not tokens:
@@ -3232,6 +2619,45 @@ def _query_excerpt(value: object, query: str, *, limit: int = 24) -> str | None:
 
 def _fold_token(value: str) -> str:
     return "".join(character for character in unicodedata.normalize("NFD", value.casefold()) if not unicodedata.combining(character))
+
+
+def _embedding_source_order(rows, *, after: tuple | None, want: int) -> list[sqlite3.Row]:
+    """Order rows, which arrive grouped by microsecond, by the projector's full tie-break.
+
+    Rows inside one microsecond are sorted by machine, provider, source, epoch,
+    position, subordinal and ordinal, and those at or before the cursor are
+    dropped. Stops after the first complete group that reaches ``want`` rows.
+    """
+
+    def tie_break(row: sqlite3.Row) -> tuple:
+        return (
+            row["machine_id"],
+            row["provider"],
+            row["opaque_source_id"],
+            row["source_epoch"],
+            row["source_position"],
+            row["event_subordinal"],
+            row["record_ordinal"],
+        )
+
+    def settle(group: list[sqlite3.Row]) -> list[sqlite3.Row]:
+        group.sort(key=tie_break)
+        if after is None or group[0]["order_time_us"] != after[0]:
+            return group
+        return [row for row in group if tie_break(row) > tuple(after[1:])]
+
+    selected: list[sqlite3.Row] = []
+    group: list[sqlite3.Row] = []
+    for row in rows:
+        if group and row["order_time_us"] != group[0]["order_time_us"]:
+            selected.extend(settle(group))
+            group = []
+            if len(selected) >= want:
+                return selected[:want]
+        group.append(row)
+    if group:
+        selected.extend(settle(group))
+    return selected[:want]
 
 
 def _bounded_worklog_content(value: str) -> str:
@@ -3349,33 +2775,7 @@ def _session_cursor(row: dict[str, Any]) -> dict[str, object]:
 
 
 def _event_cursor(row: dict[str, Any]) -> dict[str, object]:
-    return {
-        "session_id": str(row["session_id"]),
-        "order_time_us": int(row["order_time_us"]),
-        "machine_id": str(row["machine_id"]),
-        "provider": str(row["provider"]),
-        "opaque_source_id": str(row["opaque_source_id"]),
-        "source_epoch": str(row["source_epoch"]),
-        "source_position": str(row["source_position"]),
-        "event_subordinal": int(row["event_subordinal"]),
-        "event_key": str(row["event_key"]),
-    }
-
-
-def _event_cursor_values(cursor: dict[str, Any] | None) -> tuple[object, ...]:
-    if cursor is None:
-        return (None,) * 9
-    return (
-        cursor["session_id"],
-        cursor["order_time_us"],
-        cursor["machine_id"],
-        cursor["provider"],
-        cursor["opaque_source_id"],
-        cursor["source_epoch"],
-        cursor["source_position"],
-        cursor["event_subordinal"],
-        cursor["event_key"],
-    )
+    return {"search_event_id": int(row["search_event_id"])}
 
 
 __all__ = [

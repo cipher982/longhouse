@@ -33,6 +33,7 @@ class RenderHydrator:
         *,
         byte_budget: int,
         per_row_byte_cap: int | None = None,
+        include_identity: bool = False,
     ) -> HydrationResult:
         hydrated: list[dict[str, Any]] = []
         used = 0
@@ -59,6 +60,9 @@ class RenderHydrator:
                 "tool_output_text": record.tool_output_text,
                 "tool_name": record.tool_name,
             }
+            if include_identity:
+                values["tool_call_id"] = record.tool_call_id
+                values["thread_id"] = record.thread_id
             if per_row_byte_cap is not None:
                 values, full_bytes = _truncate_values(values, per_row_byte_cap)
                 if full_bytes is not None:

@@ -30,6 +30,7 @@ from zerg.embedding_space import ACTIVE_EMBEDDING_MODEL
 from zerg.searchd import io_meter
 from zerg.searchd.dense_index import ResidentEpisodeIndex
 from zerg.searchd.dense_index import ResidentIndexIntegrityError
+from zerg.searchd.store import _FTS_TABLES
 from zerg.searchd.store import SearchStore
 from zerg.searchd.store import WorklogPageTooLarge
 from zerg.searchd.store import WorklogSnapshotError
@@ -649,7 +650,7 @@ class SearchDaemon:
 
         io_meter.current_label.set("fts_merge")
         while not self._closing and self._store is not None:
-            for table in ("events_fts", "searchable_fts"):
+            for table in _FTS_TABLES:
                 try:
                     structure = await self._run(self._store.fts_structure, table=table)
                     segments = int(structure["segments"])
@@ -1113,7 +1114,8 @@ def _index_object_params(value: dict) -> dict:
             or type(record["order_time_us"]) is not int
             or not -(1 << 63) <= record["order_time_us"] < 1 << 63
             or type(record["source_position"]) is not int
-            or not 0 <= record["source_position"] < 1 << 64
+            # Stored as a signed 64-bit integer, so it sorts as one.
+            or not 0 <= record["source_position"] < 1 << 63
             or type(record["event_subordinal"]) is not int
             or not 0 <= record["event_subordinal"] < 1 << 32
             or record["role"] not in _ROLES
