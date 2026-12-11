@@ -276,9 +276,10 @@ export class Player {
       this.setActivity(step);
       await this.emit("workspace_changed", { change_kind: "runtime", latest_event_id: this.seq++ });
     } else if (step.kind === "preview") {
-      const p = { role: "assistant", event_id: 900_000 + this.seq++, event_origin: "live_provisional", updated_at: new Date().toISOString(), ...step.preview };
+      const frame = 900_000 + this.seq++;
+      const p = { role: "assistant", event_id: frame, event_origin: "live_provisional", updated_at: new Date().toISOString(), ...step.preview };
       if (p.kind !== "thinking") this.workspace.session.transcript_preview = p;
-      await this.emit("workspace_changed", { change_kind: "transcript_preview", latest_event_id: p.event_id, transcript_preview: p });
+      await this.emit("workspace_changed", { change_kind: "transcript_preview", latest_event_id: frame, transcript_preview: p });
     } else if (step.kind === "ingest") {
       this.workspace.session.transcript_preview = null;
       if (this.receipt && step.items.some((i) => i.event?.role === "user")) this.receipt = { ...this.receipt, durable_event_id: "evt-user" };

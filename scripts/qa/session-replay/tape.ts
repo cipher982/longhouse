@@ -51,6 +51,8 @@ export type Step =
 export interface Preview {
   kind: "tool" | "subagent" | "thinking" | "reply";
   text: string;
+  /** The stream's number for the frame; Claude, Pi and OMP Helm count each message's frames from 1. Unset: a fresh number per frame. */
+  event_id?: number;
   tool_name?: string;
   tool_call_id?: string;
   tool_call_state?: "running" | "completed";

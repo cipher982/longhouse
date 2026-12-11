@@ -1125,6 +1125,7 @@
     {
       "path": "scripts/qa/session-replay/states.ts",
       "providers": [
+        "antigravity",
         "claude",
         "omp"
       ]
@@ -3575,10 +3576,26 @@
       ]
     },
     {
+      "path": "web/src/shared/session/model/liveItems.test.ts",
+      "providers": [
+        "antigravity",
+        "claude"
+      ]
+    },
+    {
       "path": "web/src/shared/session/model/liveItems.ts",
       "providers": [
+        "antigravity",
         "omp",
+        "opencode",
         "pi"
+      ]
+    },
+    {
+      "path": "web/src/shared/session/model/workStretch.test.ts",
+      "providers": [
+        "antigravity",
+        "omp"
       ]
     },
     {

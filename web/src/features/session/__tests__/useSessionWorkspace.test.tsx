@@ -230,8 +230,9 @@ describe("useSessionWorkspace", () => {
     expect(result.current.items.at(-1)).toMatchObject({
       kind: "message",
       event: {
-        id: -99,
+        id: "synthetic:live-reply:2026-03-14T12:00:05.000Z:99",
         role: "assistant",
+        event_origin: "live_provisional",
       },
     });
   });

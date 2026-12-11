@@ -12,6 +12,7 @@ import {
   withLive,
 } from "..";
 import type { ToolInteraction } from "..";
+import { isLivePreviewEvent } from "../timelineModel";
 import type { AgentEvent, AgentSession, AgentSessionProjectionItem, SessionCapabilities } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 
@@ -346,9 +347,12 @@ describe("shared transcript preview fixtures", () => {
     const model = buildTimelineModel(items);
     const messages = model.items.filter((item) => item.kind === "message");
 
-    expect(messages.map((item) => item.event.id)).toEqual(fixtureCase.expectations.rendered_event_ids);
+    // The fixture is shared with iOS, which names a preview row by its stream number, negated.
+    const compatibilityId = (event: AgentEvent) =>
+      isLivePreviewEvent(event) ? -Math.abs(Number(String(event.id).split(":").at(-1))) : event.id;
+    expect(messages.map((item) => compatibilityId(item.event))).toEqual(fixtureCase.expectations.rendered_event_ids);
     expect(messages.map((item) => item.event.content_text)).toEqual(fixtureCase.expectations.rendered_message_texts);
-    expect(messages.some((item) => item.event.id < 0)).toBe(fixtureCase.expectations.renders_preview);
+    expect(messages.some((item) => isLivePreviewEvent(item.event))).toBe(fixtureCase.expectations.renders_preview);
   });
 });
 

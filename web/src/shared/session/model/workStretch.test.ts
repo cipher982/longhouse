@@ -135,10 +135,13 @@ describe("live items", () => {
     expect(unsavedLive(held, [item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" })])).toHaveLength(2);
   });
 
-  it("leaves when its saved row is drawn, or the conversation moved past it", () => {
+  it("leaves when its saved row is drawn, or the agent answered a later message", () => {
     const held = holdLive([], preview("Done and tested"));
     expect(unsavedLive(held, [say("Done and tested.\n\nMore.")])).toHaveLength(0);
-    expect(unsavedLive(held, [item("user", { content_text: "next", timestamp: "2026-12-02T10:01:00Z" })])).toHaveLength(0);
+    const next = item("user", { content_text: "next", timestamp: "2026-12-02T10:01:00Z" });
+    // A user row alone is a steer the reply may still be answering.
+    expect(unsavedLive(held, [next])).toHaveLength(1);
+    expect(unsavedLive(held, [next, item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "On it.", timestamp: "2026-12-02T10:01:02Z" })])).toHaveLength(0);
   });
 
   it("draws calls and thoughts only for a provider whose rows are drawn, replies always", () => {
@@ -244,12 +247,16 @@ describe("live items", () => {
     expect(calls[0].kind === "tool" && calls[0].interaction.callEvent?.tool_call_state).toBe("completed");
   });
 
-  it("draws live work before a steer that landed after it", () => {
+  it("draws live work where its saved rows will sort around a steer that landed while it ran", () => {
     const user = item("user", { content_text: "go", timestamp: "2026-12-02T10:00:01Z" });
     const steer = item("user", { content_text: "also check the tests", timestamp: "2026-12-02T10:00:20Z" });
     const held = holdLive(holdLive([], liveThought("Reading the config first.")), liveCall("late", "running", "2026-12-02T10:00:25Z"));
-    const items = withLive([user, steer], held, "s", { rows: true });
-    expect(items.map((entry) => entry.event?.content_text ?? entry.event?.tool_call_id)).toEqual(["go", "Reading the config first.", "also check the tests", "late"]);
+    const order = (provider: string) =>
+      withLive([user, steer], held, "s", { rows: true, provider }).map((entry) => entry.event?.content_text ?? entry.event?.tool_call_id);
+    // OMP and Pi stamp an entry when they append it: the steer, saved first, sorts above the work.
+    expect(order("omp")).toEqual(["go", "also check the tests", "Reading the config first.", "late"]);
+    // A provider that stamps an item when it started keeps it at that time.
+    expect(order("antigravity")).toEqual(["go", "Reading the config first.", "also check the tests", "late"]);
   });
 
   it("gives a thought way to its saved row by its words, whatever the saved row's time", () => {

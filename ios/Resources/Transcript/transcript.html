@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-lL8s+v+ym5jGLr48l+sIe9ciFcun1DNro3Oo40qs8zU='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hvkV3bJjwkie2eMik+gjQOAyQ042O2PHgCxeaeUMBnA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6669,7 +6669,18 @@ summary:has(> .run-dot) {
 	* it does not serve. So the page keeps every item it drew and retires each by
 	* what is drawn.
 	*/
+	/**
+	* Providers that stamp a saved reply with the time it started: OpenCode a
+	* part, Antigravity a step (measured on david010, 2026-12-11: Antigravity's
+	* saved reply is 5 to 23 s older than the stream's last frame). Every other
+	* provider stamps a row when it writes it, after the reply's last word
+	* (Claude, Pi and OMP within 0.15 s of the last frame), so a live reply sorts
+	* below every row saved while it streams.
+	*/
+	var SAVED_AT_START_PROVIDERS = /* @__PURE__ */ new Set(["opencode", "antigravity"]);
 	var squash = (text) => (text ?? "").replace(/\s+/g, " ").trim();
+	/** Text with no whitespace at all: the stream and the saved row may break lines differently (Codex joins parts with none live, with newlines saved). */
+	var bare = (text) => (text ?? "").replace(/\s+/g, "");
 	var at = (stamp) => stamp ? parseUTC(stamp).getTime() || 0 : 0;
 	/** Longer than this, a thought may reach the stream's live-text cap and lose its start. */
 	var LONG_THOUGHT = 1e3;
@@ -6762,6 +6773,7 @@ summary:has(> .run-dot) {
 		const saved = {
 			callIds: /* @__PURE__ */ new Set(),
 			newestAgentAt: 0,
+			newestAgentRowAt: 0,
 			userAts: [],
 			replies: [],
 			thoughts: []
@@ -6769,6 +6781,11 @@ summary:has(> .run-dot) {
 		for (const { event } of items) {
 			if (!event || isLivePreviewEvent(event)) continue;
 			const stamp = at(event.timestamp);
+			if (event.role === "user") {
+				saved.userAts.push(stamp);
+				continue;
+			}
+			if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
 			if (event.tool_name) {
 				if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
 				continue;
@@ -6781,24 +6798,35 @@ summary:has(> .run-dot) {
 				});
 				continue;
 			}
-			if (event.role === "assistant") saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
-			if (event.role === "user") saved.userAts.push(stamp);
-			if ((event.role === "assistant" || event.role === "user") && event.content_text) saved.replies.push({
+			if (event.role !== "assistant") continue;
+			saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
+			if (event.content_text) saved.replies.push({
 				at: stamp,
-				text: squash(event.content_text),
-				role: event.role
+				text: bare(event.content_text)
 			});
 		}
 		saved.userAts.sort((x, y) => x - y);
 		return saved;
 	}
+	/**
+	* Whether a live reply's saved row is drawn. No provider names the saved row
+	* on the stream (only OpenCode part ids could, see transcript-revision-sync),
+	* so the row is found by its words, or by order: the provider writes a reply
+	* after everything before it, so a saved reply newer than the live one's
+	* first frame is that reply or one after it. A user row is not the agent's:
+	* a steer saved while the reply streams must not take it away.
+	*/
+	function replyDrawn(item, saved) {
+		const stamp = at(item.timestamp);
+		const text = bare(item.text);
+		if (saved.replies.some((reply) => reply.at > stamp || reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text)))) return true;
+		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
+		return nextUser !== void 0 && saved.newestAgentRowAt > nextUser;
+	}
 	function drawn(item, saved) {
 		const kind = transcriptPreviewKind(item);
 		const stamp = at(item.timestamp);
-		if (kind === "reply") {
-			const text = squash(item.text);
-			return saved.replies.some((reply) => reply.at > stamp || reply.role === "assistant" && reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text)));
-		}
+		if (kind === "reply") return replyDrawn(item, saved);
 		if (saved.newestAgentAt > stamp) return true;
 		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
 		const opening = squash(item.text).slice(0, 40);
@@ -6828,8 +6856,9 @@ summary:has(> .run-dot) {
 	function liveEvents(item, runEnded) {
 		const kind = transcriptPreviewKind(item);
 		if (kind === "reply") return [liveEvent(item, {
-			id: -Math.abs(item.event_id),
+			id: `synthetic:live-reply:${item.timestamp}:${item.event_id}`,
 			role: item.role || "assistant",
+			event_origin: "live_provisional",
 			content_text: item.text
 		})];
 		if (kind === "thinking") return [liveEvent(item, {
@@ -6871,15 +6900,19 @@ summary:has(> .run-dot) {
 	}
 	/**
 	* The saved rows with every live item not saved yet, in the order the stream
-	* sent them, each before the first saved user row newer than it: a steer that
-	* lands while the work runs reads after the work it came after. Calls and
-	* thoughts only with `rows`; replies always.
+	* sent them, each where its saved row will sort, so the saved row takes its
+	* place. Most providers stamp a row when they write it, after its last word:
+	* a row the page has while an item is live was written first and sorts above
+	* it, a steer saved mid-reply included, so live items go last. A provider in
+	* SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
+	* first saved user row newer than its first frame. Calls and thoughts only
+	* with `rows`; replies always.
 	*/
-	function withLive(items, held, sessionId, { rows, runEnded = false }) {
+	function withLive(items, held, sessionId, { rows, runEnded = false, provider }) {
 		const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
 		if (shown.length === 0) return items;
 		const users = [];
-		items.forEach(({ event }, index) => {
+		if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) items.forEach(({ event }, index) => {
 			if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({
 				index,
 				at: at(event.timestamp)

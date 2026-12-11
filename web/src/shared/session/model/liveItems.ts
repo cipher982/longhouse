@@ -31,7 +31,19 @@ type Preview = NonNullable<AgentSession["transcript_preview"]>;
  */
 export const LIVE_ROW_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
 
+/**
+ * Providers that stamp a saved reply with the time it started: OpenCode a
+ * part, Antigravity a step (measured on david010, 2026-12-11: Antigravity's
+ * saved reply is 5 to 23 s older than the stream's last frame). Every other
+ * provider stamps a row when it writes it, after the reply's last word
+ * (Claude, Pi and OMP within 0.15 s of the last frame), so a live reply sorts
+ * below every row saved while it streams.
+ */
+export const SAVED_AT_START_PROVIDERS: ReadonlySet<string> = new Set(["opencode", "antigravity"]);
+
 const squash = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
+/** Text with no whitespace at all: the stream and the saved row may break lines differently (Codex joins parts with none live, with newlines saved). */
+const bare = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
 const at = (stamp: string | null | undefined) => (stamp ? parseUTC(stamp).getTime() || 0 : 0);
 
 /** Longer than this, a thought may reach the stream's live-text cap and lose its start. */
@@ -130,17 +142,25 @@ interface Saved {
   callIds: Set<string>;
   /** The newest thing the agent said or thought. Calls and results do not count: a parallel call can finish while another runs. */
   newestAgentAt: number;
+  /** The newest row the agent wrote, calls included: after a user row, the agent answered it. */
+  newestAgentRowAt: number;
   /** User rows' times, oldest first. A steer lands while the work runs, so it never retires live work. */
   userAts: number[];
-  replies: Array<{ at: number; text: string; role: string }>;
+  /** Saved replies: their time and their words with no whitespace. */
+  replies: Array<{ at: number; text: string }>;
   thoughts: Array<{ at: number; text: string }>;
 }
 
 function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
-  const saved: Saved = { callIds: new Set(), newestAgentAt: 0, userAts: [], replies: [], thoughts: [] };
+  const saved: Saved = { callIds: new Set(), newestAgentAt: 0, newestAgentRowAt: 0, userAts: [], replies: [], thoughts: [] };
   for (const { event } of items) {
     if (!event || isLivePreviewEvent(event)) continue;
     const stamp = at(event.timestamp);
+    if (event.role === "user") {
+      saved.userAts.push(stamp);
+      continue;
+    }
+    if (event.role === "assistant" || isReasoningEvent(event)) saved.newestAgentRowAt = Math.max(saved.newestAgentRowAt, stamp);
     if (event.tool_name) {
       if (event.tool_call_id && event.item?.kind !== "tool_start") saved.callIds.add(event.tool_call_id);
       continue;
@@ -150,28 +170,37 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
       saved.thoughts.push({ at: stamp, text: squash(event.content_text) });
       continue;
     }
-    if (event.role === "assistant") saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
-    if (event.role === "user") saved.userAts.push(stamp);
-    if ((event.role === "assistant" || event.role === "user") && event.content_text) {
-      saved.replies.push({ at: stamp, text: squash(event.content_text), role: event.role });
-    }
+    if (event.role !== "assistant") continue;
+    saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
+    if (event.content_text) saved.replies.push({ at: stamp, text: bare(event.content_text) });
   }
   saved.userAts.sort((x, y) => x - y);
   return saved;
 }
 
+/**
+ * Whether a live reply's saved row is drawn. No provider names the saved row
+ * on the stream (only OpenCode part ids could, see transcript-revision-sync),
+ * so the row is found by its words, or by order: the provider writes a reply
+ * after everything before it, so a saved reply newer than the live one's
+ * first frame is that reply or one after it. A user row is not the agent's:
+ * a steer saved while the reply streams must not take it away.
+ */
+function replyDrawn(item: Preview, saved: Saved): boolean {
+  const stamp = at(item.timestamp);
+  const text = bare(item.text);
+  if (saved.replies.some((reply) => reply.at > stamp || (reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text))))) {
+    return true;
+  }
+  // Never saved (an interrupted reply): the agent has since answered a later message.
+  const nextUser = saved.userAts.find((userAt) => userAt > stamp);
+  return nextUser !== undefined && saved.newestAgentRowAt > nextUser;
+}
+
 function drawn(item: Preview, saved: Saved): boolean {
   const kind = transcriptPreviewKind(item);
   const stamp = at(item.timestamp);
-  if (kind === "reply") {
-    const text = squash(item.text);
-    return saved.replies.some(
-      (reply) =>
-        // The conversation moved past it: that reply was never going to be saved.
-        reply.at > stamp ||
-        (reply.role === "assistant" && reply.text.length > 1 && (reply.text.startsWith(text) || text.startsWith(reply.text))),
-    );
-  }
+  if (kind === "reply") return replyDrawn(item, saved);
   if (saved.newestAgentAt > stamp) return true;
   if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
   // A thought: its saved row in this turn, by its words, whatever the saved row's time.
@@ -205,8 +234,16 @@ function liveEvent(item: Preview, over: Partial<AgentEvent> & Pick<AgentEvent, "
 function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
   const kind = transcriptPreviewKind(item);
   if (kind === "reply") {
-    // The reply row a page has drawn since replies were held: its id is the preview's, negated.
-    return [liveEvent(item, { id: -Math.abs(item.event_id), role: item.role || "assistant", content_text: item.text })];
+    // Keyed by its first frame: Claude, Pi and OMP Helm number every message's frames from 1, so the
+    // stream's number alone gave two live replies one row id.
+    return [
+      liveEvent(item, {
+        id: `synthetic:live-reply:${item.timestamp}:${item.event_id}`,
+        role: item.role || "assistant",
+        event_origin: "live_provisional",
+        content_text: item.text,
+      }),
+    ];
   }
   if (kind === "thinking") {
     return [
@@ -251,22 +288,28 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
 
 /**
  * The saved rows with every live item not saved yet, in the order the stream
- * sent them, each before the first saved user row newer than it: a steer that
- * lands while the work runs reads after the work it came after. Calls and
- * thoughts only with `rows`; replies always.
+ * sent them, each where its saved row will sort, so the saved row takes its
+ * place. Most providers stamp a row when they write it, after its last word:
+ * a row the page has while an item is live was written first and sorts above
+ * it, a steer saved mid-reply included, so live items go last. A provider in
+ * SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
+ * first saved user row newer than its first frame. Calls and thoughts only
+ * with `rows`; replies always.
  */
 export function withLive(
   items: AgentSessionProjectionItem[],
   held: readonly Preview[],
   sessionId: string,
-  { rows, runEnded = false }: { rows: boolean; runEnded?: boolean },
+  { rows, runEnded = false, provider }: { rows: boolean; runEnded?: boolean; provider?: string | null },
 ): AgentSessionProjectionItem[] {
   const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
   if (shown.length === 0) return items;
   const users: Array<{ index: number; at: number }> = [];
-  items.forEach(({ event }, index) => {
-    if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({ index, at: at(event.timestamp) });
-  });
+  if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) {
+    items.forEach(({ event }, index) => {
+      if (event?.role === "user" && !isLivePreviewEvent(event)) users.push({ index, at: at(event.timestamp) });
+    });
+  }
   const before = new Map<number, AgentSessionProjectionItem[]>();
   for (const item of shown) {
     const stamp = at(item.timestamp);

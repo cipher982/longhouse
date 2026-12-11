@@ -38,6 +38,7 @@ interface BuildTimelineRowsOptions {
   placedOutbox: OutboxEntry[];
   tailOutbox: OutboxEntry[];
   previewPrecedesSend: (item: TimelineItem, entry: OutboxEntry) => boolean;
+  savedReplyPrecedesSend: (item: TimelineItem, entry: OutboxEntry) => boolean;
   tailPosition: (entry: OutboxEntry) => number;
   messageRowKey: (event: AgentEvent) => string | number;
   foldIdentity: (item: TimelineItem) => string;
@@ -77,6 +78,7 @@ export function buildTimelineRows({
   placedOutbox,
   tailOutbox,
   previewPrecedesSend,
+  savedReplyPrecedesSend,
   tailPosition,
   messageRowKey,
   foldIdentity,
@@ -327,11 +329,12 @@ export function buildTimelineRows({
   // A live row is judged as a tail send judges it (previewPrecedesSend), so
   // a send keeps its place when it settles: a provider's stamp a moment
   // older than the server's receipt does not lift the work above the send
-  // that started it.
+  // that started it. A saved reply that took over a live row the send came
+  // after keeps that row's place too.
   const before = (entry: OutboxEntry, i: number) =>
     i >= livePreviewStart
       ? !previewPrecedesSend(filteredItems[i], entry)
-      : outboxTimeMs(entry) < timelineItemTimeMs(filteredItems[i]);
+      : outboxTimeMs(entry) < timelineItemTimeMs(filteredItems[i]) && !savedReplyPrecedesSend(filteredItems[i], entry);
   let next = 0;
   for (let i = 0; i < filteredItems.length && next < placedOutbox.length; i++) {
     while (next < placedOutbox.length && before(placedOutbox[next], i)) put(i, placedOutbox[next++]);

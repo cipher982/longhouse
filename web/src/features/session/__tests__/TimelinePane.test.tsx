@@ -2080,6 +2080,39 @@ describe("TimelinePane outbox", () => {
     expect(order).toEqual(["event-1", "event--3", "delivered"]);
   });
 
+  it("keeps a steer sent mid-reply below that reply when the reply is saved after the send", () => {
+    // The provider stamps the saved reply when it finished, after the send; the reader saw the reply first.
+    const durable = makeMessageItem("earlier turn");
+    const live: TimelineItem = {
+      kind: "message",
+      event: { ...messageItem.event, id: -3, role: "assistant", content_text: "Now the tests. Each fixture matches its repo.", timestamp: "2026-11-28T22:32:22Z" },
+    };
+    const baseProps = {
+      totalEntries: 1,
+      loadedEntries: 1,
+      abandonedEvents: 0,
+      showAbandonedBranches: false,
+      onShowAbandonedBranchesChange: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+      onFetchPreviousPage: vi.fn(),
+      selectedKey: null,
+      onSelectKey: vi.fn(),
+    };
+    const steer = { key: "pending:req-s", clientRequestId: "req-s", sentAt: "2026-11-28T22:32:24Z", text: "also check the fixtures", state: "delivered" as const };
+    const order = () =>
+      [...document.querySelectorAll('[data-testid="session-outbox-row"], #event--3, #event-1, #event-2')].map(
+        (node) => node.getAttribute("data-outbox-state") ?? node.id,
+      );
+    const { rerender } = render(<TimelinePane {...baseProps} items={[durable, live]} outbox={[]} />);
+    rerender(<TimelinePane {...baseProps} items={[durable, live]} outbox={[steer]} />);
+    expect(order()).toEqual(["event-1", "event--3", "delivered"]);
+    // The send settles and the reply is saved, stamped 22:32:30; the steer's own row has not landed.
+    const saved: TimelineItem = { kind: "message", event: { ...live.event, id: 2, content_text: "Now the tests.\nEach fixture matches its repo.", timestamp: "2026-11-28T22:32:30Z" } };
+    rerender(<TimelinePane {...baseProps} items={[durable, saved]} outbox={[{ ...steer, at: "2026-11-28T22:32:24Z" }]} />);
+    expect(order()).toEqual(["event-1", "event-2", "delivered"]);
+  });
+
   it("renders user messages as plain text (preserving newlines and dividers) with clickable URLs", () => {
     const pastedEmail = "1\n1\n1\n===\n\nNow begin working https://example.com/run.";
     const durableUser: TimelineItem = {

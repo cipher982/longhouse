@@ -13,11 +13,12 @@ import {
   PREVIEW_CLOCK_SKEW_MS,
   REPLY_HANDOFF_WINDOW,
   sendKey,
-  squashText,
   timelineItemTimeMs,
 } from "./timelineHelpers";
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
+/** Words with no whitespace: a saved reply may break lines where its live text did not. */
+const bareText = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, "");
 
 export function useTimelineOutboxPlacement({
   items,
@@ -109,15 +110,25 @@ export function useTimelineOutboxPlacement({
   // reply or question). Follow-ups and waiting sends wait at the server and failed ones
   // sit by the composer, so those stay at the tail.
   const tailOutbox = visibleOutbox.filter((entry) => !entry.at && isShownSend(entry));
+  // A saved reply takes over the row its live text was drawn in.
+  const replyKeyByEventRef = useRef(new Map<string, string | number>());
   const previewPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
     if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) return true;
     const sentAt = entry.sentAt ?? entry.at;
     const sendMs = sentAt ? parseUTC(sentAt).getTime() : Number.NaN;
     return timelineItemTimeMs(item) < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
+  // ...and so does its place above a send: the live reply was on screen before the send, though the provider
+  // stamps the saved reply when it finished, after the send. Placed by that stamp, a steer sent mid-reply
+  // hopped above the reply when the reply was saved, and back below when the steer's own row landed.
+  const savedReplyPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
+    if (item.kind !== "message" || isLivePreviewTimelineItem(item)) return false;
+    const liveKey = replyKeyByEventRef.current.get(String(item.event.id));
+    if (liveKey === undefined) return false;
+    const seen = preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry));
+    return [...(seen ?? [])].some((signature) => signature.startsWith(`message:${liveKey}@`));
+  };
 
-  // A saved reply takes over the row its live text was drawn in.
-  const replyKeyByEventRef = useRef(new Map<string, string | number>());
   const shownRepliesRef = useRef(new Map<string | number, string>());
   useMemo(() => {
     const live = new Set(livePreviewItems.flatMap((item) => (item.kind === "message" ? [item.event.id] : [])));
@@ -125,7 +136,7 @@ export function useTimelineOutboxPlacement({
       if (item.kind !== "message" || item.event.role !== "assistant" || isLivePreviewTimelineItem(item)) continue;
       const id = String(item.event.id);
       if (replyKeyByEventRef.current.has(id)) continue;
-      const saved = squashText(item.event.content_text);
+      const saved = bareText(item.event.content_text);
       for (const [key, text] of shownRepliesRef.current) {
         if (live.has(key) || !text || !saved.startsWith(text)) continue;
         replyKeyByEventRef.current.set(id, key);
@@ -134,7 +145,7 @@ export function useTimelineOutboxPlacement({
       }
     }
     for (const item of livePreviewItems) {
-      if (item.kind === "message") shownRepliesRef.current.set(item.event.id, squashText(item.event.content_text));
+      if (item.kind === "message") shownRepliesRef.current.set(item.event.id, bareText(item.event.content_text));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- livePreviewItems is filteredItems' tail
   }, [filteredItems]);
@@ -187,6 +198,7 @@ export function useTimelineOutboxPlacement({
     tailOutbox,
     livePreviewStart,
     previewPrecedesSend,
+    savedReplyPrecedesSend,
     tailPosition,
     messageRowKey,
     foldIdentity,

@@ -1174,9 +1174,9 @@ export function useSessionWorkspace(
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows, runEnded })
+        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows, runEnded, provider: session?.provider })
         : settledProjectionItems,
-    [settledProjectionItems, liveItems, previewSessionId, liveRows, runEnded],
+    [settledProjectionItems, liveItems, previewSessionId, liveRows, runEnded, session?.provider],
   );
   const liveActivity = useMemo(
     () => ({
