@@ -113,6 +113,9 @@ export function useTimelineOutboxPlacement({
   // A saved reply takes over the row its live text was drawn in.
   const replyKeyByEventRef = useRef(new Map<string, string | number>());
   const previewPrecedesSend = (item: TimelineItem, entry: OutboxEntry): boolean => {
+    // A live thought sorts below every saved row, the send's echo included
+    // (withLive), so a send stands above it from the start and never moves.
+    if (item.kind === "reasoning") return false;
     if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) return true;
     const sentAt = entry.sentAt ?? entry.at;
     const sendMs = sentAt ? parseUTC(sentAt).getTime() : Number.NaN;
