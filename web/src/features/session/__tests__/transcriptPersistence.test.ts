@@ -208,13 +208,31 @@ describe("transcript persistence", () => {
     await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages.length).toBe(3));
   });
 
-  it("stored pages from another generation are dropped, not shown", async () => {
+  it("stored pages from another render generation join the fresh tail by id", async () => {
+    // A rebuild keeps every row's id, so what the reader had scrolled through still belongs above the tail.
     await writeCachedTranscript(SESSION, "pages", {
       pages: [page(61, 80, "old"), page(81, 100, "old")],
       pageParams: [{ anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
       savedAt: 1,
     });
     const observer = pagesObserver(client, async () => page(81, 100, "new"));
+    cleanups.push(observer.subscribe(() => undefined));
+
+    await vi.waitFor(() => expect(client.getQueryData<InfiniteData<Page>>(pagesKey)?.pages).toHaveLength(2));
+    const pages = client.getQueryData<InfiniteData<Page>>(pagesKey)!.pages;
+    expect(pages.map((p) => p.generation_id)).toEqual(["old", "new"]);
+  });
+
+  it("stored pages from another head session are dropped, not shown", async () => {
+    await writeCachedTranscript(SESSION, "pages", {
+      pages: [
+        { ...page(61, 80), head_session_id: "rehomed" },
+        { ...page(81, 100), head_session_id: "rehomed" },
+      ],
+      pageParams: [{ anchor: "tail", cursor: "c81" }, { anchor: "tail" }],
+      savedAt: 1,
+    });
+    const observer = pagesObserver(client, async () => page(81, 100));
     cleanups.push(observer.subscribe(() => undefined));
 
     await vi.waitFor(async () => expect(await readCachedTranscript(SESSION, "pages")).toBeNull());

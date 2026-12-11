@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -7,6 +8,7 @@ import pytest
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
+import zerg.routers.agents_storage_v2 as storage_v2_router
 import zerg.services.storage_v2_workspace as workspace_module
 from zerg.services.transcript_lite import has_structured_failure
 from zerg.services.transcript_lite import lite_projection
@@ -15,6 +17,7 @@ from zerg.services.transcript_lite import truncate_tool_input
 from zerg.storage_v2.contracts import RenderDetailCursor
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
 from zerg.storage_v2.contracts import render_detail_cursor_token
+from zerg.storage_v2.contracts import render_event_tag
 
 
 def test_short_output_is_sent_unchanged():
@@ -283,7 +286,7 @@ async def test_event_bodies_read_each_event_from_just_past_its_cursor(monkeypatc
         return {"events": [_page_event("other")]}
 
     monkeypatch.setattr(workspace_module, "read_live_catalog_session", lambda _sid, **_kw: (_session(session_id), None, "7"))
-    monkeypatch.setattr(workspace_module, "read_storage_v2_session_events_page", read_page)
+    monkeypatch.setattr(storage_v2_router, "_read_storage_v2_session_events_page_admitted", read_page)
 
     result = await workspace_module.read_storage_v2_event_bodies(session_id=session_id, owner_id=42, cursors=[wanted, stale, wanted])
 
@@ -343,11 +346,43 @@ async def test_event_bodies_report_a_re_rendered_cursor_missing(monkeypatch):
         raise workspace_module.HTTPException(status_code=409, detail={"code": "stale_generation"})
 
     monkeypatch.setattr(workspace_module, "read_live_catalog_session", lambda _sid, **_kw: (_session(session_id), None, "7"))
-    monkeypatch.setattr(workspace_module, "read_storage_v2_session_events_page", read_page)
+    monkeypatch.setattr(storage_v2_router, "_read_storage_v2_session_events_page_admitted", read_page)
 
     result = await workspace_module.read_storage_v2_event_bodies(session_id=session_id, owner_id=42, cursors=[wanted])
 
     assert result == {"events": [], "missing": [wanted]}
+
+
+@pytest.mark.asyncio
+async def test_event_bodies_find_a_row_a_rebuild_left_in_place(monkeypatch):
+    """A cursor from before a rebuild names its row; the rebuilt generation keeps it at the same place."""
+    session_id = uuid4()
+    old = decode_render_detail_cursor_token(_cursor(session_id, subordinal=1))
+    wanted = render_detail_cursor_token(replace(old, event_tag=render_event_tag("e9")))
+    rebuilt = uuid4()
+    reads = []
+
+    async def read_page(**kwargs):
+        bound = decode_render_detail_cursor_token(kwargs["cursor"])
+        reads.append(bound.render_generation)
+        if bound.render_generation != rebuilt:
+            raise workspace_module.HTTPException(
+                status_code=409,
+                detail={"code": "stale_generation", "details": {"current_generation_id": str(rebuilt)}},
+            )
+        event = _page_event("e9", tool_name="Bash", tool_input_json={"command": "ls"}, tool_output_text="y" * 9000)
+        event["cursor"] = render_detail_cursor_token(replace(old, render_generation=rebuilt, event_tag=render_event_tag("e9")))
+        return {"events": [event]}
+
+    monkeypatch.setattr(workspace_module, "read_live_catalog_session", lambda _sid, **_kw: (_session(session_id), None, "7"))
+    monkeypatch.setattr(storage_v2_router, "_read_storage_v2_session_events_page_admitted", read_page)
+
+    result = await workspace_module.read_storage_v2_event_bodies(session_id=session_id, owner_id=42, cursors=[wanted])
+
+    assert [event["id"] for event in result["events"]] == ["e9"]
+    assert result["events"][0]["cursor"] == wanted
+    assert result["missing"] == []
+    assert reads == [old.render_generation, rebuilt]
 
 
 def test_a_cut_wrapper_input_marks_the_event_for_a_full_body():

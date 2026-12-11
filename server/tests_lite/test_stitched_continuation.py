@@ -971,7 +971,7 @@ async def test_event_bodies_authorizes_ancestor_segment_cursors_and_rejects_unre
         assert session_id == sa
         return {"events": [ev_a[0]]}
 
-    monkeypatch.setattr("zerg.services.storage_v2_workspace.read_storage_v2_session_events_page", fake_read_page)
+    monkeypatch.setattr("zerg.routers.agents_storage_v2._read_storage_v2_session_events_page_admitted", fake_read_page)
 
     # Ancestor cursor succeeds while viewing head B.
     res = await read_storage_v2_event_bodies(session_id=sb, owner_id=1, cursors=[str(ev_a[0]["cursor"])])

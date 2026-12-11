@@ -8,6 +8,7 @@ import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -42,9 +43,11 @@ from zerg.services.session_pubsub import topic_session
 from zerg.storage_v2 import envelope_wire
 from zerg.storage_v2.contracts import EnvelopeIdentity
 from zerg.storage_v2.contracts import RenderDetailCursor
+from zerg.storage_v2.contracts import decode_render_detail_cursor_token
 from zerg.storage_v2.contracts import envelope_id
 from zerg.storage_v2.contracts import hash_records
 from zerg.storage_v2.contracts import render_detail_cursor_token
+from zerg.storage_v2.contracts import render_event_tag
 from zerg.storage_v2.raw_objects import read_raw_object
 from zerg.storage_v2.render_objects import MAX_ORDER_TIME_US
 from zerg.storage_v2.render_objects import RenderObjectSpec
@@ -1006,6 +1009,39 @@ async def test_storage_v2_envelope_is_accepted_before_worker_warmup_and_replayed
             assert stale.status_code == 409
             assert stale.json()["detail"]["code"] == "stale_generation"
             assert stale.json()["detail"]["details"]["current_generation_id"] == payload["render"]["generation_id"]
+
+            # A served cursor names its row. After a rebuild (another
+            # generation) it reads on from where that row stands, and only
+            # while the same row stands there.
+            first_cursor = decode_render_detail_cursor_token(page["events"][0]["cursor"])
+            assert first_cursor.event_tag == render_event_tag("user-1")
+            older_generation = replace(first_cursor, render_generation=uuid4())
+            carried = await client.get(
+                f"/agents/storage/v2/sessions/{payload['session_id']}/events",
+                params={"cursor": render_detail_cursor_token(older_generation), "limit": 1},
+            )
+            assert carried.status_code == 200, carried.text
+            assert carried.json()["generation_id"] == payload["render"]["generation_id"]
+            assert [event["event_id"] for event in carried.json()["events"]] == ["assistant-1"]
+            backwards = await client.get(
+                f"/agents/storage/v2/sessions/{payload['session_id']}/events",
+                params={
+                    "anchor": "tail",
+                    "cursor": render_detail_cursor_token(
+                        replace(decode_render_detail_cursor_token(tail.json()["next_cursor"]), render_generation=uuid4())
+                    ),
+                    "limit": 1,
+                },
+            )
+            assert backwards.status_code == 200, backwards.text
+            assert [event["event_id"] for event in backwards.json()["events"]] == ["user-1"]
+            # Another row at that place (a rebuild that renumbered rows) is refused as before.
+            moved = await client.get(
+                f"/agents/storage/v2/sessions/{payload['session_id']}/events",
+                params={"cursor": render_detail_cursor_token(replace(older_generation, event_tag=render_event_tag("someone-else")))},
+            )
+            assert moved.status_code == 409
+            assert moved.json()["detail"]["code"] == "stale_generation"
 
         manifest = await catalog.call(
             "storage.raw_object.exists.batch.v2",

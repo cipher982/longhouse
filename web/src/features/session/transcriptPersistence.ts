@@ -12,7 +12,7 @@
  * - Older pages: once the session is open and its tail came from the network,
  *   the stored pages above it are stitched on with the same rules the live
  *   tail refresh uses (`stitchProjectionTail`), so scrolling up reads disk
- *   before the network. Another generation or head session drops them.
+ *   before the network. Another head session drops them (a rebuild keeps row ids).
  */
 import type { InfiniteData, Query, QueryClient, QueryKey } from "@tanstack/react-query";
 import {
@@ -69,8 +69,9 @@ function persistedKind(queryKey: readonly unknown[]): "workspace" | "pages" | "b
   return null;
 }
 
+/** Rows keep their ids across render generations, so only another head session is another transcript. */
 function sameTranscript(left: AgentSessionProjectionResponse, right: AgentSessionProjectionResponse): boolean {
-  return left.generation_id === right.generation_id && left.head_session_id === right.head_session_id;
+  return left.head_session_id === right.head_session_id;
 }
 
 export type TranscriptPersistence = {
@@ -190,8 +191,8 @@ export function startTranscriptPersistence(
       const tail = current.pages[0];
       const storedTail = record.pages[record.pages.length - 1];
       if (!sameTranscript(storedTail, tail)) {
-        // Another generation or head session: those pages describe history
-        // this session no longer has.
+        // Another head session: those pages describe history this session no
+        // longer has.
         await forgetCachedSession(sessionId);
         return;
       }

@@ -19,6 +19,7 @@ from zerg.provider_contract.storage_envelope_contract import envelope_id
 from zerg.provider_contract.storage_envelope_contract import hash_records
 from zerg.provider_contract.storage_envelope_contract import raw_export_cursor_token
 from zerg.provider_contract.storage_envelope_contract import render_detail_cursor_token
+from zerg.provider_contract.storage_envelope_contract import render_event_tag
 
 __all__ = [
     "DurableReceipt",
@@ -34,4 +35,5 @@ __all__ = [
     "hash_records",
     "raw_export_cursor_token",
     "render_detail_cursor_token",
+    "render_event_tag",
 ]

@@ -10,7 +10,6 @@ import re
 from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass
-from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -27,6 +26,7 @@ from zerg.auth.media_url_tokens import media_url_token
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.config import get_settings
+from zerg.routers.agents_storage_v2 import read_storage_v2_row_at_cursor
 from zerg.routers.agents_storage_v2 import read_storage_v2_session_events_page
 from zerg.services.agent_heartbeat_health import machine_transport_health_from_catalog_rows
 from zerg.services.background_tasks import BackgroundTasks
@@ -62,7 +62,6 @@ from zerg.services.transcript_lite import DETAIL_LITE
 from zerg.services.transcript_lite import DETAIL_MODES
 from zerg.services.transcript_lite import lite_workspace
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
-from zerg.storage_v2.contracts import render_detail_cursor_token
 from zerg.storage_v2.tool_starts import is_tool_start
 from zerg.storage_v2.tool_starts import running_tool_start_call_ids
 from zerg.utils.server_timing import ServerTimingRecorder
@@ -2443,7 +2442,8 @@ async def read_storage_v2_event_bodies(
     Each cursor is the event's own ``cursor`` from a transcript page. The read
     pages backwards from just past that event (the same order key with the next
     subordinal), so the newest event before the bound is the event itself, and
-    the catalog needs no single-event lookup.
+    the catalog needs no single-event lookup. A cursor from before a rebuild
+    still finds its row where the row kept its place.
     """
 
     if not cursors:
@@ -2467,27 +2467,10 @@ async def read_storage_v2_event_bodies(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid event cursor.") from exc
         if decoded.session_id not in authorized_session_ids:
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Cursor belongs to a different session.")
-        if decoded.event_subordinal >= (1 << 32) - 1:
-            return None
-        bound = render_detail_cursor_token(replace(decoded, event_subordinal=decoded.event_subordinal + 1))
-        try:
-            page = await read_storage_v2_session_events_page(
-                session_id=decoded.session_id,
-                owner_id=str(owner_id),
-                cursor=bound,
-                anchor="tail",
-                limit=1,
-                branch_mode="all",
-            )
-        except HTTPException as exc:
-            # A re-rendered session no longer has this cursor's generation:
-            # report it missing so the rest of the batch still answers.
-            if exc.status_code == status.HTTP_409_CONFLICT:
-                return None
-            raise
-        events = page.get("events") if isinstance(page, dict) else None
-        event = events[-1] if isinstance(events, list) and events else None
-        if not isinstance(event, dict) or event.get("cursor") != token:
+        # A row that no longer stands where the cursor says is reported missing,
+        # so the rest of the batch still answers.
+        event = await read_storage_v2_row_at_cursor(session_id=decoded.session_id, owner_id=str(owner_id), cursor=decoded)
+        if event is None:
             return None
         return {
             "id": str(event["event_id"]),

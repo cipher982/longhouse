@@ -249,7 +249,7 @@ describe("refreshAgentSessionProjectionTail", () => {
     expect(eventIds(result.current.data?.pages)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
-  it("reads a new projection generation back over the pages the reader had loaded", async () => {
+  it("keeps the pages the reader had loaded through a rebuild into a new generation", async () => {
     const { queryClient, result, server } = await scrolledUpTranscript();
     server.generationId = "gen-2";
 
@@ -257,15 +257,16 @@ describe("refreshAgentSessionProjectionTail", () => {
       await refreshAgentSessionProjectionTail(queryClient, "session-1");
     });
 
-    // The rows the reader was looking at come back from the new generation
-    // instead of the page starting over at the tail.
+    // Rows keep their ids in the new generation: the fresh tail replaces the
+    // held copies by id, and nothing above it is read again or dropped.
     const held = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>([
       "agent-session-projection-infinite",
       "session-1",
       { limit: 2, branch_mode: "head" },
     ]);
     expect(eventIds(held?.pages)).toEqual([1, 2, 3, 4, 5, 6]);
-    expect(held?.pages.every((page) => page.generation_id === "gen-2")).toBe(true);
+    expect(held?.pages.at(-1)?.generation_id).toBe("gen-2");
+    expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(result.current.data).toBe(held));
   });
 });

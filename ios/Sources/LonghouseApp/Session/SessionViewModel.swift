@@ -190,9 +190,9 @@ final class SessionViewModel: ObservableObject {
     /// Row ids of the last WebKit render, so a beacon times only rows a render added.
     var beaconRenderedEventIds: Set<String> = []
     var lastWorkspaceProjectionItems: [SessionProjectionItem] = []
-    /// What the last full tail read: a delta continues the held pages only
-    /// from the same render generation and head session.
-    var heldTailGenerationId: String?
+    /// The head session of the last full tail read: a delta continues the held
+    /// pages only from the same one. Render generations do not matter: rows
+    /// keep their ids through a rebuild.
     var heldTailHeadSessionId: String?
     var lastFullTailReadAt: Date?
     var loadedProjectionItemCount = 0
@@ -404,7 +404,6 @@ final class SessionViewModel: ObservableObject {
             lastWorkspaceEvents = []
             beaconRenderedEventIds = []
             lastWorkspaceProjectionItems = []
-            heldTailGenerationId = nil
             heldTailHeadSessionId = nil
             lastFullTailReadAt = nil
             realtimeRefreshTask?.cancel()

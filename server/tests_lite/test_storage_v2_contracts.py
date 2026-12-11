@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from uuid import UUID
 
@@ -8,16 +9,17 @@ import pytest
 
 from zerg.storage_v2.contracts import DurableReceipt
 from zerg.storage_v2.contracts import EnvelopeIdentity
-from zerg.storage_v2.contracts import RenderDetailCursor
 from zerg.storage_v2.contracts import RawExportCursor
+from zerg.storage_v2.contracts import RenderDetailCursor
 from zerg.storage_v2.contracts import decode_raw_export_cursor_token
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
 from zerg.storage_v2.contracts import encode_envelope_preimage
 from zerg.storage_v2.contracts import encode_render_detail_cursor
 from zerg.storage_v2.contracts import envelope_id
 from zerg.storage_v2.contracts import hash_records
-from zerg.storage_v2.contracts import render_detail_cursor_token
 from zerg.storage_v2.contracts import raw_export_cursor_token
+from zerg.storage_v2.contracts import render_detail_cursor_token
+from zerg.storage_v2.contracts import render_event_tag
 
 _VECTORS = Path(__file__).parents[2] / "schemas" / "storage-v2-contract-vectors.json"
 
@@ -63,6 +65,18 @@ def test_render_detail_cursor_matches_frozen_vector():
     assert decode_render_detail_cursor_token(vector["base64url"]) == cursor
     with pytest.raises(ValueError):
         decode_render_detail_cursor_token(vector["base64url"] + "=")
+
+
+def test_a_render_cursor_can_name_its_row():
+    vector = _fixture()["render_detail_cursor"]
+    plain = decode_render_detail_cursor_token(vector["base64url"])
+    tagged = replace(plain, event_tag=render_event_tag("assistant-1"))
+    token = render_detail_cursor_token(tagged)
+    assert decode_render_detail_cursor_token(token) == tagged
+    # Version 2 is the version-1 bytes with the tag after them.
+    assert encode_render_detail_cursor(tagged)[8:] == encode_render_detail_cursor(plain)[8:] + render_event_tag("assistant-1")
+    with pytest.raises(ValueError):
+        render_detail_cursor_token(replace(plain, event_tag=b"abc"))
 
 
 @pytest.mark.parametrize("token", ("!", "TEhDMg", "TEhDMg==", "A" * 8_193))

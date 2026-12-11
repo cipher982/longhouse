@@ -109,8 +109,14 @@ describe("applyProjectionDelta", () => {
     expect(applyProjectionDelta(newer, page(range(10, 26)), "c-9")).toBe(newer);
   });
 
-  it("refuses a delta from another generation, one that didn't reach the newest event, or a lost anchor", () => {
-    expect(applyProjectionDelta(held, page(range(10, 27), { generationId: "gen-2" }), "c-9")).toBeNull();
+  it("continues the held rows with a delta from a rebuilt generation: ids are permanent", () => {
+    // The host read on from the held anchor because that row kept its place in the rebuild.
+    const next = applyProjectionDelta(held, page(range(10, 27), { generationId: "gen-2" }), "c-9");
+    expect(next?.pages.flatMap((p) => p.items.map((item) => item.event?.id))).toEqual(range(1, 27));
+    expect(next?.pages.at(-1)?.generation_id).toBe("gen-2");
+  });
+
+  it("refuses a delta that didn't reach the newest event, or a lost anchor", () => {
     expect(applyProjectionDelta(held, page(range(10, 27), { hasMore: true }), "c-9")).toBeNull();
     expect(applyProjectionDelta(held, page(range(10, 27)), "c-999")).toBeNull();
   });
@@ -321,14 +327,16 @@ describe("transcript revision on held pages", () => {
     expect(data?.pages.at(-1)?.items).toHaveLength(30);
   });
 
-  it("takes a read from a new generation even at a lower revision", async () => {
+  it("never moves back to an older read, even one from another generation", async () => {
+    // The revision only rises, across a rebuild too: a lower one is an older read.
     const queryClient = new QueryClient();
     const key = ["agent-session-projection-infinite", "regen", { limit: 200, branch_mode: "head" }];
     queryClient.setQueryData(key, held(page(range(1, 30), { revision: 20 })));
     apiMocks.fetchAgentSessionProjection.mockResolvedValue(page(range(1, 5), { revision: 18, generationId: "gen-2" }));
     await refreshAgentSessionProjectionTail(queryClient, "regen");
     const data = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key);
-    expect(data?.pages.at(-1)?.generation_id).toBe("gen-2");
+    expect(data?.pages.at(-1)?.items).toHaveLength(30);
+    expect(data?.pages.at(-1)?.transcript_revision).toBe(20);
   });
 
   it("ends a round whose delta read ran out its deadline without a second read", async () => {

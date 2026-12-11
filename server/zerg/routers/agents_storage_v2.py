@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from collections import OrderedDict
+from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from time import monotonic
@@ -77,6 +78,7 @@ from zerg.storage_v2.contracts import decode_raw_export_cursor_token
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
 from zerg.storage_v2.contracts import raw_export_cursor_token
 from zerg.storage_v2.contracts import render_detail_cursor_token
+from zerg.storage_v2.contracts import render_event_tag
 from zerg.storage_v2.cutover import STORAGE_V2_CUTOVER
 from zerg.storage_v2.envelope_wire import canonical_uuid
 from zerg.storage_v2.envelope_wire import lower_hash
@@ -2005,6 +2007,7 @@ def _render_event_wire(
         source_epoch=spec.source_epoch,
         source_position=record.source_position,
         event_subordinal=record.event_subordinal,
+        event_tag=render_event_tag(record.event_id),
     )
     effective_interaction_kind = interaction_kind or record.interaction_kind
     role = record.role
@@ -2425,6 +2428,98 @@ def _session_detail_read_lock(session_id: UUID) -> asyncio.Lock:
     return lock
 
 
+def _same_place(event: dict[str, object], cursor: RenderDetailCursor) -> bool:
+    """Whether a served event is the row the cursor names: same order key and, for a tagged cursor, same id."""
+    try:
+        served = decode_render_detail_cursor_token(str(event.get("cursor")))
+    except ValueError:
+        return False
+    if _cursor_order_key(served) != _cursor_order_key(cursor):
+        return False
+    return cursor.event_tag is None or render_event_tag(str(event.get("event_id"))) == cursor.event_tag
+
+
+async def _row_at(
+    cursor: RenderDetailCursor,
+    *,
+    session_id: UUID,
+    owner_id: str,
+    timing: ServerTimingRecorder,
+) -> dict[str, object] | None:
+    """The row at exactly the cursor's place in the cursor's generation, or None (another row, or none, stands there)."""
+    if cursor.event_subordinal >= (1 << 32) - 1:
+        return None
+    # The newest row before the next subordinal is the row at this place, if any.
+    bound = replace(cursor, event_subordinal=cursor.event_subordinal + 1, event_tag=None)
+    page = await _read_storage_v2_session_events_page_admitted(
+        session_id=session_id,
+        owner_id=owner_id,
+        cursor=render_detail_cursor_token(bound),
+        anchor="tail",
+        limit=1,
+        branch_mode="all",
+        timing=timing,
+    )
+    events = page.get("events")
+    event = events[-1] if isinstance(events, list) and events else None
+    return event if isinstance(event, dict) and _same_place(event, cursor) else None
+
+
+async def _row_in_generation(
+    cursor: RenderDetailCursor | None,
+    generation_id: object,
+    *,
+    session_id: UUID,
+    owner_id: str,
+    timing: ServerTimingRecorder,
+) -> tuple[RenderDetailCursor, dict[str, object]] | None:
+    """A cursor from an older generation re-pointed at `generation_id`, and its row, when the row stands at the same place there.
+
+    Only a tagged (version 2) cursor names its row. Anything else, a row that
+    moved (Cursor's store render renumbers positions) or a generation that
+    moved again meanwhile, is None and the reader answers 409 as before.
+    """
+    if cursor is None or cursor.event_tag is None or generation_id is None:
+        return None
+    try:
+        here = replace(cursor, render_generation=UUID(str(generation_id)))
+    except ValueError:
+        return None
+    if here.render_generation == cursor.render_generation:
+        return None
+    try:
+        row = await _row_at(here, session_id=session_id, owner_id=owner_id, timing=timing)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_409_CONFLICT:
+            return None
+        raise
+    return (here, row) if row is not None else None
+
+
+async def read_storage_v2_row_at_cursor(
+    *,
+    session_id: UUID,
+    owner_id: str,
+    cursor: RenderDetailCursor,
+) -> dict[str, object] | None:
+    """The row a transcript cursor names, read from the current generation (event bodies)."""
+    timing = ServerTimingRecorder()
+    lock = _session_detail_read_lock(session_id)
+    await lock.acquire()
+    try:
+        try:
+            return await _row_at(cursor, session_id=session_id, owner_id=owner_id, timing=timing)
+        except HTTPException as exc:
+            details = exc.detail.get("details") if isinstance(exc.detail, dict) else None
+            current = details.get("current_generation_id") if isinstance(details, dict) else None
+            if exc.status_code != status.HTTP_409_CONFLICT:
+                raise
+            moved = await _row_in_generation(cursor, current, session_id=session_id, owner_id=owner_id, timing=timing)
+            return moved[1] if moved is not None else None
+    finally:
+        lock.release()
+
+
 async def read_storage_v2_session_events_page(
     *,
     session_id: UUID,
@@ -2522,6 +2617,25 @@ async def _read_storage_v2_session_events_page_admitted(
     if manifest.get("deleted") is True or manifest.get("found") is not True:
         raise _http_error(status.HTTP_404_NOT_FOUND, "session_not_found", "Session was not found.")
     if manifest.get("stale_generation") is True:
+        # A rebuild keeps row ids and, almost always, their order keys: read on
+        # from where the cursor's row stands now, when it still stands there.
+        moved = await _row_in_generation(
+            decoded_cursor,
+            manifest.get("current_generation_id"),
+            session_id=session_id,
+            owner_id=owner_id,
+            timing=timing,
+        )
+        if moved is not None:
+            return await _read_storage_v2_session_events_page_admitted(
+                session_id=session_id,
+                owner_id=owner_id,
+                cursor=render_detail_cursor_token(moved[0]),
+                anchor=anchor,
+                limit=limit,
+                branch_mode=branch_mode,
+                timing=timing,
+            )
         raise _http_error(
             status.HTTP_409_CONFLICT,
             "stale_generation",
@@ -2917,4 +3031,10 @@ async def commit_storage_v2_envelope(
     return receipt
 
 
-__all__ = ["MAX_WIRE_BODY_BYTES", "commit_storage_v2_envelope", "router", "storage_v2_capabilities"]
+__all__ = [
+    "MAX_WIRE_BODY_BYTES",
+    "commit_storage_v2_envelope",
+    "read_storage_v2_row_at_cursor",
+    "router",
+    "storage_v2_capabilities",
+]

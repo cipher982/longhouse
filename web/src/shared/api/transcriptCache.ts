@@ -239,7 +239,7 @@ async function kindSizes(db: TranscriptCacheBackend, scope: string, meta: Sessio
   return Object.fromEntries(entries);
 }
 
-/** Drop a session whose transcript generation moved on (branch, rehome). */
+/** Drop a session whose transcript moved to another head session (branch, rehome). */
 export async function forgetCachedSession(sessionId: string): Promise<void> {
   const scope = currentScope;
   if (!scope) return;

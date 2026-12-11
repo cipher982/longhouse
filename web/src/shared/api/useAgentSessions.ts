@@ -32,6 +32,7 @@ import {
   type RecallResponse,
   type RecallContextResponse,
 } from "./index";
+import { ApiError } from "./base";
 import { retryDelayAcrossRestart, shouldRetryAcrossRestart } from "./catalogRetry";
 
 /**
@@ -267,15 +268,18 @@ type ProjectionPages = InfiniteData<AgentSessionProjectionResponse>;
 const isRetainedParam = (param: unknown): boolean =>
   typeof param === "object" && param !== null && (param as { retained?: unknown }).retained === true;
 
-/** The same transcript: rows from one can be joined to rows from the other. */
+/**
+ * The same transcript: rows from one can be joined to rows from the other.
+ * A row's id is permanent (transcript-revision-sync.md, "Row identity"), so a
+ * rebuild into another render generation is the same transcript: its rows
+ * replace the held copies by id, and held cursors keep reading where their
+ * rows kept their place. Only another head session is another transcript.
+ */
 function sameTranscript(
   held: AgentSessionProjectionResponse | undefined,
   fresh: AgentSessionProjectionResponse,
 ): boolean {
-  if (!held) return false;
-  const generationCompatible =
-    held.generation_id === fresh.generation_id || (held.generation_id == null && fresh.generation_id != null);
-  return generationCompatible && held.head_session_id === fresh.head_session_id;
+  return held !== undefined && held.head_session_id === fresh.head_session_id;
 }
 
 /**
@@ -319,8 +323,11 @@ export function stitchProjectionTail(
   data: ProjectionPages,
   freshTail: AgentSessionProjectionResponse,
 ): ProjectionPages | null {
-  const oldTail = data.pages[data.pages.length - 1];
-  if (!sameTranscript(oldTail, freshTail)) return null;
+  return sameTranscript(data.pages[data.pages.length - 1], freshTail) ? spliceTail(data, freshTail) : null;
+}
+
+/** stitchProjectionTail without the same-transcript check: rows are joined by id alone. */
+function spliceTail(data: ProjectionPages, freshTail: AgentSessionProjectionResponse): ProjectionPages | null {
   const firstFreshKey = freshTail.items[0] ? projectionItemKey(freshTail.items[0]) : null;
   if (!firstFreshKey) return null;
   // The newest held copy of the fresh tail's first row: usually in the old
@@ -397,8 +404,8 @@ export function heldTranscriptRevision(queryClient: QueryClient, sessionId: stri
 /**
  * A read that saw an older transcript than the tail already held: writing it
  * would move the page backwards, and since a read only happens when the
- * server reports something newer, nothing would move it forward again. A new
- * generation is a different transcript, never older.
+ * server reports something newer, nothing would move it forward again. The
+ * revision only rises, across render generations too (a rebuild raises it).
  */
 function isOlderThanHeld(
   held: AgentSessionProjectionResponse | undefined,
@@ -408,7 +415,6 @@ function isOlderThanHeld(
   const freshRevision = revisionOf(fresh);
   return (
     held !== undefined &&
-    held.generation_id === fresh.generation_id &&
     heldRevision !== null &&
     freshRevision !== null &&
     freshRevision < heldRevision
@@ -459,8 +465,10 @@ export function projectionDeltaAnchor(
  * the anchor in the pages as they are now: another refresh may have changed
  * them while this delta was in flight. Returns the pages unchanged when they
  * already hold rows the delta doesn't (a newer refresh landed first), and null
- * when the delta can't be trusted to continue them: another generation or head
- * session, more new events than one page, or the anchor no longer in the tail.
+ * when the delta can't be trusted to continue them: another head session,
+ * more new events than one page, or the anchor no longer in the tail. A delta
+ * from a rebuilt generation continues the held rows like any other: the host
+ * read on from the held anchor because that row kept its place.
  */
 export function applyProjectionDelta(
   data: InfiniteData<AgentSessionProjectionResponse>,
@@ -471,7 +479,6 @@ export function applyProjectionDelta(
   if (
     !tail ||
     !delta.generation_id ||
-    tail.generation_id !== delta.generation_id ||
     tail.head_session_id !== delta.head_session_id ||
     delta.has_more
   ) {
@@ -497,6 +504,7 @@ export function applyProjectionDelta(
   // The tail page keeps its own older-direction cursor; the delta's points newer.
   const freshTail: AgentSessionProjectionResponse = {
     ...tail,
+    generation_id: delta.generation_id,
     items: [...kept, ...delta.items],
     total: delta.total,
     abandoned_events: delta.abandoned_events,
@@ -519,9 +527,6 @@ const single = (tail: AgentSessionProjectionResponse): ProjectionPages => ({
   pageParams: [{ anchor: "tail" }],
 });
 
-const rowTime = (item: AgentSessionProjectionResponse["items"][number] | undefined): number =>
-  item ? Date.parse(item.timestamp) : Number.NaN;
-
 /**
  * Where a join starts reading forward in the held pages: before the last few
  * rows, or before a tool call in the held tail that is still running, so the
@@ -540,6 +545,9 @@ function joinStart(data: ProjectionPages): string | null {
   return null;
 }
 
+/** A read the host refused because the held cursor's row did not keep its place in a rebuild. */
+const isStaleCursor = (error: unknown): boolean => error instanceof ApiError && error.status === 409;
+
 /**
  * What a full tail read joins onto the held pages. A fresh tail that starts
  * inside them needs nothing more. One that starts past them (more new rows
@@ -547,9 +555,11 @@ function joinStart(data: ProjectionPages): string | null {
  * rows until the fresh tail's first row, so the reader keeps every row they
  * had and nothing between is skipped; a gap too big for one round joins what
  * it read and leaves the tail's revision unknown, so the next round continues
- * from there. Another generation (a host rebuild) is read back as far as the
- * oldest held row, so the rows the reader was looking at are on the page again.
- * Throws when a read fails: the held pages stay as they are.
+ * from there. A rebuild into another render generation joins the same way:
+ * rows keep their ids and the host reads on from a held cursor whose row kept
+ * its place. Where none did (another head session, or a rebuild that moved
+ * the rows), the join reads back from the fresh tail until it meets a row the
+ * page holds. Throws when a read fails: the held pages stay as they are.
  */
 async function joinFreshTail(
   sessionId: string,
@@ -558,50 +568,27 @@ async function joinFreshTail(
   fresh: AgentSessionProjectionResponse,
 ): Promise<{ tail: AgentSessionProjectionResponse } | { reset: ProjectionPages }> {
   const heldTail = tailPage(held);
-  if (!sameTranscript(heldTail, fresh)) {
-    const oldest = rowTime(held.pages[0]?.items[0]);
-    const above: AgentSessionProjectionResponse[] = [];
-    let top = fresh;
-    for (let read = 0; read < MAX_JOIN_READS; read += 1) {
-      if (!top.has_more || !top.next_cursor || !(rowTime(top.items[0]) >= oldest)) break;
-      try {
-        top = await fetchAgentSessionProjection(sessionId, {
-          limit: JOIN_READ_ROWS,
-          anchor: "tail",
-          cursor: top.next_cursor,
-          branch_mode,
-        });
-      } catch {
-        // The old generation's rows are gone either way: show what was read.
-        break;
-      }
-      if (top.generation_id !== fresh.generation_id || top.items.length === 0) break;
-      above.unshift(top);
-    }
-    if (above.length === 0) return { reset: single(fresh) };
-    const first = above[0];
-    return {
-      reset: {
-        pages: [{ ...first, items: above.flatMap((page) => page.items) }, fresh],
-        pageParams: [{ anchor: "tail", cursor: fresh.next_cursor ?? undefined }, { anchor: "tail" }],
-      },
-    };
-  }
+  if (!sameTranscript(heldTail, fresh)) return joinBack(sessionId, branch_mode, held, fresh);
   if (stitchProjectionTail(held, fresh)) return { tail: fresh };
   const start = joinStart(held);
   const firstFreshKey = fresh.items[0] ? projectionItemKey(fresh.items[0]) : null;
-  if (!start || !firstFreshKey) return { reset: single(fresh) };
+  if (!start || !firstFreshKey) return joinBack(sessionId, branch_mode, held, fresh);
   const rows: AgentSessionProjectionResponse["items"] = [];
   let cursor = start;
   let last: AgentSessionProjectionResponse | null = null;
   for (let read = 0; read < MAX_JOIN_READS; read += 1) {
-    last = await fetchAgentSessionProjection(sessionId, {
-      limit: JOIN_READ_ROWS,
-      anchor: "start",
-      cursor,
-      branch_mode,
-    });
-    if (!sameTranscript(heldTail, last)) throw new Error("generation changed while joining the tail");
+    try {
+      last = await fetchAgentSessionProjection(sessionId, {
+        limit: JOIN_READ_ROWS,
+        anchor: "start",
+        cursor,
+        branch_mode,
+      });
+    } catch (error) {
+      if (read === 0 && isStaleCursor(error)) return joinBack(sessionId, branch_mode, held, fresh);
+      throw error;
+    }
+    if (!sameTranscript(heldTail, last)) throw new Error("head session changed while joining the tail");
     const at = last.items.findIndex((item) => projectionItemKey(item) === firstFreshKey);
     if (at >= 0) {
       rows.push(...last.items.slice(0, at));
@@ -618,6 +605,55 @@ async function joinFreshTail(
   // More rows than one round reads: join what was read, and leave the
   // revision unknown so the transcript lane reads again from its end.
   return { tail: { ...fresh, items: rows, transcript_revision: null } };
+}
+
+/**
+ * Joins a fresh tail to held pages it shares no usable cursor with (another
+ * head session, or a rebuild that moved the rows so the host refuses every
+ * held cursor), by id: reads back from the fresh tail until it reaches the
+ * oldest row the page holds, so every held row comes back with a cursor that
+ * reads. A round that runs out first keeps the held rows above the oldest one
+ * it met, and newer copies from there; one that meets none shows what it read.
+ */
+async function joinBack(
+  sessionId: string,
+  branch_mode: "head" | "all",
+  held: ProjectionPages,
+  fresh: AgentSessionProjectionResponse,
+): Promise<{ reset: ProjectionPages }> {
+  const heldKeys = new Set(held.pages.flatMap((page) => page.items.map(projectionItemKey)));
+  const oldest = held.pages.flatMap((page) => page.items).find((item) => item.event?.cursor);
+  const oldestKey = oldest ? projectionItemKey(oldest) : null;
+  const above: AgentSessionProjectionResponse[] = [];
+  let top = fresh;
+  const reached = () => oldestKey !== null && [top, ...above].some((page) => page.items.some((item) => projectionItemKey(item) === oldestKey));
+  for (let read = 0; read < MAX_JOIN_READS && !reached(); read += 1) {
+    if (!top.has_more || !top.next_cursor) break;
+    try {
+      top = await fetchAgentSessionProjection(sessionId, {
+        limit: JOIN_READ_ROWS,
+        anchor: "tail",
+        cursor: top.next_cursor,
+        branch_mode,
+      });
+    } catch {
+      break;
+    }
+    if (top.head_session_id !== fresh.head_session_id || top.items.length === 0) break;
+    above.unshift(top);
+  }
+  const readBack = (): ProjectionPages =>
+    above.length === 0
+      ? single(fresh)
+      : {
+          pages: [{ ...above[0], items: above.flatMap((page) => page.items) }, fresh],
+          pageParams: [{ anchor: "tail", cursor: fresh.next_cursor ?? undefined }, { anchor: "tail" }],
+        };
+  if (reached()) return { reset: readBack() };
+  const rows = [...above.flatMap((page) => page.items), ...fresh.items];
+  const at = rows.findIndex((item) => heldKeys.has(projectionItemKey(item)));
+  const joined = at >= 0 ? spliceTail(held, { ...fresh, items: rows.slice(at) }) : null;
+  return { reset: joined ?? readBack() };
 }
 
 async function refreshTailInFull(
@@ -726,7 +762,7 @@ function replaceAboveTail(
   read: AgentSessionProjectionResponse,
 ): ProjectionPages | undefined {
   const tail = tailPage(current);
-  if (!current || !tail || !sameTranscript(tail, read) || read.generation_id !== tail.generation_id) return current;
+  if (!current || !tail || !sameTranscript(tail, read)) return current;
   const newer = new Map(read.items.map((item) => [projectionItemKey(item), item]));
   let changed = false;
   const pages = current.pages.map((page, index) => {
@@ -916,7 +952,7 @@ export type WakeRowsOutcome =
   | { applied: false; reason: string };
 
 function wakeRowsRefusal(tail: AgentSessionProjectionResponse, rows: WakeRows): string | null {
-  if (!rows.generation_id || tail.generation_id !== rows.generation_id) return "generation";
+  if (!rows.generation_id) return "generation";
   if (tail.head_session_id !== rows.head_session_id || (tail.path_session_ids?.length ?? 1) > 1) return "stitched";
   const held = revisionOf(tail);
   if (held === null) return "no_revision";
@@ -986,6 +1022,7 @@ export function applyWakeRows(
       });
       const freshTail: AgentSessionProjectionResponse = {
         ...tail,
+        generation_id: rows.generation_id,
         items: [...items, ...rows.items],
         total: (tail.total ?? 0) + (rows.events_added ?? 0),
         transcript_revision: rows.transcript_revision,

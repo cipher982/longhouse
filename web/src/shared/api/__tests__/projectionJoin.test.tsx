@@ -13,6 +13,7 @@ import {
   refreshAgentSessionProjectionTail,
   useAgentSessionProjectionInfinite,
 } from "../useAgentSessions";
+import { ApiError } from "../base";
 import type { AgentSessionProjectionResponse } from "../index";
 
 const apiMocks = vi.hoisted(() => ({
@@ -37,6 +38,8 @@ interface Host {
   /** Result rows by row id: the call they finish. */
   results: Map<number, string>;
   failForward?: boolean;
+  /** A rebuild that moved every row: the host refuses a cursor from an older generation (409). */
+  moved?: boolean;
 }
 
 function row(host: Host, id: number) {
@@ -79,7 +82,12 @@ function served(host: Host, ids: number[], hasMore: boolean, nextCursor: string 
 function serve(host: Host) {
   apiMocks.fetchAgentSessionProjection.mockImplementation(
     async (_session: string, options: { limit: number; anchor?: string; cursor?: string }) => {
-      const at = (cursor: string) => host.ids.indexOf(Number(cursor.split(":c-")[1]));
+      const at = (cursor: string) => {
+        if (host.moved && !cursor.startsWith(`${host.generationId}:`)) {
+          throw new ApiError({ url: "/projection", status: 409, body: { detail: { code: "stale_generation" } } });
+        }
+        return host.ids.indexOf(Number(cursor.split(":c-")[1]));
+      };
       if (options.anchor === "tail") {
         const before = options.cursor ? at(options.cursor) : host.ids.length;
         const from = Math.max(0, before - options.limit);
@@ -197,17 +205,36 @@ describe("a tail read that does not overlap the held pages", () => {
     expect(page.ids()).toEqual(range(6, 20));
   });
 
-  it("reads a new generation back as far as the reader had loaded", async () => {
+  it("keeps every page through a rebuild: the same rows keep their ids and their place", async () => {
     const server = host(range(1, 20));
     const page = await openTranscript(server, 5, 2);
-    // A host rebuild promotes a new render of the same rows.
+    const before = page.ids();
+    // A host rebuild promotes a new render of the same rows, and three more arrive.
     server.generationId = "gen-2";
+    server.ids = range(1, 23);
     await page.refresh();
 
-    const pages = page.data().pages;
-    expect(pages.every((p) => p.generation_id === "gen-2")).toBe(true);
-    expect(page.ids()).toEqual(expect.arrayContaining(range(6, 20)));
-    expect(page.ids()).toEqual(range(page.ids()![0]!, 20));
+    expect(page.ids()).toEqual(range(before![0]!, 23));
+    expect(page.data().pages.at(-1)?.generation_id).toBe("gen-2");
+    // Nothing was read back above the rows the reader had: the rebuild is not a new transcript.
+    expect(page.data().pages[0].items[0].event?.id).toBe(before![0]);
+  });
+
+  it("joins a rebuild that moved every row by id, reading back from the fresh tail", async () => {
+    const server = host(range(1, 40));
+    const page = await openTranscript(server, 5, 2);
+    const before = page.ids();
+    // The held cursors no longer read (Cursor's store render renumbers positions); 9 rows arrive.
+    server.generationId = "gen-2";
+    server.moved = true;
+    server.ids = range(1, 49);
+    await page.refresh();
+
+    // Read back until the oldest held row: every row on the page now has a cursor that reads.
+    expect(page.ids()![0]).toBeLessThanOrEqual(before![0]!);
+    expect(page.ids()).toEqual(range(page.ids()![0]!, 49));
+    const cursors = page.data().pages.flatMap((p) => p.items.map((item) => String(item.event?.cursor)));
+    expect(cursors.every((cursor) => cursor.startsWith("gen-2:"))).toBe(true);
   });
 
   it("keeps rows that slid out of the tail, up to a bound, and leaves the rest loadable", async () => {

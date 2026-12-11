@@ -37,7 +37,13 @@ export type Step =
   /** The host restarts: the stream drops and comes back from a new server process (a new runtime epoch). */
   | { kind: "restart" }
   /** The host rewrites stored rows (a Claude settle pass) and stops serving these; a rewrite wake follows. */
-  | { kind: "rewrite"; hide: Array<AgentEvent["id"]> };
+  | { kind: "rewrite"; hide: Array<AgentEvent["id"]> }
+  /**
+   * The host rebuilds the session into a new render generation (a parser revision, a host render): every row keeps its
+   * id and gets a new cursor. A cursor from the old generation still reads where its row kept its place; `moved` is a
+   * rebuild where no row kept its place (Cursor's store render renumbers positions), so every old cursor is refused.
+   */
+  | { kind: "rebuild"; moved?: boolean };
 
 export interface Preview {
   kind: "tool" | "subagent" | "thinking" | "reply";

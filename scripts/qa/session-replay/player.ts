@@ -105,6 +105,10 @@ export class Player {
   seq = 1;
   /** The transcript revision the host serves (tapes with `revisions`). */
   revision = 1;
+  /** The render generation the host serves; a rebuild moves it on and mints every row a new cursor. */
+  generation = 1;
+  /** Generations made by a rebuild that moved every row: no older cursor reads in them. */
+  movedGenerations: number[] = [];
   t0 = 0;
   fetchMs = FETCH_MS;
   tailSettleMs = 1_800;
@@ -124,7 +128,7 @@ export class Player {
     } else {
       p.items.push(...tape.before);
     }
-    p.generation_id = "gen-replay";
+    p.generation_id = `gen-replay-${this.generation}`;
     p.head_session_id ??= this.sessionId;
     p.has_more = false;
     p.next_cursor = null;
@@ -137,8 +141,23 @@ export class Player {
 
   prepare(item: Item) {
     if (!item.event) return;
-    (item.event as any).cursor = `c-${item.event.id}`;
+    (item.event as any).cursor = `c${this.generation}-${item.event.id}`;
     item.session_id = this.sessionId;
+  }
+
+  /**
+   * The cursor as the host reads it now. A cursor from an older generation reads where its row is in this one, as
+   * the Runtime Host does when the row kept its place (zerg/routers/agents_storage_v2.py, stale cursors); null is a
+   * cursor the host refuses with 409 stale_generation.
+   */
+  currentCursor(cursor: string): string | null {
+    const match = /^c(\d+)-(.*)$/.exec(cursor);
+    if (!match) return null;
+    const generation = Number(match[1]);
+    if (generation === this.generation) return cursor;
+    if (this.movedGenerations.some((moved) => moved > generation)) return null;
+    const held = (this.workspace.projection.items as Item[]).find((item) => String(item.event?.id) === match[2]);
+    return (held?.event as any)?.cursor ?? null;
   }
 
   setActivity(step: Extract<Step, { kind: "activity" }>) {
@@ -185,7 +204,12 @@ export class Player {
         const cursor = url.searchParams.get("cursor");
         const tailward = !cursor || url.searchParams.get("anchor") === "tail";
         if (p.endsWith("/projection") && cursor) {
-          const at = page.items.findIndex((item: Item) => (item.event as any)?.cursor === cursor);
+          const current = this.currentCursor(cursor);
+          if (current === null) {
+            await sleep(this.fetchMs);
+            return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: { code: "stale_generation", message: "The render generation changed; restart pagination from the current generation." } }) });
+          }
+          const at = page.items.findIndex((item: Item) => (item.event as any)?.cursor === current);
           page.items = tailward ? (at < 0 ? [] : page.items.slice(0, at)) : page.items.slice(at + 1);
         }
         if (this.tape.pageSize && tailward && page.items.length > this.tape.pageSize) {
@@ -307,6 +331,15 @@ export class Player {
       p.total = p.items.length;
       this.bumpRevision();
       await this.emit("workspace_changed", { change_kind: "transcript_rewrite", latest_event_id: this.seq++, transcript_revision: this.revision });
+    } else if (step.kind === "rebuild") {
+      // A host render committed a new generation: same rows, same ids, new cursors, one rewrite wake.
+      this.generation += 1;
+      if (step.moved) this.movedGenerations.push(this.generation);
+      const p = this.workspace.projection;
+      p.generation_id = `gen-replay-${this.generation}`;
+      for (const item of p.items as Item[]) this.prepare(item);
+      this.bumpRevision();
+      await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, ...(this.tape.revisions ? { transcript_revision: this.revision, rows_skipped: "render_rebuild" } : {}) });
     } else if (step.kind === "restart") {
       await this.page.evaluate(() => (window as unknown as Win).__stream.restart("epoch-2"));
     } else if (step.kind === "drop-stream") {

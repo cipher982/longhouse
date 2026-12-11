@@ -115,12 +115,14 @@ describe("applyWakeRows", () => {
     }
   });
 
-  it("reads instead for another generation, a stitched thread or an all-branches view", () => {
+  it("applies rows from a rebuilt generation that follow the held revision: row ids are permanent", () => {
     const other = seeded(tail([row(1)]));
-    expect(applyWakeRows(other.queryClient, other.sessionId, { ...wake([row(2)]), generation_id: "gen-2" })).toEqual({
-      applied: false,
-      reason: "generation",
+    expect(applyWakeRows(other.queryClient, other.sessionId, { ...wake([row(2)]), generation_id: "gen-2" })).toMatchObject({
+      applied: true,
     });
+  });
+
+  it("reads instead for a stitched thread or an all-branches view", () => {
     const stitched = seeded({ ...tail([row(1)]), path_session_ids: ["p", "s"] });
     expect(applyWakeRows(stitched.queryClient, stitched.sessionId, wake([row(2)]))).toEqual({ applied: false, reason: "stitched" });
     const all = seeded(tail([row(1)]), "all");

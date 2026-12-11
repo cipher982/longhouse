@@ -757,6 +757,18 @@
       ]
     },
     {
+      "path": "engine/tests/row_identity_contract.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "ios/Sources/LonghouseApp/Fixtures/ChatUITestWorkspaceClient.swift",
       "providers": [
         "claude",
@@ -2194,6 +2206,18 @@
       "providers": [
         "cursor",
         "omp"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_row_identity.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {

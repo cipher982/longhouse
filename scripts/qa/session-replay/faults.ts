@@ -34,6 +34,27 @@ export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   flood: ["reader_away", "send_then_work"],
   evicted_call: ["thinking_then_tools"],
   reflow: ["reader_away"],
+  rebuild: ["reader_away", "send_then_work"],
+  rebuild_moved: ["reader_away"],
+};
+
+/**
+ * The host rebuilds the session into a new render generation after the turn, while the reader is scrolled up with
+ * older pages held above the tail (a parser revision bump re-renders every session; a host render replaces a laptop
+ * render). Every row keeps its id. Then the agent replies again. The rows the reader holds must stay where they are,
+ * once each, and the reply must land below them.
+ */
+const rebuildFault = (moved: boolean) => (tape: Tape): Tape => {
+  const end = tape.steps[tape.steps.length - 1].at;
+  return {
+    ...tape,
+    pageSize: 12,
+    steps: [
+      ...tape.steps,
+      { at: end + 300, step: { kind: "rebuild", moved } },
+      { at: end + 1_200, step: { kind: "ingest", items: [message(end + 1_200, "First reply after the rebuild, below the rows the reader holds.")] } },
+    ],
+  };
 };
 
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
@@ -116,6 +137,10 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
       ],
     };
   },
+  /** A rebuild where every row kept its place: an old cursor reads on in the new generation. */
+  rebuild: rebuildFault(false),
+  /** A rebuild where no row kept its place (Cursor's store render renumbers positions): every old cursor gets 409. */
+  rebuild_moved: rebuildFault(true),
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {
     const end = tape.steps[tape.steps.length - 1].at;

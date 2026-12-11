@@ -79,22 +79,45 @@ struct TranscriptPagingTests {
         #expect(model.items.map(\.id) == ids(151...700))
     }
 
-    /// A host rebuild re-renders every row as another generation. The reader
-    /// held the whole session; every row comes back as the new render, not
-    /// just the newest page with the old copies kept above it.
+    /// A host rebuild re-renders every row as another generation, and every
+    /// row keeps its id. The reader keeps every row where it was: the latest
+    /// window comes back as the new render, the rows above are not read again,
+    /// and paging up and new rows go on from the cursors held before it.
     @Test
-    func aNewGenerationIsReadBackToTheOldestHeldRow() async throws {
+    func aRebuildKeepsEveryHeldRowInPlace() async throws {
         let server = try PagedTranscriptServer(rows: 400)
         let model = await openReaderHoldingOlderPages(server)
-        await model.loadOlder(sessionId: "session-1", appState: appState)
-        #expect(model.items.map(\.id) == ids(1...400))
 
         await server.rebuild()
+        await server.append(30)
         await model.reload(sessionId: "session-1", appState: appState)
 
-        #expect(model.items.map(\.id) == ids(1...400))
-        let stale = model.items.filter { $0.event?.contentText?.hasPrefix("rebuilt") != true }
-        #expect(stale.map(\.id).isEmpty)
+        #expect(model.items.map(\.id) == ids(151...430))
+        #expect(model.items.last?.event?.contentText == "message 430")
+        #expect(model.items.first { $0.id == "event:evt-400" }?.event?.contentText == "rebuilt 400")
+        #expect(model.refreshErrorMessage == nil)
+        // A cursor held from before the rebuild still pages up.
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...430))
+    }
+
+    /// A rebuild that moved every row (Cursor's store render renumbers its
+    /// positions): the host refuses every held cursor, so the latest window
+    /// is read back by id until the oldest held row, and every row comes back
+    /// with a cursor that reads (200-row pages: 451, 251, then 51 onwards).
+    @Test
+    func aRebuildThatMovedEveryRowIsJoinedById() async throws {
+        let server = try PagedTranscriptServer(rows: 400)
+        let model = await openReaderHoldingOlderPages(server)
+
+        await server.rebuild(moved: true)
+        await server.append(300)
+        await model.reload(sessionId: "session-1", appState: appState)
+
+        #expect(model.items.map(\.id) == ids(51...700))
+        #expect(model.refreshErrorMessage == nil)
+        await model.loadOlder(sessionId: "session-1", appState: appState)
+        #expect(model.items.map(\.id) == ids(1...700))
     }
 
     // MARK: A3, a call that left the window while running
@@ -179,10 +202,14 @@ struct TranscriptPagingTests {
 
 /// A session's rows on a server: the latest window, a page before a cursor
 /// (anchor tail), rows after a cursor (anchor start). Cursors carry the render
-/// generation, so a rebuild makes the old ones unknown, as on the host.
+/// generation. As on the host, a cursor from an older generation reads on
+/// where its row kept its place, and a rebuild that moved the rows refuses
+/// it (409).
 private actor PagedTranscriptServer: SessionWorkspaceClient {
     private var rows: [SessionProjectionItem]
     private var generation = "gen-1"
+    /// Generations older than this one name no place any more.
+    private var movedBefore = 0
     private var revision = 1
     private var pagedReadsFail = false
     private var holdLatest = false
@@ -223,8 +250,9 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
     }
 
     /// The host re-renders the session as a new generation.
-    func rebuild() {
+    func rebuild(moved: Bool = false) {
         generation = "gen-2"
+        if moved { movedBefore = 2 }
         rows = rows.map { row in
             let index = Int(row.event!.id.dropFirst("evt-".count))!
             return Self.item(Self.event(
@@ -299,12 +327,17 @@ private actor PagedTranscriptServer: SessionWorkspaceClient {
 
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async {}
 
-    /// A cursor from another generation is unknown here, as on the host.
+    /// Where a cursor's row stands now. One from an older generation reads on
+    /// from the same row unless the rebuild moved the rows (409).
     private func position(of cursor: String) throws -> Int {
-        guard let at = rows.firstIndex(where: { $0.event?.cursor == cursor }) else {
+        if let at = rows.firstIndex(where: { $0.event?.cursor == cursor }) { return at }
+        let parts = cursor.split(separator: ":")
+        guard parts.count == 2, let index = Int(parts[1]), index >= 1, index <= rows.count else {
             throw LonghouseAPIError.requestFailed
         }
-        return at
+        let cursorGeneration = Int(parts[0].dropFirst("gen-".count)) ?? 0
+        if cursorGeneration < movedBefore { throw LonghouseAPIError.conflict }
+        return index - 1
     }
 
     private func response(_ range: Range<Int>, hasMore: Bool, nextCursor: String?) -> SessionMobileTailResponse {

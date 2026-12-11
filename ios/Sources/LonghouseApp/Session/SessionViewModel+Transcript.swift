@@ -314,9 +314,11 @@ extension SessionViewModel {
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
                 throw CancellationError()
             }
-            let sameGeneration = heldTailGenerationId == tail.projection.generationId
+            // A rebuild into another render generation keeps every row's id
+            // (transcript-revision-sync.md, "Row identity"); only another head
+            // session is another transcript.
+            let sameHead = heldTailHeadSessionId == tail.projection.headSessionId
             if !read.isDelta {
-                heldTailGenerationId = tail.projection.generationId
                 heldTailHeadSessionId = tail.projection.headSessionId
                 // An unfinished join reads the latest window again next round,
                 // not a delta after rows it has not reached.
@@ -402,7 +404,7 @@ extension SessionViewModel {
             // the cursor to just before the tail made every later older page
             // step back over everything already loaded.
             let keepsHeldHistory = read.isDelta
-                || (sameGeneration && !read.replacesHeld
+                || (sameHead && !read.replacesHeld
                     && mergedProjectionItems.first?.id == lastWorkspaceProjectionItems.first?.id
                     && mergedProjectionItems.first?.id != tail.projection.items.first?.id)
             let refreshedNextCursor = read.replacesHeld
@@ -534,9 +536,9 @@ extension SessionViewModel {
         /// with the new rows spliced in, shaped for the tail merge below.
         let freshItems: [SessionProjectionItem]
         let isDelta: Bool
-        /// Another generation or head session (a host rebuild): `freshItems`
-        /// is the new render read back to the oldest row held, and replaces
-        /// the held rows; older paging goes on from `olderCursor`.
+        /// The latest window could not be placed among the held rows by id
+        /// (another head session, and no held row within a round's reads):
+        /// `freshItems` replaces them; older paging goes on from `olderCursor`.
         var replacesHeld = false
         var olderCursor: String? = nil
         var olderHasMore: Bool? = nil
@@ -592,9 +594,12 @@ extension SessionViewModel {
     /// slept while an agent worked). The rows the reader loaded stay: the
     /// latest window is joined to them by reading forward from the held rows
     /// until its first row, so nothing between is skipped. A gap bigger than
-    /// one round joins what it read and asks for another round. Another
-    /// generation (a host rebuild) is read back as far as the oldest held row
-    /// instead. A failed read throws, and the held rows stay as they are.
+    /// one round joins what it read and asks for another round. A rebuild into
+    /// another render generation joins the same way: rows keep their ids and
+    /// the server reads on from a held cursor whose row kept its place. Where
+    /// none did (another head session, or a rebuild that moved the rows), the
+    /// join reads back from the latest window until it meets a held row. A
+    /// failed read throws, and the held rows stay as they are.
     private func joinHeldHistory(
         api: SessionWorkspaceClient,
         sessionId: String,
@@ -606,9 +611,8 @@ extension SessionViewModel {
               loadedProjectionItemCount > min(initialTailLimit, totalProjectionItemCount),
               let firstLatestId = tail.projection.items.first?.id
         else { return latest }
-        if tail.projection.generationId != heldTailGenerationId
-            || tail.projection.headSessionId != heldTailHeadSessionId {
-            return await readBackNewGeneration(api: api, sessionId: sessionId, tail: tail, held: held)
+        if tail.projection.headSessionId != heldTailHeadSessionId {
+            return await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
         }
         let heldIds = Set(held.map(\.id))
         if tail.projection.items.contains(where: { heldIds.contains($0.id) }) { return latest }
@@ -618,17 +622,20 @@ extension SessionViewModel {
         }
         let generation = routeLoadGeneration
         var rows = [held[start]]
-        for _ in 0..<Self.maxJoinReads {
-            guard let page = try await api.sessionMobileTailDelta(
-                id: sessionId,
-                afterCursor: cursor,
-                limit: olderPageLimit
-            ) else { throw TranscriptJoinInterrupted() }
+        for read in 0..<Self.maxJoinReads {
+            let next: SessionMobileTailResponse?
+            do {
+                next = try await api.sessionMobileTailDelta(id: sessionId, afterCursor: cursor, limit: olderPageLimit)
+            } catch where read == 0 && Self.isStaleCursor(error) {
+                // The held cursor's row did not keep its place in a rebuild:
+                // place the latest window by id instead.
+                return await joinBack(api: api, sessionId: sessionId, tail: tail, held: held)
+            }
+            guard let page = next else { throw TranscriptJoinInterrupted() }
             guard isCurrentRoute(sessionId: sessionId, generation: generation) else {
                 throw CancellationError()
             }
-            guard page.projection.generationId == tail.projection.generationId,
-                  page.projection.headSessionId == tail.projection.headSessionId
+            guard page.projection.headSessionId == tail.projection.headSessionId
             else { throw TranscriptJoinInterrupted() }
             if let met = page.projection.items.firstIndex(where: { $0.id == firstLatestId }) {
                 rows += page.projection.items[..<met]
@@ -647,26 +654,38 @@ extension SessionViewModel {
         return TailRead(tail: tail, freshItems: rows, isDelta: false, joinIncomplete: true)
     }
 
-    /// The held rows belong to another render, so they cannot be joined by
-    /// row. Read the new render back to the oldest row held, so the rows the
-    /// reader was looking at are on screen again in their new form. A failed
-    /// read shows what was read: the old render's rows are gone either way.
-    private func readBackNewGeneration(
+    /// The host's answer to a cursor whose row did not keep its place in a
+    /// rebuild (409 `stale_generation`).
+    nonisolated static func isStaleCursor(_ error: Error) -> Bool {
+        switch error as? LonghouseAPIError {
+        case .conflict: return true
+        case .structured(let status, _, _), .httpRejected(let status, _): return status == 409
+        default: return false
+        }
+    }
+
+    /// The latest window shares no usable cursor with the held rows (another
+    /// head session, or a rebuild that moved the rows so the host refuses
+    /// every held cursor). Read back from it until the oldest held row, so
+    /// every held row comes back with a cursor that reads. A round that runs
+    /// out first keeps the held rows above the oldest one it met, with newer
+    /// copies from there; one that meets none shows what it read.
+    private func joinBack(
         api: SessionWorkspaceClient,
         sessionId: String,
         tail: SessionMobileTailResponse,
         held: [SessionProjectionItem]
     ) async -> TailRead {
         let generation = routeLoadGeneration
-        let oldestHeld = held.lazy.compactMap(\.event).first
+        let heldIds = Set(held.map(\.id))
+        let oldestId = held.first { $0.event?.cursor?.isEmpty == false }?.id
         var rows = tail.projection.items
         var top = tail.projection
+        var reached: Bool { oldestId.map { id in rows.contains { $0.id == id } } ?? false }
         for _ in 0..<Self.maxJoinReads {
-            guard let oldestHeld,
+            guard !reached,
                   top.hasMore == true,
                   let cursor = top.nextCursor,
-                  let topRow = rows.lazy.compactMap(\.event).first,
-                  topRow.isOrdered(before: oldestHeld) != true,
                   let page = try? await fetchOlderTail(
                       api: api,
                       sessionId: sessionId,
@@ -675,14 +694,19 @@ extension SessionViewModel {
                       cursor: cursor
                   ),
                   isCurrentRoute(sessionId: sessionId, generation: generation),
-                  page.projection.generationId == tail.projection.generationId,
                   page.projection.headSessionId == tail.projection.headSessionId,
                   !page.projection.items.isEmpty
             else { break }
             rows = page.projection.items + rows
             top = page.projection
         }
-        openWaterfall?.mark("generation_read_back", "rows=\(rows.count)")
+        if !reached,
+           tail.projection.headSessionId == heldTailHeadSessionId,
+           let met = rows.firstIndex(where: { heldIds.contains($0.id) }) {
+            openWaterfall?.mark("join_back_met", "rows=\(rows.count - met)")
+            return TailRead(tail: tail, freshItems: Array(rows[met...]), isDelta: false)
+        }
+        openWaterfall?.mark("join_back", "rows=\(rows.count) reached=\(reached)")
         return TailRead(
             tail: tail,
             freshItems: rows,
@@ -744,7 +768,7 @@ extension SessionViewModel {
             }
             guard let page,
                   isCurrentRoute(sessionId: sessionId, generation: generation),
-                  page.projection.generationId == read.tail.projection.generationId
+                  page.projection.headSessionId == read.tail.projection.headSessionId
             else { break }
             // A call this read covered that is still running waits for the next round.
             tried.formUnion(page.projection.items.map(\.id))
@@ -797,11 +821,12 @@ extension SessionViewModel {
     /// Events after a settled row this screen holds, with the header, in one
     /// request. Nil means read the latest window instead: nothing held yet, a
     /// correction is due, the server answered with something other than a
-    /// delta (an older server, 409 for a re-rendered generation, more than a
-    /// page of new rows), or the held rows moved while the request was out.
+    /// delta (an older server, 409 for a rebuild that moved the anchor row,
+    /// more than a page of new rows), or the held rows moved while the
+    /// request was out. A delta from a rebuilt generation continues the held
+    /// rows: the server read on from the anchor because its row kept its place.
     private func readTailDelta(api: SessionWorkspaceClient, sessionId: String) async -> TailRead? {
         guard hasLoadedTranscript, transcriptRowsReconciled,
-              let generationId = heldTailGenerationId,
               let headSessionId = heldTailHeadSessionId,
               let lastFull = lastFullTailReadAt,
               Date().timeIntervalSince(lastFull) < Self.fullTailReadInterval,
@@ -820,8 +845,7 @@ extension SessionViewModel {
             openWaterfall?.mark("delta_fallback", "error=\(error)")
             return nil
         }
-        guard delta.projection.generationId == generationId,
-              delta.projection.headSessionId == headSessionId,
+        guard delta.projection.headSessionId == headSessionId,
               delta.projection.hasMore != true,
               // Splice against the rows as they are now; an older page or
               // another refresh may have landed while this was in flight.

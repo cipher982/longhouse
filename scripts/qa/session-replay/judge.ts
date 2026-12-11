@@ -48,6 +48,30 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   }
   add("rows that disappeared", vanished.length, 0, "rows", first(vanished));
 
+  // 1b. A rebuild keeps every row's id: no row the reader holds is drawn again under a new node, and none is drawn twice.
+  if (truth.some(({ step }) => step.kind === "rebuild")) {
+    const redrawn: Array<{ t: number; what: string }> = [];
+    const twice: Array<{ t: number; what: string }> = [];
+    for (let i = 1; i < frames.length; i++) {
+      const nodes = new Set(frames[i].rows.map((r) => r.node));
+      for (const r of frames[i - 1].rows) {
+        if (!history.has(r.node) || nodes.has(r.node)) continue;
+        if (frames[i].rows.some((f) => !history.has(f.node) && gist(f) === gist(r))) redrawn.push({ t: frames[i].t, what: `${r.kind} "${squash(r.text).slice(0, 60)}"` });
+      }
+    }
+    for (const f of frames) {
+      const seen = new Set<string>();
+      for (const r of f.rows) {
+        if (!isMessage(r)) continue;
+        const text = squash(r.text).slice(0, 120);
+        if (text && seen.has(text)) twice.push({ t: f.t, what: `${r.kind} "${text.slice(0, 60)}"` });
+        seen.add(text);
+      }
+    }
+    add("held rows redrawn", redrawn.length, 0, "rows", first(redrawn));
+    add("frames with a row drawn twice", twice.length, 0, "frames", first(twice));
+  }
+
   // 2. Text the reader has seen stays, once: replies and the sent message.
   const texts = new Map<string, string>();
   for (const { step } of truth) {
