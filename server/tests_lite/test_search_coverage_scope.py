@@ -25,7 +25,7 @@ def _index_session(
 ) -> None:
     connection.execute(
         """
-        INSERT INTO session_index (
+        INSERT INTO sessions (
             session_id, generation_id, owner_id, desired_revision, indexed_through,
             object_count, object_set_hash, event_count, user_messages, assistant_messages,
             tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,

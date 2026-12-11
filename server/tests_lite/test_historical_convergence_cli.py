@@ -49,11 +49,11 @@ def cohort_store(tmp_path):
             """
             CREATE TABLE search_meta (singleton INTEGER PRIMARY KEY, store_id TEXT, schema_generation TEXT);
             INSERT INTO search_meta VALUES (1, 'store', 'schema');
-            CREATE TABLE session_index (session_id TEXT PRIMARY KEY, generation_id TEXT, desired_revision INTEGER,
+            CREATE TABLE sessions (session_id TEXT PRIMARY KEY, generation_id TEXT, desired_revision INTEGER,
                                         indexed_through INTEGER, object_count INTEGER, event_count INTEGER, tombstoned INTEGER);
             """
         )
-        connection.execute("INSERT INTO session_index VALUES (?, ?, 10, 10, 1, 2, 0)", (session_id, generation_id))
+        connection.execute("INSERT INTO sessions VALUES (?, ?, 10, 10, 1, 2, 0)", (session_id, generation_id))
     cohort.write_text(json.dumps({"sessions": [{"session_id": session_id}]}))
     return catalog, search, cohort, session_id
 
@@ -85,7 +85,7 @@ def test_diagnostic_pending_is_not_a_successful_wait(cohort_store, tmp_path, gap
             connection.execute("DELETE FROM projector_state WHERE projector = ?", (EMBEDDING_PROJECTOR_ID,))
     else:
         with sqlite3.connect(search) as connection:
-            connection.execute("DELETE FROM session_index")
+            connection.execute("DELETE FROM sessions")
     diagnostic, snapshot = _invoke(cohort_store, tmp_path / "snapshot.json")
     assert diagnostic.exit_code == 0
     assert snapshot["status"] == "pending"
@@ -108,7 +108,7 @@ def test_nonempty_history_with_empty_target_fence_fails_even_diagnostic(cohort_s
     with sqlite3.connect(catalog) as connection:
         connection.execute("UPDATE render_objects SET commit_seq = 20")
     with sqlite3.connect(search) as connection:
-        connection.execute("UPDATE session_index SET object_count = 0, event_count = 0")
+        connection.execute("UPDATE sessions SET object_count = 0, event_count = 0")
     before = (catalog.read_bytes(), search.read_bytes())
     result, report = _invoke(cohort_store, tmp_path / "empty-fence.json")
     assert result.exit_code == 1
@@ -140,7 +140,7 @@ def test_newer_publication_uses_its_own_fence_without_moving_targets(cohort_stor
         connection.execute("UPDATE projector_state SET completed_revision = 20")
     with sqlite3.connect(search) as connection:
         connection.execute(
-            "UPDATE session_index SET generation_id = ?, desired_revision = 20, indexed_through = 20, event_count = 3", (replacement,)
+            "UPDATE sessions SET generation_id = ?, desired_revision = 20, indexed_through = 20, event_count = 3", (replacement,)
         )
     with _snapshot(search, deadline=deadline, lock_timeout=1) as s:
         with _snapshot(catalog, deadline=deadline, lock_timeout=1) as c:

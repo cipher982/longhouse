@@ -75,7 +75,7 @@ def test_initialize_database_rejects_old_sqlite(monkeypatch, tmp_path):
 
 
 def test_searchd_min_version_constant():
-    """searchd requires 3.43+: events_fts/searchable_fts set contentless_delete=1
+    """searchd requires 3.43+: events_fts sets contentless_delete=1
     (45cfa8cdf/b438d9bdd, 2026-09-24), an FTS5 option unsupported before then."""
     assert searchd_store.MIN_SQLITE_VERSION == (3, 43, 0)
 

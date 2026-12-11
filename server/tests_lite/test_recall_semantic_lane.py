@@ -318,7 +318,7 @@ async def test_semantic_recall_matches_times_out_gracefully(monkeypatch):
 @pytest.mark.asyncio
 async def test_semantic_recall_carries_live_rpc_coverage_watermark(monkeypatch):
     """Scoping is a SQL predicate (owner/project/provider/environment/recency)
-    against searchd's session_index, not an enumerated session id list.
+    against searchd's sessions table, not an enumerated session id list.
 
     A dense-only match -- one lexical search for this exact query text would
     never surface, which is the entire point of having a semantic lane --

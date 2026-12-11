@@ -214,85 +214,71 @@ def _search_state(path: Path, session_id: UUID) -> dict[str, object]:
     """Everything searchd serves for one session, minus clocks and row ids.
 
     Membership is compared as the published object set: an incremental store
-    keeps each object's row from the revision that added it, where a fresh one
-    adds every object at the current revision. Recent-lane rows are compared
-    on every column a query reads; ``indexed_through``, ``event_count`` and
-    ``source_commit_seq`` on those rows record the publication that wrote
-    them and are not served (queries read them from ``session_index``).
-    Archive ``events`` rows keep the scope (project, environment) they were
-    indexed under, before and after incremental publication; queries read
-    scope from ``session_index`` and the recent lane, so those columns are
-    left out here.
+    keeps each object's range from the revision that added it, where a fresh one
+    adds every object at the current revision. Events are compared on every
+    column a query reads, except the key's tie-break bits (the same time indexed
+    in a different order may take a different tie).
     """
 
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     key = str(session_id)
     try:
-        index = dict(connection.execute("SELECT * FROM session_index WHERE session_id = ?", (key,)).fetchone())
+        index = dict(connection.execute("SELECT * FROM sessions WHERE session_id = ?", (key,)).fetchone())
+        sid = index.pop("sid")
         index.pop("published_at")
         events = sorted(
             tuple(row)
             for row in connection.execute(
                 """
-                SELECT event_key, generation_id, source_object_id, record_ordinal, event_id, order_time_us,
-                       role, interaction_kind, title_eligible, provider
-                FROM events WHERE session_id = ?
+                SELECT o.object_id, e.record_ordinal, e.event_id, e.key >> 11, e.source_position, e.event_subordinal,
+                       e.role, e.interaction_kind, e.title_eligible, e.tool_name, e.branch_kind
+                FROM events e JOIN objects o ON o.oid = e.oid WHERE e.sid = ?
                 """,
-                (key,),
+                (sid,),
             )
         )
         objects = sorted(
             tuple(row)
             for row in connection.execute(
-                "SELECT object_id, generation_id, event_count, projection_hash FROM indexed_objects WHERE session_id = ?",
-                (key,),
+                """
+                SELECT object_id, generation_id, event_count, projection_hash, machine_id, opaque_source_id, source_epoch,
+                       user_messages, assistant_messages, tool_calls, is_sidechain
+                FROM objects WHERE sid = ?
+                """,
+                (sid,),
             )
         )
         membership = sorted(
             tuple(row)
             for row in connection.execute(
                 """
-                SELECT m.generation_id, m.object_id
-                FROM projection_membership m JOIN session_index s ON s.session_id = m.session_id
-                WHERE m.session_id = ? AND m.added_revision <= s.indexed_through
-                  AND (m.removed_revision IS NULL OR m.removed_revision > s.indexed_through)
+                SELECT o.generation_id, o.object_id
+                FROM objects o JOIN sessions s ON s.sid = o.sid
+                WHERE o.sid = ? AND o.added_revision <= s.indexed_through
+                  AND (o.removed_revision IS NULL OR o.removed_revision > s.indexed_through)
                 """,
-                (key,),
+                (sid,),
             )
         )
         lingering = connection.execute(
             """
-            SELECT COUNT(*) FROM projection_membership m JOIN session_index s ON s.session_id = m.session_id
-            WHERE m.session_id = ? AND (m.removed_revision <= s.indexed_through OR m.generation_id != s.generation_id)
+            SELECT COUNT(*) FROM objects o JOIN sessions s ON s.sid = o.sid
+            WHERE o.sid = ? AND (o.removed_revision <= s.indexed_through OR o.generation_id != s.generation_id)
             """,
-            (key,),
+            (sid,),
         ).fetchone()[0]
         assert lingering == 0, "publication left departed memberships behind"
-        searchable = sorted(
-            tuple(row)
-            for row in connection.execute(
-                """
-                SELECT s.event_id, s.source_object_id, s.record_ordinal, s.generation_id, s.order_time_us, s.role,
-                       s.tool_name, s.interaction_kind, s.title_eligible, s.owner_id, s.project, s.provider,
-                       s.environment, s.hidden_from_default_timeline, s.test_scope_visible,
-                       s.user_hidden_from_timeline, s.tombstoned
-                FROM searchable_events s WHERE s.session_id = ?
-                """,
-                (key,),
-            )
-        )
         fts_rows = connection.execute(
-            "SELECT COUNT(*) FROM searchable_fts WHERE rowid IN (SELECT fast_key FROM searchable_events WHERE session_id = ?)",
-            (key,),
+            "SELECT COUNT(*) FROM events_fts WHERE rowid IN (SELECT key FROM events WHERE sid = ?)",
+            (sid,),
         ).fetchone()[0]
         return {
             "index": index,
             "events": events,
             "objects": objects,
             "membership": membership,
-            "searchable": searchable,
-            "searchable_fts_rows": fts_rows,
+            "fts_rows": fts_rows,
         }
     finally:
         connection.close()
@@ -583,8 +569,7 @@ async def _served(client: CatalogClient, queries: list[dict[str, object]]) -> li
     served = []
     for query in queries:
         response = await client.call("search.query.v2", query)
-        expected_scope = "published_recent" if query["window_start_us"] is not None else "published_archive"
-        assert response["search_scope"] == expected_scope
+        assert response["search_scope"] == "published"
         results = response["results"]
         served.append(
             [
@@ -656,8 +641,8 @@ async def test_incremental_projection_matches_a_fresh_projection_through_appends
 
             built = await pass_and_compare("build")
             assert built["index"]["object_count"] == 30
-            # Objects older than the recent window stay out of the recent lane.
-            assert len(built["searchable"]) == 27 * 3
+            # Every object's events are in the one index, whatever their age.
+            assert len(built["events"]) == 30 * 3 and built["fts_rows"] == 30 * 3
 
             catalog.seal(30, "nebula appended")
             appended = await pass_and_compare("append")
@@ -680,7 +665,7 @@ async def test_incremental_projection_matches_a_fresh_projection_through_appends
 
             catalog.facts.update(user_hidden_from_timeline=True)
             hidden = await pass_and_compare("hide session")
-            assert hidden["searchable"] and all(row[-2] == 1 for row in hidden["searchable"])
+            assert hidden["events"] and hidden["index"]["user_hidden_from_timeline"] == 1
 
             catalog.facts.update(user_hidden_from_timeline=False)
             catalog.rerender()
@@ -688,7 +673,7 @@ async def test_incremental_projection_matches_a_fresh_projection_through_appends
 
             catalog.objects.clear()
             emptied = await pass_and_compare("every object gone")
-            assert emptied["membership"] == [] and emptied["events"] == [] and emptied["searchable"] == []
+            assert emptied["membership"] == [] and emptied["events"] == [] and emptied["fts_rows"] == 0
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -744,9 +729,9 @@ async def test_an_append_pass_writes_wal_in_proportion_to_the_new_object(tmp_pat
             catalog.seal(1_000, "pulsar appended")
             appended = await pass_frames()
             print(f"WAL frames: build={build} unchanged={unchanged} append_one_object={appended}")
-            # Nothing new: session_index and its owner index, nothing else.
+            # Nothing new: sessions and its owner index, nothing else.
             assert unchanged <= 4
-            # One 3-record object: its events, indexes and FTS rows, both lanes.
+            # One 3-record object: its events, indexes and FTS rows.
             assert appended <= 100
             assert appended * 50 < build
             recent = int((now - timedelta(days=1)).timestamp() * 1_000_000)

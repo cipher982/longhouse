@@ -36,7 +36,7 @@ def _unit(values):
 def _seed(connection, rows):
     for session_id, ordinal, vector, owner, project, provider, environment, started in rows:
         connection.execute(
-            "INSERT OR REPLACE INTO session_index("
+            "INSERT OR REPLACE INTO sessions("
             " session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,"
             " object_set_hash, event_count, user_messages, assistant_messages, tool_calls, is_sidechain,"
             " project, provider, environment, cwd, git_repo, started_at, published_at)"
@@ -94,7 +94,7 @@ def _reference_search(
 
     sql = (
         "SELECT e.session_id, e.embedding FROM episode_embeddings e "
-        "JOIN session_index s ON s.session_id=e.session_id "
+        "JOIN sessions s ON s.session_id=e.session_id "
         "AND s.generation_id=e.generation_id AND s.indexed_through=e.revision "
         "WHERE e.model=? AND e.dims=? AND e.owner_id=? AND s.owner_id=?"
     )
@@ -235,11 +235,9 @@ def test_include_test_dense_scope_never_promotes_worker_hidden_session(tmp_path)
     index, connection = _index(tmp_path, rows)
     try:
         connection.execute(
-            "UPDATE session_index SET hidden_from_default_timeline = 1, test_scope_visible = 1 WHERE session_id = 'ordinary-test'"
+            "UPDATE sessions SET hidden_from_default_timeline = 1, test_scope_visible = 1 WHERE session_id = 'ordinary-test'"
         )
-        connection.execute(
-            "UPDATE session_index SET hidden_from_default_timeline = 1, test_scope_visible = 0 WHERE session_id = 'worker-test'"
-        )
+        connection.execute("UPDATE sessions SET hidden_from_default_timeline = 1, test_scope_visible = 0 WHERE session_id = 'worker-test'")
         connection.commit()
         index.load(connection)
 
@@ -323,7 +321,7 @@ def test_superseded_generation_cannot_rank(tmp_path):
         assert index.size == 1
         # The session republishes under a new generation; the vector still
         # points at the old one.
-        connection.execute("UPDATE session_index SET generation_id = 'g-new' WHERE session_id = 's1'")
+        connection.execute("UPDATE sessions SET generation_id = 'g-new' WHERE session_id = 's1'")
         connection.commit()
         index.load(connection)
         assert index.size == 0
@@ -339,7 +337,7 @@ def test_superseded_revision_cannot_rank(tmp_path):
     index, connection = _index(tmp_path, rows)
     try:
         assert index.size == 1
-        connection.execute("UPDATE session_index SET indexed_through = 2, desired_revision = 2 WHERE session_id = 's1'")
+        connection.execute("UPDATE sessions SET indexed_through = 2, desired_revision = 2 WHERE session_id = 's1'")
         connection.commit()
         index.load(connection)
         assert index.size == 0
@@ -445,10 +443,10 @@ def test_matches_the_sql_path_on_random_corpora(tmp_path):
             "UPDATE episode_embeddings SET embedding = ? WHERE session_id = 's1'",
             (_unit([0, 0, 0, 1]).tobytes(),),
         )
-        connection.execute("UPDATE session_index SET project = 'other', environment = 'local' WHERE session_id = 's3'")
+        connection.execute("UPDATE sessions SET project = 'other', environment = 'local' WHERE session_id = 's3'")
         connection.execute("DELETE FROM episode_embeddings WHERE session_id = 's2'")
         connection.execute("DELETE FROM embedding_publications WHERE session_id = 's2'")
-        connection.execute("DELETE FROM session_index WHERE session_id = 's2'")
+        connection.execute("DELETE FROM sessions WHERE session_id = 's2'")
         connection.commit()
         index.load(connection)
         assert_equivalent()
@@ -528,11 +526,11 @@ def test_incremental_refresh_matches_full_load_after_mutations_and_restart(tmp_p
         index.refresh_session(connection, "keep")
 
         # Both filtering-only mutations must replace the session metadata.
-        connection.execute("UPDATE session_index SET user_hidden_from_timeline = 1 WHERE session_id = 'hidden'")
-        connection.execute("UPDATE session_index SET tombstoned = 1 WHERE session_id = 'appended'")
+        connection.execute("UPDATE sessions SET user_hidden_from_timeline = 1 WHERE session_id = 'hidden'")
+        connection.execute("UPDATE sessions SET tombstoned = 1 WHERE session_id = 'appended'")
         connection.execute("DELETE FROM episode_embeddings WHERE session_id = 'deleted'")
         connection.execute("DELETE FROM embedding_publications WHERE session_id = 'deleted'")
-        connection.execute("DELETE FROM session_index WHERE session_id = 'deleted'")
+        connection.execute("DELETE FROM sessions WHERE session_id = 'deleted'")
         connection.commit()
         for session_id in ("hidden", "appended", "deleted"):
             index.refresh_session(connection, session_id)
@@ -559,7 +557,7 @@ def test_slot_reuse_after_delete_never_returns_the_old_session(tmp_path):
     try:
         connection.execute("DELETE FROM episode_embeddings WHERE session_id = 'old'")
         connection.execute("DELETE FROM embedding_publications WHERE session_id = 'old'")
-        connection.execute("DELETE FROM session_index WHERE session_id = 'old'")
+        connection.execute("DELETE FROM sessions WHERE session_id = 'old'")
         connection.commit()
         index.refresh_session(connection, "old")
         _seed(connection, [("new", 0, [1, 0, 0, 0], "42", "zerg", "claude", "local", "2026-07-02")])
@@ -637,7 +635,7 @@ def test_incremental_refresh_keeps_missing_session_ids(tmp_path):
     index, connection = _index(tmp_path, [("ready", 0, [1, 0, 0, 0], "42", "zerg", "claude", "local", "2026-07-01")])
     try:
         connection.execute(
-            """INSERT INTO session_index(session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,
+            """INSERT INTO sessions(session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,
                object_set_hash, event_count, user_messages, assistant_messages, tool_calls, is_sidechain, project, provider,
                environment, started_at, published_at)
                VALUES ('missing', 'g-missing', '42', 1, 1, 1, 'h', 1, 1, 1, 0, 0, 'zerg', 'claude', 'local', '2026-07-02', '2026-07-02')"""
@@ -669,7 +667,7 @@ def test_concurrent_queries_only_observe_complete_before_or_after_slots(tmp_path
     try:
         connection.execute("DELETE FROM episode_embeddings WHERE session_id = 'old'")
         connection.execute("DELETE FROM embedding_publications WHERE session_id = 'old'")
-        connection.execute("DELETE FROM session_index WHERE session_id = 'old'")
+        connection.execute("DELETE FROM sessions WHERE session_id = 'old'")
         connection.commit()
         index.refresh_session(connection, "old")
         _seed(connection, [("new", 0, [0, 1, 0, 0], "42", "zerg", "claude", "local", "2026-07-02")])
@@ -697,7 +695,7 @@ def test_device_scope_is_before_top_k_and_metadata_refresh_preserves_vectors(tmp
     try:
         connection.execute(
             """
-            UPDATE session_index
+            UPDATE sessions
             SET device_id = CASE session_id
                 WHEN 'other-device' THEN 'spruce'
                 WHEN 'target-device' THEN 'cinder'
@@ -715,7 +713,7 @@ def test_device_scope_is_before_top_k_and_metadata_refresh_preserves_vectors(tmp
         ]
 
         before = connection.execute("SELECT embedding FROM episode_embeddings WHERE session_id = 'target-device'").fetchone()["embedding"]
-        connection.execute("UPDATE session_index SET device_id = 'olive' WHERE session_id = 'target-device'")
+        connection.execute("UPDATE sessions SET device_id = 'olive' WHERE session_id = 'target-device'")
         connection.commit()
         index.refresh_session(connection, "target-device")
         assert index.search(_unit([1, 0, 0, 0]), owner_id="42", device_id="cinder", limit=1) == []
@@ -728,26 +726,20 @@ def test_device_scope_is_before_top_k_and_metadata_refresh_preserves_vectors(tmp
         connection.close()
 
 
-def test_old_dense_rows_fall_back_to_retained_storage_machine(tmp_path):
+def test_sessions_without_a_device_fall_back_to_their_object_machine(tmp_path):
     index, connection = _index(
         tmp_path,
         [("legacy", 0, [1, 0, 0, 0], "42", "zerg", "claude", "local", "2026-07-01")],
     )
     try:
+        sid = connection.execute("SELECT sid FROM sessions WHERE session_id = 'legacy'").fetchone()["sid"]
         connection.execute(
             """
-            INSERT INTO events(
-                event_key, session_id, generation_id, source_object_id, record_ordinal, event_id,
-                order_time_us, opaque_source_id, source_epoch, source_position, event_subordinal,
-                role, tool_name, tool_call_id, thread_id, branch_kind, provider, interaction_kind,
-                title_eligible, machine_id, project, environment, cwd, git_repo
-            ) VALUES (
-                'legacy-event-key', 'legacy', 'g-legacy', 'legacy-object', 0, 'legacy-event',
-                1, 'legacy-source', 'legacy-epoch', '00000000000000000001', 0,
-                'user', NULL, NULL, NULL, 'root', 'codex', 'durable_user_message',
-                1, 'cinder', 'zerg', 'local', NULL, NULL
-            )
-            """
+            INSERT INTO objects(object_id, sid, generation_id, machine_id, opaque_source_id, source_epoch,
+                                event_count, projection_hash, indexed_at, added_revision)
+            VALUES ('legacy-object', ?, 'g-legacy', 'cinder', 'legacy-source', 'legacy-epoch', 1, 'h', 'now', 1)
+            """,
+            (sid,),
         )
         connection.commit()
         index.load(connection)
@@ -759,7 +751,7 @@ def test_old_dense_rows_fall_back_to_retained_storage_machine(tmp_path):
 
 def test_incremental_refresh_avoids_full_matrix_copy_and_full_table_scan(tmp_path):
     """Steady-state refresh_session must mutate inactive slots in place and
-    reuse incremental publication counters without scanning all of session_index."""
+    reuse incremental publication counters without scanning all of sessions."""
     index, connection = _index(
         tmp_path,
         [("existing", 0, [1, 0, 0, 0], "42", "zerg", "claude", "local", "2026-07-01")],
@@ -794,7 +786,7 @@ def test_incremental_refresh_avoids_full_matrix_copy_and_full_table_scan(tmp_pat
         # A non-refreshing session publication (e.g. search.index.publish.v2) synced via
         # sync_session_publication must keep counts exact for the next refresh_session.
         connection.execute(
-            """INSERT INTO session_index(session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,
+            """INSERT INTO sessions(session_id, generation_id, owner_id, desired_revision, indexed_through, object_count,
                object_set_hash, event_count, user_messages, assistant_messages, tool_calls, is_sidechain, project, provider,
                environment, started_at, published_at)
                VALUES ('pending', 'g-pending', '42', 1, 1, 1, 'h', 1, 1, 1, 0, 0, 'zerg', 'claude', 'local', '2026-07-03', '2026-07-03')"""

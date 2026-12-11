@@ -31,10 +31,10 @@ from zerg.searchd.server import _embedding_write_params
 from zerg.searchd.store import _CANDIDATE_CEILING
 from zerg.searchd.store import _CONTEXT_AFTER_SQL
 from zerg.searchd.store import _CONTEXT_BEFORE_SQL
+from zerg.searchd.store import _CONTEXT_TARGET_BY_POSITION_SQL
 from zerg.searchd.store import _CONTEXT_TARGET_SQL
 from zerg.searchd.store import _EVENT_COUNTS_SQL
 from zerg.searchd.store import _SEARCH_SQL
-from zerg.searchd.store import _SEARCHABLE_SEARCH_SQL
 from zerg.searchd.store import _SESSION_OBJECT_COUNTS_SQL
 from zerg.searchd.store import SCHEMA_GENERATION
 from zerg.searchd.store import SearchStore
@@ -550,7 +550,7 @@ def test_recall_context_drops_tool_output_and_reports_pre_cap_truncation(tmp_pat
             git_repo=None,
             started_at=datetime.now(UTC).isoformat(),
         )
-        event_id = connection.execute("SELECT id FROM events WHERE session_id = ?", (session_id,)).fetchone()[0]
+        event_id = connection.execute("SELECT key FROM events").fetchone()[0]
         result = store.recall_context(
             owner_id="42",
             session_id=session_id,
@@ -875,7 +875,7 @@ def test_searchd_rebuilds_an_incompatible_disposable_store(tmp_path):
         meta = rebuilt.execute("SELECT schema_version, schema_generation FROM search_meta").fetchone()
         assert tuple(meta) == (1, SCHEMA_GENERATION)
         assert rebuilt.execute("SELECT store_id FROM search_meta").fetchone()[0] != previous_store_id
-        assert rebuilt.execute("SELECT COUNT(*) FROM session_index").fetchone()[0] == 0
+        assert rebuilt.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
     finally:
         rebuilt.close()
 
@@ -931,6 +931,54 @@ def test_corrupt_store_is_discarded_without_carrying_anything(tmp_path):
     assert not any(tmp_path.glob("search.db.previous*"))
 
 
+def test_a_previous_generation_store_is_discarded_and_its_embeddings_carry_over(tmp_path):
+    """The v6 layout (session_index, searchable lane, string event keys) is not migrated."""
+
+    path = tmp_path / "search.db"
+    old = sqlite3.connect(path)
+    old.executescript(
+        """
+        CREATE TABLE search_meta (
+            singleton INTEGER PRIMARY KEY CHECK (singleton = 1), schema_version INTEGER NOT NULL,
+            schema_generation TEXT NOT NULL, store_id TEXT NOT NULL, updated_at TEXT NOT NULL, fts_analyzed_pages INTEGER
+        );
+        INSERT INTO search_meta VALUES (1, 1, 'searchd-v6-render-references-time-ordered-fast-fts',
+            '11111111-1111-4111-8111-111111111111', '2026-12-01T00:00:00+00:00', NULL);
+        CREATE TABLE session_index (session_id TEXT PRIMARY KEY, generation_id TEXT NOT NULL);
+        INSERT INTO session_index VALUES ('s', 'g');
+        CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_key TEXT NOT NULL UNIQUE, session_id TEXT);
+        CREATE TABLE searchable_events (source_event_id INTEGER PRIMARY KEY, fast_key INTEGER NOT NULL UNIQUE);
+        CREATE TABLE projection_membership (session_id TEXT, object_id TEXT, PRIMARY KEY(session_id, object_id));
+        CREATE TABLE indexed_objects (object_id TEXT PRIMARY KEY);
+        CREATE TABLE episode_embeddings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, owner_id TEXT NOT NULL, generation_id TEXT NOT NULL,
+            revision INTEGER NOT NULL, episode_ordinal INTEGER NOT NULL, event_index_start INTEGER, event_index_end INTEGER,
+            start_order_time_us INTEGER, model TEXT NOT NULL, dims INTEGER NOT NULL, content_hash TEXT NOT NULL,
+            embedding BLOB NOT NULL, updated_at TEXT NOT NULL, UNIQUE(session_id, episode_ordinal, model)
+        );
+        INSERT INTO episode_embeddings(session_id, owner_id, generation_id, revision, episode_ordinal, start_order_time_us,
+            model, dims, content_hash, embedding, updated_at)
+        VALUES ('s', '42', 'g', 1, 0, 1000, 'm', 2, 'h0', X'0000803F00000000', '2026-08-01T00:00:00+00:00');
+        """
+    )
+    old.commit()
+    old.close()
+
+    rebuilt = open_search_database(path)
+    try:
+        assert rebuilt.execute("SELECT schema_generation FROM search_meta").fetchone()[0] == "searchd-v7-narrow-time-keyed"
+        tables = {row[0] for row in rebuilt.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        assert {"sessions", "objects", "events", "events_fts"} <= tables
+        assert tables.isdisjoint(
+            {"session_index", "searchable_events", "searchable_events_fts", "projection_membership", "indexed_objects"}
+        )
+        assert "event_key" not in {row[1] for row in rebuilt.execute("PRAGMA table_info(events)")}
+        assert [tuple(row) for row in rebuilt.execute("SELECT session_id, content_hash FROM episode_embeddings")] == [("s", "h0")]
+    finally:
+        rebuilt.close()
+    assert not any(tmp_path.glob("search.db.previous*"))
+
+
 def test_contentless_delete_fts_round_trips_phrase_near_and_bm25(tmp_path):
     """The bootstrapped SQLite used by the image must support contentless-delete."""
 
@@ -958,44 +1006,10 @@ def test_contentless_delete_fts_round_trips_phrase_near_and_bm25(tmp_path):
             order_time_us=int(datetime.now(UTC).timestamp() * 1_000_000),
         )
         assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'scope'").fetchone()[0] == 1
-        assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'scope'").fetchone()[0] == 1
         store.delete_session(session_id=session_id)
         assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'scope'").fetchone()[0] == 0
-        assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'scope'").fetchone()[0] == 0
     finally:
         connection.close()
-
-
-def test_nullable_episode_column_is_added_without_discarding_the_store(tmp_path):
-    """Adding a nullable locator must not cost a full re-index and re-embed.
-
-    On the real corpus a discard means republishing 22k sessions into a 17GB
-    index and re-embedding 82k episodes, all to add one integer that old rows
-    are allowed to be missing. Old rows without a locator report unavailable
-    evidence, which is honest; losing them is not.
-    """
-    path = tmp_path / "search.db"
-    connection = open_search_database(path)
-    store_id = connection.execute("SELECT store_id FROM search_meta").fetchone()[0]
-    connection.execute("ALTER TABLE episode_embeddings DROP COLUMN start_order_time_us")
-    connection.execute(
-        """
-        INSERT INTO episode_embeddings(
-            session_id, owner_id, generation_id, revision, episode_ordinal,
-            event_index_start, event_index_end, model, dims, content_hash, embedding, updated_at
-        ) VALUES ('s', '42', 'g', 1, 0, 0, 1, 'm', 2, 'h', X'0000', '2026-08-01T00:00:00+00:00')
-        """
-    )
-    connection.commit()
-    connection.close()
-
-    upgraded = open_search_database(path)
-    try:
-        assert upgraded.execute("SELECT store_id FROM search_meta").fetchone()[0] == store_id
-        row = upgraded.execute("SELECT episode_ordinal, start_order_time_us FROM episode_embeddings").fetchone()
-        assert tuple(row) == (0, None)
-    finally:
-        upgraded.close()
 
 
 def test_episode_embeddings_deduplicate_exact_replays(tmp_path):
@@ -1007,7 +1021,7 @@ def test_episode_embeddings_deduplicate_exact_replays(tmp_path):
     try:
         connection.execute(
             """
-            INSERT INTO session_index (
+            INSERT INTO sessions (
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages, assistant_messages,
                 tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,
@@ -1102,7 +1116,7 @@ def test_episode_embeddings_refresh_revision_on_unchanged_hash(tmp_path):
     try:
         connection.execute(
             """
-            INSERT INTO session_index (
+            INSERT INTO sessions (
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages, assistant_messages,
                 tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,
@@ -1124,7 +1138,7 @@ def test_episode_embeddings_refresh_revision_on_unchanged_hash(tmp_path):
         ) == {"written": 1, "skipped": 0}
 
         connection.execute(
-            "UPDATE session_index SET desired_revision = 2, indexed_through = 2 WHERE session_id = ?",
+            "UPDATE sessions SET desired_revision = 2, indexed_through = 2 WHERE session_id = ?",
             (session_id,),
         )
         assert store.read_episode_embedding_hashes(
@@ -1329,7 +1343,7 @@ def test_complete_write_preserves_untouched_episodes_via_desired_ordinals(tmp_pa
     try:
         connection.execute(
             """
-            INSERT INTO session_index (
+            INSERT INTO sessions (
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages, assistant_messages,
                 tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,
@@ -1408,7 +1422,7 @@ def test_complete_write_without_desired_ordinals_still_prunes_stale_rows(tmp_pat
     try:
         connection.execute(
             """
-            INSERT INTO session_index (
+            INSERT INTO sessions (
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages, assistant_messages,
                 tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,
@@ -1470,21 +1484,66 @@ def test_complete_write_without_desired_ordinals_still_prunes_stale_rows(tmp_pat
         connection.close()
 
 
-def test_session_object_counts_use_session_generation_index(tmp_path):
+def _plan(connection, sql, params=()):
+    return [str(row[3]) for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+
+
+def _traced_statements(connection, action):
+    """Run `action` and return the SELECT statements it executed, parameters inlined."""
+
+    statements: list[str] = []
+    connection.set_trace_callback(lambda sql: statements.append(sql) if sql.lstrip().upper().startswith(("SELECT", "WITH")) else None)
+    try:
+        action()
+    finally:
+        connection.set_trace_callback(None)
+    return statements
+
+
+def _dogfood_statistics(connection) -> None:
+    """Statistics shaped like david010's store, so plans are the ones production would pick."""
+
+    connection.execute("ANALYZE")
+    connection.execute("DELETE FROM sqlite_stat1")
+    connection.executemany(
+        "INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES (?, ?, ?)",
+        [
+            ("sessions", "ix_sessions_owner_revision", "31000 31000 1 1"),
+            ("sessions", "sqlite_autoindex_sessions_1", "31000 1"),
+            ("objects", "ix_objects_session", "305000 10 1"),
+            ("objects", "sqlite_autoindex_objects_1", "305000 1"),
+            ("events", "ix_events_session", "5983271 190 1"),
+            ("events", "sqlite_autoindex_events_1", "5983271 20 1"),
+        ],
+    )
+    connection.execute("ANALYZE sqlite_schema")
+
+
+def _no_full_scan(details, *, allowed=()):
+    """Plan steps that read a whole events/sessions/objects table; `allowed` names aliases the query walks end to end."""
+
+    return [
+        d
+        for d in details
+        if d.split(" ")[0] == "SCAN"
+        and d.split(" ")[1] in {"e", "s", "o", "events", "sessions", "objects"}
+        and d.split(" ")[1] not in allowed
+    ]
+
+
+def test_session_object_counts_use_object_indexes(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
     try:
-        plan = connection.execute(
-            f"EXPLAIN QUERY PLAN {_SESSION_OBJECT_COUNTS_SQL}",
-            (7, 7, "session", "generation"),
-        ).fetchall()
-        details = [str(row[3]) for row in plan]
-        assert not any(detail == "SCAN e" for detail in details)
-        assert any("ix_search_events_session_generation_order" in detail for detail in details)
+        _dogfood_statistics(connection)
+        details = _plan(connection, _SESSION_OBJECT_COUNTS_SQL, (1, "generation", 7, 7))
+        assert not _no_full_scan(details, allowed=("o",)), details
+        assert any("ix_objects_session" in detail and "sid=?" in detail for detail in details), details
+        assert any("e USING" in detail and "autoindex" in detail and "oid=?" in detail for detail in details), details
     finally:
         connection.close()
 
 
-def test_recall_context_walks_the_session_order_index_without_a_sort(tmp_path):
+def test_recall_context_walks_the_session_key_index_without_a_sort(tmp_path):
     """A card's anchor and neighbours are one index range, not a sort of the session's later events.
 
     The OR-spelled position predicate planned a MULTI-INDEX OR plus a temp B-tree over every later event, which took
@@ -1493,181 +1552,171 @@ def test_recall_context_walks_the_session_order_index_without_a_sort(tmp_path):
 
     connection = open_search_database(tmp_path / "search.db")
     try:
+        _dogfood_statistics(connection)
         statements = {
             "target": (_CONTEXT_TARGET_SQL, (1, "session", "generation", "42")),
-            "before": (_CONTEXT_BEFORE_SQL, ("session", "generation", "42", 0, "key", 3)),
-            "after": (_CONTEXT_AFTER_SQL, ("session", "generation", "42", 0, "key", 3)),
+            "position": (_CONTEXT_TARGET_BY_POSITION_SQL, ("session", "generation", "42", 0)),
+            "before": (_CONTEXT_BEFORE_SQL, ("session", "generation", "42", 5, 3)),
+            "after": (_CONTEXT_AFTER_SQL, ("session", "generation", "42", 5, 3)),
         }
         for name, (sql, params) in statements.items():
-            details = [str(row[3]) for row in connection.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()]
+            details = _plan(connection, sql, params)
             assert not any("TEMP B-TREE" in detail or "MULTI-INDEX OR" in detail for detail in details), (name, details)
+            assert not _no_full_scan(details), (name, details)
             # The position must bound the index range itself; without it the walk covers the whole session.
-            assert any("ix_search_events_session_generation_order" in detail and "order_time_us" in detail for detail in details), (
-                name,
-                details,
-            )
+            assert any("ix_events_session" in detail and "key" in detail and "sid=?" in detail for detail in details), (name, details)
     finally:
         connection.close()
 
 
-def test_archive_search_uses_fts_rank_top_k_without_temp_sort(tmp_path):
+def test_search_walks_fts_rowids_newest_first_with_the_window_as_a_rowid_range(tmp_path):
+    """The walk must stop at its rowid-descending candidate limit, and a window bounds that same rowid."""
+
     connection = open_search_database(tmp_path / "search.db")
     try:
-        plan = connection.execute(
-            f"EXPLAIN QUERY PLAN {_SEARCH_SQL}",
-            ("search db", "42", None, None, 0, 0, None, None, None, None, None, None, None, None, None, None, 10),
-        ).fetchall()
-        details = [str(row[3]) for row in plan]
-        assert any("events_fts" in detail and "VIRTUAL TABLE INDEX 32:" in detail for detail in details)
-        assert not any("TEMP B-TREE FOR ORDER BY" in detail for detail in details)
+        _dogfood_statistics(connection)
+        params = ("search db", "42", None, None, 0, 0, None, None, None, None, None, None, 1 << 40, (1 << 63) - 1, _CANDIDATE_CEILING, 10)
+        details = _plan(connection, _SEARCH_SQL, params)
+        # 192: rowid-descending order; the bounds on the FTS rowid are part of the walk itself.
+        walk = [detail for detail in details if "events_fts" in detail and "VIRTUAL TABLE INDEX" in detail]
+        assert walk and all("192:" in detail for detail in walk), details
+        assert not any("TEMP B-TREE FOR ORDER BY" in detail and "events_fts" in detail for detail in details), details
+        # Every filter reaches its row by primary key: event, then session, then object.
+        assert any(detail.startswith("SEARCH e USING INTEGER PRIMARY KEY") for detail in details), details
+        assert any(detail.startswith("SEARCH s USING INTEGER PRIMARY KEY") for detail in details), details
+        assert any(detail.startswith("SEARCH o USING INTEGER PRIMARY KEY") for detail in details), details
+        assert not _no_full_scan(details), details
+        walk_sql, _, _ = _SEARCH_SQL.partition("), session_best AS (")
+        assert "LEFT JOIN" not in walk_sql
+        assert "events_fts.rowid >= ?" in walk_sql and "events_fts.rowid < ?" in walk_sql
     finally:
         connection.close()
 
 
-def test_searchable_search_uses_time_ordered_fts_rowids_for_early_exit(tmp_path):
-    """The fast FTS walk must stop at its rowid-descending candidate limit."""
-
+def test_worklog_reads_a_key_range_not_every_session(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
     try:
-        plan = connection.execute(
-            f"EXPLAIN QUERY PLAN {_SEARCHABLE_SEARCH_SQL}",
-            (
-                "search db",
-                "42",
-                None,
-                None,
-                0,
-                0,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                (1 << 63) - 1,
-                _CANDIDATE_CEILING,
-                10,
-            ),
-        ).fetchall()
-        details = [str(row[3]) for row in plan]
-        # 192: rowid-descending order; `<`: the chunk cursor bounds the FTS walk itself.
-        assert any("searchable_fts" in detail and "VIRTUAL TABLE INDEX 192:" in detail and "<" in detail for detail in details), details
-        walk, _, _ = _SEARCHABLE_SEARCH_SQL.partition("), top AS (")
-        assert "LEFT JOIN events" not in walk, "the fast walk must not read a wide archive row per candidate"
-        # The FTS match scan is a rowid-descending early-exit walk with the
-        # eligibility join inside it; any remaining sorts only rank the bounded
-        # candidate set (their count varies across SQLite versions).
-        assert any("fast_key=?" in detail for detail in details)
+        now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+        for _ in range(3):
+            _publish_visibility_fixture(
+                store, session_id=str(uuid4()), environment="local", hidden=False, test_scope_visible=False, order_time_us=now_us
+            )
+        window = {"owner_id": "42", "window_start_us": now_us - 10, "window_end_us": now_us + 10, "include_test": False}
+        _dogfood_statistics(connection)
+        for method in (store._worklog_sessions, store._worklog_events):
+            statements = _traced_statements(connection, lambda method=method: method(cursor=None, limit=10, **window))
+            assert statements
+            for statement in statements:
+                details = _plan(connection, statement)
+                assert not _no_full_scan(details), (method.__name__, details)
+                assert any(detail.startswith("SEARCH e USING INTEGER PRIMARY KEY") and "rowid>?" in detail for detail in details), details
     finally:
         connection.close()
 
 
-def test_fast_search_filters_before_the_candidate_cap(tmp_path, monkeypatch):
-    # Newer matches from another project must not crowd every eligible hit out
-    # of the capped walk and leave an "exact" empty page.
-    from zerg.searchd import store as store_module
+def test_candidate_walk_and_filters_never_read_event_text(tmp_path):
+    """The walk reads narrow integer-keyed rows; text lives only in the render objects and the FTS index."""
 
-    monkeypatch.setattr(store_module, "_CANDIDATE_CEILING", 5)
     connection = open_search_database(tmp_path / "search.db")
     try:
-        now_us = 1_800_000_000_000_000
-        sessions = [("zerg-old", "zerg", now_us - 1_000)] + [(f"other-{index}", "other", now_us + index) for index in range(30)]
-        for event_id, (session_id, project, order_time_us) in enumerate(sessions, start=1):
-            fast_key = order_time_us << 11
-            connection.execute(
-                "INSERT INTO session_index(session_id, generation_id, owner_id, desired_revision, indexed_through, "
-                "object_count, object_set_hash, event_count, user_messages, assistant_messages, tool_calls, "
-                "is_sidechain, project, provider, environment, started_at, published_at) "
-                "VALUES (?, 'g', '42', 1, 1, 1, 'h', 1, 0, 1, 0, 0, ?, 'codex', 'local', '2026-09-24', '2026-09-24')",
-                (session_id, project),
+        for table in ("events", "objects", "sessions"):
+            columns = {str(row[1]) for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+            assert not columns & {"content_text", "tool_output_text", "tool_input_text"}, table
+        event_columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(events)").fetchall()}
+        # No per-event copy of anything the session or object already says.
+        assert not event_columns & {
+            "event_key",
+            "session_id",
+            "generation_id",
+            "opaque_source_id",
+            "source_epoch",
+            "cwd",
+            "git_repo",
+            "project",
+            "environment",
+            "machine_id",
+            "provider",
+            "order_time_us",
+        }, event_columns
+        assert {str(row[1]) for row in connection.execute("PRAGMA index_list(events)")} >= {"ix_events_session"}
+        assert len(connection.execute("PRAGMA index_list(events)").fetchall()) == 2  # (sid, key) and UNIQUE(oid, record_ordinal)
+    finally:
+        connection.close()
+
+
+def test_a_window_is_a_rowid_range_that_includes_events_indexed_late(tmp_path):
+    """An old event indexed after newer ones keeps its own time as its key: it sorts and filters by that time."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    try:
+        day = 86_400_000_000
+        base = 1_800_000_000_000_000
+        sessions = {}
+        # Newest first, as a newest-first rebuild indexes: the oldest session lands last.
+        for name, order_time_us in (("new", base), ("mid", base - 10 * day), ("old", base - 40 * day)):
+            session_id = str(uuid4())
+            sessions[name] = session_id
+            _publish_visibility_fixture(
+                store,
+                session_id=session_id,
+                environment="local",
+                hidden=False,
+                test_scope_visible=False,
+                order_time_us=order_time_us,
+                text="late needle",
             )
-            connection.execute(
-                "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment, "
-                "order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id, role, "
-                "tool_name, indexed_through, event_count) "
-                "VALUES (?, ?, '42', ?, 'codex', 'local', ?, ?, 'g', 'o', 0, ?, 'assistant', NULL, 1, 1)",
-                (event_id, fast_key, project, order_time_us, session_id, str(event_id)),
-            )
-            connection.execute("INSERT INTO searchable_fts(rowid, content_text) VALUES (?, 'needle')", (fast_key,))
-        connection.commit()
-        store = SearchStore(connection)
-        result = store.search(
-            query="needle",
-            owner_id="42",
-            project="zerg",
-            provider=None,
-            environment=None,
-            window_start_us=now_us - 10_000_000,
-            window_end_us=None,
-            limit=5,
-            include_snippets=False,
+        keys = {
+            name: connection.execute(
+                "SELECT MIN(e.key) FROM events e JOIN sessions s ON s.sid = e.sid WHERE s.session_id = ?", (session_id,)
+            ).fetchone()[0]
+            for name, session_id in sessions.items()
+        }
+        assert keys["old"] < keys["mid"] < keys["new"]
+        assert keys["old"] >> 11 == base - 40 * day and keys["new"] >> 11 == base
+
+        def found(**window):
+            result = store.search(**{**_search_params("needle"), **window})
+            return [row["session_id"] for row in result["results"]]
+
+        assert found() == [sessions["new"], sessions["mid"], sessions["old"]]
+        assert found(window_start_us=base - 20 * day) == [sessions["new"], sessions["mid"]]
+        assert found(window_end_us=base - 20 * day) == [sessions["old"]]
+        assert found(window_start_us=base - 50 * day, window_end_us=base - 30 * day) == [sessions["old"]]
+        assert found(window_start_us=base - 30 * day, window_end_us=base - 20 * day) == []
+        # The window's end is exclusive and its start inclusive, to the microsecond.
+        assert found(window_start_us=base - 40 * day, window_end_us=base - 40 * day + 1) == [sessions["old"]]
+        assert found(window_start_us=base - 40 * day + 2, window_end_us=base - 10 * day) == []
+        # The same window bounds the worklog.
+        old_day = store._worklog_sessions(
+            owner_id="42", window_start_us=base - 41 * day, window_end_us=base - 39 * day, include_test=False, cursor=None, limit=10
         )
-        assert [row["session_id"] for row in result["results"]] == ["zerg-old"]
-        assert result["ranking_scope"] == "exact"
+        assert [row["session_id"] for row in old_day["items"]] == [sessions["old"]]
     finally:
         connection.close()
 
 
-def test_searchable_candidate_order_uses_event_time_after_newest_first_rebuild(tmp_path):
+def test_events_at_one_microsecond_get_distinct_keys_and_keep_their_time(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
     try:
-        # A newest-first projector may insert the newer event first. Its explicit
-        # fast key, rather than insertion order, keeps the FTS walk newest-first.
-        for event_id, order_time_us in ((1, 2_000), (2, 1_000)):
-            fast_key = order_time_us << 11
-            connection.execute(
-                "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment, order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id, role, tool_name, indexed_through, event_count) "
-                "VALUES (?, ?, '42', NULL, 'codex', 'local', ?, ?, 'g', 'o', 0, ?, 'assistant', NULL, 1, 1)",
-                (event_id, fast_key, order_time_us, f"session-{event_id}", str(event_id)),
-            )
-            connection.execute("INSERT INTO searchable_fts(rowid, content_text) VALUES (?, 'needle')", (fast_key,))
-        rows = connection.execute(
-            "SELECT e.session_id FROM searchable_fts JOIN searchable_events e ON e.fast_key = searchable_fts.rowid "
-            "WHERE searchable_fts MATCH 'needle' AND e.owner_id = '42' ORDER BY searchable_fts.rowid DESC LIMIT 2"
-        ).fetchall()
-        assert [row[0] for row in rows] == ["session-1", "session-2"]
-    finally:
-        connection.close()
-
-
-def test_candidate_walk_never_touches_event_text(tmp_path):
-    """The walk must read narrow metadata rows, not rows carrying event text.
-
-    Filter columns total ~20 bytes, but when they shared a row with content_text
-    and tool_output_text the walk had to touch ~2.4 KB records to reach them. A
-    broad query faulted 36-93 MB of page cache to return 5 results, which on a
-    volume where a random read costs 600 us is seconds, not milliseconds.
-    """
-
-    connection = open_search_database(tmp_path / "search.db")
-    try:
-        metadata_columns = {str(row[1]) for row in connection.execute("PRAGMA table_info(searchable_events)").fetchall()}
-        assert "content_text" not in metadata_columns
-        assert "tool_output_text" not in metadata_columns
-
-        candidate_sql, _, _ = _SEARCHABLE_SEARCH_SQL.partition("), top AS (")
-        assert "searchable_text" not in candidate_sql, "candidate walk must not join the text table"
-
-        # Deleting metadata must retire the text and its FTS entry with it, so
-        # the four call sites that delete from searchable_events stay correct
-        # without knowing the tables were split.
+        first = store._allocate_fast_key(5_000)
         connection.execute(
-            "INSERT INTO searchable_events(source_event_id, fast_key, owner_id, project, provider, environment,"
-            " order_time_us, session_id, generation_id, source_object_id, record_ordinal, event_id,"
-            " role, tool_name, indexed_through, event_count)"
-            " VALUES (1, 2048, '42', NULL, 'codex', 'local', 1, 's', 'g', 'o', 0, 'e', 'user', NULL, 1, 1)"
+            "INSERT INTO events(key, sid, oid, record_ordinal, source_position, event_subordinal, role, event_id)"
+            " VALUES (?, 1, 1, 0, 0, 0, 'user', 'a')",
+            (first,),
         )
-        connection.execute("DELETE FROM searchable_events WHERE source_event_id = 1")
-        assert connection.execute("SELECT COUNT(*) FROM searchable_events").fetchone()[0] == 0
+        second = store._allocate_fast_key(5_000)
+        assert (first >> 11, second >> 11) == (5_000, 5_000)
+        assert first != second and second > first
+        with pytest.raises(ValueError):
+            store._allocate_fast_key(1 << 52)
     finally:
         connection.close()
 
 
-def test_searchable_search_snippets_only_the_returned_page(tmp_path):
+def test_search_page_snippets_are_built_only_for_the_returned_page(tmp_path):
     """Snippet cost must not scale with the candidate window.
 
     Real events carry multi-KB tool output, so building snippets for every
@@ -1675,7 +1724,7 @@ def test_searchable_search_snippets_only_the_returned_page(tmp_path):
     blow the deadline on hosted data even with ranking already bounded.
     """
 
-    candidate_source, _, remainder = _SEARCHABLE_SEARCH_SQL.partition("), top AS (")
+    candidate_source, _, remainder = _SEARCH_SQL.partition("), top AS (")
     assert "snippet(" not in candidate_source, "candidate walk must not build snippets"
     assert "snippet(" not in remainder, "contentless FTS snippets are built after hydration"
 
@@ -1858,7 +1907,7 @@ async def test_dense_rpc_enforces_space_and_refreshes_after_write_and_delete(tmp
         assert daemon._connection is not None
         daemon._connection.execute(
             """
-            INSERT INTO session_index(
+            INSERT INTO sessions(
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages, assistant_messages,
                 tool_calls, is_sidechain, project, provider, environment, cwd, git_repo,
@@ -2041,7 +2090,7 @@ async def test_dense_refresh_applies_session_writes_without_full_reloads(tmp_pat
             assert daemon._connection is not None
             daemon._connection.execute(
                 """
-                INSERT INTO session_index(session_id, generation_id, owner_id, desired_revision, indexed_through,
+                INSERT INTO sessions(session_id, generation_id, owner_id, desired_revision, indexed_through,
                     object_count, object_set_hash, event_count, user_messages, assistant_messages, tool_calls,
                     is_sidechain, project, provider, environment, cwd, git_repo, started_at, published_at)
                 VALUES (?, 'generation', '42', 1, 1, 1, 'hash', 1, 1, 0, 0, 0,
@@ -2542,7 +2591,7 @@ async def test_searchd_publishes_only_complete_generations_and_serves_search_wor
 
         with sqlite3.connect(tmp_path / "search.db") as legacy:
             legacy.execute(
-                "UPDATE indexed_objects SET projection_hash = ? WHERE session_id = ?",
+                "UPDATE objects SET projection_hash = ? WHERE sid = (SELECT sid FROM sessions WHERE session_id = ?)",
                 (hashlib.sha256(b"legacy-hash-including-session-metadata").hexdigest(), session_id),
             )
         replay_at_new_revision = await client.call(
@@ -2644,7 +2693,8 @@ async def test_searchd_publishes_only_complete_generations_and_serves_search_wor
         # alias as a real render object; reuse speaks in real ids.)
         with sqlite3.connect(f"file:{tmp_path / 'search.db'}?mode=ro", uri=True) as reader:
             sealed_replacement = reader.execute(
-                "SELECT object_id FROM indexed_objects WHERE session_id = ? AND event_count = 2", (session_id,)
+                "SELECT object_id FROM objects WHERE sid = (SELECT sid FROM sessions WHERE session_id = ?) AND event_count = 2",
+                (session_id,),
             ).fetchone()[0]
         reuse = await client.call(
             "search.index.objects.reuse.v2",
@@ -2782,7 +2832,7 @@ def test_search_reports_whether_ranking_saw_every_match(tmp_path, monkeypatch):
             limit=1,
             include_snippets=False,
         )
-        assert archive["search_scope"] == "published_archive"
+        assert archive["search_scope"] == "published"
         assert archive["ranking_scope"] == "exact"
         assert [row["search_event_id"] for row in archive["results"]] == [row["search_event_id"] for row in exact["results"]]
 
@@ -3061,7 +3111,7 @@ def test_searchd_partial_prose_remains_searchable_without_counting_as_a_reply(tm
 
         # Historical publications can be refreshed without re-ingesting raw
         # records or discarding the derived corpus and its embeddings.
-        connection.execute("UPDATE session_index SET assistant_messages = 3, is_sidechain = 1 WHERE session_id = ?", (session_id,))
+        connection.execute("UPDATE sessions SET assistant_messages = 3, is_sidechain = 1 WHERE session_id = ?", (session_id,))
         connection.commit()
         store.publish_generation(**publication)
         repaired = store.search(**_search_params("partialproof"))["results"]
@@ -3154,7 +3204,7 @@ def test_searchd_semantic_projection_hides_claude_control_from_search_and_counts
             git_repo="cipher982/longhouse",
             started_at=datetime.now(UTC).isoformat(),
         )
-        aggregate = connection.execute("SELECT user_messages FROM session_index WHERE session_id = ?", (session_id,)).fetchone()
+        aggregate = connection.execute("SELECT user_messages FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
         assert aggregate[0] == 1
         command_results = store.search(
             owner_id="42",
@@ -3189,7 +3239,12 @@ def test_searchd_semantic_projection_hides_claude_control_from_search_and_counts
         assert command_results["results"] == []
         assert [row["event_id"] for row in prompt_results["results"]] == ["prompt"]
         assert notification_results["results"] == []
-        assert connection.execute("SELECT COUNT(*) FROM events WHERE session_id = ?", (session_id,)).fetchone()[0] == 3
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM events e JOIN sessions s ON s.sid = e.sid WHERE s.session_id = ?", (session_id,)
+            ).fetchone()[0]
+            == 3
+        )
     finally:
         connection.close()
 
@@ -3345,17 +3400,22 @@ def test_searchd_replays_late_semantic_correction_without_identity_conflict(tmp_
     try:
         index_and_publish(initial_records, 1)
         assert store.search(**_search_params("effort"))["results"]
-        assert connection.execute("SELECT user_messages FROM session_index WHERE session_id = ?", (session_id,)).fetchone()[0] == 1
+        assert connection.execute("SELECT user_messages FROM sessions WHERE session_id = ?", (session_id,)).fetchone()[0] == 1
 
         index_and_publish(corrected_records, 2)
         assert store.search(**_search_params("effort"))["results"] == []
-        assert connection.execute("SELECT user_messages FROM session_index WHERE session_id = ?", (session_id,)).fetchone()[0] == 0
-        assert connection.execute("SELECT COUNT(*) FROM events WHERE session_id = ?", (session_id,)).fetchone()[0] == 1
+        assert connection.execute("SELECT user_messages FROM sessions WHERE session_id = ?", (session_id,)).fetchone()[0] == 0
+        assert (
+            connection.execute(
+                "SELECT COUNT(*) FROM events e JOIN sessions s ON s.sid = e.sid WHERE s.session_id = ?", (session_id,)
+            ).fetchone()[0]
+            == 1
+        )
     finally:
         connection.close()
 
 
-def test_searchd_searches_only_published_recent_events_and_falls_back_for_archive(tmp_path, monkeypatch):
+def test_searchd_searches_only_published_events_at_any_age(tmp_path):
     connection = open_search_database(tmp_path / "search.db")
     store = SearchStore(connection)
     now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
@@ -3428,14 +3488,14 @@ def test_searchd_searches_only_published_recent_events_and_falls_back_for_archiv
         is True
     )
     recent = search("published recent recall needle", window_start_us=now_us - 60_000_000)
-    assert recent["search_scope"] == "published_recent"
+    assert recent["search_scope"] == "published"
     assert [row["session_id"] for row in recent["results"]] == [session_id]
-    assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'published'").fetchone()[0] == 1
+    assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'published'").fetchone()[0] == 1
     normal_window = search(
         "published recent recall needle",
         window_start_us=int((datetime.now(UTC) - timedelta(days=90)).timestamp() * 1_000_000),
     )
-    assert normal_window["search_scope"] == "published_recent"
+    assert normal_window["search_scope"] == "published"
     assert [row["session_id"] for row in normal_window["results"]] == [session_id]
 
     staged_object = hashlib.sha256(b"staged-replacement").hexdigest()
@@ -3482,8 +3542,11 @@ def test_searchd_searches_only_published_recent_events_and_falls_back_for_archiv
     assert {row["session_id"] for row in search("staged replacement needle", window_start_us=now_us - 60_000_000)["results"]} == {
         session_id
     }
-    assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'published'").fetchone()[0] == 0
-    assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'staged'").fetchone()[0] == 2
+    # The superseded generation's events and postings left with its objects.
+    assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'published'").fetchone()[0] == 0
+    assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'staged'").fetchone()[0] == 2
+    assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 2
+    assert connection.execute("SELECT COUNT(*) FROM objects").fetchone()[0] == 1
 
     archived_session = str(uuid4())
     archived_generation = str(uuid4())
@@ -3500,18 +3563,18 @@ def test_searchd_searches_only_published_recent_events_and_falls_back_for_archiv
         )["published"]
         is True
     )
+    # Age does not change which index answers: a 100-day-old event is in the
+    # same walk, found by an unbounded or a wide window, and not by a recent one.
     archive = search("archived recall needle", window_start_us=old_us - 60_000_000)
-    assert archive["search_scope"] == "published_archive"
+    assert archive["search_scope"] == "published"
     assert [row["session_id"] for row in archive["results"]] == [archived_session]
-    assert connection.execute("SELECT COUNT(*) FROM searchable_events WHERE session_id = ?", (archived_session,)).fetchone()[0] == 0
+    assert search("archived recall needle", window_start_us=None)["results"]
     assert search("archived recall needle", window_start_us=now_us - 60_000_000)["results"] == []
-    assert connection.execute("SELECT COUNT(*) FROM searchable_fts WHERE searchable_fts MATCH 'archived'").fetchone()[0] == 0
-
-    monkeypatch.setattr("zerg.searchd.store._searchable_cutoff_us", lambda: now_us + 10)
+    assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'archived'").fetchone()[0] == 1
+    # Startup maintenance deletes nothing: there is no retention sweep.
     store.startup_maintenance()
-    assert search("staged replacement needle", window_start_us=now_us - 60_000_000)["results"] == []
-    assert store.search(**_search_params("staged replacement needle"))["search_scope"] == "published_archive"
-    assert store.search(**_search_params("staged replacement needle"))["results"]
+    assert search("archived recall needle", window_start_us=old_us - 60_000_000)["results"]
+    assert search("staged replacement needle", window_start_us=now_us - 60_000_000)["results"]
 
 
 def test_searchd_upgrades_legacy_empty_object_for_same_subject_only(tmp_path):
@@ -3538,7 +3601,7 @@ def test_searchd_upgrades_legacy_empty_object_for_same_subject_only(tmp_path):
     }
     try:
         assert store.index_object(**params)["created"] is True
-        connection.execute("UPDATE indexed_objects SET projection_hash = ?", (hashlib.sha256(b"legacy-empty-object-hash").hexdigest(),))
+        connection.execute("UPDATE objects SET projection_hash = ?", (hashlib.sha256(b"legacy-empty-object-hash").hexdigest(),))
         upgraded = store.index_object(**{**params, "desired_revision": 2, "project": "renamed-longhouse"})
         assert upgraded["identity_upgraded"] is True
         assert store.index_object(**{**params, "desired_revision": 2})["identity_upgraded"] is False
@@ -3548,10 +3611,8 @@ def test_searchd_upgrades_legacy_empty_object_for_same_subject_only(tmp_path):
         connection.close()
 
 
-def test_reclassify_origin_flips_hidden_across_index_and_searchable_corpus(tmp_path):
-    """Reclassify must flip both session_index and searchable_events, and the
-    origin-kind diagnostics write must not touch searchable_events (which only
-    carries the hidden flag)."""
+def test_reclassify_origin_flips_hidden_with_one_session_row_write(tmp_path):
+    """Visibility lives on the session row, so reclassifying writes sessions and no event row."""
 
     connection = open_search_database(tmp_path / "search.db")
     store = SearchStore(connection)
@@ -3609,28 +3670,28 @@ def test_reclassify_origin_flips_hidden_across_index_and_searchable_corpus(tmp_p
         assert session_id in [row["session_id"] for row in search(False)["results"]]
         assert session_id in [row["session_id"] for row in search(True)["results"]]
 
+        written: list[str] = []
+        connection.set_trace_callback(
+            lambda sql: written.append(sql) if sql.lstrip().upper().startswith(("UPDATE", "INSERT", "DELETE")) else None
+        )
         result = store.reclassify_session_origin(
             session_id=session_id,
             origin_kind="hatch_automation",
             observed_at=datetime.now(UTC).isoformat(),
         )
+        connection.set_trace_callback(None)
+        assert written and all(statement.lstrip().upper().startswith("UPDATE SESSIONS") for statement in written), written
         assert result["reclassified"] is True
         assert result["rows_changed"] >= 1
         assert session_id not in [row["session_id"] for row in search(False)["results"]]
         assert session_id in [row["session_id"] for row in search(True)["results"]]
 
         index_row = connection.execute(
-            "SELECT hidden_from_default_timeline, origin_kind FROM session_index WHERE session_id = ?",
+            "SELECT hidden_from_default_timeline, origin_kind FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert index_row["hidden_from_default_timeline"] == 1
         assert index_row["origin_kind"] == "hatch_automation"
-        searchable_row = connection.execute(
-            "SELECT hidden_from_default_timeline FROM searchable_events WHERE session_id = ? LIMIT 1",
-            (session_id,),
-        ).fetchone()
-        assert searchable_row is not None
-        assert searchable_row["hidden_from_default_timeline"] == 1
 
         # Idempotent: a second flip changes nothing more.
         again = store.reclassify_session_origin(session_id=session_id, origin_kind="hatch_automation")
@@ -3664,16 +3725,10 @@ def test_reclassify_origin_clears_test_scope_visibility(tmp_path):
         assert result["reclassified"] is True
         assert store.search(**_search_params("scope needle"), include_test=True)["results"] == []
         index_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq FROM session_index WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        event_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq "
-            "FROM searchable_events WHERE session_id = ? LIMIT 1",
+            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert tuple(index_row) == (1, 0, 10)
-        assert tuple(event_row) == (1, 0, 10)
     finally:
         connection.close()
 
@@ -3702,17 +3757,10 @@ def test_stale_origin_reclassification_cannot_override_newer_visibility(tmp_path
         assert stale["stale_source_commit_seq"] is True
         assert stale["rows_changed"] == 0
         index_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, origin_kind, source_commit_seq "
-            "FROM session_index WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        event_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq "
-            "FROM searchable_events WHERE session_id = ? LIMIT 1",
+            "SELECT hidden_from_default_timeline, test_scope_visible, origin_kind, source_commit_seq FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert tuple(index_row) == (0, 0, None, 20)
-        assert tuple(event_row) == (0, 0, 20)
         assert [row["session_id"] for row in store.search(**_search_params("scope needle"))["results"]] == [session_id]
     finally:
         connection.close()
@@ -3736,7 +3784,7 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
     try:
         connection.execute(
             """
-            INSERT INTO session_index (
+            INSERT INTO sessions (
                 session_id, generation_id, owner_id, desired_revision, indexed_through,
                 object_count, object_set_hash, event_count, user_messages,
                 assistant_messages, tool_calls, is_sidechain, project, provider,
@@ -3762,7 +3810,7 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
             source_commit_seq=9,
         )
         row = connection.execute(
-            "SELECT hidden_from_default_timeline, source_commit_seq FROM session_index WHERE session_id = ?",
+            "SELECT hidden_from_default_timeline, source_commit_seq FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert stale["rows_changed"] == 0
@@ -3776,7 +3824,7 @@ def test_visibility_reconcile_ignores_stale_source_commit_sequence(tmp_path):
             source_commit_seq=11,
         )
         row = connection.execute(
-            "SELECT hidden_from_default_timeline, source_commit_seq FROM session_index WHERE session_id = ?",
+            "SELECT hidden_from_default_timeline, source_commit_seq FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert fresh["rows_changed"] == 1
@@ -3807,7 +3855,7 @@ def test_delayed_publish_preserves_newer_reconciled_visibility(tmp_path):
             user_hidden_from_timeline=False,
             source_commit_seq=10,
         )
-        row = connection.execute("SELECT * FROM session_index WHERE session_id = ?", (session_id,)).fetchone()
+        row = connection.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
 
         delayed = store.publish_generation(
             session_id=session_id,
@@ -3829,16 +3877,10 @@ def test_delayed_publish_preserves_newer_reconciled_visibility(tmp_path):
         )
         assert delayed["published"] is True
         index_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq FROM session_index WHERE session_id = ?",
-            (session_id,),
-        ).fetchone()
-        event_row = connection.execute(
-            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq "
-            "FROM searchable_events WHERE session_id = ? LIMIT 1",
+            "SELECT hidden_from_default_timeline, test_scope_visible, source_commit_seq FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert tuple(index_row) == (1, 0, 10)
-        assert tuple(event_row) == (1, 0, 10)
         assert store.search(**_search_params("scope needle"), include_test=True)["results"] == []
     finally:
         connection.close()
@@ -3974,7 +4016,7 @@ def test_searchd_excludes_compaction_boundary_from_search_worklog_and_user_count
 
         # Positive: real user prompt is searchable and counted.
         aggregate = connection.execute(
-            "SELECT user_messages FROM session_index WHERE session_id = ?",
+            "SELECT user_messages FROM sessions WHERE session_id = ?",
             (session_id,),
         ).fetchone()
         assert aggregate[0] == 1
@@ -4023,145 +4065,48 @@ def test_searchd_excludes_compaction_boundary_from_search_worklog_and_user_count
         connection.close()
 
 
-def test_searchd_startup_migrates_legacy_user_state_in_place(tmp_path):
-    """Startup migrates archived/snoozed/deleted user_state and drops the column in place."""
-    db_path = tmp_path / "search-legacy-user-state.db"
-    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
-    sessions = {
-        "active": str(uuid4()),
-        "archived": str(uuid4()),
-        "snoozed": str(uuid4()),
-        "deleted": str(uuid4()),
-    }
+def test_user_hidden_and_deleted_sessions_leave_search_and_worklog(tmp_path):
+    """Archived, snoozed and deleted sessions are session-row flags that every event query honours."""
 
-    connection = open_search_database(db_path)
+    connection = open_search_database(tmp_path / "search.db")
+    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
+    sessions = {state: str(uuid4()) for state in ("active", "archived", "deleted")}
     try:
         store = SearchStore(connection)
-        for index, (state, sid) in enumerate(sessions.items()):
+        for index, session_id in enumerate(sessions.values()):
             _publish_visibility_fixture(
                 store,
-                session_id=sid,
+                session_id=session_id,
                 environment="local",
                 hidden=False,
                 test_scope_visible=False,
                 order_time_us=now_us + index * 10,
                 source_commit_seq=index + 1,
             )
-        original_store_id = connection.execute("SELECT store_id FROM search_meta WHERE singleton = 1").fetchone()[0]
-        # Simulate pre-migration schema carrying the legacy user_state column.
-        for table in ("session_index", "searchable_events"):
-            connection.execute(f"ALTER TABLE {table} ADD COLUMN user_state TEXT NOT NULL DEFAULT 'active'")
-            for state, sid in sessions.items():
-                connection.execute(
-                    f"UPDATE {table} SET user_state = ?, user_hidden_from_timeline = 0, tombstoned = 0 WHERE session_id = ?",
-                    (state, sid),
-                )
+        assert {row["session_id"] for row in store.search(**_search_params("scope needle"))["results"]} == set(sessions.values())
+        store.reconcile_session_visibility(
+            session_id=sessions["archived"],
+            system_hidden=False,
+            test_scope_visible=False,
+            user_hidden_from_timeline=True,
+            source_commit_seq=10,
+        )
+        connection.execute("UPDATE sessions SET tombstoned = 1 WHERE session_id = ?", (sessions["deleted"],))
+        hits = store.search(**_search_params("scope needle"))
+        assert [row["session_id"] for row in hits["results"]] == [sessions["active"]]
+        worklog = store._worklog_sessions(
+            owner_id="42", window_start_us=now_us - 1, window_end_us=now_us + 100, include_test=True, cursor=None, limit=10
+        )
+        assert [row["session_id"] for row in worklog["items"]] == [sessions["active"]]
     finally:
         connection.close()
 
-    migrated = open_search_database(db_path)
-    try:
-        store = SearchStore(migrated)
-        # In-place migration preserves the store identity and all rows.
-        assert migrated.execute("SELECT store_id FROM search_meta WHERE singleton = 1").fetchone()[0] == original_store_id
-        for table in ("session_index", "searchable_events"):
-            columns = {str(row["name"]) for row in migrated.execute(f"PRAGMA table_info({table})").fetchall()}
-            assert "user_state" not in columns
-            rows = {
-                str(row["session_id"]): (int(row["user_hidden_from_timeline"]), int(row["tombstoned"]))
-                for row in migrated.execute(f"SELECT session_id, user_hidden_from_timeline, tombstoned FROM {table}").fetchall()
-            }
-            assert set(rows) == set(sessions.values())
-            assert rows[sessions["active"]] == (0, 0)
-            assert rows[sessions["archived"]] == (1, 0)
-            assert rows[sessions["snoozed"]] == (1, 0)
-            assert rows[sessions["deleted"]] == (0, 1)
 
-        hits = store.search(
-            owner_id="42",
-            query="scope needle",
-            project=None,
-            provider=None,
-            environment=None,
-            window_start_us=None,
-            window_end_us=None,
-            limit=10,
-        )
-        assert [row["session_id"] for row in hits["results"]] == [sessions["active"]]
-    finally:
-        migrated.close()
+def test_reclassifying_an_indexed_object_updates_its_events_in_place(tmp_path):
+    """A replayed object whose records changed class must change its event and postings.
 
-
-def test_per_revision_membership_migrates_in_place_to_revision_ranges(tmp_path):
-    """A store written before 2026-12-05 keeps its index; only membership is rewritten.
-
-    The old layout held one row per object per revision plus a random-key
-    object index. Opening the store rewrites membership as one open range per
-    object starting at its lowest admitted revision, drops the old table and
-    its index, and keeps serving without a reindex.
-    """
-
-    path = tmp_path / "search.db"
-    connection = open_search_database(path)
-    store = SearchStore(connection)
-    session_id = str(uuid4())
-    now_us = int(datetime.now(UTC).timestamp() * 1_000_000)
-    _publish_visibility_fixture(
-        store, session_id=session_id, environment="production", hidden=False, test_scope_visible=False, order_time_us=now_us
-    )
-    (object_id, generation_id) = connection.execute(
-        "SELECT object_id, generation_id FROM projection_membership WHERE session_id = ?", (session_id,)
-    ).fetchone()
-    staged_id = "f" * 64
-    connection.executescript(
-        """
-        DROP TABLE projection_membership;
-        CREATE TABLE projection_membership (
-            session_id TEXT NOT NULL,
-            generation_id TEXT NOT NULL,
-            desired_revision INTEGER NOT NULL,
-            object_id TEXT NOT NULL,
-            PRIMARY KEY(session_id, generation_id, desired_revision, object_id)
-        );
-        CREATE INDEX ix_projection_membership_object ON projection_membership(object_id);
-        """
-    )
-    connection.executemany(
-        "INSERT INTO projection_membership(session_id, generation_id, desired_revision, object_id) VALUES (?, ?, ?, ?)",
-        [
-            (session_id, generation_id, 1, object_id),
-            # A pass in flight at upgrade: revision 2 re-admitted the object and staged another.
-            (session_id, generation_id, 2, object_id),
-            (session_id, generation_id, 2, staged_id),
-        ],
-    )
-    connection.close()
-
-    reopened = open_search_database(path)
-    try:
-        rows = reopened.execute(
-            "SELECT object_id, generation_id, added_revision, removed_revision FROM projection_membership WHERE session_id = ? ORDER BY object_id",
-            (session_id,),
-        ).fetchall()
-        assert sorted(tuple(row) for row in rows) == sorted([(object_id, generation_id, 1, None), (staged_id, generation_id, 2, None)])
-        names = {str(row[0]) for row in reopened.execute("SELECT name FROM sqlite_master")}
-        assert "ix_projection_membership_object" not in names
-        assert "projection_membership_by_revision" not in names
-        results = SearchStore(reopened).search(**_search_params("scope needle"))["results"]
-        assert {row["session_id"] for row in results} == {session_id}
-        # A second open is a no-op.
-        reopened.close()
-        reopened = open_search_database(path)
-        assert reopened.execute("SELECT COUNT(*) FROM projection_membership").fetchone()[0] == 2
-    finally:
-        reopened.close()
-
-
-def test_reclassifying_an_indexed_object_updates_the_recent_lane_in_place(tmp_path):
-    """A replayed object whose records changed class must change in both lanes.
-
-    Publication no longer rebuilds the recent lane, so the replay itself has to
-    correct an event that is already there, and leave unchanged events alone.
+    The replay itself corrects an event that is already there and leaves
+    unchanged events alone; the event keeps its key.
     """
 
     connection = open_search_database(tmp_path / "search.db")
@@ -4205,18 +4150,18 @@ def test_reclassifying_an_indexed_object_updates_the_recent_lane_in_place(tmp_pa
         assert store.publish_generation(**publication, desired_revision=1)["published"] is True
         assert store.search(**_search_params("reclassify"))["results"] == []
         assert store.search(**{**_search_params("reclassify"), "window_start_us": now_us - 86_400_000_000})["results"] == []
+        keys_before = [row[0] for row in connection.execute("SELECT key FROM events ORDER BY record_ordinal")]
         assert store.index_object(**{**params, "records": _records_with_kind(records, "durable_user_message")}, desired_revision=2)[
             "exact_replay"
         ]
         assert store.publish_generation(**publication, desired_revision=2)["published"] is True
-        kinds = connection.execute(
-            "SELECT interaction_kind FROM searchable_events WHERE session_id = ? ORDER BY record_ordinal", (session_id,)
-        ).fetchall()
+        kinds = connection.execute("SELECT interaction_kind FROM events ORDER BY record_ordinal").fetchall()
         assert [row[0] for row in kinds] == ["durable_user_message", "provider_system"]
+        assert [row[0] for row in connection.execute("SELECT key FROM events ORDER BY record_ordinal")] == keys_before
         hits = store.search(**_search_params("reclassify"))["results"]
         assert [(hit["session_id"], hit["record_ordinal"]) for hit in hits] == [(session_id, 0)]
         recent = store.search(**{**_search_params("reclassify"), "window_start_us": now_us - 86_400_000_000})
-        assert recent["search_scope"] == "published_recent"
+        assert recent["search_scope"] == "published"
         assert [(hit["session_id"], hit["record_ordinal"]) for hit in recent["results"]] == [(session_id, 0)]
     finally:
         connection.close()
@@ -4276,49 +4221,6 @@ def test_bounded_fts_merge_reaches_one_segment_and_keeps_the_ranking(tmp_path):
             store.merge_fts_step(table="events; DROP TABLE events", pages=1, start=True)
         with pytest.raises(ValueError):
             store.fts_structure(table="events")
-    finally:
-        connection.close()
-
-
-def test_membership_joins_drive_from_events_under_dogfood_statistics(tmp_path):
-    """Membership is a primary-key filter on chosen events, never the outer loop.
-
-    With david010's statistics (about 3 membership rows per session) a plain
-    JOIN drove from membership and rescanned a 23,688-object session's events
-    once per object, holding the writer for minutes on every publication.
-    """
-
-    from zerg.searchd import store as store_module
-
-    connection = open_search_database(tmp_path / "search.db")
-    try:
-        connection.execute("ANALYZE")
-        connection.execute("DELETE FROM sqlite_stat1")
-        connection.executemany(
-            "INSERT INTO sqlite_stat1(tbl, idx, stat) VALUES (?, ?, ?)",
-            [
-                ("projection_membership", "projection_membership", "304924 3 1"),
-                ("events", "ix_search_events_session_generation_order", "5983271 67 67 1 1"),
-                ("events", "ix_search_events_worklog", "5983271 1 1 1"),
-                ("events", "sqlite_autoindex_events_1", "5983271 1"),
-                ("searchable_events", "ix_searchable_events_session", "2310130 101 101 2"),
-                ("searchable_events", "ix_searchable_events_window", "2310130 2"),
-                ("searchable_events", "sqlite_autoindex_searchable_events_1", "2310130 1"),
-            ],
-        )
-        connection.execute("ANALYZE sqlite_schema")
-        checked = 0
-        for name in dir(store_module):
-            sql = getattr(store_module, name)
-            if not (name.endswith("_SQL") and isinstance(sql, str) and "projection_membership m" in sql):
-                continue
-            sql = sql.replace("{position_predicate}", "e.order_time_us > ?").replace("{direction}", "ASC")
-            plan = [row[3] for row in connection.execute("EXPLAIN QUERY PLAN " + sql, [None] * sql.count("?"))]
-            member_lookups = [step for step in plan if step.startswith("SEARCH m ")]
-            assert member_lookups, (name, plan)
-            assert all("session_id=? AND object_id=?" in step for step in member_lookups), (name, plan)
-            checked += 1
-        assert checked >= 8
     finally:
         connection.close()
 
@@ -4396,15 +4298,15 @@ def test_published_counts_from_stored_object_counts_match_a_full_event_scan(tmp_
         assert result["published"] is True
         return dict(
             connection.execute(
-                "SELECT user_messages, assistant_messages, tool_calls, is_sidechain FROM session_index WHERE session_id = ?",
+                "SELECT user_messages, assistant_messages, tool_calls, is_sidechain FROM sessions WHERE session_id = ?",
                 (session_id,),
             ).fetchone()
         )
 
     def full_scan() -> dict:
         row = connection.execute(
-            f"SELECT {_EVENT_COUNTS_SQL} FROM events e WHERE e.session_id = ? AND e.generation_id = ?",
-            (session_id, generation_id),
+            f"SELECT {_EVENT_COUNTS_SQL} FROM events e JOIN sessions s ON s.sid = e.sid WHERE s.session_id = ?",
+            (session_id,),
         ).fetchone()
         return dict(row)
 
@@ -4416,13 +4318,11 @@ def test_published_counts_from_stored_object_counts_match_a_full_event_scan(tmp_
         assert first["user_messages"] >= 2 and first["tool_calls"] == 2 and first["is_sidechain"] == 1
 
         # Objects indexed before counts were stored: counted once at publish, then kept.
-        connection.execute(
-            "UPDATE indexed_objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL"
-        )
+        connection.execute("UPDATE objects SET user_messages = NULL, assistant_messages = NULL, tool_calls = NULL, is_sidechain = NULL")
         index(object_ids[2], 2, 2)
         second = publish(2, sorted(object_ids))
         assert second == full_scan()
-        stored = connection.execute("SELECT COUNT(*) FROM indexed_objects WHERE user_messages IS NULL").fetchone()[0]
+        stored = connection.execute("SELECT COUNT(*) FROM objects WHERE user_messages IS NULL").fetchone()[0]
         assert stored == 0
     finally:
         connection.close()
@@ -4512,5 +4412,272 @@ def test_read_connections_get_a_search_sized_page_cache(tmp_path):
     connection = open_search_read_database(path)
     try:
         assert connection.execute("PRAGMA cache_size").fetchone()[0] == -READ_CACHE_KIB
+    finally:
+        connection.close()
+
+
+def _index_and_publish_objects(store: SearchStore, *, session_id: str, generation_id: str, revision: int, objects: list[dict]) -> dict:
+    """Index objects ({alias, source, records}) and publish them as one revision; return the publish result."""
+
+    epoch = str(uuid4())
+    for item in objects:
+        store.index_object(
+            session_id=session_id,
+            generation_id=generation_id,
+            object_id=item["alias"],
+            desired_revision=revision,
+            provider="codex",
+            machine_id=item.get("machine_id", "cinder"),
+            project="longhouse",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            opaque_source_id=item["source"],
+            source_epoch=epoch,
+            records=item["records"],
+        )
+    return store.publish_generation(
+        session_id=session_id,
+        generation_id=generation_id,
+        owner_id="42",
+        desired_revision=revision,
+        object_count=len(objects),
+        object_set_hash=object_set_hash([item["alias"] for item in objects]),
+        event_count=sum(len(item["records"]) for item in objects),
+        project="longhouse",
+        provider="codex",
+        environment="local",
+        cwd="/w",
+        git_repo="r",
+        started_at=datetime.now(UTC).isoformat(),
+    )
+
+
+def _one_record(*, ordinal: int, order_time_us: int, position: int, text: str, role: str = "user") -> dict:
+    return {
+        "event_id": f"event-{order_time_us}-{position}-{ordinal}",
+        "record_ordinal": ordinal,
+        "order_time_us": order_time_us,
+        "source_position": position,
+        "event_subordinal": 0,
+        "role": role,
+        "interaction_kind": "durable_user_message" if role == "user" else None,
+        "content_text": text,
+        "tool_name": None,
+        "tool_output_text": None,
+        "tool_call_id": None,
+        "thread_id": None,
+        "branch_kind": None,
+    }
+
+
+def test_embedding_source_orders_one_microsecond_by_source_not_by_indexing_order(tmp_path):
+    """Keys break a time tie by indexing order; the projector's order breaks it by machine, source and position."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id, generation_id = str(uuid4()), str(uuid4())
+    t = int(datetime.now(UTC).timestamp() * 1_000_000)
+    try:
+        # Indexed in the opposite order from the order the projector reads them in.
+        objects = [
+            {"alias": "obj-b", "source": "codex/b.jsonl", "records": [_one_record(ordinal=0, order_time_us=t, position=9, text="from b")]},
+            {
+                "alias": "obj-a",
+                "source": "codex/a.jsonl",
+                "records": [
+                    _one_record(ordinal=0, order_time_us=t, position=3, text="from a early"),
+                    _one_record(ordinal=1, order_time_us=t, position=7, text="from a late"),
+                ],
+            },
+            {
+                "alias": "obj-c",
+                "source": "codex/c.jsonl",
+                "records": [_one_record(ordinal=0, order_time_us=t + 1, position=1, text="later")],
+            },
+        ]
+        assert _index_and_publish_objects(store, session_id=session_id, generation_id=generation_id, revision=1, objects=objects)[
+            "published"
+        ]
+        expected = ["from a early", "from a late", "from b", "later"]
+        for limit in (1, 2, 10):
+            after, seen = None, []
+            for _ in range(10):
+                page = store.read_embedding_source(
+                    session_id=session_id, expected_generation_id=generation_id, expected_revision=1, after=after, limit=limit
+                )
+                seen.extend(record["content_text"] for record in page["records"])
+                if not page["has_more"]:
+                    break
+                after = tuple(page["next_cursor"])
+            assert seen == expected, limit
+    finally:
+        connection.close()
+
+
+def test_a_session_with_unpublished_objects_is_not_visible_anywhere(tmp_path):
+    """Objects get a session row when first indexed, but nothing serves it until publication."""
+
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id, generation_id = str(uuid4()), str(uuid4())
+    t = int(datetime.now(UTC).timestamp() * 1_000_000)
+    try:
+        store.index_object(
+            session_id=session_id,
+            generation_id=generation_id,
+            object_id="staged-only",
+            desired_revision=1,
+            provider="codex",
+            machine_id="cinder",
+            project="longhouse",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            opaque_source_id="codex/s.jsonl",
+            source_epoch=str(uuid4()),
+            records=[_one_record(ordinal=0, order_time_us=t, position=1, text="staged needle")],
+        )
+        assert connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
+        assert store.ping()["published_sessions"] == 0
+        assert store.search_coverage(owner_id="42")["indexed_sessions"] == 0
+        assert store.search(**_search_params("staged needle"))["results"] == []
+        window = {"owner_id": "42", "window_start_us": t - 1, "window_end_us": t + 10, "include_test": True, "cursor": None, "limit": 10}
+        assert store._worklog_sessions(**window)["items"] == []
+        assert store._worklog_events(**window)["items"] == []
+        assert store.read_embedding_source(
+            session_id=session_id, expected_generation_id=None, expected_revision=None, after=None, limit=5
+        ) == {"found": False}
+        assert store.publish_generation(
+            session_id=session_id,
+            generation_id=generation_id,
+            owner_id="42",
+            desired_revision=1,
+            object_count=1,
+            object_set_hash=object_set_hash(["staged-only"]),
+            event_count=1,
+            project="longhouse",
+            provider="codex",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            started_at=datetime.now(UTC).isoformat(),
+        )["published"]
+        assert store.ping()["published_sessions"] == 1
+        assert [row["session_id"] for row in store.search(**_search_params("staged needle"))["results"]] == [session_id]
+    finally:
+        connection.close()
+
+
+def test_membership_revisions_decide_what_is_served_and_what_is_deleted(tmp_path):
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    session_id, generation_id = str(uuid4()), str(uuid4())
+    t = int(datetime.now(UTC).timestamp() * 1_000_000)
+    try:
+
+        def obj(alias: str, text: str, offset: int) -> dict:
+            return {
+                "alias": alias,
+                "source": "codex/s.jsonl",
+                "records": [_one_record(ordinal=0, order_time_us=t + offset, position=offset, text=text)],
+            }
+
+        keep, drop = obj("keep", "keeper needle", 0), obj("drop", "dropped needle", 1)
+        assert _index_and_publish_objects(store, session_id=session_id, generation_id=generation_id, revision=1, objects=[keep, drop])[
+            "published"
+        ]
+        sealed = {row[0]: row[1] for row in connection.execute("SELECT object_id, oid FROM objects")}
+        assert len(sealed) == 2
+        assert [tuple(row) for row in connection.execute("SELECT added_revision, removed_revision FROM objects ORDER BY oid")] == [
+            (1, None),
+            (1, None),
+        ]
+
+        # Revision 2 lists only the first object: the other's range closes there, but it keeps serving revision 1
+        # until revision 2 is published.
+        keep_id, drop_id = (row[0] for row in connection.execute("SELECT object_id FROM objects ORDER BY oid"))
+        reuse = store.reuse_indexed_objects(
+            session_id=session_id, generation_id=generation_id, desired_revision=2, object_ids=sorted([keep_id])
+        )
+        assert reuse == {"reused": {keep_id: 1}, "missing": [], "removed": 1}
+        assert [tuple(row) for row in connection.execute("SELECT added_revision, removed_revision FROM objects ORDER BY oid")] == [
+            (1, None),
+            (1, 2),
+        ]
+        assert {row["search_event_id"] for row in store.search(**_search_params("needle"))["results"]} and len(
+            store.search(**_search_params("needle"))["results"]
+        ) == 1
+        assert store.publish_generation(
+            session_id=session_id,
+            generation_id=generation_id,
+            owner_id="42",
+            desired_revision=2,
+            object_count=1,
+            object_set_hash=object_set_hash([keep_id]),
+            event_count=1,
+            project="longhouse",
+            provider="codex",
+            environment="local",
+            cwd="/w",
+            git_repo="r",
+            started_at=datetime.now(UTC).isoformat(),
+        )["published"]
+        # The departed object's rows, events and postings are gone in that publication.
+        assert [row[0] for row in connection.execute("SELECT object_id FROM objects")] == [keep_id]
+        assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'dropped'").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'keeper'").fetchone()[0] == 1
+        assert drop_id not in {row[0] for row in connection.execute("SELECT object_id FROM objects")}
+    finally:
+        connection.close()
+
+
+def test_deleting_a_session_removes_its_rows_and_postings_and_nothing_else(tmp_path):
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    t = int(datetime.now(UTC).timestamp() * 1_000_000)
+    doomed, survivor = str(uuid4()), str(uuid4())
+    try:
+        for session_id, text in ((doomed, "doomed needle"), (survivor, "survivor needle")):
+            _publish_visibility_fixture(
+                store, session_id=session_id, environment="local", hidden=False, test_scope_visible=False, order_time_us=t, text=text
+            )
+        survivor_events = connection.execute(
+            "SELECT COUNT(*) FROM events e JOIN sessions s ON s.sid = e.sid WHERE s.session_id = ?", (survivor,)
+        ).fetchone()[0]
+        assert store.delete_session(session_id=doomed) == {"deleted": True, "changed": True}
+        assert [row["session_id"] for row in store.search(**_search_params("needle"))["results"]] == [survivor]
+        assert connection.execute("SELECT COUNT(*) FROM events").fetchone()[0] == survivor_events
+        assert connection.execute("SELECT COUNT(*) FROM objects").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
+        assert connection.execute("SELECT COUNT(*) FROM events_fts WHERE events_fts MATCH 'doomed'").fetchone()[0] == 0
+        assert store.delete_session(session_id=doomed) == {"deleted": True, "changed": False}
+    finally:
+        connection.close()
+
+
+def test_an_event_time_outside_the_key_space_is_rejected_whole(tmp_path):
+    connection = open_search_database(tmp_path / "search.db")
+    store = SearchStore(connection)
+    try:
+        with pytest.raises(ValueError, match="2\\*\\*52"):
+            store.index_object(
+                session_id=str(uuid4()),
+                generation_id=str(uuid4()),
+                object_id="too-late",
+                desired_revision=1,
+                provider="codex",
+                machine_id="cinder",
+                project=None,
+                environment="local",
+                cwd=None,
+                git_repo=None,
+                opaque_source_id="codex/s.jsonl",
+                source_epoch=str(uuid4()),
+                records=[_one_record(ordinal=0, order_time_us=1 << 52, position=0, text="x")],
+            )
+        assert connection.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM objects").fetchone()[0] == 0
     finally:
         connection.close()
