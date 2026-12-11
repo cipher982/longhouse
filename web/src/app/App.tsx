@@ -6,9 +6,7 @@ import BlogIndexPage from "@/features/marketing/blog/BlogIndexPage";
 import ProviderIntegrationsPostPage from "@/features/marketing/blog/ProviderIntegrationsPostPage";
 import LoginPage from "@/features/auth/LoginPage";
 import ChangelogPage from "@/features/marketing/legal/ChangelogPage";
-import PrivacyPage from "@/features/marketing/legal/PrivacyPage";
 import SecurityPage from "@/features/marketing/legal/SecurityPage";
-import TermsPage from "@/features/marketing/legal/TermsPage";
 import DemoBanner from "./DemoBanner";
 import { AuthGuard } from "@/features/auth/auth";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -22,7 +20,7 @@ import { Spinner } from "@/shared/ui/Spinner";
 import { loadDocsRoutes, loadMachinesPage, sessionDetailRoute, sessionRailLayoutRoute } from "./routeChunks";
 
 // Pages behind the app shell load on demand. Anonymous visitors to the
-// landing, docs and legal pages never download them, or the markdown, syntax
+// landing, docs and info pages never download them, or the markdown, syntax
 // highlighting and drag-and-drop libraries only these pages use.
 const ProfilePage = lazy(() => import("@/features/auth/ProfilePage"));
 const SettingsPage = lazy(() => import("@/features/auth/SettingsPage"));
@@ -143,26 +141,10 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
       ),
     },
     {
-      path: "/privacy",
-      element: (
-        <ErrorBoundary>
-          <PrivacyPage />
-        </ErrorBoundary>
-      ),
-    },
-    {
       path: "/security",
       element: (
         <ErrorBoundary>
           <SecurityPage />
-        </ErrorBoundary>
-      ),
-    },
-    {
-      path: "/terms",
-      element: (
-        <ErrorBoundary>
-          <TermsPage />
         </ErrorBoundary>
       ),
     },

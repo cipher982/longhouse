@@ -30,6 +30,5 @@ export const PUBLIC_PAGES: PageDef[] = [
   { name: "docs-integrations", path: `/docs/integrations?${BASE_QUERY}`, ready: "domcontent" },
   { name: "docs-configuration", path: `/docs/configuration?${BASE_QUERY}`, ready: "domcontent" },
   { name: "changelog", path: `/changelog?${BASE_QUERY}`, ready: "domcontent" },
-  { name: "privacy", path: `/privacy?${BASE_QUERY}`, ready: "domcontent" },
   { name: "security", path: `/security?${BASE_QUERY}`, ready: "domcontent" },
 ];

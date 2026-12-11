@@ -153,7 +153,7 @@ Process:
 
 - The pre-commit end-of-file fixer rewrites grid JSONs mid-commit. When a commit reports "files were modified by this hook", `git add` them and commit again. The provider-census hook regenerates `docs/generated/provider_census.json` when provider literals change; include it.
 - `video/src/**` is a web-runtime input. Deploy, runtime-image and web quality workflows trigger on it. A new workflow that gates on `web/**` needs the video paths too.
-- **Mobile fold:** on phones the subhead's later sentences hide and the curl block renders below the demo (`landing-hero-secondary` grid area) so the demo starts above the fold. Keep that when editing hero copy.
+- **What a visitor does comes first.** The hero has one primary button (hosted signup) and, right under it, the three numbered "How it works" steps and a self-host line. At 1440x900 the steps end above the fold beside the demo; on phones the order is button, steps, then the demo. `qa-landing-live-demo.mjs` checks both. Keep that when editing hero copy.
 - **Honesty line:** the page says real provider CLIs are replayed from recordings with scripted model responses (`HeroSection.tsx`). Copy must not imply uniform control depth across providers; the capability table is the truth.
 
 ## Rejected approaches

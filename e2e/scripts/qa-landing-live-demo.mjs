@@ -112,10 +112,16 @@ try {
         if (!demo || !stage) return null;
         const demoRect = demo.getBoundingClientRect();
         const stageRect = stage.getBoundingClientRect();
+        const bottomOf = (selector) => {
+          const element = document.querySelector(selector);
+          return element ? Math.round(element.getBoundingClientRect().bottom + window.scrollY) : null;
+        };
         return {
           demoWidth: Math.round(demoRect.width),
           stageHeight: Math.round(stageRect.height),
           stageTop: Math.round(stageRect.top + window.scrollY),
+          ctaBottom: bottomOf(".landing-hero .hero-cta"),
+          stepsBottom: bottomOf(".landing-hero .hero-steps"),
         };
       });
       check(
@@ -124,10 +130,26 @@ try {
         heroPaint ? `${heroPaint.demoWidth}px wide, ${heroPaint.stageHeight}px tall` : "not painted",
       );
       check(
-        `${viewport.name}: demo starts above the fold`,
-        Boolean(heroPaint && heroPaint.stageTop <= viewport.height - 200),
-        heroPaint ? `stage top at y=${heroPaint.stageTop} of ${viewport.height}` : "not painted",
+        `${viewport.name}: signup button is above the fold`,
+        Boolean(heroPaint?.ctaBottom && heroPaint.ctaBottom <= viewport.height),
+        heroPaint ? `button bottom at y=${heroPaint.ctaBottom} of ${viewport.height}` : "not painted",
       );
+      if (viewport.isMobile) {
+        // Phones read top to bottom: button, the three steps, then the demo.
+        check(
+          `${viewport.name}: demo follows the how-it-works steps`,
+          Boolean(heroPaint?.stepsBottom && heroPaint.stageTop >= heroPaint.stepsBottom),
+          heroPaint ? `steps end at y=${heroPaint.stepsBottom}, stage top at y=${heroPaint.stageTop}` : "not painted",
+        );
+      } else {
+        check(
+          `${viewport.name}: demo and how-it-works steps start above the fold`,
+          Boolean(heroPaint && heroPaint.stageTop <= viewport.height - 200 && heroPaint.stepsBottom <= viewport.height),
+          heroPaint
+            ? `stage top at y=${heroPaint.stageTop}, steps end at y=${heroPaint.stepsBottom} of ${viewport.height}`
+            : "not painted",
+        );
+      }
       check(
         `${viewport.name}: hero has no live-demo toggle`,
         (await page.locator(".landing-hero .hero-demo-modeswitch").count()) === 0,

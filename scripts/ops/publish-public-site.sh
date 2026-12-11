@@ -10,22 +10,66 @@
 # server writes (serve_config_js in server/zerg/main.py). Analytics report to
 # the control plane's Umami website, so one funnel covers site and signup.
 #
-#   make public-site            build and publish
+# Each publish is a release directory named by its short SHA beside the live
+# site, and `longhouse-site` is a relative symlink to one of them, switched with
+# one rename. Caddy mounts the dynamic directory as /dynamic, so the relative
+# target resolves inside the container too. The newest three releases stay for
+# rollback: republishing an old commit switches back to its release.
+#
+#   make public-site            build, publish and verify the live page
 #   DRY=1 make public-site      build and stage locally, publish nothing
 set -euo pipefail
 
 HOST="${PUBLIC_SITE_HOST:-clifford}"
-SITE_DIR="/home/drose/manual-apps/clifford-caddy/dynamic/longhouse-site"
+SITE_URL="${PUBLIC_SITE_URL:-https://longhouse.ai}"
+DYNAMIC_DIR="/home/drose/manual-apps/clifford-caddy/dynamic"
+SITE_LINK="$DYNAMIC_DIR/longhouse-site"
+RELEASES_NAME="longhouse-site-releases"
+RELEASES_DIR="$DYNAMIC_DIR/$RELEASES_NAME"
+KEEP_RELEASES=3
 CP_ENV="/home/drose/manual-apps/longhouse-control-plane/app.env"
 ROOT="$(git rev-parse --show-toplevel)"
+SHA="$(git -C "$ROOT" rev-parse HEAD)"
+SHORT_SHA="$(git -C "$ROOT" rev-parse --short=12 HEAD)"
+
+# Only a clean commit that is on origin/main may go live, so the page's build
+# commit always names code anyone can check out.
+publish_problems() {
+  if [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
+    echo "the checkout has uncommitted changes (git status --porcelain is not empty)"
+  fi
+  git -C "$ROOT" fetch -q origin main 2>/dev/null || echo "could not fetch origin/main"
+  if ! git -C "$ROOT" merge-base --is-ancestor "$SHA" origin/main 2>/dev/null; then
+    echo "HEAD $SHORT_SHA is not contained in origin/main"
+  fi
+}
+problems="$(publish_problems)"
+if [ -n "$problems" ]; then
+  if [ -z "${DRY:-}" ]; then
+    echo "refusing to publish:" >&2
+    echo "$problems" | sed 's/^/  - /' >&2
+    exit 1
+  fi
+  echo "DRY=1: a real publish would refuse:"
+  echo "$problems" | sed 's/^/  - /'
+fi
+
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
 (cd "$ROOT/web" && bun run build)
 cp -a "$ROOT/web/dist/." "$STAGE/"
+test -f "$STAGE/_prerender/index.html" || { echo "no prerendered landing page in the build" >&2; exit 1; }
+grep -q "name=\"longhouse-build-commit\" content=\"$SHA\"" "$STAGE/_prerender/index.html" \
+  || { echo "the built landing page does not carry build commit $SHA" >&2; exit 1; }
 
-umami_id="$(ssh "$HOST" "grep -h '^CONTROL_PLANE_UMAMI_WEBSITE_ID=' $CP_ENV" | cut -d= -f2- | tr -d "'\"")"
-umami_src="$(ssh "$HOST" "grep -h '^CONTROL_PLANE_UMAMI_SCRIPT_SRC=' $CP_ENV" | cut -d= -f2- | tr -d "'\"")"
+if [ -n "${DRY:-}" ]; then
+  umami_id="DRY-RUN"
+  umami_src=""
+else
+  umami_id="$(ssh "$HOST" "grep -h '^CONTROL_PLANE_UMAMI_WEBSITE_ID=' $CP_ENV" | cut -d= -f2- | tr -d "'\"")"
+  umami_src="$(ssh "$HOST" "grep -h '^CONTROL_PLANE_UMAMI_SCRIPT_SRC=' $CP_ENV" | cut -d= -f2- | tr -d "'\"")"
+fi
 cat > "$STAGE/config.js" <<JS
 window.API_BASE_URL="/api";
 window.WS_BASE_URL="";
@@ -38,19 +82,74 @@ window.__UMAMI_SCRIPT_SRC__="${umami_src}";
 window.__UMAMI_DOMAINS__="longhouse.ai";
 window.__UMAMI_TAG__="prod";
 JS
-test -f "$STAGE/_prerender/index.html" || { echo "no prerendered landing page in the build" >&2; exit 1; }
 
 if [ -n "${DRY:-}" ]; then
-  echo "staged in $STAGE (DRY=1: not published)"; ls "$STAGE"; exit 0
+  echo "staged $SHORT_SHA in $STAGE (DRY=1: not published)"
+  echo "would upload to $HOST:$RELEASES_DIR/$SHORT_SHA and point $SITE_LINK at $RELEASES_NAME/$SHORT_SHA"
+  ls "$STAGE"
+  exit 0
 fi
 
-# Upload beside the live copy, then swap, so a visitor never sees half a site.
-tar -C "$STAGE" -czf - . | ssh "$HOST" "set -e
-  sudo -n rm -rf '$SITE_DIR.new' '$SITE_DIR.old'
-  sudo -n mkdir -p '$SITE_DIR.new'
-  sudo -n tar -xzf - -C '$SITE_DIR.new'
-  sudo -n chown -R 9999:root '$SITE_DIR.new'
-  if sudo -n test -d '$SITE_DIR'; then sudo -n mv '$SITE_DIR' '$SITE_DIR.old'; fi
-  sudo -n mv '$SITE_DIR.new' '$SITE_DIR'
-  sudo -n rm -rf '$SITE_DIR.old'"
-echo "published $(git -C "$ROOT" rev-parse --short HEAD) to $HOST:$SITE_DIR"
+# Upload into a partial directory, rename it to the release once complete, then
+# switch the symlink with one rename(2). The first run moves the old real
+# directory aside as a legacy release.
+tar -C "$STAGE" -czf - . | ssh "$HOST" "set -euo pipefail
+  cd '$DYNAMIC_DIR'
+  sudo -n mkdir -p '$RELEASES_NAME'
+  sudo -n chown 9999:root '$RELEASES_NAME'
+  release='$RELEASES_NAME/$SHORT_SHA'
+  if sudo -n test -d \"\$release\"; then
+    echo \"release $SHORT_SHA already on $HOST; switching to it\"
+    cat >/dev/null
+  else
+    partial='$RELEASES_NAME/.partial-$SHORT_SHA'
+    sudo -n rm -rf \"\$partial\"
+    sudo -n mkdir -p \"\$partial\"
+    sudo -n tar -xzf - -C \"\$partial\"
+    sudo -n chown -R 9999:root \"\$partial\"
+    sudo -n mv -T \"\$partial\" \"\$release\"
+  fi
+  sudo -n touch \"\$release\"
+  if sudo -n test -L longhouse-site; then
+    echo \"previous release: \$(readlink longhouse-site)\"
+  fi
+  sudo -n ln -sfn \"\$release\" longhouse-site.next
+  if sudo -n test -d longhouse-site && ! sudo -n test -L longhouse-site; then
+    legacy='$RELEASES_NAME/legacy-'\$(date -u +%Y%m%dT%H%M%SZ)
+    echo \"moving the old site directory to \$legacy\"
+    sudo -n mv -T longhouse-site \"\$legacy\"
+  fi
+  sudo -n mv -T longhouse-site.next longhouse-site
+  echo \"live: longhouse-site -> \$(readlink longhouse-site)\"
+  live=\"\$(basename \"\$(readlink longhouse-site)\")\"
+  cd '$RELEASES_NAME'
+  ls -1t | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
+    if [ \"\$old\" != \"\$live\" ]; then
+      echo \"removing old release \$old\"
+      sudo -n rm -rf -- \"\$old\"
+    fi
+  done"
+
+# Prove the switch reached visitors: the page names this commit, and one of its
+# hashed assets loads.
+page=""
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+  page="$(curl -fsS --max-time 10 "$SITE_URL/?publish-check=$SHORT_SHA-$attempt" || true)"
+  live_commit="$(printf '%s' "$page" | sed -n 's/.*<meta name="longhouse-build-commit" content="\([^"]*\)".*/\1/p' | head -n 1)"
+  [ "$live_commit" = "$SHA" ] && break
+  sleep 1
+done
+if [ "$live_commit" != "$SHA" ]; then
+  echo "verify failed: $SITE_URL/ serves build commit '${live_commit:-none}', expected $SHA" >&2
+  exit 1
+fi
+asset="$(printf '%s' "$page" | grep -o '/assets/[A-Za-z0-9._-]*\.js' | head -n 1)"
+if [ -z "$asset" ]; then
+  echo "verify failed: $SITE_URL/ links no hashed /assets/*.js file" >&2
+  exit 1
+fi
+if ! curl -fsS --max-time 10 -o /dev/null "$SITE_URL$asset"; then
+  echo "verify failed: $SITE_URL$asset did not load" >&2
+  exit 1
+fi
+echo "published $SHORT_SHA to $HOST:$RELEASES_DIR/$SHORT_SHA; $SITE_URL/ serves $SHA and $asset loads"

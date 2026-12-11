@@ -2,33 +2,31 @@ import { Link } from "react-router";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
-import { IOS_TESTFLIGHT_URL, SIGNUP_URL } from "./links";
+import {
+  IOS_TESTFLIGHT_URL,
+  MAC_DOWNLOAD_URL,
+  PRIVACY_URL,
+  SELF_HOST_GUIDE_PATH,
+  SIGNUP_URL,
+  TERMS_URL,
+} from "./links";
 
 export function FooterCTA() {
-  const handleDownload = () => {
-    trackAcquisitionEvent("mac_download_click", {
+  const handleGetStarted = () => {
+    trackAcquisitionEvent("hosted_signup_click", {
       surface: "landing",
       placement: "footer",
-      method: "direct_download",
+      plan: "hosted_starter",
     });
-    window.location.assign("/download/macos");
+    window.location.assign(SIGNUP_URL);
   };
 
-  const handleIosDownload = () => {
-    trackAcquisitionEvent("ios_download_click", {
-      surface: "landing",
-      placement: "footer",
-      method: "testflight",
-    });
-    window.location.assign(IOS_TESTFLIGHT_URL);
-  };
-
-  const handleDocs = () => {
-    trackAcquisitionEvent("docs_click", {
+  const handleSelfHost = () => {
+    trackAcquisitionEvent("self_host_cta_click", {
       surface: "landing",
       placement: "footer",
     });
-    window.location.assign("/docs");
+    window.location.assign(SELF_HOST_GUIDE_PATH);
   };
 
   const currentYear = new Date().getFullYear();
@@ -39,35 +37,45 @@ export function FooterCTA() {
         <div className="landing-footer-cta">
           <h2 className="landing-footer-quote">Start steering the agents you already run.</h2>
           <p className="landing-footer-cta-copy">
-            Install on macOS, or from the shell on Linux and WSL, and point it at
-            your existing CLIs. Check on your sessions from an iPhone with the
-            TestFlight beta.
+            Sign up for a free Longhouse, run the one Terminal command we show
+            you on each computer you code on, then open your sessions from the
+            web or your iPhone.
           </p>
           <div className="landing-footer-cta-buttons">
-            <Button variant="primary" size="lg" onClick={handleDownload}>
-              Download for macOS
+            <Button variant="primary" size="lg" onClick={handleGetStarted}>
+              Get started free
             </Button>
-            <Button variant="secondary" size="lg" onClick={handleIosDownload}>
-              Download on iOS
-            </Button>
-            <Button variant="secondary" size="lg" onClick={handleDocs}>
-              Read the docs
+            <Button variant="secondary" size="lg" onClick={handleSelfHost}>
+              Self-host guide
             </Button>
           </div>
           <p className="landing-footer-subnote">
-            Hosted is free during the alpha, no card needed.{" "}
+            Apps:{" "}
             <a
-              href={SIGNUP_URL}
+              href={MAC_DOWNLOAD_URL}
               onClick={() =>
-                trackAcquisitionEvent("hosted_signup_click", {
+                trackAcquisitionEvent("mac_download_click", {
                   surface: "landing",
                   placement: "footer",
-                  plan: "hosted_starter",
+                  method: "direct_download",
                 })
               }
             >
-              Create a hosted account
-            </a>.
+              Mac app
+            </a>{" "}
+            ·{" "}
+            <a
+              href={IOS_TESTFLIGHT_URL}
+              onClick={() =>
+                trackAcquisitionEvent("ios_download_click", {
+                  surface: "landing",
+                  placement: "footer",
+                  method: "testflight",
+                })
+              }
+            >
+              iPhone beta on TestFlight
+            </a>
           </p>
         </div>
 
@@ -82,8 +90,8 @@ export function FooterCTA() {
             <a href="https://github.com/cipher982/longhouse" target="_blank" rel="noopener noreferrer">GitHub</a>
             <Link to="/changelog">Changelog</Link>
             <Link to="/security">Security</Link>
-            <Link to="/privacy">Privacy</Link>
-            <Link to="/terms">Terms</Link>
+            <a href={PRIVACY_URL}>Privacy</a>
+            <a href={TERMS_URL}>Terms</a>
             <a href="mailto:support@longhouse.ai">Contact</a>
           </nav>
         </div>

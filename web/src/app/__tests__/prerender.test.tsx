@@ -145,12 +145,19 @@ describe("prerendered routes", () => {
     }
   });
 
-  it("the landing page carries the headline and the iOS download, and the provider support rails", async () => {
+  it("the landing page carries the headline, the signup button with its three steps, and the provider support rails", async () => {
     const { html } = await renderRoute("/");
 
     expect(html).toContain("Remote control for");
     expect(html).toContain("your coding agents.");
-    expect(html).toContain("Download on iOS");
+    expect(html).toContain("Get started free");
+    expect(html).toContain("https://longhouse.ai/signup");
+    expect(html).toContain("How it works");
+    expect(html).toContain("Create your free Longhouse.");
+    expect(html).toContain("Connect each computer you code on.");
+    expect(html).toContain("Open it anywhere.");
+    expect(html).toContain("releases/latest/download/Longhouse-macos-arm64.dmg");
+    expect(html).not.toContain('href="/download/macos"');
     expect(html).toContain("Control support, provider by provider.");
     // Support is generated from the provider contract, so the static page carries it.
     expect(html).toContain("landing-provider-capability");

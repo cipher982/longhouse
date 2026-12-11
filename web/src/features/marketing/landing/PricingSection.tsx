@@ -1,27 +1,28 @@
+import type { ReactNode } from "react";
 import { CheckCircleIcon } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
-import { SIGNUP_URL } from "./links";
+import { MAC_DOWNLOAD_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 
 interface PricingTier {
   name: string;
   callout: string;
   description: string;
   features: string[];
+  note?: ReactNode;
   ctaText: string;
   ctaAction: () => void;
   highlighted?: boolean;
 }
 
 export function PricingSection() {
-  const handleStartFree = () => {
-    trackAcquisitionEvent("self_host_cta_click", {
+  const handleMacDownload = () => {
+    trackAcquisitionEvent("mac_download_click", {
       surface: "landing",
       placement: "pricing",
+      method: "direct_download",
     });
-    document
-      .getElementById("landing-install")
-      ?.scrollIntoView({ behavior: "smooth" });
+    window.location.assign(MAC_DOWNLOAD_URL);
   };
 
   const handleGetHosted = () => {
@@ -35,6 +36,22 @@ export function PricingSection() {
 
   const tiers: PricingTier[] = [
     {
+      name: "Hosted",
+      callout: "Free during the alpha",
+      description:
+        "We run a private Longhouse for you at yourname.longhouse.ai. No card needed.",
+      features: [
+        "Sign up, then run one Terminal command on each computer you code on",
+        "Your existing sessions import; new ones appear as you work",
+        "Search and steer from the web or the iPhone app, even when your laptop is asleep",
+        "We run and patch the server",
+      ],
+      note: "Before we ever charge, we will email you, and you can export everything or move to your own machine at any time.",
+      ctaText: "Get started free",
+      ctaAction: handleGetHosted,
+      highlighted: true,
+    },
+    {
       name: "Self-Hosted",
       callout: "Free",
       description: "Run the server on hardware you already own.",
@@ -44,23 +61,14 @@ export function PricingSection() {
         "Web UI, CLI, and machine API all included",
         "Apache-2.0, no account required",
       ],
-      ctaText: "Download for macOS",
-      ctaAction: handleStartFree,
-    },
-    {
-      name: "Hosted",
-      callout: "Free during the alpha",
-      description:
-        "We run a private server for you. No card needed.",
-      features: [
-        "We run and patch the server; you install the agent where your work runs",
-        "Your own address on longhouse.ai",
-        "Your history and timeline stay reachable when your laptop is asleep",
-        "Same web UI and Mac/Linux clients",
-      ],
-      ctaText: "Get started free",
-      ctaAction: handleGetHosted,
-      highlighted: true,
+      note: (
+        <>
+          On Linux or a home server, follow the{" "}
+          <a href={SELF_HOST_GUIDE_PATH}>self-host guide</a>.
+        </>
+      ),
+      ctaText: "Download the Mac app",
+      ctaAction: handleMacDownload,
     },
   ];
 
@@ -103,6 +111,10 @@ export function PricingSection() {
                   </li>
                 ))}
               </ul>
+
+              {tier.note ? (
+                <p className="landing-pricing-note">{tier.note}</p>
+              ) : null}
 
               <Button
                 variant={tier.highlighted ? "primary" : "secondary"}

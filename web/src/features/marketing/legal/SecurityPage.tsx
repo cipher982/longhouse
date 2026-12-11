@@ -3,6 +3,7 @@ import { SwarmLogo } from "@/shared/ui/SwarmLogo";
 import { ShieldIcon, LockIcon, TrashIcon, KeyIcon } from "@/shared/ui/icons";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { usePublicPageScroll } from "../usePublicPageScroll";
+import { PRIVACY_URL, TERMS_URL } from "../landing/links";
 import "./info-pages.css";
 
 export default function SecurityPage() {
@@ -164,8 +165,8 @@ export default function SecurityPage() {
               email <a href="mailto:support@longhouse.ai">support@longhouse.ai</a>
             </p>
             <p>
-              For privacy questions, see our <Link to="/privacy">Privacy Policy</Link>. The hosted
-              service is covered by our <Link to="/terms">Terms of Service</Link>.
+              For privacy questions, see our <a href={PRIVACY_URL}>Privacy Policy</a>. The hosted
+              service is covered by our <a href={TERMS_URL}>Terms of Service</a>.
             </p>
           </div>
         </div>

@@ -139,10 +139,9 @@ export const PAGE_DEFINITIONS = {
   devices: { path: "/settings/devices" },
   // The public marketing page (always reachable, even when authenticated).
   landing: { path: "/landing" },
-  // Public legal pages: static copy. Capture them with SCENE=first-run so the
+  // A public info page: static copy. Capture it with SCENE=first-run so the
   // app shell's API calls are answered by fixtures, not proxied to a real host.
   security: { path: "/security" },
-  privacy: { path: "/privacy" },
   // A public docs page: the docs are their own lazy chunk (app/routeChunks.ts).
   docs: { path: "/docs/cli" },
   // The self-host password sign-in. Only the `login` scene can render it.
@@ -150,7 +149,7 @@ export const PAGE_DEFINITIONS = {
 } as const;
 type PageName = keyof typeof PAGE_DEFINITIONS;
 const PAGES = Object.keys(PAGE_DEFINITIONS) as PageName[];
-const PUBLIC_PAGES: readonly PageName[] = ["landing", "security", "privacy", "docs"];
+const PUBLIC_PAGES: readonly PageName[] = ["landing", "security", "docs"];
 const ALL_CAPTURE_PAGES = PAGES.filter(
   (pageName) =>
     pageName !== "session-detail" &&

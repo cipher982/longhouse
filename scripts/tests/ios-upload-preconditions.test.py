@@ -39,7 +39,7 @@ def main() -> None:
         assert beta.get(key), f"beta.toml missing {key}"
     for key in ("description", "privacy_policy_url", "marketing_url"):
         assert beta["localization"].get(key), f"beta.toml localization missing {key}"
-    assert "Explore the demo" in beta["review"]["notes"], "review notes must point Apple at the no-account path"
+    assert "longhouse.ai/signup" in beta["review"]["notes"], "review notes must tell Apple how to get an account"
 
     print("ios-upload-preconditions.test: ok")
 

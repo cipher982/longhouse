@@ -296,7 +296,7 @@ def main() -> None:
         assert FAKE.group["attributes"]["publicLinkLimit"] == 100
         assert FAKE.localizations[0]["attributes"]["feedbackEmail"] == "beta@example.test"
         assert FAKE.review_detail["demoAccountRequired"] is False
-        assert "Explore the demo" in FAKE.review_detail["notes"]
+        assert "longhouse.ai/signup" in FAKE.review_detail["notes"]
         assert FAKE.whats_new["whatsNew"] == "note for testers" and FAKE.auto_notify is True
         assert FAKE.submissions == 1
 

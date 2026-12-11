@@ -135,7 +135,7 @@ PATHS = (HOSTED, SELF_HOST)
 UNMEASURED = (
     (
         "Find Longhouse",
-        "longhouse.ai is a placeholder; there is no public page to land on",
+        "stage 0 is measured by Umami page views on longhouse.ai",
     ),
     (
         "Get the iPhone app",

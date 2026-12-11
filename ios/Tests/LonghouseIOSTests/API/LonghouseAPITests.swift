@@ -208,7 +208,7 @@ struct LonghouseAPITests {
     }
 
     // The server picks the window (14 days, or a demo corpus's whole
-    // history); a hardcoded 14 left "Explore the demo" empty.
+    // history); a hardcoded 14 hid a demo corpus's aged sessions.
     @Test
     func timelineStreamURLLeavesTheWindowToTheServer() throws {
         let baseURL = try #require(URL(string: "https://longhouse.ai"))

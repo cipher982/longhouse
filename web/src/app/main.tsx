@@ -11,10 +11,15 @@ import "./styles/app.css";
 import { AppContent, AppProviders } from "./AppRoot";
 import { installVitePreloadRecovery } from "@/shared/lib/vitePreloadRecovery";
 import { startWebVitalsReporting } from "./webVitals";
+import { recordFirstTouch } from "@/features/marketing/analytics";
 
 installVitePreloadRecovery();
 if (!config.demoMode) {
   startWebVitalsReporting();
+} else {
+  // Demo mode is the public site (longhouse.ai): remember where a visitor came
+  // from so hosted signup can attribute it. Tenant apps never set it.
+  recordFirstTouch();
 }
 
 // Umami analytics is driven by runtime config.js.

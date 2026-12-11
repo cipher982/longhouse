@@ -81,7 +81,6 @@ const JOBS: Job[] = [
   { page: "login", scene: "login" },
   { page: "landing", scene: "provider-support" },
   { page: "security", scene: "first-run" },
-  { page: "privacy", scene: "first-run" },
 ];
 
 type Frame = { name: string; file: string };

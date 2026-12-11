@@ -7,6 +7,13 @@
  *
  *   node scripts/generate/generate-og-image.mjs
  *
+ * The raw screenshot is about 380 KB. Quantize it to a 256-color palette before
+ * committing (keep it under 100 KB; it looks the same at card size):
+ *
+ *   uv run --with pillow --with imagequant python -c "import imagequant; from PIL import Image; \
+ *     p='web/public/og-image.png'; imagequant.quantize_pil_image(Image.open(p).convert('RGBA'), \
+ *     dithering_level=1.0, max_quality=90).save(p, optimize=True)"
+ *
  * Requires playwright chromium (already used by the marketing capture flow).
  */
 import { chromium } from "../playwright-store-auto.mjs";

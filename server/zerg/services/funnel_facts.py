@@ -8,7 +8,7 @@ the live catalog and read by the operating control plane through
 Ground rules, all enforced here:
 
 * Off by default. `LONGHOUSE_FUNNEL_FACTS=1` is set on a tenant only by the
-  control plane, at the moment an invited tester agrees to it. A self-hosted
+  control plane, at the moment a hosted tester agrees to it. A self-hosted
   Runtime Host never sets it, so it records nothing and there is no route that
   answers.
 * Pull only. Nothing is sent anywhere; the control plane asks, with this

@@ -23,10 +23,11 @@ describe("FooterCTA", () => {
     const hrefs = Array.from(nav.querySelectorAll("a")).map((a) => a.getAttribute("href"));
 
     // Privacy, Security, and Terms cross-reference each other in their copy; a
-    // page reachable only by typing the URL is not actually published.
-    expect(hrefs).toContain("/privacy");
+    // page reachable only by typing the URL is not actually published. Privacy
+    // and Terms are the control plane's pages on longhouse.ai.
+    expect(hrefs).toContain("https://longhouse.ai/privacy");
     expect(hrefs).toContain("/security");
-    expect(hrefs).toContain("/terms");
+    expect(hrefs).toContain("https://longhouse.ai/terms");
   });
 
   it(

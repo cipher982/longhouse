@@ -63,7 +63,7 @@ struct SettingsView: View {
                     Button(role: .destructive) {
                         showingSignOutConfirm = true
                     } label: {
-                        Label(appState.isExploringDemo ? "Leave the demo" : "Sign out", systemImage: "rectangle.portrait.and.arrow.right")
+                        Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right")
                             .foregroundStyle(Ember.ember)
                     }
                 }
@@ -89,11 +89,11 @@ struct SettingsView: View {
                 ServerConfigSheet()
             }
             .confirmationDialog(
-                appState.isExploringDemo ? "Leave the demo?" : "Sign out of Longhouse?",
+                "Sign out of Longhouse?",
                 isPresented: $showingSignOutConfirm,
                 titleVisibility: .visible
             ) {
-                Button(appState.isExploringDemo ? "Leave the demo" : "Sign out", role: .destructive) { appState.signOut() }
+                Button("Sign out", role: .destructive) { appState.signOut() }
                 Button("Cancel", role: .cancel) { }
             }
             .task(id: appState.serverURL) {

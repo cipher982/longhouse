@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { CodeBlock } from "./CodeBlock";
+import { SIGNUP_URL } from "../landing/links";
 
 export default function QuickStartPage() {
   usePageMeta({
@@ -19,7 +20,9 @@ export default function QuickStartPage() {
       <h2>0. Get a Longhouse address</h2>
       <p>
         Connecting a machine needs a Longhouse to connect to. A hosted one is
-        invite-only for now; to run your own on this machine (Linux or macOS):
+        free during the alpha: <a href={SIGNUP_URL}>sign up at longhouse.ai/signup</a>{" "}
+        and you get a private Longhouse at <code>yourname.longhouse.ai</code>,
+        then skip to step 1. Or run your own on this machine (Linux or macOS):
       </p>
       <CodeBlock title="terminal">
         {`curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you have uv
