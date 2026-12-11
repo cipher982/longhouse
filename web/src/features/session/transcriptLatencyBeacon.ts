@@ -82,6 +82,14 @@ export function noteTranscriptDelta(
   }
 }
 
+/**
+ * Rows a wake carried wait for a revision the page does not hold yet. Until
+ * they are applied or read, that is why they are late; a later fallback
+ * (`client:gap`, `client:read_first`) replaces it. A read can paint them
+ * before the hook learns which, and then this is the reason sent.
+ */
+export const WAITING_REASON = "client:waiting";
+
 /** The page could not use a wake's rows and reads them: say why, for the rows waiting on it. */
 export function noteTranscriptFallback(
   sessionId: string,
@@ -89,7 +97,8 @@ export function noteTranscriptFallback(
   reason: string,
 ): void {
   for (const row of pending) {
-    if (row.sessionId !== sessionId || row.deltaAt !== null || row.reason !== null) continue;
+    if (row.sessionId !== sessionId || row.deltaAt !== null) continue;
+    if (row.reason !== null && row.reason !== WAITING_REASON) continue;
     if (row.revision > revision) continue;
     row.reason = reason;
   }

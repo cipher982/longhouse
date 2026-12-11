@@ -5,6 +5,7 @@ import {
   noteTranscriptFallback,
   noteTranscriptWake,
   resetTranscriptLatencyBeacon,
+  WAITING_REASON,
 } from "../transcriptLatencyBeacon";
 import type { SessionWorkspaceStreamChange } from "@/shared/api/agents";
 
@@ -72,11 +73,21 @@ describe("transcriptLatencyBeacon", () => {
     noteTranscriptWake("s1", wake(10), 9);
     noteTranscriptFallback("s1", 10, "client:tool_start");
     noteTranscriptCommit("s1", 10);
+    // Waiting for a missing revision is the reason until a later one replaces it.
+    noteTranscriptWake("s1", wake(11), 10);
+    noteTranscriptFallback("s1", 11, WAITING_REASON);
+    noteTranscriptFallback("s1", 11, "client:gap");
+    noteTranscriptCommit("s1", 11);
+    noteTranscriptWake("s1", wake(12), 11);
+    noteTranscriptFallback("s1", 12, WAITING_REASON);
+    noteTranscriptCommit("s1", 12);
     const samples = posts.flatMap((post) => post.samples as Array<Record<string, unknown>>);
     expect(samples.map((sample) => [sample.via, sample.reason])).toEqual([
       ["wake", undefined],
       ["http", "user_row"],
       ["http", "client:tool_start"],
+      ["http", "client:gap"],
+      ["http", "client:waiting"],
     ]);
   });
 

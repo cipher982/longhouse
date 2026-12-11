@@ -29,6 +29,7 @@ import {
   noteTranscriptDelta,
   noteTranscriptFallback,
   noteTranscriptWake,
+  WAITING_REASON,
 } from "./transcriptLatencyBeacon";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { activityClaimIsStale } from "@/shared/session/activityEvidence";
@@ -577,6 +578,7 @@ export function useSessionWorkspace(
       if (outcome.reason === "behind" && waitingRows.size < WAKE_ROWS_MAX_WAITING) {
         waitingRows.set(rows.base_revision, rows);
         latestReported = Math.max(latestReported, rows.transcript_revision);
+        noteTranscriptFallback(sessionId, rows.transcript_revision, WAITING_REASON);
         // A read already running brings the revision these follow; otherwise
         // the wake that does is a moment away, or lost.
         if (!transcript.inFlight && gapWait === null) {
