@@ -35,7 +35,6 @@ import logging
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
-from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
@@ -58,8 +57,6 @@ _READ_ONLY_FACT_KINDS = frozenset(
     {"step.api_error", "delegation.task_notification", "delegation.waiting", "delegation.background", "delegation.spawn"}
 )
 _TURN_KINDS = frozenset({"turn.duration", "turn.end"})
-# A machine that paused this long may have slept; a read places the sleep row.
-SLEEP_GAP = timedelta(seconds=60)
 # Rows a wake carries at most, as encoded JSON. One live envelope is a few KB;
 # lite rows bound tool bodies, so this is reached only by a burst of catch-up.
 WAKE_ROWS_MAX_BYTES = 128_000
@@ -165,10 +162,6 @@ def build_wake_rows(
             facts.append(fact)
     facts.sort(key=lambda fact: (fact["at"], int(fact.get("source_position") or 0)), reverse=True)
 
-    previous_last_us = append.get("previous_last_order_time_us")
-    first_us = min((int(getattr(record, "order_time_us", 0)) for record in records), default=None)
-    if isinstance(previous_last_us, int) and first_us is not None and first_us - previous_last_us > SLEEP_GAP.total_seconds() * 1e6:
-        return _skip("time_gap")
     if not _turn_end_stays_in(events, facts):
         return _skip("turn_end_anchor")
 
@@ -291,7 +284,6 @@ def encode_wake_rows(session_id: str, rows: dict[str, Any] | None, skipped: str)
 
 __all__ = [
     "ROW_FACT_KINDS",
-    "SLEEP_GAP",
     "WAKE_ROWS_MAX_BYTES",
     "WakeRowsStore",
     "build_wake_rows",

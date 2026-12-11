@@ -366,11 +366,18 @@ async def test_rows_a_read_needs_session_state_for_are_never_pushed(monkeypatch)
         # A commit that changes no row still moves the revision, with no rows.
         quiet = await claude.ship([], facts=[(0, "step.usage", 6.5, {"input_tokens": 10, "output_tokens": 2})])
         assert _rows(quiet)["items"] == [] and _rows(quiet)["base_revision"] == ended["transcript_revision"]
-        # A pause long enough for the machine to have slept: a read places the sleep row.
-        later = await claude.ship([_record("a4", "assistant", 600, content_text="back")])
-        assert later["rows_skipped"] == "time_gap"
+        # A pause alone is no reason: nothing a read adds can land in it.
+        paused = await claude.ship([_record("a4", "assistant", 300, content_text="still here")])
+        assert _rows(paused) is not None
+        # A sleep of the machine inside a pause is a row a read places there.
+        await stack.catalog.call(
+            "machine.sleeps.record.v2",
+            {"owner_id": 1, "device_id": "cinder", "sleeps": [{"slept_at": _iso(400), "woke_at": _iso(550)}], "received_at": _iso(560)},
+        )
+        later = await claude.ship([_record("a5", "assistant", 600, content_text="back")])
+        assert later["rows_skipped"] == "machine_slept"
         # A row older than what is served lands among held rows.
-        early = await claude.ship([_record("a5", "assistant", 7, content_text="late")])
+        early = await claude.ship([_record("a6", "assistant", 7, content_text="late")])
         assert early["rows_skipped"] == "out_of_order"
         # Every wake still names its commit's revision, rows or not.
         revisions = [wake["transcript_revision"] for wake in claude.wakes]

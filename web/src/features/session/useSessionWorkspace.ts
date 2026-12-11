@@ -539,7 +539,11 @@ export function useSessionWorkspace(
         if (held === null) return;
         for (const base of [...waitingRows.keys()]) {
           const rows = waitingRows.get(base);
-          if (rows && rows.transcript_revision <= held) waitingRows.delete(base);
+          if (rows && rows.transcript_revision <= held) {
+            // A read brought these rows before the revision they follow arrived.
+            waitingRows.delete(base);
+            noteTranscriptFallback(sessionId, rows.transcript_revision, "client:read_first");
+          }
         }
         const next = waitingRows.get(held);
         if (!next) break;
@@ -580,6 +584,8 @@ export function useSessionWorkspace(
             gapWait = null;
             if (disposed) return;
             drainWaitingRows();
+            // A read started meanwhile (a rewrite, a wake without rows) brings it.
+            if (transcript.inFlight) return;
             if (behind(latestReported)) {
               waitingRows.clear();
               noteTranscriptFallback(sessionId, latestReported, "client:gap");

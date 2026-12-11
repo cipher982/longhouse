@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import UTC
 from datetime import datetime
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -65,6 +66,7 @@ from zerg.catalogd.store_mixins._storage_render import _source_epoch_dto
 from zerg.catalogd.store_mixins._storage_render import _storage_title_candidate_clause
 from zerg.catalogd.store_mixins.inputs import link_input_receipts_in_transaction
 from zerg.catalogd.store_mixins.storage import retire_cursor_transcript_twin
+from zerg.models.live_store import LiveMachineSleep
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionLivePreview
 from zerg.models.live_store import LiveSessionThread
@@ -254,6 +256,10 @@ def _caller_session_id(connection, *, session_facts: dict, session_key: str, own
 _RAW_OBJECT_BY_ENVELOPE = select(LiveRawObject.__table__).where(LiveRawObject.__table__.c.envelope_id == bindparam("p_envelope_id"))
 
 
+# A pause shorter than this cannot hold a sleep the read shows (it shows sleeps of a minute or more).
+_SLEEP_ROW_MIN_GAP_US = 60_000_000
+
+
 def _render_append(
     connection,
     *,
@@ -268,6 +274,7 @@ def _render_append(
     epoch_key: str,
     range_start: int,
     range_end: int,
+    owner_id: object,
 ) -> dict[str, Any] | str:
     """Whether this commit only appends rows to the transcript a reader already holds.
 
@@ -311,10 +318,26 @@ def _render_append(
     ).first()
     if shared_positions is not None:
         return "shared_positions"
+    # A read shows a machine's sleep as a row where it happened: one between the
+    # rows served and these would land among them.
+    if previous_last is not None and first is not None:
+        previous_us, first_us = int(json.loads(str(previous_last))[0]), int(json.loads(str(first))[0])
+        if first_us - previous_us > _SLEEP_ROW_MIN_GAP_US and owner_id is not None and str(owner_id).isdecimal():
+            sleeps = LiveMachineSleep.__table__
+            slept = connection.execute(
+                select(sleeps.c.id)
+                .where(
+                    sleeps.c.owner_id == int(owner_id),
+                    sleeps.c.slept_at <= datetime.fromtimestamp(first_us / 1_000_000, tz=UTC),
+                    sleeps.c.woke_at >= datetime.fromtimestamp(previous_us / 1_000_000, tz=UTC) - timedelta(minutes=2),
+                )
+                .limit(1)
+            ).first()
+            if slept is not None:
+                return "machine_slept"
     return {
         "generation_id": generation_key,
         "previous_transcript_revision": int(existing_session.get("transcript_revision") or 0),
-        "previous_last_order_time_us": int(json.loads(str(previous_last))[0]) if previous_last is not None else None,
         "events_added": int(render_manifest["event_count"] or 0),
     }
 
@@ -1892,6 +1915,7 @@ class IngestMixin:
                 epoch_key=epoch_key,
                 range_start=range_start,
                 range_end=range_end,
+                owner_id=effective_owner_id,
             )
             written_facts: list[dict[str, Any]] | None = [] if isinstance(render_append, dict) else None
             _insert_provider_facts(
@@ -1946,6 +1970,14 @@ class IngestMixin:
                     connection, session_id=session_key, candidates=input_link_candidates, observed_at=commit_time
                 )
                 timer.mark("input_links")
+            # What the transcript's revision is now: this commit's, or a later
+            # one the input links above took in the same transaction.
+            transcript_revision = int(
+                connection.execute(
+                    select(storage_session.c.transcript_revision).where(storage_session.c.session_id == session_key)
+                ).scalar()
+                or commit_seq
+            )
             row = connection.execute(_RAW_OBJECT_BY_ENVELOPE, {"p_envelope_id": envelope_id}).mappings().one()
             title_generation_required = bool(
                 connection.execute(_TITLE_GENERATION_REQUIRED, {"session_key": session_key, "observed_at": commit_time}).first()
@@ -1962,7 +1994,7 @@ class IngestMixin:
                 # The revision this commit gave the transcript, and whether its
                 # rows only append to what was served before it (see _render_append).
                 "commit_seq": str(commit_seq),
-                "transcript_revision": commit_seq,
+                "transcript_revision": transcript_revision,
                 "render_append": render_append,
             }
 
