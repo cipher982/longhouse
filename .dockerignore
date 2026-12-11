@@ -64,6 +64,8 @@ engine/*
 runtime-host/*
 !runtime-host/Cargo.toml
 !runtime-host/Cargo.lock
+!runtime-host/.cargo/
+!runtime-host/.cargo/config.toml
 !runtime-host/crates/
 !runtime-host/crates/**
 !.cargo/
