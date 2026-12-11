@@ -327,7 +327,7 @@ def _render_append(
             slept = connection.execute(
                 select(sleeps.c.id)
                 .where(
-                    sleeps.c.owner_id == int(owner_id),
+                    sleeps.c.owner_id == int(str(owner_id)),
                     sleeps.c.slept_at <= datetime.fromtimestamp(first_us / 1_000_000, tz=UTC),
                     sleeps.c.woke_at >= datetime.fromtimestamp(previous_us / 1_000_000, tz=UTC) - timedelta(minutes=2),
                 )

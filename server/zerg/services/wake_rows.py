@@ -91,7 +91,8 @@ def _turn_end_stays_in(events: list[dict[str, Any]], facts: list[dict[str, Any]]
 
 
 def _intent_calls(fact: Mapping[str, Any]) -> set[str]:
-    payload = fact.get("payload") if isinstance(fact.get("payload"), Mapping) else {}
+    raw_payload = fact.get("payload")
+    payload: Mapping[str, Any] = raw_payload if isinstance(raw_payload, Mapping) else {}
     named = {str(payload["tool_call_id"])} if payload.get("tool_call_id") else set()
     for item in payload.get("items") or []:
         if isinstance(item, Mapping) and item.get("tool_call_id"):
@@ -180,10 +181,11 @@ def build_wake_rows(
         media_refs=[],
         machine_sleeps=[],
     )
-    if len(items) != len(events) or any(not (item.get("event") or {}).get("cursor") for item in items):
+    served = [item.get("event") for item in items]
+    if len(items) != len(events) or any(not isinstance(event, Mapping) or not event.get("cursor") for event in served):
         return _skip("notice")
-    for item in items:
-        compaction = item["event"].get("compaction")
+    for event in served:
+        compaction = event.get("compaction") if isinstance(event, Mapping) else None
         if isinstance(compaction, Mapping) and compaction.get("legacy"):
             return _skip("legacy_compaction")
 

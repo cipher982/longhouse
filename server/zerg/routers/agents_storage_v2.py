@@ -1485,7 +1485,7 @@ def _wake_commit_fields(
     try:
         rows, skipped = build_wake_rows(
             session_id=session_id,
-            owner_id=int(owner_id) if str(owner_id or "").isdecimal() else None,
+            owner_id=int(str(owner_id)) if str(owner_id or "").isdecimal() else None,
             provider=provider,
             lane=lane,
             commit=committed,
