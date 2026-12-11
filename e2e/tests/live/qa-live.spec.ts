@@ -675,10 +675,10 @@ test("launch picker: workspaces load via browser-cookie surface", async ({
 });
 
 // ---------------------------------------------------------------------------
-// Test 6: AI search toggle — off by default, toggles on
+// Test 6: Timeline search finds the owned fixture
 // ---------------------------------------------------------------------------
 
-test("timeline search finds the owned fixture and has AI toggle", async ({
+test("timeline search finds the owned fixture", async ({
   context,
   agentsRequest,
   hostedQaTranscript,
@@ -728,31 +728,14 @@ test("timeline search finds the owned fixture and has AI toggle", async ({
   await page.goto("/timeline", { waitUntil: "domcontentloaded" });
   await waitForLivePageReady(
     page,
-    "timeline-ai-toggle-not-ready",
-    "Timeline never became interactive before checking the AI search toggle.",
+    "timeline-search-not-ready",
+    "Timeline never became interactive before searching.",
   );
 
-  // Wait for the search toolbar to render
-  await page.locator(".sessions-ai-toggle").waitFor({ timeout: 10_000 });
-
-  const toggle = page.locator(".sessions-ai-toggle");
-
-  // AI off by default
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-  await expect(toggle).not.toHaveClass(/sessions-ai-toggle--active/);
-
-  // Click to enable AI search
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "true");
-  await expect(toggle).toHaveClass(/sessions-ai-toggle--active/);
-
-  // Click again to disable
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-pressed", "false");
-
-  await page
-    .getByPlaceholder("Search sessions")
-    .fill(hostedQaTranscript.searchText);
+  // One search box runs keyword and meaning lanes together; there is no AI toggle.
+  const search = page.getByPlaceholder("Search sessions");
+  await search.waitFor({ timeout: 10_000 });
+  await search.fill(hostedQaTranscript.searchText);
   const ownedRow = page.getByTestId("session-row").first();
   await expect(ownedRow).toBeVisible({
     timeout: 15_000,
