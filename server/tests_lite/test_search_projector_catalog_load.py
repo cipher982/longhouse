@@ -733,7 +733,9 @@ async def test_an_append_pass_writes_wal_in_proportion_to_the_new_object(tmp_pat
             assert unchanged <= 4
             # One 3-record object: its events, indexes and FTS rows.
             assert appended <= 100
-            assert appended * 50 < build
+            # The append varies from pass to pass (12 to 22 frames measured on 2026-12-11; random ids land rows on
+            # different pages) against a build of about 920, so 50x failed now and then. The old rewrite was 683.
+            assert appended * 10 < build
             recent = int((now - timedelta(days=1)).timestamp() * 1_000_000)
             assert (await client.call("search.query.v2", _query("pulsar appended", window_start_us=recent)))["results"]
         finally:
