@@ -17,6 +17,7 @@ from zerg.services.derived_witness import derive_epoch_witnesses
 from zerg.services.derived_witness import probe_agrees
 from zerg.services.derived_witness import probe_request
 from zerg.services.derived_witness import reset_evidence
+from zerg.services.derived_witness import single_native_source
 from zerg.services.render_shadow import lost_content
 
 OPENED = "2026-09-01T10:00:00+00:00"
@@ -99,6 +100,17 @@ def test_a_first_range_whose_reset_cannot_be_known_is_refused():
     for derived in (no_render, no_ids, several_sources):
         assert 0 in derived.refused and 0 not in derived.payloads
         assert set(derived.payloads) == {100, 200}
+
+
+def test_the_same_source_id_on_two_machines_is_two_sources():
+    # An opaque source id hashes the transcript's path, so two machines with
+    # the same home directory name the same file the same way.
+    def raw(machine: str, source: str, provenance: str = "native") -> dict:
+        return {"machine_id": machine, "opaque_source_id": source, "provenance_kind": provenance}
+
+    assert single_native_source({"raw_objects": [raw("m1", "a"), raw("m1", "a"), raw("m1", "b", "import")]})
+    assert not single_native_source({"raw_objects": [raw("m1", "a"), raw("m1", "b")]})
+    assert not single_native_source({"raw_objects": [raw("m1", "a"), raw("m2", "a")]})
 
 
 def test_reset_evidence_reads_the_served_reset_row():

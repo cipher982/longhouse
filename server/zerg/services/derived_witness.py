@@ -63,8 +63,13 @@ class DerivedWitnesses:
 
 
 def single_native_source(inputs: dict[str, Any]) -> bool:
-    """Whether every native transcript of the session is one source."""
-    return len({row["opaque_source_id"] for row in inputs["raw_objects"] if row.get("provenance_kind") == "native"}) == 1
+    """Whether every native transcript of the session is one source.
+
+    A source is a machine's transcript: the opaque id hashes only the path, so
+    two machines with the same home directory give one file the same id.
+    """
+    sources = {(row["machine_id"], row["opaque_source_id"]) for row in inputs["raw_objects"] if row.get("provenance_kind") == "native"}
+    return len(sources) == 1
 
 
 def reset_evidence(records: list[Any]) -> dict[str, Any]:
