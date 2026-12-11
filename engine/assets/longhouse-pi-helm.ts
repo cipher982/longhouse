@@ -1465,9 +1465,19 @@ export default function (pi: ExtensionAPI) {
     emitActivity("compacting", undefined, ctx);
     if ((event as { reason?: unknown })?.reason === "manual") for (const began of compactionStartWaiters) began();
   });
+  // Pi fires `session_compact` while it still counts itself as compacting
+  // (1.9.0 clears that just after the handlers return), so `isIdle()` read
+  // here is false even after a /compact, which opens no turn, and the session
+  // read "Working" until the next turn. Read it once Pi's own bookkeeping ran.
   const compactionOver = async (_event: unknown, ctx: ExtensionContext) => {
     if (isChildSession(ctx)) return;
-    emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx);
+    setTimeout(() => {
+      try {
+        emitActivity(ctx.isIdle() ? "idle" : "running", undefined, ctx);
+      } catch {
+        // The session was replaced meanwhile; its successor reports its own state.
+      }
+    }, 0);
   };
   pi.on("session_compact", compactionOver);
   pi.on("session_compact_failed", async (event, ctx) => {

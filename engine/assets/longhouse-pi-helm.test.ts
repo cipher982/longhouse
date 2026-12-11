@@ -131,6 +131,30 @@ describe("compaction", () => {
   });
 });
 
+describe("after a compaction", () => {
+  it("reads whether Pi is idle once Pi has cleared its own compacting state", async () => {
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => Promise<unknown>>();
+    registerExtension({
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => handlers.set(name, handler),
+      registerTool: () => undefined,
+    } as never);
+    // Pi 1.9.0 fires session_compact while it still counts itself as compacting and clears that right after.
+    let compacting = true;
+    const read: boolean[] = [];
+    const ctx = {
+      sessionManager: { getSessionFile: () => join(channelDir, "sessions", "after.jsonl"), getSessionId: () => "pi-native-after" },
+      isIdle: () => {
+        read.push(!compacting);
+        return !compacting;
+      },
+    };
+    await handlers.get("session_compact")!({ reason: "manual", willRetry: false }, ctx);
+    compacting = false;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(read).toEqual([true]);
+  });
+});
+
 describe("tool frames for the live preview", () => {
   it("keeps small object arguments and drops large or non-object ones", () => {
     expect(toolArgumentsOf({ args: { command: "ls" } })).toEqual({ command: "ls" });
