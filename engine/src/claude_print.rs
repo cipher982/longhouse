@@ -1285,7 +1285,7 @@ async fn monitor_recovered_claude_claim(
     let mut offset = claim.projected_stdout_offset;
     let mut pending_bytes = Vec::new();
     let mut observed_run = invocation.latest_turn().run_id;
-    let mut last_trigger = unknown_trigger();
+    let mut wake_trigger = WakeTrigger::new(&observed_run);
     let mut delegation_sync = DelegationSyncState::default();
 
     loop {
@@ -1353,6 +1353,7 @@ async fn monitor_recovered_claude_claim(
                 crate::console_lifecycle::unregister(&invocation.launch_id);
                 return;
             }
+            wake_trigger.turn(&invocation.latest_turn().run_id);
             if invocation.latest_turn().run_id != observed_run {
                 observed_run = invocation.latest_turn().run_id;
                 stream.begin_turn();
@@ -1362,9 +1363,7 @@ async fn monitor_recovered_claude_claim(
                 && event.get("type").and_then(Value::as_str) == Some("result");
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
                 stream.begin_turn();
-                if let Some(wake) = invocation
-                    .response_started(std::mem::replace(&mut last_trigger, unknown_trigger()))
-                {
+                if let Some(wake) = invocation.response_started(wake_trigger.take()) {
                     sink.for_binding(&invocation.latest_turn())
                         .post_wake_signal(&wake)
                         .await;
@@ -1377,14 +1376,7 @@ async fn monitor_recovered_claude_claim(
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
             }
-            // Only a task Claude reports while parked can be what wakes it:
-            // one reported mid-turn (a foreground command's own completion)
-            // is not, and a wake with no report (a Monitor event) is unknown.
-            if invocation.state() == InvocationState::Parked {
-                if let Some(trigger) = task_trigger(&event) {
-                    last_trigger = trigger;
-                }
-            }
+            wake_trigger.note(&event, invocation.state() == InvocationState::Parked);
             if let Some(update) = registry_update(&event) {
                 apply_registry_update(&invocation, &sink, update, &mut delegation_sync).await;
             }
@@ -1672,9 +1664,9 @@ async fn monitor_claude_print(
     let mut offset = 0_u64;
     let mut pending_bytes = Vec::new();
     let mut stream = StreamProgress::default();
-    let mut last_trigger = unknown_trigger();
     let mut delegation_sync = DelegationSyncState::default();
     let mut observed_run = invocation.latest_turn().run_id;
+    let mut wake_trigger = WakeTrigger::new(&observed_run);
 
     loop {
         if invocation.state() == InvocationState::Closed {
@@ -1732,6 +1724,7 @@ async fn monitor_claude_print(
                 .await;
                 return;
             }
+            wake_trigger.turn(&invocation.latest_turn().run_id);
             if invocation.latest_turn().run_id != observed_run {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 observed_run = invocation.latest_turn().run_id;
@@ -1760,9 +1753,7 @@ async fn monitor_claude_print(
             if is_response_start(&event) && invocation.state() == InvocationState::Parked {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 stream.begin_turn();
-                if let Some(wake) = invocation
-                    .response_started(std::mem::replace(&mut last_trigger, unknown_trigger()))
-                {
+                if let Some(wake) = invocation.response_started(wake_trigger.take()) {
                     let wake_sink = sink.for_binding(&invocation.latest_turn());
                     wake_sink.post_wake_signal(&wake).await;
                 }
@@ -1774,14 +1765,7 @@ async fn monitor_claude_print(
             if is_replayed_user_input(&event) {
                 invocation.input_acknowledged();
             }
-            // Only a task Claude reports while parked can be what wakes it:
-            // one reported mid-turn (a foreground command's own completion)
-            // is not, and a wake with no report (a Monitor event) is unknown.
-            if invocation.state() == InvocationState::Parked {
-                if let Some(trigger) = task_trigger(&event) {
-                    last_trigger = trigger;
-                }
-            }
+            wake_trigger.note(&event, invocation.state() == InvocationState::Parked);
             if let Some(update) = registry_update(&event) {
                 flush_batched_stream_events(&sink, &mut batched_stream_events).await;
                 apply_registry_update(&invocation, &sink, update, &mut delegation_sync).await;
@@ -2821,6 +2805,48 @@ fn normalize_task_kind(kind: &str) -> String {
         "mcp_task" => "mcp_task".to_string(),
         "cron" | "schedule" | "scheduled" => "scheduled".to_string(),
         _ => "other".to_string(),
+    }
+}
+
+/// What Claude last reported while parked that may be what wakes it next.
+///
+/// Only a task Claude reports while parked can be what wakes it: one reported
+/// mid-turn (a foreground command's own completion) is not, and a wake with no
+/// report (a Monitor event) is unknown. A turn of the invocation in between
+/// (a user's send) leaves Claude parked again with that report behind it, so
+/// a new turn forgets it.
+struct WakeTrigger {
+    run_id: String,
+    trigger: Value,
+}
+
+impl WakeTrigger {
+    fn new(run_id: &str) -> Self {
+        Self {
+            run_id: run_id.to_string(),
+            trigger: unknown_trigger(),
+        }
+    }
+
+    /// The invocation's current turn; a different one forgets the report.
+    fn turn(&mut self, run_id: &str) {
+        if self.run_id != run_id {
+            self.run_id = run_id.to_string();
+            self.trigger = unknown_trigger();
+        }
+    }
+
+    fn note(&mut self, event: &Value, parked: bool) {
+        if parked {
+            if let Some(trigger) = task_trigger(event) {
+                self.trigger = trigger;
+            }
+        }
+    }
+
+    /// What a response starting now was woken by, at most once.
+    fn take(&mut self) -> Value {
+        std::mem::replace(&mut self.trigger, unknown_trigger())
     }
 }
 
@@ -5179,6 +5205,29 @@ for _ in sys.stdin:
                 == Some("authentication_failed")
         }));
         assert_fake_groups_gone(&fake).await;
+    }
+
+    /// A task Claude reported while parked labels the wake that follows,
+    /// unless a turn ran in between: that wake is not the task's.
+    #[test]
+    fn a_task_reported_before_a_user_turn_does_not_label_a_later_wake() {
+        let update = json!({"type": "system", "subtype": "task_updated", "task": {"id": "task-1", "kind": "local_bash", "description": "build"}});
+        let mut trigger = WakeTrigger::new("run-1");
+        trigger.note(&update, false);
+        assert_eq!(trigger.take(), unknown_trigger(), "reported mid-turn");
+
+        trigger.note(&update, true);
+        trigger.turn("run-1");
+        assert_eq!(trigger.take()["task_ids"][0], "task-1");
+        assert_eq!(trigger.take(), unknown_trigger(), "taken once");
+
+        trigger.note(&update, true);
+        trigger.turn("run-2");
+        assert_eq!(
+            trigger.take(),
+            unknown_trigger(),
+            "a user turn ran in between"
+        );
     }
 
     #[test]
