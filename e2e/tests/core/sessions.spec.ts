@@ -970,6 +970,21 @@ test.describe("Sessions Page", () => {
     // reads a session at most once a second: wait until the list's revision
     // has settled and the follower has read A at it.
     let followedRevision = -1;
+    const aReadsInFlight = new Set<object>();
+    const isARead = (pending: { url(): string }) =>
+      new URL(pending.url()).pathname.startsWith(`/api/timeline/sessions/${aId}/`);
+    page.on("request", (pending) => {
+      if (isARead(pending)) aReadsInFlight.add(pending);
+    });
+    page.on("requestfinished", (done) => aReadsInFlight.delete(done));
+    page.on("requestfailed", (done) => aReadsInFlight.delete(done));
+    // Two animation frames: the effects and promise callbacks of what the page
+    // already received have run, and any request they issued has reached this
+    // test (the browser reports its events in order, before this resolves).
+    const settleFrames = () =>
+      page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
     page.on("response", async (response) => {
       const url = new URL(response.url());
       if (url.pathname !== `/api/timeline/sessions/${aId}/projection` || !response.ok()) return;
@@ -991,21 +1006,23 @@ test.describe("Sessions Page", () => {
       };
       return body.sessions.find((card) => card.head.id === aId)?.head.session_state?.transcript?.transcript_revision ?? null;
     };
-    let settled: number | null = null;
+    // Settled: the same revision on two polls 1.5 s apart.
+    let previousListed: number | null = null;
     await expect
       .poll(
         async () => {
-          const before = await listedRevision();
-          await page.waitForTimeout(1_500);
-          const after = await listedRevision();
-          settled = before !== null && before === after ? after : null;
-          return settled !== null && followedRevision >= settled;
+          const listed = await listedRevision();
+          const settled = listed !== null && listed === previousListed;
+          previousListed = listed;
+          return settled && followedRevision >= (listed ?? Infinity);
         },
-        { timeout: 30_000 },
+        { timeout: 30_000, intervals: [1_500] },
       )
       .toBe(true);
-    // Let the read's rows land in the cache before switching.
-    await page.waitForTimeout(300);
+    // Let the read's rows land in the cache before switching: every read of A
+    // has finished and the page has handled what it received.
+    await expect.poll(() => aReadsInFlight.size, { timeout: 15_000 }).toBe(0);
+    await settleFrames();
 
     const readsAfterSwitch: string[] = [];
     page.on("request", (pending) => {
@@ -1019,7 +1036,9 @@ test.describe("Sessions Page", () => {
     await railRow(aId).click();
     await expect(page).toHaveURL(new RegExp(`/timeline/${aId}`));
     await expect(page.getByText(laterText).first()).toBeVisible({ timeout: 1_000 });
-    await page.waitForTimeout(1_000);
+    // A read the switch starts is issued by the render that painted A or its
+    // effects; both have run, and their requests have arrived, after two frames.
+    await settleFrames();
     expect(readsAfterSwitch).toEqual([]);
   });
 });
