@@ -138,8 +138,9 @@ pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result
     // many envelopes carry identical bytes, so a shared name let one sealer
     // rename the other's half-written file away (ENOENT on the second rename).
     // Two sealers of the same bytes both publish; the later rename replaces the
-    // target with identical content. A crash leaves an unreferenced `.tmp` file,
-    // which the startup sweep removes like any orphan.
+    // target with identical content. A failed seal removes its `.tmp` file; a
+    // crash leaves one unreferenced, which the startup sweep removes like any
+    // orphan.
     let temporary = target.with_extension(format!(
         "{extension}.{}.{}.tmp",
         std::process::id(),
@@ -151,19 +152,29 @@ pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result
         .truncate(true)
         .open(&temporary)
         .with_context(|| format!("writing the payload {}", temporary.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    let published = (|| -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)
+            .with_context(|| format!("writing the payload {}", temporary.display()))?;
+        sync_payload(&file)
+            .with_context(|| format!("syncing the payload {}", temporary.display()))?;
+        #[cfg(test)]
+        test_hooks::slow_sync();
+        drop(file);
+        #[cfg(test)]
+        test_hooks::before_publish(&target);
+        std::fs::rename(&temporary, &target)
+            .with_context(|| format!("publishing the payload {}", target.display()))
+    })();
+    if let Err(error) = published {
+        // A failed seal is retried under a new name; this one is never read.
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
     }
-    file.write_all(bytes)
-        .with_context(|| format!("writing the payload {}", temporary.display()))?;
-    sync_payload(&file).with_context(|| format!("syncing the payload {}", temporary.display()))?;
-    #[cfg(test)]
-    test_hooks::slow_sync();
-    drop(file);
-    std::fs::rename(&temporary, &target)
-        .with_context(|| format!("publishing the payload {}", target.display()))?;
     #[cfg(test)]
     test_hooks::after_publish(&target);
     Ok(sealed)
@@ -181,6 +192,7 @@ pub(crate) mod test_hooks {
     type Hook = Box<dyn FnOnce(&Path)>;
 
     thread_local! {
+        static BEFORE_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static AFTER_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
         static SYNC_DELAY: std::cell::Cell<std::time::Duration> =
             const { std::cell::Cell::new(std::time::Duration::ZERO) };
@@ -196,6 +208,18 @@ pub(crate) mod test_hooks {
         let delay = SYNC_DELAY.with(std::cell::Cell::get);
         if !delay.is_zero() {
             std::thread::sleep(delay);
+        }
+    }
+
+    /// Run once on this thread right before the written file is renamed into
+    /// place, so a test can make publishing fail.
+    pub(crate) fn set_before_publish(hook: impl FnOnce(&Path) + 'static) {
+        BEFORE_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub(super) fn before_publish(target: &Path) {
+        if let Some(hook) = BEFORE_PUBLISH.with(|slot| slot.borrow_mut().take()) {
+            hook(target);
         }
     }
 
@@ -343,6 +367,28 @@ fn walk_payloads(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A seal that fails after writing its temporary file removes it: only a
+    /// crash leaves one for the startup sweep.
+    #[test]
+    fn a_failed_seal_leaves_no_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // A directory where the payload goes: the rename that publishes fails.
+        test_hooks::set_before_publish(|target| std::fs::create_dir(target).unwrap());
+
+        let error = seal(root, b"payload").expect_err("publishing over a directory fails");
+        assert!(format!("{error:#}").contains("publishing the payload"));
+
+        let shard = root.join(&relative_path_for(&hash_bytes(b"payload"), "rec")[..2]);
+        let left: Vec<String> = std::fs::read_dir(shard)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(left.is_empty(), "temporary files left: {left:?}");
+    }
 
     #[test]
     fn a_sealed_payload_reads_back_byte_identical() {
