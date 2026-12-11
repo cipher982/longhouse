@@ -13,6 +13,7 @@ from datetime import timezone
 from typing import Any
 from typing import Literal
 from typing import Optional
+from typing import TypeVar
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -976,7 +977,12 @@ def _discovery_budget(*, remaining_seconds: float) -> float:
     return max(0.05, remaining_seconds - HYDRATION_RESERVED_SECONDS)
 
 
-def _lane_result(outcome: object, *, lane: Literal["lexical", "dense"], degraded: list["RecallLaneFailure"]):
+_LaneT = TypeVar("_LaneT")
+
+
+def _lane_result(
+    outcome: _LaneT | BaseException, *, lane: Literal["lexical", "dense"], degraded: list["RecallLaneFailure"]
+) -> _LaneT | None:
     """Unwrap one lane's gathered outcome, recording a typed failure if it faulted.
 
     Only `HTTPException` is treated as a lane fault. Anything else is a bug in

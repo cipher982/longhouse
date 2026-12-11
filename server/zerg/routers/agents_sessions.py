@@ -465,7 +465,7 @@ async def list_sessions(
                 sessions=[project_machine_session(session) for session in page.sessions[offset : offset + limit]],
                 total=len(page.sessions),
                 has_real_sessions=bool(page.sessions),
-                lanes=page.lanes,
+                lanes=[*page.lanes],
                 degraded=page.degraded,
                 coverage=coverage_payload,
             )
