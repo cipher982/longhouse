@@ -1346,21 +1346,47 @@ pub(super) fn prepare_next_cursor_envelope_outcome_with_limit(
         cursor_store::RootMessageBlobIds::Parsed(ids) => Some(ids.clone()),
         cursor_store::RootMessageBlobIds::Unavailable { .. } => None,
     };
-    // A host finds the root order in the epoch's own `root_observation`
-    // record when one precedes this envelope's end; ship it otherwise.
-    let root_order_is_stored = match snapshot.records.iter().find(|record| {
-        serde_json::from_slice::<Value>(record).is_ok_and(|value| {
-            value.get("kind").and_then(Value::as_str) == Some("root_observation")
-        })
-    }) {
-        Some(record) => cursor_store_records::record_position(
+    // A host finds the root order in the epoch's own records when the
+    // `root_observation` and the blob of every compaction archive it names
+    // precede this envelope's end; ship it otherwise. A capture records the
+    // archives ahead of the root observation, but an epoch spooled before
+    // archives were read (`cursor-store-render-v12`) holds them wherever the
+    // blob walk reached them.
+    let mut root_order_records = Vec::new();
+    for record in &snapshot.records {
+        let Ok(value) = serde_json::from_slice::<Value>(record) else {
+            continue;
+        };
+        let needed = match value.get("kind").and_then(Value::as_str) {
+            Some("root_observation") => true,
+            Some("blob") => value
+                .get("blob_id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    store_snapshot
+                        .compaction_archive_ids
+                        .iter()
+                        .any(|a| a == id)
+                }),
+            _ => false,
+        };
+        if needed {
+            root_order_records.push(record);
+        }
+    }
+    let mut root_order_is_stored =
+        root_order_records.len() == store_snapshot.compaction_archive_ids.len() + 1;
+    for record in root_order_records {
+        if !root_order_is_stored {
+            break;
+        }
+        root_order_is_stored = cursor_store_records::record_position(
             conn,
             resolution.source_epoch,
             &cursor_store_records::cursor_record_hash(record),
         )?
-        .is_some_and(|position| position < range_end),
-        None => false,
-    };
+        .is_some_and(|position| position < range_end);
+    }
     let mut cursor_witness = CursorStoreWitness {
         conversation_uuid: snapshot.conversation_uuid.clone(),
         root_blob_id: store_snapshot.root_blob_id.clone(),

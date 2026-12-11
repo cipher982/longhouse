@@ -1667,3 +1667,134 @@ fn cursor_compactions_keep_the_whole_conversation_and_rebuild_on_the_host() {
         );
     }
 }
+
+/// An epoch spooled by an engine from before compaction archives were read
+/// (before `cursor-store-render-v12`) holds the root observation early and an
+/// archive blob wherever the blob walk reached it, later. Drained by this
+/// engine, an envelope that ends past the root observation but before the
+/// archive must still carry the root order, or the host cannot rebuild it.
+#[test]
+fn cursor_envelope_before_a_stored_archive_carries_the_root_order() {
+    let _guard = crate::console_adapter::agent_state_guard();
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir
+        .path()
+        .join("cursor/chats/workspace")
+        .join(CURSOR_CONVERSATION);
+    fs::create_dir_all(&store_dir).unwrap();
+    let path = store_dir.join("store.db");
+    let (p1, a1, p2, a2, a3) = (0x11, 0x12, 0x13, 0x14, 0x15);
+    let (summary, archive) = (0x21, 0x31);
+    temp_env::with_vars(
+        [
+            (
+                "CURSOR_HOME",
+                Some(dir.path().join("cursor").into_os_string()),
+            ),
+            (
+                "XDG_CONFIG_HOME",
+                Some(dir.path().join("config").into_os_string()),
+            ),
+            (
+                "LONGHOUSE_HOME",
+                Some(dir.path().join("longhouse").into_os_string()),
+            ),
+        ],
+        || {
+            write_cursor_store(
+                &path,
+                0xa1,
+                &[
+                    (p1, user("do work")),
+                    (a1, assistant("first answer")),
+                    (p2, user("keep going")),
+                    (a2, assistant("working on it")),
+                ],
+            );
+            write_compacted_cursor_store(
+                &path,
+                0xa2,
+                &[
+                    (0x03, cursor_system("system two")),
+                    (summary, cursor_summary("the summary")),
+                    (a3, assistant("after the compaction")),
+                ],
+                &[(archive, vec![p1, a1, p2, a2], summary)],
+            );
+            let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+            // Spool the epoch without shipping any of it.
+            let CursorPreparationOutcome::Envelope(first) =
+                super::cursor_store_source::prepare_next_cursor_envelope_outcome_with_limit(
+                    &mut conn,
+                    &crate::storage_v2_shipper::tests::capabilities(),
+                    &path,
+                    u64::MAX / 2,
+                )
+                .unwrap()
+            else {
+                panic!("the first capture prepares an envelope");
+            };
+            let epoch = first.source_epoch;
+            conn.execute(
+                "DELETE FROM pending_source_envelope WHERE source_epoch = ?1",
+                [epoch.to_string()],
+            )
+            .unwrap();
+            // Lay the records out as the older engine did: the root
+            // observation ahead of the archive blob.
+            let records = crate::state::cursor_store_records::cursor_records_from(
+                &conn,
+                epoch,
+                0,
+                u64::MAX / 2,
+                u64::MAX / 2,
+            )
+            .unwrap();
+            let position_of = |wanted: &dyn Fn(&serde_json::Value) -> bool| {
+                records
+                    .iter()
+                    .find(|record| wanted(&serde_json::from_slice(&record.bytes).unwrap()))
+                    .map(|record| record.source_position as i64)
+                    .unwrap()
+            };
+            let root_observation = position_of(&|value| value["kind"] == "root_observation");
+            let archive_blob = position_of(&|value| {
+                value["kind"] == "blob" && value["blob_id"] == blob_id(archive).as_str()
+            });
+            assert!(
+                archive_blob < root_observation,
+                "this engine records the archive first"
+            );
+            for (from, to) in [
+                (archive_blob, -1),
+                (root_observation, archive_blob),
+                (-1, root_observation),
+            ] {
+                conn.execute(
+                    "UPDATE cursor_store_raw_record SET source_position = ?1
+                     WHERE source_epoch = ?2 AND source_position = ?3",
+                    rusqlite::params![to, epoch.to_string(), from],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "UPDATE source_epoch_registry SET source_revision = 'cursor-store-render-v11'
+                 WHERE source_epoch = ?1",
+                [epoch.to_string()],
+            )
+            .unwrap();
+
+            // One record per envelope: one envelope ends right after the
+            // root observation, before the archive.
+            let envelopes = ship_cursor(&mut conn, &path, 1);
+            assert!(
+                envelopes
+                    .iter()
+                    .any(|envelope| envelope.source_epoch == epoch.to_string()),
+                "the older epoch drains"
+            );
+            let mismatches = cursor_rebuild_mismatches(&envelopes);
+            assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+        },
+    );
+}
