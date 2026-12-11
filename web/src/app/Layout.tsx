@@ -273,6 +273,16 @@ function WelcomeHeader({
               Get the iPhone app
             </a>
             {/*
+              A hosted tenant's plan and billing live on the control plane's
+              dashboard; manage=1 keeps it from sending an account that has a
+              running Longhouse straight back here.
+            */}
+            {controlPlaneBase && (
+              <a className="user-menu-item" href={`${controlPlaneBase}/dashboard?manage=1`}>
+                Plan and billing
+              </a>
+            )}
+            {/*
               For hosted tenants, the single "Log out" button clears both
               the tenant session and the CP session in one shot, so the
               SSO bridge can't silently re-sign the user in. For self-host

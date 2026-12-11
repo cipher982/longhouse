@@ -4,6 +4,9 @@
 /* Tokens */
 @import url("./tokens.css") layer(tokens);
 
+/* Self-hosted web fonts (Inter, Fraunces) */
+@import url("./fonts.css");
+
 /* Base */
 @import url("./layout.css");
 @import url("./styles.css");

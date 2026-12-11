@@ -157,6 +157,21 @@
   }
 
   /* --------------------------------------------------------
+   Not Found Page
+   -------------------------------------------------------- */
+
+  .not-found-page {
+    padding-top: var(--space-16);
+  }
+
+  .not-found-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-6);
+    font-size: var(--font-size-lg);
+  }
+
+  /* --------------------------------------------------------
    Legal Pages (Privacy, Security)
    -------------------------------------------------------- */
 

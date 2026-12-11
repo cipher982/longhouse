@@ -73,8 +73,8 @@ export function HeroSection() {
             <li>
               <span className="hero-step-num" aria-hidden="true">1</span>
               <p>
-                <strong>Create your free Longhouse.</strong> Sign up and we
-                start a private one for you at{" "}
+                <strong>Create your free Longhouse.</strong> Sign up, verify
+                your email, then launch it from your dashboard. It lives at{" "}
                 <code>yourname.longhouse.ai</code>.
               </p>
             </li>
@@ -82,15 +82,14 @@ export function HeroSection() {
               <span className="hero-step-num" aria-hidden="true">2</span>
               <p>
                 <strong>Connect each computer you code on.</strong> Run the one
-                Terminal command we show you after sign-up. Your Claude Code,
-                Codex, Cursor and OpenCode sessions import, and new ones appear
-                as you work.{" "}
+                Terminal command shown once your Longhouse is running. Your
+                Claude Code, Codex, Cursor and OpenCode sessions sync.{" "}
                 <a
                   href={MAC_DOWNLOAD_URL}
                   className="hero-step-link"
                   onClick={handleMacDownloadClick}
                 >
-                  Download the Mac app
+                  Mac app (Apple silicon, macOS 14+)
                 </a>
               </p>
             </li>

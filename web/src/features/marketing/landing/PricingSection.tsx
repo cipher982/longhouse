@@ -1,8 +1,7 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
-import { MAC_DOWNLOAD_URL, SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
+import { SELF_HOST_GUIDE_PATH, SIGNUP_URL } from "./links";
 
 interface PricingTier {
   name: string;
@@ -11,29 +10,13 @@ interface PricingTier {
   features: string[];
   note?: ReactNode;
   ctaText: string;
-  ctaAction: () => void;
+  // A real link, so the button works before the page hydrates.
+  ctaHref: string;
+  onCtaClick?: () => void;
   highlighted?: boolean;
 }
 
 export function PricingSection() {
-  const handleMacDownload = () => {
-    trackAcquisitionEvent("mac_download_click", {
-      surface: "landing",
-      placement: "pricing",
-      method: "direct_download",
-    });
-    window.location.assign(MAC_DOWNLOAD_URL);
-  };
-
-  const handleGetHosted = () => {
-    trackAcquisitionEvent("hosted_signup_click", {
-      surface: "landing",
-      placement: "pricing",
-      plan: "hosted_starter",
-    });
-    window.location.href = SIGNUP_URL;
-  };
-
   const tiers: PricingTier[] = [
     {
       name: "Hosted",
@@ -41,14 +24,20 @@ export function PricingSection() {
       description:
         "We run a private Longhouse for you at yourname.longhouse.ai. No card needed.",
       features: [
-        "Sign up, then run one Terminal command on each computer you code on",
+        "Sign up, launch it from your dashboard, then run one Terminal command on each computer you code on",
         "Your existing sessions import; new ones appear as you work",
         "Search and steer from the web or the iPhone app, even when your laptop is asleep",
         "We run and patch the server",
       ],
       note: "Before we ever charge, we will email you, and you can export everything or move to your own machine at any time.",
       ctaText: "Get started free",
-      ctaAction: handleGetHosted,
+      ctaHref: SIGNUP_URL,
+      onCtaClick: () =>
+        trackAcquisitionEvent("hosted_signup_click", {
+          surface: "landing",
+          placement: "pricing",
+          plan: "hosted_starter",
+        }),
       highlighted: true,
     },
     {
@@ -61,14 +50,14 @@ export function PricingSection() {
         "Web UI, CLI, and machine API all included",
         "Apache-2.0, no account required",
       ],
-      note: (
-        <>
-          On Linux or a home server, follow the{" "}
-          <a href={SELF_HOST_GUIDE_PATH}>self-host guide</a>.
-        </>
-      ),
-      ctaText: "Download the Mac app",
-      ctaAction: handleMacDownload,
+      note: "The Mac and iPhone apps are clients: they connect to your server, they do not run one.",
+      ctaText: "Read the self-host guide",
+      ctaHref: SELF_HOST_GUIDE_PATH,
+      onCtaClick: () =>
+        trackAcquisitionEvent("self_host_cta_click", {
+          surface: "landing",
+          placement: "pricing",
+        }),
     },
   ];
 
@@ -116,14 +105,13 @@ export function PricingSection() {
                 <p className="landing-pricing-note">{tier.note}</p>
               ) : null}
 
-              <Button
-                variant={tier.highlighted ? "primary" : "secondary"}
-                size="lg"
-                className="landing-pricing-cta"
-                onClick={tier.ctaAction}
+              <a
+                href={tier.ctaHref}
+                className={`ui-button ui-button--${tier.highlighted ? "primary" : "secondary"} ui-button--lg landing-pricing-cta`}
+                onClick={tier.onCtaClick}
               >
                 {tier.ctaText}
-              </Button>
+              </a>
             </div>
           ))}
         </div>

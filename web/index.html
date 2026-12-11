@@ -6,29 +6,19 @@
     <meta name="longhouse-build-commit" content="__BUILD_COMMIT__" />
     <!-- CSP is set by nginx in production, only needed for local dev -->
     <title>Longhouse - Remote control for your coding agents</title>
-    <!-- Typography: Inter (app + UI) and Fraunces (blog display, loaded non-blocking) -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&display=swap"
-      rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
-    />
-    <noscript>
-      <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600;9..144,700&display=swap" rel="stylesheet" />
-    </noscript>
+    <!-- Typography: Inter (app and UI) and Fraunces (blog display), served from
+         /fonts (src/app/styles/fonts.css). Every page needs Inter's latin subset. -->
+    <link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin />
     <meta
       name="description"
       content="Every Claude Code, Codex, Cursor and OpenCode session from all your computers, in one place you can search and steer from the web or your phone. Free hosted alpha, no card needed, or run it yourself: open source, Apache-2.0."
     />
     <meta name="theme-color" content="#120B09" />
     <meta name="apple-mobile-web-app-title" content="Longhouse" />
-    <link rel="icon" href="/favicon.ico?v=3" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=3" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png?v=3" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=3" />
+    <link rel="icon" href="/favicon.ico?v=__BUILD_HASH__" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png?v=__BUILD_HASH__" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png?v=__BUILD_HASH__" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=__BUILD_HASH__" />
 
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Longhouse" />
@@ -38,7 +28,7 @@
       content="Every Claude Code, Codex, Cursor and OpenCode session from all your computers, in one place you can search and steer from the web or your phone. Free hosted alpha, no card needed, or run it yourself: open source, Apache-2.0."
     />
     <meta property="og:url" content="https://longhouse.ai" />
-    <meta property="og:image" content="https://longhouse.ai/og-image.png?v=20260810-1" />
+    <meta property="og:image" content="https://longhouse.ai/og-image.png?v=__BUILD_HASH__" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Longhouse: remote control for your coding agents, with the session timeline beside the headline" />
@@ -48,7 +38,7 @@
       name="twitter:description"
       content="Every Claude Code, Codex, Cursor and OpenCode session from all your computers, in one place you can search and steer from the web or your phone. Free hosted alpha, no card needed, or run it yourself: open source, Apache-2.0."
     />
-    <meta name="twitter:image" content="https://longhouse.ai/og-image.png?v=20260810-1" />
+    <meta name="twitter:image" content="https://longhouse.ai/og-image.png?v=__BUILD_HASH__" />
     <meta name="twitter:image:alt" content="Longhouse: remote control for your coding agents, with the session timeline beside the headline" />
   </head>
   <body>

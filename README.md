@@ -37,7 +37,7 @@ curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='<your Longhouse 
 
 Replace `<your Longhouse address>` with your Runtime Host's address. It installs the native pair (`longhouse` and `longhouse-engine`), asks what existing history to import, stores the Runtime Host address, opens a browser to approve this machine, and starts the Machine Agent. On macOS it also installs `Longhouse.app` into `/Applications` when the account can write there.
 
-**No Runtime Host yet?** Get a free hosted one during the alpha at https://longhouse.ai/signup, or run one on this machine as a trial. It serves `http://127.0.0.1:8080` with sign-in off and stops when the machine does.
+**No Runtime Host yet?** Get a free hosted one during the alpha: sign up at https://longhouse.ai/signup, verify your email, and launch your free Longhouse from the dashboard. When it is ready, its address is `https://yourname.longhouse.ai`; run the installer above with it. Or run one on this machine as a trial. It serves `http://127.0.0.1:8080` with sign-in off and stops when the machine does.
 
 ```bash
 curl -fsSL https://get.longhouse.ai/install.sh | bash   # the native Machine Agent: longhouse, longhouse-engine

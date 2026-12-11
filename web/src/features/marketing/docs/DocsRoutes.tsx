@@ -8,6 +8,8 @@ import DocsCLIReferencePage from "./CLIReferencePage";
 import DocsMachineAPIPage from "./MachineAPIPage";
 import DocsIntegrationsPage from "./IntegrationsPage";
 import DocsConfigurationPage from "./ConfigurationPage";
+import NotFoundPage from "../legal/NotFoundPage";
+import { config } from "@/shared/lib/config";
 
 /**
  * Everything under /docs, as one lazily loaded chunk (app/routeChunks.ts), so
@@ -30,7 +32,8 @@ export default function DocsRoutes() {
         { path: "configuration", element: <DocsConfigurationPage /> },
       ],
     },
-    // Unknown docs pages go to the landing page, like any unknown route.
-    { path: "*", element: <Navigate to="/" replace /> },
+    // An unknown docs page is a missing page like any other: the public site
+    // shows "Page not found"; a Runtime Host sends it to its home page.
+    { path: "*", element: config.demoMode ? <NotFoundPage /> : <Navigate to="/" replace /> },
   ]);
 }

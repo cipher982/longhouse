@@ -12,6 +12,13 @@ function replaceOnce(html, pattern, replacement, what) {
 
 const metaTag = (attr, key) => new RegExp(`<meta\\s+${attr}="${key}"[^>]*>`);
 
+/**
+ * The "Page not found" page. Any path the app has no route for renders it, so
+ * prerendering this one yields dist/_prerender/404/index.html. It is not a
+ * real address: no canonical link, and crawlers are told not to index it.
+ */
+export const NOT_FOUND_ROUTE = { origin: "https://longhouse.ai", pathname: "/404", noindex: true };
+
 /** Sitemap <loc> entries as [origin, pathname] pairs. */
 export function sitemapRoutes(sitemapXml) {
   const routes = [...sitemapXml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => new URL(match[1].trim()));
@@ -45,7 +52,7 @@ export function chunkAssets(manifest, modules, shell) {
 }
 
 /** The built shell with one route's markup and head tags. */
-export function buildPage(shell, { origin, pathname }, { html, meta }, assets = { scripts: [], styles: [] }) {
+export function buildPage(shell, { origin, pathname, noindex = false }, { html, meta }, assets = { scripts: [], styles: [] }) {
   if (!meta.title) throw new Error(`prerender ${pathname}: the page sets no title (usePageMeta); is the route missing from App.tsx?`);
   if (!meta.description) throw new Error(`prerender ${pathname}: the page sets no description (usePageMeta)`);
   const url = `${origin}${pathname}`;
@@ -66,7 +73,7 @@ export function buildPage(shell, { origin, pathname }, { html, meta }, assets = 
   const links = [
     ...assets.scripts.map((href) => `<link rel="modulepreload" crossorigin href="${escapeAttr(href)}">`),
     ...assets.styles.map((href) => `<link rel="stylesheet" crossorigin href="${escapeAttr(href)}">`),
-    `<link rel="canonical" href="${escapeAttr(url)}" />`,
+    noindex ? `<meta name="robots" content="noindex" />` : `<link rel="canonical" href="${escapeAttr(url)}" />`,
   ];
   page = replaceOnce(page, /<\/head>/, `${links.join("\n  ")}\n  </head>`, "</head>");
 

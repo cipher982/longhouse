@@ -20,10 +20,12 @@ export default function QuickStartPage() {
       <h2>0. Get a Longhouse address</h2>
       <p>
         Connecting a machine needs a Longhouse to connect to. A hosted one is
-        free during the alpha: <a href={SIGNUP_URL}>sign up at longhouse.ai/signup</a>{" "}
-        and you get a private Longhouse at <code>yourname.longhouse.ai</code>,
-        then skip to step 1. Or run your own on this machine (Linux or macOS):
+        free during the alpha: <a href={SIGNUP_URL}>sign up at longhouse.ai/signup</a>,
+        verify your email, then launch your free Longhouse from the dashboard.
+        It lives at <code>yourname.longhouse.ai</code>; when it is ready,
+        continue to step 1. Already have a Longhouse? Skip to step 1.
       </p>
+      <p>Or run your own on this machine (Linux or macOS):</p>
       <CodeBlock title="terminal">
         {`curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you have uv
 uv tool install --python 3.12 longhouse

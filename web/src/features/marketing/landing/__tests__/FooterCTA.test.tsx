@@ -16,6 +16,14 @@ function renderFooter() {
 }
 
 describe("FooterCTA", () => {
+  it("renders its calls to action as links, so they work before the page hydrates", () => {
+    renderFooter();
+
+    expect(screen.getByRole("link", { name: "Get started free" })).toHaveAttribute("href", "https://longhouse.ai/signup");
+    expect(screen.getByRole("link", { name: "Self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("links the legal pages users are told to read", () => {
     renderFooter();
 

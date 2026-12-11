@@ -129,6 +129,13 @@ describe("Layout user menu logout", () => {
 
     // Switch account is still there for explicit re-login
     expect(screen.getByRole("button", { name: "Switch account" })).toBeInTheDocument();
+
+    // Plan and billing live on the control plane's dashboard, which would
+    // otherwise send an account with a running Longhouse straight back here.
+    expect(screen.getByRole("link", { name: "Plan and billing" })).toHaveAttribute(
+      "href",
+      "https://control.longhouse.ai/dashboard?manage=1",
+    );
   });
 
   it("shows one Log out button on self-host tenants (no CP at all)", () => {
@@ -157,5 +164,6 @@ describe("Layout user menu logout", () => {
     // No CP-only buttons on self-host
     expect(screen.queryByRole("button", { name: "Log out everywhere" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Switch account" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Plan and billing" })).not.toBeInTheDocument();
   });
 });

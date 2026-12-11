@@ -1,0 +1,28 @@
+import { render, screen, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { PricingSection } from "../PricingSection";
+
+vi.mock("../../analytics", () => ({
+  trackAcquisitionEvent: vi.fn(),
+}));
+
+function card(name: string) {
+  const heading = screen.getByRole("heading", { name });
+  return within(heading.closest(".landing-pricing-card") as HTMLElement);
+}
+
+describe("PricingSection", () => {
+  it("sends hosted to signup and self-hosted to the server guide, as links that work before hydration", () => {
+    render(<PricingSection />);
+
+    expect(card("Hosted").getByRole("link", { name: "Get started free" })).toHaveAttribute(
+      "href",
+      "https://longhouse.ai/signup",
+    );
+    // The Mac app is a client; it cannot run the server the Self-Hosted card sells.
+    const selfHost = card("Self-Hosted");
+    expect(selfHost.getByRole("link", { name: "Read the self-host guide" })).toHaveAttribute("href", "/docs/quickstart");
+    expect(selfHost.queryByRole("link", { name: /Mac app/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+});

@@ -1069,6 +1069,18 @@
     margin: 0;
   }
 
+  /* Short desktop windows (1800x850): keep the steps ending above the fold
+     beside the demo (qa-landing-live-demo.mjs checks it). */
+  @media (width > 1080px) and (height <= 880px) {
+    .hero-steps {
+      margin-top: 20px;
+    }
+
+    .hero-steps-list {
+      gap: 8px;
+    }
+  }
+
   @media (width <= 1080px) {
     .landing-header-nav-link {
       padding-right: 9px;

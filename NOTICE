@@ -28,3 +28,10 @@ To regenerate a full third-party attribution report from those lockfiles, see
 the dependency tooling for each ecosystem (e.g. `cargo about`, `pip-licenses`,
 `license-checker`). No third-party source is vendored into this repository
 except where explicitly noted in-tree.
+
+Bundled fonts in web/public/fonts are distributed under the SIL Open Font
+License, Version 1.1 (https://openfontlicense.org):
+
+  - Inter, Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+  - Fraunces, Copyright 2020 The Fraunces Project Authors (https://github.com/undercasetype/Fraunces)
+  - JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)

@@ -14,8 +14,8 @@ afterEach(() => {
 // What main.tsx does on a prerendered page, as a browser runs it: a fresh copy
 // of the app (no lazy route resolved yet, the public site's demo config) loads
 // the route's lazy chunks, then hydrates the static HTML under StrictMode.
-async function hydrate(pathname: string) {
-  const { html } = await renderRoute(pathname);
+async function hydrate(pathname: string, prerendered: string = pathname) {
+  const { html } = await renderRoute(prerendered);
   // React's static renderer leaves its last context values set until its next
   // render starts; the build prerenders in its own process, but here the
   // client renders next in the same realm and would see the StaticRouter's.
@@ -64,6 +64,22 @@ describe("hydrating prerendered pages", () => {
       expect(errors).toEqual([]);
       // Hydration adopts the server's nodes; a client re-render would replace them.
       expect(heading).not.toBeNull();
+      expect(container.querySelector("h1")).toBe(heading);
+      await unmount();
+      container.remove();
+    },
+  );
+
+  // The site's server answers any unknown path with the prerendered /404 page,
+  // so the browser hydrates that HTML at the address the visitor asked for.
+  it.each(["/no-such-page", "/docs/retired"])(
+    "the not-found page hydrates at %s without a mismatch and stays put",
+    async (pathname) => {
+      const { container, heading, recoverable, errors, unmount } = await hydrate(pathname, "/404");
+
+      expect(recoverable).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(heading?.textContent).toBe("Page not found");
       expect(container.querySelector("h1")).toBe(heading);
       await unmount();
       container.remove();

@@ -1,8 +1,7 @@
 User-agent: *
 Allow: /
 
-# The SPA catch-all answers 200 for these, but they are the signed-in app,
-# not content. Keep them out of the index.
+# The signed-in app's pages, not content. Keep them out of the index.
 Disallow: /admin
 Disallow: /health
 Disallow: /observability

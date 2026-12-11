@@ -1,6 +1,5 @@
 import { Link } from "react-router";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
-import { Button } from "@/shared/ui";
 import { trackAcquisitionEvent } from "../analytics";
 import {
   IOS_TESTFLIGHT_URL,
@@ -12,23 +11,6 @@ import {
 } from "./links";
 
 export function FooterCTA() {
-  const handleGetStarted = () => {
-    trackAcquisitionEvent("hosted_signup_click", {
-      surface: "landing",
-      placement: "footer",
-      plan: "hosted_starter",
-    });
-    window.location.assign(SIGNUP_URL);
-  };
-
-  const handleSelfHost = () => {
-    trackAcquisitionEvent("self_host_cta_click", {
-      surface: "landing",
-      placement: "footer",
-    });
-    window.location.assign(SELF_HOST_GUIDE_PATH);
-  };
-
   const currentYear = new Date().getFullYear();
 
   return (
@@ -37,17 +19,36 @@ export function FooterCTA() {
         <div className="landing-footer-cta">
           <h2 className="landing-footer-quote">Start steering the agents you already run.</h2>
           <p className="landing-footer-cta-copy">
-            Sign up for a free Longhouse, run the one Terminal command we show
-            you on each computer you code on, then open your sessions from the
-            web or your iPhone.
+            Sign up and launch your free Longhouse, run the one Terminal
+            command it shows on each computer you code on, then open your
+            sessions from the web or your iPhone.
           </p>
           <div className="landing-footer-cta-buttons">
-            <Button variant="primary" size="lg" onClick={handleGetStarted}>
+            <a
+              href={SIGNUP_URL}
+              className="ui-button ui-button--primary ui-button--lg"
+              onClick={() =>
+                trackAcquisitionEvent("hosted_signup_click", {
+                  surface: "landing",
+                  placement: "footer",
+                  plan: "hosted_starter",
+                })
+              }
+            >
               Get started free
-            </Button>
-            <Button variant="secondary" size="lg" onClick={handleSelfHost}>
+            </a>
+            <a
+              href={SELF_HOST_GUIDE_PATH}
+              className="ui-button ui-button--secondary ui-button--lg"
+              onClick={() =>
+                trackAcquisitionEvent("self_host_cta_click", {
+                  surface: "landing",
+                  placement: "footer",
+                })
+              }
+            >
               Self-host guide
-            </Button>
+            </a>
           </div>
           <p className="landing-footer-subnote">
             Apps:{" "}
@@ -61,7 +62,7 @@ export function FooterCTA() {
                 })
               }
             >
-              Mac app
+              Mac app (Apple silicon, macOS 14+)
             </a>{" "}
             ·{" "}
             <a

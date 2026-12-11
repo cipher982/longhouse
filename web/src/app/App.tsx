@@ -7,6 +7,7 @@ import ProviderIntegrationsPostPage from "@/features/marketing/blog/ProviderInte
 import LoginPage from "@/features/auth/LoginPage";
 import ChangelogPage from "@/features/marketing/legal/ChangelogPage";
 import SecurityPage from "@/features/marketing/legal/SecurityPage";
+import NotFoundPage from "@/features/marketing/legal/NotFoundPage";
 import DemoBanner from "./DemoBanner";
 import { AuthGuard } from "@/features/auth/auth";
 import { ErrorBoundary } from "./ErrorBoundary";
@@ -210,10 +211,16 @@ export function buildAppRoutes({ demoMode, singleTenant: _singleTenant }: Routin
         },
       ],
     },
-    // Fallback: anything else -> landing
+    // Anything else is a missing page. The public site's server answers it
+    // with the prerendered copy of this page and status 404, so a bad link
+    // says so instead of silently landing on the home page.
     {
       path: "*",
-      element: <Navigate to="/" replace />,
+      element: (
+        <ErrorBoundary>
+          <NotFoundPage />
+        </ErrorBoundary>
+      ),
     },
   ];
 

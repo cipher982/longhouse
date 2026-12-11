@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { AfterHydration } from "@/features/marketing/AfterHydration";
 import { PageMetaCollectorContext, usePageMeta, type CollectedPageMeta } from "@/shared/hooks/usePageMeta";
 // @ts-expect-error plain .mjs shared with web/scripts/prerender.mjs
-import { buildPage, chunkAssets, sitemapRoutes } from "../../../scripts/prerender-page.mjs";
+import { buildPage, chunkAssets, NOT_FOUND_ROUTE, sitemapRoutes } from "../../../scripts/prerender-page.mjs";
 import { renderRoute } from "../prerender";
 
 const SHELL = `<!doctype html>
@@ -77,6 +77,15 @@ describe("prerender page assembly", () => {
     expect(() => chunkAssets(manifest, ["_shared-3.js"], shell)).toThrow(/not a lazily loaded chunk/);
   });
 
+  it("keeps the not-found page out of the index: no canonical link, a noindex tag", () => {
+    expect(NOT_FOUND_ROUTE.pathname).toBe("/404");
+    const page = buildPage(SHELL, NOT_FOUND_ROUTE, { html: "<h1>Page not found</h1>", meta: { title: "t", description: "d" } });
+
+    expect(page).toContain('<meta name="robots" content="noindex" />');
+    expect(page).not.toContain('rel="canonical"');
+    expect(SITEMAP).not.toContain("/404");
+  });
+
   it("refuses a page that never set its own title", () => {
     expect(() =>
       buildPage(SHELL, { origin: "https://longhouse.ai", pathname: "/nope" }, { html: "", meta: {} }),
@@ -130,6 +139,16 @@ describe("prerendered routes", () => {
     expect(html).not.toContain("Something went wrong");
   });
 
+  it("an unknown path renders the not-found page, not the landing page", async () => {
+    const { html, meta } = await renderRoute(NOT_FOUND_ROUTE.pathname);
+
+    expect(meta.title).toBe("Page not found - Longhouse");
+    expect(html).toContain("Page not found");
+    expect(html).toContain('href="/docs"');
+    expect(html).toContain('href="https://longhouse.ai/signup"');
+    expect(html).not.toContain("Remote control for");
+  });
+
   it("the blog turns effects off and the landing page keeps them on", async () => {
     expect((await renderRoute("/blog")).meta.uiEffects).toBe(false);
     expect((await renderRoute("/")).meta.uiEffects).toBe(true);
@@ -154,6 +173,10 @@ describe("prerendered routes", () => {
     expect(html).toContain("https://longhouse.ai/signup");
     expect(html).toContain("How it works");
     expect(html).toContain("Create your free Longhouse.");
+    // A signup only sends a verification email; the user launches from the dashboard.
+    expect(html).toContain("verify");
+    expect(html).toContain("launch it from your dashboard");
+    expect(html).toContain("Mac app (Apple silicon, macOS 14+)");
     expect(html).toContain("Connect each computer you code on.");
     expect(html).toContain("Open it anywhere.");
     expect(html).toContain("releases/latest/download/Longhouse-macos-arm64.dmg");

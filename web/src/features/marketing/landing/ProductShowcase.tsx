@@ -3,9 +3,12 @@
  *
  * Tabbed showcase of real product screenshots, regenerated from the current UI
  * with curated fixtures by `make landing-screenshots`.
+ *
+ * It sits below the fold, so only the visible tab's image loads, lazily; the
+ * other tabs fetch theirs when selected.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { AppScreenshotFrame } from "./AppScreenshotFrame";
 
 type Tab = "timeline" | "search" | "session";
@@ -50,28 +53,6 @@ export function ProductShowcase() {
   const [activeTab, setActiveTab] = useState<Tab>("timeline");
   const activeConfig = tabs.find((t) => t.id === activeTab)!;
 
-  useEffect(() => {
-    // These are presentation assets, not user data. Fetch their compact WebP
-    // variants after first paint so a tab click never waits on the network.
-    const phone = window.matchMedia?.("(max-width: 640px)").matches;
-    const warmScreenshots = () => tabs.forEach(({ image, mobileImage }) => {
-      const preload = new Image();
-      preload.src = phone ? mobileImage : image;
-    });
-
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    if (idleWindow.requestIdleCallback) {
-      const id = idleWindow.requestIdleCallback(warmScreenshots, { timeout: 1500 });
-      return () => idleWindow.cancelIdleCallback?.(id);
-    }
-
-    const id = window.setTimeout(warmScreenshots, 300);
-    return () => window.clearTimeout(id);
-  }, []);
-
   return (
     <div className="product-showcase">
       <div className="product-showcase-toolbar">
@@ -106,8 +87,6 @@ export function ProductShowcase() {
             mobileSrc={activeConfig.mobileImage}
             alt={activeConfig.alt}
             title={activeConfig.label}
-            loading="eager"
-            fetchPriority="high"
           />
         </div>
       </div>

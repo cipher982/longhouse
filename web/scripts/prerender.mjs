@@ -12,11 +12,14 @@
 //
 // The routes are the <loc> entries of public/sitemap.xml, so a page is either
 // listed and prerendered or neither. A route whose page sets no title
-// (usePageMeta) did not render its own page, and the build fails.
+// (usePageMeta) did not render its own page, and the build fails. The one
+// exception is the "Page not found" page (NOT_FOUND_ROUTE), written to
+// dist/_prerender/404/index.html for the site's server to return with status
+// 404; it is not in the sitemap and tells crawlers not to index it.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { createServer } from "vite";
-import { buildPage, chunkAssets, sitemapRoutes } from "./prerender-page.mjs";
+import { buildPage, chunkAssets, NOT_FOUND_ROUTE, sitemapRoutes } from "./prerender-page.mjs";
 
 const webRoot = path.resolve(import.meta.dirname, "..");
 const distDir = path.join(webRoot, "dist");
@@ -24,7 +27,7 @@ const outDir = path.join(distDir, "_prerender");
 
 async function main() {
   const shell = readFileSync(path.join(distDir, "index.html"), "utf8");
-  const routes = sitemapRoutes(readFileSync(path.join(webRoot, "public/sitemap.xml"), "utf8"));
+  const routes = [...sitemapRoutes(readFileSync(path.join(webRoot, "public/sitemap.xml"), "utf8")), NOT_FOUND_ROUTE];
   const manifest = JSON.parse(readFileSync(path.join(distDir, ".vite/manifest.json"), "utf8"));
 
   const vite = await createServer({
