@@ -130,7 +130,9 @@ def build_checks(tree: Path, files: list[str], run_tests: bool, mb: str, sha: st
             checks.append(("actionlint", lambda: ("skip", "actionlint is not installed")))
 
     for script in matching(files, "scripts/tests/*.test.py"):
-        cmd = ["uv", "run", "--no-project", "--with", "pyyaml", "python3", script]
+        # No interpreter in front of the path, so uv honors a script's inline
+        # (PEP 723) dependencies, such as testflight.test.py's pyjwt.
+        cmd = ["uv", "run", "--no-project", "--with", "pyyaml", script]
         checks.append((script, lambda c=cmd: result(*run(c, tree, timeout=120))))
 
     if run_tests:
