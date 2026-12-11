@@ -93,42 +93,45 @@ fi
 # Upload into a partial directory, rename it to the release once complete, then
 # switch the symlink with one rename(2). The first run moves the old real
 # directory aside as a legacy release.
-tar -C "$STAGE" -czf - . | ssh "$HOST" "set -euo pipefail
+# The site directory is root-only on clifford, so the whole remote step runs
+# as root in one shell; stdin (the tarball) passes through to it.
+REMOTE="set -euo pipefail
   cd '$DYNAMIC_DIR'
-  sudo -n mkdir -p '$RELEASES_NAME'
-  sudo -n chown 9999:root '$RELEASES_NAME'
+  mkdir -p '$RELEASES_NAME'
+  chown 9999:root '$RELEASES_NAME'
   release='$RELEASES_NAME/$SHORT_SHA'
-  if sudo -n test -d \"\$release\"; then
+  if test -d \"\$release\"; then
     echo \"release $SHORT_SHA already on $HOST; switching to it\"
     cat >/dev/null
   else
     partial='$RELEASES_NAME/.partial-$SHORT_SHA'
-    sudo -n rm -rf \"\$partial\"
-    sudo -n mkdir -p \"\$partial\"
-    sudo -n tar -xzf - -C \"\$partial\"
-    sudo -n chown -R 9999:root \"\$partial\"
-    sudo -n mv -T \"\$partial\" \"\$release\"
+    rm -rf \"\$partial\"
+    mkdir -p \"\$partial\"
+    tar -xzf - -C \"\$partial\"
+    chown -R 9999:root \"\$partial\"
+    mv -T \"\$partial\" \"\$release\"
   fi
-  sudo -n touch \"\$release\"
-  if sudo -n test -L longhouse-site; then
+  touch \"\$release\"
+  if test -L longhouse-site; then
     echo \"previous release: \$(readlink longhouse-site)\"
   fi
-  sudo -n ln -sfn \"\$release\" longhouse-site.next
-  if sudo -n test -d longhouse-site && ! sudo -n test -L longhouse-site; then
+  ln -sfn \"\$release\" longhouse-site.next
+  if test -d longhouse-site && ! test -L longhouse-site; then
     legacy='$RELEASES_NAME/legacy-'\$(date -u +%Y%m%dT%H%M%SZ)
     echo \"moving the old site directory to \$legacy\"
-    sudo -n mv -T longhouse-site \"\$legacy\"
+    mv -T longhouse-site \"\$legacy\"
   fi
-  sudo -n mv -T longhouse-site.next longhouse-site
+  mv -T longhouse-site.next longhouse-site
   echo \"live: longhouse-site -> \$(readlink longhouse-site)\"
   live=\"\$(basename \"\$(readlink longhouse-site)\")\"
   cd '$RELEASES_NAME'
   ls -1t | tail -n +$((KEEP_RELEASES + 1)) | while read -r old; do
     if [ \"\$old\" != \"\$live\" ]; then
       echo \"removing old release \$old\"
-      sudo -n rm -rf -- \"\$old\"
+      rm -rf -- \"\$old\"
     fi
   done"
+tar -C "$STAGE" -czf - . | ssh "$HOST" "sudo -n bash -c $(printf '%q' "$REMOTE")"
 
 # Prove the switch reached visitors: the page names this commit, and one of its
 # hashed assets loads.
