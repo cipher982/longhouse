@@ -123,7 +123,7 @@ export class Player {
     }
     const p = this.workspace.projection;
     const isSnapshotTape = tape.steps.some((entry) => entry.step.kind === "workspace_snapshot");
-    if (isSnapshotTape) {
+    if (isSnapshotTape || tape.fresh) {
       p.items = [...tape.before];
     } else {
       p.items.push(...tape.before);
@@ -290,7 +290,12 @@ export class Player {
         const rows = served.length
           ? { ...header, items: served, has_more: false, next_cursor: null, base_revision: base, transcript_revision: this.revision, tool_states: {}, events_added: served.length }
           : null;
-        await this.emit("workspace_changed", { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null, transcript_revision: this.revision, ...(rows ? { rows } : { rows_skipped: "no_render" }) });
+        const wake = { change_kind: "ingest", latest_event_id: this.seq++, transcript_preview: null, transcript_revision: this.revision, ...(rows ? { rows } : { rows_skipped: "no_render" }) };
+        if (step.wakeDelayMs) {
+          setTimeout(() => void this.emit("workspace_changed", wake).catch(() => {}), step.wakeDelayMs);
+          return;
+        }
+        await this.emit("workspace_changed", wake);
         return;
       }
       const tail = this.workspace.projection.items.slice(-PUSH_WINDOW) as Item[];

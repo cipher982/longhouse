@@ -1127,6 +1127,90 @@ describe("useSessionWorkspace", () => {
         expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
       });
 
+      it("reads at once when waiting rows are refused once the revision they follow lands", async () => {
+        // Review of de1f5b4ea, finding 1: the rows for 12 wait on 11; 11 lands
+        // with a provisional tool start, so 12 can no longer continue the held
+        // rows. Before: the waiting rows were dropped, the gap wait stopped,
+        // and nothing read 12 until an unrelated wake.
+        const handlers = capture();
+        const refused = rowsFor(11, 12);
+        agentSessionMocks.applyWakeRows.mockImplementation((_client: unknown, _session: unknown, rows: unknown) => {
+          if (rows === refused) return { applied: false, reason: held === 11 ? "tool_start" : "behind" };
+          held = 11;
+          return { applied: true, fullReadDue: false };
+        });
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(12, { rows: refused })));
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(10, 11)));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+      });
+
+      it("reads at once when rows a read left waiting are refused at its end", async () => {
+        const handlers = capture();
+        const refused = rowsFor(11, 12);
+        agentSessionMocks.applyWakeRows.mockImplementation((_client: unknown, _session: unknown, rows: unknown) => {
+          if (rows === refused) return { applied: false, reason: held === 11 ? "turn_end" : "behind" };
+          return { applied: false, reason: "revision" };
+        });
+        let finish: (value: boolean) => void = () => {};
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementationOnce(
+          () => new Promise<boolean>((resolve) => (finish = resolve)),
+        );
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row" })));
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(12, { rows: refused })));
+        held = 11;
+        await act(async () => finish(true));
+        await flush();
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(2);
+      });
+
+      it("applies waiting rows as soon as a pushed delta brings the revision they follow", async () => {
+        // Finding 5: a user's prompt is skipped and pushed as a delta; the
+        // reply's rows follow it and wait. Before: they waited for the gap
+        // timer even after the delta landed.
+        const handlers = capture();
+        agentSessionMocks.applyPushedProjectionDelta.mockImplementation(() => {
+          held = 11;
+          return true;
+        });
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row", projection_delta: "follows" })));
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        act(() => handlers()?.onProjectionDelta?.(delta(11)));
+        expect(held).toBe(12);
+        await wait(2_200);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      });
+
+      it("lets a pushed delta that is on its way land the waiting rows, not the gap read", async () => {
+        const handlers = capture();
+        agentSessionMocks.applyPushedProjectionDelta.mockImplementation(() => {
+          held = 11;
+          return true;
+        });
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row", projection_delta: "follows" })));
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        // The delta takes longer than the gap wait, and less than its own.
+        await wait(500);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+        act(() => handlers()?.onProjectionDelta?.(delta(11)));
+        expect(held).toBe(12);
+        await wait(2_000);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).not.toHaveBeenCalled();
+      });
+
+      it("reads once when the pushed delta the waiting rows need never comes", async () => {
+        const handlers = capture();
+        act(() => handlers()?.onWorkspaceChanged?.(ingest(11, { rows_skipped: "user_row", projection_delta: "follows" })));
+        act(() => handlers()?.onWorkspaceChanged?.(withRows(11, 12)));
+        agentSessionMocks.refreshAgentSessionProjectionTail.mockImplementation(() => {
+          held = 12;
+          return Promise.resolve(true);
+        });
+        await wait(2_200);
+        expect(agentSessionMocks.refreshAgentSessionProjectionTail).toHaveBeenCalledTimes(1);
+        expect(held).toBe(12);
+      });
+
       it("runs the once-a-minute full read after the rows, not instead of them", async () => {
         const handlers = capture();
         agentSessionMocks.applyWakeRows.mockImplementationOnce(() => {

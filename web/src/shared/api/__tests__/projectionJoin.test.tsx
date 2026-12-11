@@ -40,6 +40,10 @@ interface Host {
   failForward?: boolean;
   /** A rebuild that moved every row: the host refuses a cursor from an older generation (409). */
   moved?: boolean;
+  /** Reads back from a cursor fail (a dropped connection). */
+  failBack?: boolean;
+  /** The head session the host serves (another one after a continuation). */
+  head?: string;
 }
 
 function row(host: Host, id: number) {
@@ -68,7 +72,7 @@ function served(host: Host, ids: number[], hasMore: boolean, nextCursor: string 
   return {
     root_session_id: "s",
     focus_session_id: "s",
-    head_session_id: "s",
+    head_session_id: host.head ?? "s",
     path_session_ids: ["s"],
     items: ids.map((id) => row(host, id)),
     total: host.ids.length,
@@ -89,6 +93,7 @@ function serve(host: Host) {
         return host.ids.indexOf(Number(cursor.split(":c-")[1]));
       };
       if (options.anchor === "tail") {
+        if (options.cursor && host.failBack) throw new Error("offline");
         const before = options.cursor ? at(options.cursor) : host.ids.length;
         const from = Math.max(0, before - options.limit);
         const ids = host.ids.slice(from, before);
@@ -235,6 +240,91 @@ describe("a tail read that does not overlap the held pages", () => {
     expect(page.ids()).toEqual(range(page.ids()![0]!, 49));
     const cursors = page.data().pages.flatMap((p) => p.items.map((item) => String(item.event?.cursor)));
     expect(cursors.every((cursor) => cursor.startsWith("gen-2:"))).toBe(true);
+  });
+
+  it("joins a flood onto a transcript that held a single row", async () => {
+    // Review of de1f5b4ea, finding 2: the forward join read after the held
+    // row but never kept it, so the joined rows shared no row with the page
+    // and every round repeated the same reads without landing.
+    const server = host([1]);
+    const page = await openTranscript(server, 5, 0);
+    expect(page.ids()).toEqual([1]);
+    server.ids = range(1, 40);
+    server.revision = 2;
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await refreshAgentSessionProjectionTail(page.queryClient, page.sessionId);
+    });
+    expect(ok).toBe(true);
+    expect(page.ids()).toEqual(range(1, 40));
+    expect(page.data().pages.at(-1)?.transcript_revision).toBe(2);
+  });
+
+  it("keeps the held pages when a read back from the fresh tail fails", async () => {
+    // Finding 7: a failed read while joining by id fell through to showing
+    // the fresh tail alone, and the pages the reader had loaded were gone.
+    const server = host(range(1, 40));
+    const page = await openTranscript(server, 5, 2);
+    const before = page.ids();
+    server.generationId = "gen-2";
+    server.moved = true;
+    server.ids = range(1, 49);
+    server.failBack = true;
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await refreshAgentSessionProjectionTail(page.queryClient, page.sessionId);
+    });
+    expect(ok).toBe(false);
+    expect(page.ids()).toEqual(before);
+
+    // The next round, with the connection back, joins them.
+    server.failBack = false;
+    await page.refresh();
+    expect(page.ids()).toEqual(range(page.ids()![0]!, 49));
+    expect(page.ids()![0]).toBeLessThanOrEqual(before![0]!);
+  });
+
+  it("never joins another head session's rows onto the held pages", async () => {
+    // Finding 6: a continuation into another head session shares rows with
+    // the held pages. A read back that ran out before the oldest held row
+    // spliced the new head's rows onto the old head's pages and kept their
+    // older-page cursor.
+    const server = host(range(1, 20));
+    const page = await openTranscript(server, 5, 2);
+    expect(page.ids()).toEqual(range(6, 20));
+    // The new head serves the 20 rows it continues, then 5,000 of its own:
+    // five reads back reach row 16, not the oldest held row (6).
+    server.head = "s2";
+    server.ids = [...range(1, 20), ...range(1_001, 6_000)];
+    server.revision = 2;
+    await page.refresh();
+
+    const pages = page.data().pages;
+    expect(pages.every((p) => p.head_session_id === "s2")).toBe(true);
+    expect(page.ids()![0]).toBe(16);
+    expect(page.ids()!.at(-1)).toBe(6_000);
+  });
+
+  it("pages up past rows a rebuild moved, when the fresh tail still overlapped the held one", async () => {
+    // Finding 8 (iOS, and the web the same way): a rebuild that moved the rows
+    // leaves the older-page cursor held above the tail refused (409), and a
+    // tail read that overlaps the held rows never reads back to renew it.
+    const server = host(range(1, 40));
+    const page = await openTranscript(server, 5, 2);
+    expect(page.ids()).toEqual(range(26, 40));
+    server.generationId = "gen-2";
+    server.moved = true;
+    server.ids = range(1, 42);
+    server.revision = 2;
+    await page.refresh();
+    expect(page.ids()).toEqual(range(26, 42));
+
+    await act(async () => {
+      await page.result.current.fetchPreviousPage();
+    });
+    await waitFor(() => expect(page.ids()).toEqual(range(21, 42)));
   });
 
   it("keeps rows that slid out of the tail, up to a bound, and leaves the rest loadable", async () => {

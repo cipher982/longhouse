@@ -129,6 +129,37 @@ def test_observe_paint_links_the_totals_only_when_every_hop_is_known():
     )
 
 
+def test_observe_paint_times_wake_to_delta_only_for_rows_a_pushed_delta_brought():
+    # Browsers before the fix sent wake_to_delta_ms (about 0) for rows that came
+    # with the wake itself, which hid how long pushed deltas take.
+    before = _count("client_wake_to_delta")
+    for via in ("wake", "http"):
+        observe_paint(
+            session_id="s-1",
+            trace={"p": 5.0, "e": 20.0, "u": 10.0, "s": 60.0},
+            server_fanout_at_ms=1_000,
+            frame_server_now_ms=1_004,
+            browser_rtt_ms=30.0,
+            wake_to_delta_ms=0.2,
+            wake_to_rows_ms=4.0,
+            commit_to_paint_ms=10.0,
+            via=via,
+        )
+    assert _count("client_wake_to_delta") == before
+    observe_paint(
+        session_id="s-1",
+        trace={"p": 5.0, "e": 20.0, "u": 10.0, "s": 60.0},
+        server_fanout_at_ms=1_000,
+        frame_server_now_ms=1_004,
+        browser_rtt_ms=30.0,
+        wake_to_delta_ms=40.0,
+        wake_to_rows_ms=50.0,
+        commit_to_paint_ms=10.0,
+        via="delta",
+    )
+    assert _count("client_wake_to_delta") == before + 1
+
+
 def test_transcript_latency_beacon_observes_painted_rows():
     from zerg.routers.telemetry import beacon_router
 

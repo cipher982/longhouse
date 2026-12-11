@@ -86,6 +86,26 @@ describe("applyWakeRows", () => {
     expect(tailOf()?.items.map((item) => item.event?.tool_call_state)).toEqual([null, "failed", "failed"]);
   });
 
+  it("finishes a call held above the tail from the states the wake names, without a read", () => {
+    // Review of de1f5b4ea, finding 9: only the tail took the new states, so a
+    // call held on an older page waited on a read to stop spinning.
+    counter += 1;
+    const sessionId = `wake-${counter}`;
+    const queryClient = new QueryClient();
+    const key = ["agent-session-projection-infinite", sessionId, { limit: 200, branch_mode: "head" }];
+    const call = row(1, { tool_name: "exec", tool_call_id: "call-1", tool_call_state: "running" });
+    queryClient.setQueryData(key, {
+      pages: [{ ...tail([call]), has_more: true, next_cursor: "c-0" }, tail([row(2), row(3)])],
+      pageParams: [{ anchor: "tail", retained: true }, { anchor: "tail" }],
+    });
+    apiMocks.fetchAgentSessionProjection.mockClear();
+    const result = row(4, { role: "tool", tool_name: "exec", tool_call_id: "call-1", tool_call_state: "completed" });
+    expect(applyWakeRows(queryClient, sessionId, wake([result], 10, 11, { "call-1": "completed" })).applied).toBe(true);
+    const pages = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)!.pages;
+    expect(pages[0].items[0].event?.tool_call_state).toBe("completed");
+    expect(apiMocks.fetchAgentSessionProjection).not.toHaveBeenCalled();
+  });
+
   it("holds rows that follow a revision not held yet, and refuses rows that skip one", () => {
     const { queryClient, sessionId, tailOf } = seeded(tail([row(1)], 10));
     expect(applyWakeRows(queryClient, sessionId, wake([row(3)], 11, 12))).toEqual({ applied: false, reason: "behind" });

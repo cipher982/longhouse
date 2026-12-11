@@ -323,7 +323,9 @@ def observe_paint(
     if server_fanout_at_ms is not None and frame_server_now_ms is not None:
         publish_to_frame = _plausible(frame_server_now_ms - server_fanout_at_ms)
     frame_to_client = _plausible(browser_rtt_ms / 2.0) if browser_rtt_ms is not None else None
-    wake_to_delta = _plausible(wake_to_delta_ms)
+    # Only rows a pushed delta brought have a wake-to-delta time; browsers
+    # before 2026-12-11 also sent one (about 0) for rows that came with the wake.
+    wake_to_delta = _plausible(wake_to_delta_ms) if via == "delta" else None
     wake_to_rows = _plausible(wake_to_rows_ms)
     commit_to_paint = _plausible(commit_to_paint_ms)
 

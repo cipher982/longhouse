@@ -536,12 +536,16 @@ export function useSessionWorkspace(
     };
     /**
      * Applies waiting rows that now continue the held transcript, in order.
-     * Rows the page already covers are dropped.
+     * Rows the page already covers are dropped. True when rows that reached
+     * their turn could not continue the held rows after all (a provisional
+     * call or a turn end landed with the revision they follow): only a read
+     * brings them now, and the caller starts one.
      */
-    const drainWaitingRows = () => {
+    const drainWaitingRows = (): boolean => {
+      let refused = false;
       for (;;) {
         const held = heldTranscriptRevision(queryClient, sessionId);
-        if (held === null) return;
+        if (held === null) break;
         for (const base of [...waitingRows.keys()]) {
           const rows = waitingRows.get(base);
           if (rows && rows.transcript_revision <= held) {
@@ -554,24 +558,36 @@ export function useSessionWorkspace(
         if (!next) break;
         waitingRows.delete(held);
         const outcome = applyWakeRows(queryClient, sessionId, next);
-        if (!outcome.applied) break;
+        if (!outcome.applied) {
+          // Rows after these follow a revision only that read brings.
+          refused = true;
+          noteTranscriptFallback(sessionId, latestReported, `client:${outcome.reason}`);
+          waitingRows.clear();
+          break;
+        }
         noteTranscriptDelta(sessionId, next.transcript_revision, "wake");
       }
       if (waitingRows.size === 0) stopGapWait();
+      return refused;
     };
     /**
      * Rows wait at most WAKE_ROWS_GAP_WAIT_MS for the revision they follow;
      * then the page reads. Never armed while a read runs: its end drains the
-     * rows and arms this if they still wait.
+     * rows and arms this if they still wait. Nor does it read while a pushed
+     * delta is awaited: that delta, or the read when it does not come, brings
+     * the revision, and both drain the rows.
      */
     const armGapWait = () => {
       if (gapWait !== null || waitingRows.size === 0) return;
       gapWait = window.setTimeout(() => {
         gapWait = null;
         if (disposed) return;
-        drainWaitingRows();
+        if (drainWaitingRows()) {
+          runTranscript();
+          return;
+        }
         // A read started meanwhile (a rewrite, a wake without rows) brings it.
-        if (transcript.inFlight) return;
+        if (transcript.inFlight || deltaWait !== null) return;
         if (behind(latestReported)) {
           waitingRows.clear();
           noteTranscriptFallback(sessionId, latestReported, "client:gap");
@@ -589,7 +605,7 @@ export function useSessionWorkspace(
       if (outcome.applied) {
         latestReported = Math.max(latestReported, rows.transcript_revision);
         noteTranscriptDelta(sessionId, rows.transcript_revision, "wake");
-        drainWaitingRows();
+        if (drainWaitingRows()) runTranscript();
         for (const queryKey of transcriptRefreshQueryKeys) {
           void queryClient.invalidateQueries({ queryKey }, { cancelRefetch: false });
         }
@@ -634,8 +650,9 @@ export function useSessionWorkspace(
         .then((tailRead) => {
           transcript.inFlight = false;
           if (disposed) return;
-          // Rows that arrived during the read continue what it brought.
-          drainWaitingRows();
+          // Rows that arrived during the read continue what it brought; rows
+          // it left unable to continue are read next, at once.
+          if (drainWaitingRows()) transcript.queued = true;
           // The read landed and the page is still behind a revision reported
           // before it started: whatever kept it (held rows the server no
           // longer serves, a join it could not make), the same delta would
@@ -712,8 +729,14 @@ export function useSessionWorkspace(
             deltaWait = null;
             const awaited = awaitedRevision;
             awaitedRevision = 0;
-            if (!disposed && behind(awaited)) runTranscript();
-            else if (!disposed && transcript.retirePreview) retireReplyPreview();
+            if (disposed) return;
+            if (behind(awaited)) {
+              runTranscript();
+              return;
+            }
+            // Rows that waited on the delta and still wait get the gap wait.
+            armGapWait();
+            if (transcript.retirePreview) retireReplyPreview();
           }, PUSHED_DELTA_WAIT_MS);
         }
         return;
@@ -880,6 +903,12 @@ export function useSessionWorkspace(
             return;
           }
           noteTranscriptDelta(sessionId, deltaRevision, "delta");
+          // Rows a wake carried may follow the revision this delta brought.
+          if (drainWaitingRows()) {
+            runTranscript();
+            return;
+          }
+          if (!transcript.inFlight) armGapWait();
           // The rows are on the page (or were already). Stop waiting once
           // the held transcript reaches what the frames reported.
           if (deltaWait !== null && !behind(awaitedRevision)) {

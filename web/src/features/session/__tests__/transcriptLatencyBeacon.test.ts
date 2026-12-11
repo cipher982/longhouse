@@ -133,6 +133,28 @@ describe("transcriptLatencyBeacon", () => {
     expect(posts).toHaveLength(0);
   });
 
+  it("times wake to delta only for rows a pushed delta brought", () => {
+    // Review of de1f5b4ea, finding 18: rows applied from the wake itself sent
+    // a ~0 ms wake_to_delta, and most live rows come that way, so the
+    // client_wake_to_delta histogram stopped measuring pushed deltas.
+    noteTranscriptWake("s1", wake(8), 7);
+    noteTranscriptDelta("s1", 8, "wake");
+    noteTranscriptCommit("s1", 8);
+    const [sample] = posts[0].samples as Array<Record<string, unknown>>;
+    expect(sample).toMatchObject({ via: "wake", wake_to_delta_ms: null });
+  });
+
+  it("keeps every field inside the range the server accepts, so one stall cannot reject the batch", () => {
+    noteTranscriptWake("s1", wake(8), 7);
+    now = 100 + 700_000;
+    noteTranscriptDelta("s1", 8);
+    noteTranscriptCommit("s1", 8);
+    const [sample] = posts[0].samples as Array<Record<string, unknown>>;
+    expect(sample.wake_to_rows_ms).toBe(600_000);
+    expect(sample.wake_to_delta_ms).toBeNull();
+    expect(sample.via).toBe("delta");
+  });
+
   it("marks a row read over HTTP when no delta came", () => {
     noteTranscriptWake("s1", wake(3), 2);
     now = 2_200;

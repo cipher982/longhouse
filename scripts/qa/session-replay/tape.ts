@@ -19,8 +19,11 @@ export type Step =
   | { kind: "activity"; state: "thinking" | "executing" | "quiescent"; headline?: string; waiting?: "question" | "approval"; agents?: string[]; planDone?: number; planTotal?: number; /** Present this state key as is. */ present?: string }
   /** A provisional frame (tool, thinking or reply text) ahead of its saved row. */
   | { kind: "preview"; preview: Preview }
-  /** Saved rows. `served: false` is a host that saved them and serves nothing. */
-  | { kind: "ingest"; items: Item[]; served?: boolean }
+  /**
+   * Saved rows. `served: false` is a host that saved them and serves nothing. `wakeDelayMs`: the rows are served at
+   * once but their wake reaches the page that much later, after the wakes of later commits (tapes with `revisions`).
+   */
+  | { kind: "ingest"; items: Item[]; served?: boolean; wakeDelayMs?: number }
   /** Full server-projected workspace + subagent checkpoint (from fidelity witness export). */
   | {
       kind: "workspace_snapshot";
@@ -62,6 +65,8 @@ export interface Tape {
   provider: string;
   /** Rows on the page before the first step. */
   before: Item[];
+  /** The session is new: the page opens on `before` alone, without the fixture's history. */
+  fresh?: boolean;
   /** Subagent children served on `/subagents` when the tape includes delegated workers. */
   subagents?: Array<Record<string, unknown>>;
   steps: Array<{ at: number; step: Step }>;

@@ -161,21 +161,24 @@ export function useTimelineScroll({
     lastClientHeightRef.current = container.clientHeight;
   }, []);
 
+  /**
+   * Remembers the reader's place, a layout read of the rows at the top of the
+   * viewport. Only a reader away from the bottom has one: a pinned page skips
+   * the read, and the scroll that takes the reader away captures it.
+   */
   const captureReadingAnchor = useCallback((container: HTMLDivElement) => {
     const rows = rowsRef.current;
-    anchorsRef.current = rows ? readingAnchors(container, rows) : [];
+    anchorsRef.current = rows && !wasAtBottomRef.current ? readingAnchors(container, rows) : [];
   }, []);
 
-  /** Away from the bottom, the row the reader was reading stays where it was. */
-  const holdReaderPlace = useCallback(
-    (container: HTMLDivElement): boolean => {
-      const rows = rowsRef.current;
-      const held = !wasAtBottomRef.current && rows !== null && holdReadingAnchor(container, rows, anchorsRef.current);
-      captureReadingAnchor(container);
-      return held;
-    },
-    [captureReadingAnchor],
-  );
+  /**
+   * Away from the bottom, the row the reader was reading stays where it was.
+   * The caller captures the place again once it is done moving the list.
+   */
+  const holdReaderPlace = useCallback((container: HTMLDivElement): boolean => {
+    const rows = rowsRef.current;
+    return !wasAtBottomRef.current && rows !== null && holdReadingAnchor(container, rows, anchorsRef.current);
+  }, []);
 
   const pinToBottom = useCallback(
     (container: HTMLDivElement) => {
@@ -442,6 +445,7 @@ export function useTimelineScroll({
         // decoded, a body loaded, a transition ran).
         holdReaderPlace(container);
         recordScrollGeometry(container);
+        captureReadingAnchor(container);
         return;
       }
       if (scrollingToBottomRef.current) {
@@ -461,7 +465,7 @@ export function useTimelineScroll({
     observer.observe(container);
     if (rowsElement) observer.observe(rowsElement);
     return () => observer.disconnect();
-  }, [rowsElement, pinToBottom, recordScrollGeometry, holdReaderPlace]);
+  }, [rowsElement, pinToBottom, recordScrollGeometry, holdReaderPlace, captureReadingAnchor]);
 
   // Track "at bottom" continuously so the next append or resize knows whether
   // to stick. Separate user upward scrolling from layout-induced gaps (dock

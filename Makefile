@@ -1432,10 +1432,10 @@ session-replay: ## Replay whole turns on the web session page and judge every fr
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@bun scripts/qa/session-replay.ts $(if $(ONLY),--only=$(ONLY),) $(if $(FAULTS),--faults=$(FAULTS),) $(if $(TAPE),--tape=$(TAPE),) $(if $(STRIPS),--strips,) $(if $(REPORT),--report,) $(if $(OUT),--out=$(OUT),)
 
-test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves, a host restart, a flood of rows between reads, a call that finishes after leaving the tail, a row above the reader changing height, a settle pass that stops serving held rows, or a rebuild into a new render generation (rows in place, or every row moved); evidence lands in artifacts/session-replay
+test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves, a host restart, a flood of rows between reads, a call that finishes after leaving the tail, a row above the reader changing height, a settle pass that stops serving held rows, a rebuild into a new render generation (rows in place, or every row moved), a waiting wake refused once the wake it follows lands, or a flood onto a one-row transcript; evidence lands in artifacts/session-replay
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@# One browser at a time: three on a 4-CPU CI container starved frames.
-	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,rebuild_moved --jobs=1 --out=artifacts/session-replay
+	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call,reflow,settle_rewrite,rebuild,rebuild_moved,refused_wake,one_row_flood --jobs=1 --out=artifacts/session-replay
 
 landing-screenshots: ## @internal Regenerate the landing showcase images (Timeline/Search/Session Detail) from the current UI with curated fixtures
 	@./scripts/ui/landing-screenshots.sh

@@ -32,6 +32,13 @@ interface PendingRow {
 
 const MAX_PENDING = 16;
 const RTT_SAMPLES = 5;
+/**
+ * The server's bounds (TranscriptPaintSample, zerg/routers/telemetry.py): one
+ * field past them rejects the whole batch. A longer wait is sent at the bound.
+ */
+const MAX_HOP_MS = 600_000;
+const MAX_RTT_MS = 60_000;
+const hop = (ms: number) => Math.min(MAX_HOP_MS, Math.max(0, ms));
 
 let pending: PendingRow[] = [];
 const roundTrips: number[] = [];
@@ -139,26 +146,27 @@ function send(
   committedAt: number,
   paintedAt: number,
 ): void {
+  const rtt = medianRoundTrip();
   const body = JSON.stringify({
     surface: "web",
-    rtt_ms: medianRoundTrip(),
-    samples: rows.map((row) => ({
-      session_id: row.sessionId,
-      trace: row.trace,
-      server_fanout_at_ms: row.serverFanoutAtMs,
-      frame_server_now_ms: row.frameServerNowMs,
-      wake_to_delta_ms:
-        row.deltaAt !== null && row.deltaAt <= committedAt
-          ? row.deltaAt - row.wakeAt
-          : null,
-      wake_to_rows_ms: Math.max(0, committedAt - row.wakeAt),
-      commit_to_paint_ms: Math.max(0, paintedAt - committedAt),
-      via:
-        row.deltaAt !== null && row.deltaAt <= committedAt
-          ? (row.via ?? "delta")
-          : "http",
-      reason: row.reason ?? undefined,
-    })),
+    rtt_ms: rtt !== null && rtt <= MAX_RTT_MS ? rtt : null,
+    samples: rows.map((row) => {
+      const via = row.deltaAt !== null && row.deltaAt <= committedAt ? (row.via ?? "delta") : "http";
+      // Only a pushed delta has a wake-to-delta time: rows that came with the
+      // wake itself would fill that histogram with zeros.
+      const wakeToDelta = via === "delta" && row.deltaAt !== null ? row.deltaAt - row.wakeAt : null;
+      return {
+        session_id: row.sessionId,
+        trace: row.trace,
+        server_fanout_at_ms: row.serverFanoutAtMs,
+        frame_server_now_ms: row.frameServerNowMs,
+        wake_to_delta_ms: wakeToDelta !== null && wakeToDelta <= MAX_HOP_MS ? Math.max(0, wakeToDelta) : null,
+        wake_to_rows_ms: hop(committedAt - row.wakeAt),
+        commit_to_paint_ms: hop(paintedAt - committedAt),
+        via,
+        reason: row.reason ?? undefined,
+      };
+    }),
   });
   const startedAt = performance.now();
   try {
