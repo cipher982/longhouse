@@ -720,24 +720,15 @@ test("scheduled isolated synthetic canary cohort journey", async ({
           await waitForPageReady(page!, { timeout: 25_000 });
           const body = await response.json();
           const total = Number(body?.total ?? 0);
-          const expectedIds = [hostedQaCohort.sessions.active_recent.sessionId];
-          expect(total).toBe(expectedIds.length);
-          expect(
-            flattenTimelineCards(body)
-              .map((session) => session.id)
-              .sort(),
-          ).toEqual(expectedIds);
-          const rows = page!.getByTestId("session-row");
-          await expect(rows).toHaveCount(expectedIds.length, {
-            timeout: 20_000,
-          });
-          expect(
-            await rows.evaluateAll((elements) =>
-              elements
-                .map((element) => element.getAttribute("data-session-id"))
-                .sort(),
-            ),
-          ).toEqual(expectedIds);
+          // Session search fuses the keyword and meaning lanes, so other
+          // cohort sessions may follow as meaning-only hits. The session that
+          // holds the exact words matches both lanes and must rank first.
+          const expectedId = hostedQaCohort.sessions.active_recent.sessionId;
+          expect(total).toBeGreaterThanOrEqual(1);
+          expect(flattenTimelineCards(body)[0]?.id).toBe(expectedId);
+          await expect(
+            page!.getByTestId("session-row").first(),
+          ).toHaveAttribute("data-session-id", expectedId, { timeout: 20_000 });
           return { resultCount: total, paintMarker: "longhouse-session-row" };
         },
       ),
