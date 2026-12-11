@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from zerg.services.derived_witness import PROBE_FALLBACK_TIME
+from zerg.services.derived_witness import ProbeFailed
 from zerg.services.derived_witness import derive_epoch_witnesses
 from zerg.services.derived_witness import probe_agrees
 from zerg.services.derived_witness import probe_request
@@ -123,6 +126,20 @@ def test_the_probe_accepts_only_renders_that_did_not_read_an_unstored_value():
     assert verdicts[100] == "the render reads a witness value the host does not store"
     errored = {"envelopes": [{"range_start": 0, "error": "boom"}]}
     assert probe_agrees(errored, errored, derived)[0].startswith("not rebuilt: boom")
+    # The engine refusing a range under the probe witness is its answer for this revision.
+    assert probe_agrees(answer, {"envelopes": [{"range_start": 0, "error": "bad"}, *probe["envelopes"][1:]]}, derived)[0] == (
+        "the probe failed: bad"
+    )
+
+
+def test_a_probe_without_an_answer_is_a_failure_to_retry_not_a_refusal():
+    derived = _derive()
+    row = {"event_id": "e", "order_time_us": 1}
+    answer = _answer((0, [row]), (100, [row]), (200, [row]))
+    with pytest.raises(ProbeFailed):
+        probe_agrees(answer, {"error": "normalizer panicked"}, derived)
+    with pytest.raises(ProbeFailed):
+        probe_agrees(answer, _answer((0, [row])), derived)
 
 
 def test_the_probe_checks_a_reset_row_against_the_served_one_and_sets_it_aside():

@@ -616,9 +616,38 @@ fn worker_mismatches_in(
             None => epochs.push(vec![envelope]),
         }
     }
+    // Each request gets the host's spool: its records end to end, then the media.
+    let spool_dir = tempfile::tempdir().unwrap();
     let mut input = String::new();
     for (index, epoch) in epochs.iter().enumerate() {
         let first = epoch[0];
+        let mut spool = Vec::new();
+        let mut wire = Vec::new();
+        for envelope in epoch {
+            let mut records = Vec::new();
+            for record in &envelope.records {
+                let bytes = record.bytes().unwrap();
+                records.push(serde_json::json!({"source_position": record.source_position, "length": bytes.len()}));
+                spool.extend(bytes);
+            }
+            wire.push(serde_json::json!({
+                "range_start": envelope.range_start,
+                "range_end": envelope.range_end,
+                "records": records,
+                "facts": envelope.facts,
+                "media": envelope.media,
+            }));
+        }
+        let mut media_ranges = HashMap::new();
+        for (sha, bytes) in media {
+            media_ranges.insert(
+                sha.clone(),
+                serde_json::json!({"offset": spool.len(), "length": bytes.len()}),
+            );
+            spool.extend(bytes);
+        }
+        let path = spool_dir.path().join(format!("spool-{index}"));
+        fs::write(&path, spool).unwrap();
         let request = serde_json::json!({
             "id": index,
             "provider": first.provider,
@@ -626,31 +655,44 @@ fn worker_mismatches_in(
             "source_epoch": first.source_epoch,
             "epoch_opened_at": first.epoch_opened_at,
             "range_kind": first.range_kind,
-            "envelopes": epoch.iter().map(|envelope| serde_json::json!({
-                "range_start": envelope.range_start,
-                "range_end": envelope.range_end,
-                "records": envelope.records,
-                "facts": envelope.facts,
-                "media": envelope.media,
-            })).collect::<Vec<_>>(),
-            "media": media.iter().map(|(sha, bytes)| (sha.clone(), BASE64_STANDARD.encode(bytes))).collect::<HashMap<_, _>>(),
+            "spool": path,
+            "envelopes": wire,
+            "media": media_ranges,
         });
         input.push_str(&serde_json::to_string(&request).unwrap());
         input.push('\n');
     }
     let mut output = Vec::new();
     serve_normalize_worker(input.as_bytes(), &mut output).unwrap();
+    // Each epoch answers one line per envelope, then its closing line.
+    let mut answers: Vec<(Value, Vec<Value>)> = Vec::new();
+    let mut streamed = Vec::new();
+    for line in String::from_utf8(output).unwrap().lines() {
+        let value: Value = serde_json::from_str(line).unwrap();
+        if value["done"] == Value::from(true) {
+            answers.push((value, std::mem::take(&mut streamed)));
+        } else if value["begin"] == Value::from(true) {
+            assert!(
+                streamed.is_empty(),
+                "an opening line after envelope answers"
+            );
+            assert_eq!(value["revision"], Value::from(normalizer_revision()));
+        } else {
+            streamed.push(value["envelope"].clone());
+        }
+    }
+    assert!(
+        streamed.is_empty(),
+        "envelope answers after the last closing line"
+    );
     let mut problems = Vec::new();
-    for (epoch, line) in epochs
-        .iter()
-        .zip(String::from_utf8(output).unwrap().lines())
-    {
-        let response: Value = serde_json::from_str(line).unwrap();
+    for (epoch, (response, envelope_answers)) in epochs.iter().zip(answers) {
         if let Some(error) = response.get("error") {
             problems.push(format!("worker error: {error}"));
             continue;
         }
-        for (envelope, answer) in epoch.iter().zip(response["envelopes"].as_array().unwrap()) {
+        assert_eq!(response["envelope_count"], Value::from(epoch.len()));
+        for (envelope, answer) in epoch.iter().zip(&envelope_answers) {
             if let Some(error) = answer.get("error") {
                 problems.push(format!(
                     "range {}..{}: {error}",
@@ -717,6 +759,7 @@ fn a_host_rebuild_names_the_generation_the_shipper_mints() {
         source_epoch: Uuid::new_v4().to_string(),
         epoch_opened_at: "2026-11-15T00:00:00Z".to_string(),
         range_kind: range_kind.to_string(),
+        spool: None,
         envelopes: Vec::new(),
         media: HashMap::new(),
     };
@@ -751,7 +794,12 @@ fn normalize_worker_answers_errors_and_keeps_serving() {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(lines.len(), 2);
+    // A bad request answers only its closing line; a readable one opens first.
+    assert_eq!(lines.len(), 3);
+    assert_eq!(lines[1]["begin"], Value::from(true));
+    let lines = [&lines[0], &lines[2]];
+    assert!(lines[0]["done"].as_bool().unwrap());
+    assert!(lines[1]["done"].as_bool().unwrap());
     assert!(lines[0]["error"]
         .as_str()
         .unwrap()

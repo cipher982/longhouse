@@ -88,15 +88,15 @@ SHADOW_OUTCOMES = (
     "media_missing",
     "error",
 )
-# Outcomes a newer normalizer revision must answer again. An error is retried
-# after the cooldown whatever the revision. `revision_skew` means the laptop
+# Outcomes answered again after the cooldown whatever the revision: an error,
+# and `too_large`, which the host no longer answers (an epoch of any size
+# rebuilds) and which sessions recorded before that are owed.
+RETRIED_OUTCOMES = ("error", "too_large")
+# Outcomes a newer normalizer revision must answer again. `revision_skew` means the laptop
 # render was made by another parser revision than the host's, so the two are
 # not comparable until one of them moves.
 # `host_rendered`: the host replaced the laptop render with its own (Phase 4).
-# `too_large` too: an epoch over the normalizer's request size is retried when
-# the normalizer changes, and sessions recorded too large before rebuild inputs
-# were paged are answered again.
-REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered", "too_large")
+REVISION_BOUND_OUTCOMES = ("match", "mismatch", "revision_skew", "host_rendered")
 # An envelope recorded without a witness before the host derived witnesses
 # has no detail; one of a provider the host derives for is answered again.
 # Every later no-witness answer for such a provider names its reason, and is
@@ -496,7 +496,7 @@ class RenderShadowMixin:
 
         unanswered_clause = or_(
             shadow.c.envelope_id.is_(None),
-            shadow.c.outcome == "error",
+            shadow.c.outcome.in_(RETRIED_OUTCOMES),
             and_(
                 literal(revision is not None),
                 shadow.c.outcome.in_(REVISION_BOUND_OUTCOMES),

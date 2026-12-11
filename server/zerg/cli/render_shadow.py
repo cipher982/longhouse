@@ -43,7 +43,9 @@ def host_rebuild(
 
 
 async def _host_rebuild(sessions: list[str], *, apply: bool, limit: int | None, machine: str | None, socket_path: Path | None) -> None:
+    import resource
     import sqlite3
+    import time
 
     from zerg.catalogd.client import CatalogClient
     from zerg.services.catalogd_supervisor import catalogd_paths
@@ -72,6 +74,7 @@ async def _host_rebuild(sessions: list[str], *, apply: bool, limit: int | None, 
     raw_workers = RawObjectWorkerPool(storage_v2_root())
     render_workers = RenderObjectWorkerPool(storage_v2_root(), repair_workers=1)
     worker = NormalizerWorker()
+    started = time.monotonic()
     totals = {
         "sessions": len(sessions),
         "compared": 0,
@@ -122,6 +125,11 @@ async def _host_rebuild(sessions: list[str], *, apply: bool, limit: int | None, 
         await worker.close()
         await render_workers.close()
         await raw_workers.close()
+    # What the rebuild cost: wall time, and the high-water memory of this
+    # process and of its normalizer (Linux reports both in KiB).
+    totals["elapsed_seconds"] = round(time.monotonic() - started, 1)
+    totals["peak_rss_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    totals["normalizer_peak_rss_kib"] = worker.peak_rss_kib
     typer.echo(json.dumps(totals, indent=2, sort_keys=True))
     # A check that compared nothing, or left an epoch unrebuilt, proves nothing.
     # A new normalizer revision may add rows and item facts; it may not lose

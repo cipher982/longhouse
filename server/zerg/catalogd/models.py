@@ -614,8 +614,9 @@ class RenderShadowEnvelope(CatalogBase):
     normalizer, and records whether the result equals the stored laptop render
     (`match`), differs (`mismatch`, with the first difference), cannot be
     rebuilt because the envelope predates capture witnesses (`no_witness`) or
-    shipped raw only (`raw_only`), is over the rebuild size limit
-    (`too_large`), or failed (`error`). Derived and disposable.
+    shipped raw only (`raw_only`), or failed (`error`). `too_large` rows come
+    from before epochs of any size rebuilt and are answered again. Derived and
+    disposable.
     """
 
     __tablename__ = "render_shadow_envelopes"

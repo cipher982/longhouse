@@ -36,34 +36,59 @@ from zerg.storage_v2.contracts import hash_records
 from zerg.storage_v2.render_objects import read_render_object
 
 FAKE_NORMALIZER = r"""
-import base64, json, os, sys
+import json, os, sys
 
 assert sys.argv[1:] == [], sys.argv
 mode = os.environ["FAKE_NORMALIZER_MODE"]
 render = json.loads(os.environ["FAKE_NORMALIZER_RENDER"])
+revision = os.environ.get("FAKE_NORMALIZER_REVISION", "engine-parser-v2+cursor-fake")
+
+
+def say(line):
+    print(json.dumps(line), flush=True)
+
+
 for line in sys.stdin:
     request = json.loads(line)
     if "envelopes" not in request:
-        print(json.dumps({"id": None, "error": "bad request: missing field", "revision": os.environ.get("FAKE_NORMALIZER_REVISION", "engine-parser-v2+cursor-fake")}), flush=True)
+        say({"id": None, "error": "bad request: missing field", "done": True, "revision": revision})
         continue
     if mode == "die":
         sys.exit(3)
-    answers = []
+    generation = json.loads(os.environ.get("FAKE_NORMALIZER_GENERATION", "null"))
+    probing = any(
+        (fact["payload"].get("identity") or {}).get("location_session_id") not in (None, request["session_id"])
+        for envelope in request["envelopes"]
+        for fact in envelope["facts"]
+        if fact["kind"] == "capture.witness"
+    )
+    say({"id": request["id"], "begin": True, "generation": generation, "revision": revision})
+    if probing and os.environ.get("FAKE_NORMALIZER_PROBE_ERROR"):
+        say({"id": request["id"], "error": "normalizer panicked", "done": True, "generation": generation, "revision": revision})
+        continue
+    spool = open(request["spool"], "rb").read() if request["envelopes"] else b""
+    offset = 0
+    count = 0
     for envelope in request["envelopes"]:
-        data = b"".join(base64.b64decode(record["data_b64"]) for record in envelope["records"])
+        data = b""
+        for record in envelope["records"]:
+            data += spool[offset : offset + record["length"]]
+            offset += record["length"]
         witnessed = [fact for fact in envelope["facts"] if fact["kind"] == "capture.witness"]
         if os.environ.get("FAKE_NORMALIZER_LOG"):
             with open(os.environ["FAKE_NORMALIZER_LOG"], "a") as log:
                 log.write(json.dumps({"range_start": envelope["range_start"], "epoch_opened_at": request["epoch_opened_at"], "witness": [fact["payload"] for fact in witnessed]}) + "\n")
         # A shipped witness in these tests names its format; a derived one is a full witness.
         shape = witnessed[0]["payload"].get("format") or (witnessed[0]["payload"].get("identity") or {}).get("format") if len(witnessed) == 1 else None
+        answer = {"range_start": envelope["range_start"], "range_end": envelope["range_end"]}
         if data != b"hello\n" or shape not in ("codex", "claude", "jsonl"):
-            answers.append({"range_start": envelope["range_start"], "range_end": envelope["range_end"], "error": f"bad input {data!r} {witnessed!r}"})
+            say({"envelope": {**answer, "error": f"bad input {data!r} {witnessed!r}"}})
             continue
         if mode == "short":
             continue
+        count += 1
         if mode == "withheld":
-            answers.append({"range_start": envelope["range_start"], "range_end": envelope["range_end"], "render": {"records": [], "session": {}, "media": [], "facts": [], "withheld": True}})
+            say({"envelope": {**answer, "render": {"records": [], "session": {}, "media": [], "facts": [], "withheld": True}}})
             continue
         # Records given for the first range land in the range asked for.
         records = [
@@ -83,13 +108,8 @@ for line in sys.stdin:
             clock = witnessed[0]["payload"].get("fallback_time", "1970-01-01T00:00:00+00:00").replace("Z", "+00:00")
             records[0]["order_time_us"] = int(datetime.fromisoformat(clock).timestamp() * 1_000_000)
             records.sort(key=lambda record: (record["order_time_us"], record["source_position"], record["event_subordinal"], record["event_id"]))
-        answers.append({
-            "range_start": envelope["range_start"],
-            "range_end": envelope["range_end"],
-            "render": {"records": records, "session": {}, "media": [], "facts": []},
-        })
-    generation = json.loads(os.environ.get("FAKE_NORMALIZER_GENERATION", "null"))
-    print(json.dumps({"id": request["id"], "envelopes": answers, "generation": generation, "elapsed_us": 1, "revision": os.environ.get("FAKE_NORMALIZER_REVISION", "engine-parser-v2+cursor-fake")}), flush=True)
+        say({"envelope": {**answer, "render": {"records": records, "session": {}, "media": [], "facts": []}}})
+    say({"id": request["id"], "envelope_count": count, "done": True, "generation": generation, "elapsed_us": 1, "revision": revision})
 """
 
 
@@ -326,6 +346,40 @@ async def test_a_derived_render_that_drops_served_content_keeps_the_served_rende
 
 
 @pytest.mark.asyncio
+async def test_a_rebuild_that_renders_nothing_does_not_promote_a_copy_of_the_served_render(monkeypatch, tmp_path):
+    """Every derived envelope kept its served render: a new generation would only copy it and wake clients."""
+    monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-noop-") as stack:
+        session_id, payload = await _commit(stack, witnessed=False, provider="claude")
+        before = (await stack.catalog.call("storage.session.read.v2", {"session_id": session_id}))["session"]
+        host_generation = _bump_host_revision(monkeypatch)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="drift", render=payload["render"]["records"]))
+        try:
+            _shadowed, results = await _derived_take_over(stack, worker, session_id)
+        finally:
+            await worker.close()
+        assert "kept the served render" in results[0]["detail"]
+        after = (await stack.catalog.call("storage.session.read.v2", {"session_id": session_id}))["session"]
+        assert after["current_render_generation"] == before["current_render_generation"] != host_generation
+
+
+@pytest.mark.asyncio
+async def test_a_probe_the_normalizer_failed_is_retried_not_refused(monkeypatch, tmp_path):
+    """A probe that errored says nothing about what the render reads; the envelope is an error, retried."""
+    monkeypatch.setenv("FAKE_NORMALIZER_PROBE_ERROR", "1")
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_ShadowRenderPool, prefix="lh2-derived-probe-error-") as stack:
+        session_id, payload = await _commit(stack, witnessed=False, provider="codex")
+        _bump_host_revision(monkeypatch)
+        worker = NormalizerWorker(_fake_normalizer(tmp_path, monkeypatch, mode="match", render=payload["render"]["records"]))
+        try:
+            results = await _shadow(stack, worker, session_id)
+        finally:
+            await worker.close()
+        assert [row["outcome"] for row in results] == ["error"]
+        assert "probe" in results[0]["detail"]
+
+
+@pytest.mark.asyncio
 async def test_a_derived_witness_is_not_used_where_the_render_reads_a_value_the_host_does_not_store(monkeypatch, tmp_path):
     """A later range's fallback clock is not stored; a render that reads it keeps its laptop render."""
     monkeypatch.setenv("LONGHOUSE_HOST_RENDER", "1")
@@ -524,8 +578,8 @@ async def test_rebuild_inputs_read_in_pages_equal_one_read(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
-async def test_a_too_large_envelope_is_answered_again_by_a_new_revision(monkeypatch, tmp_path):
-    """Sessions recorded too large before inputs were paged must not stay out of the sweep forever."""
+async def test_an_envelope_recorded_too_large_is_answered_again(monkeypatch, tmp_path):
+    """An epoch of any size rebuilds now; rows recorded too large before that are owed an answer at once."""
     from zerg.catalogd.store_mixins import render_shadow as shadow_store
 
     monkeypatch.setattr(shadow_store, "SHADOW_SESSION_COOLDOWN", shadow_store.timedelta(0))
@@ -545,7 +599,7 @@ async def test_a_too_large_envelope_is_answered_again_by_a_new_revision(monkeypa
             listed = await stack.catalog.call("render.shadow.candidates.v2", {"limit": 10, "revision": revision})
             return [row["session_id"] for row in listed["sessions"]]
 
-        assert await candidates(results[0]["normalizer_revision"]) == []
+        assert await candidates(results[0]["normalizer_revision"]) == [session_id]
         assert await candidates("engine-parser-v9+next") == [session_id]
 
 

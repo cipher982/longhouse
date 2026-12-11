@@ -13,30 +13,37 @@ what is served: the laptop render stays current until Phase 4.
 from __future__ import annotations
 
 import asyncio
-import base64
 import json
 import logging
 import os
 import re
+import tempfile
 import time
 from collections import Counter
 from collections import defaultdict
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
+from zerg.catalogd.store_mixins.render_shadow import RETRIED_OUTCOMES
 from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
 from zerg.catalogd.store_mixins.render_shadow import UNWITNESSED_OUTCOMES
 from zerg.services.claude_channel_text import strip_claude_channel_wrapper
 from zerg.services.derived_witness import DERIVED_WITNESS_PROVIDERS
+from zerg.services.derived_witness import ProbeFailed
+from zerg.services.derived_witness import ProbeKeys
 from zerg.services.derived_witness import capture_with
 from zerg.services.derived_witness import epoch_witnesses
-from zerg.services.derived_witness import probe_agrees
+from zerg.services.derived_witness import probe_keys
 from zerg.services.derived_witness import probe_request
+from zerg.services.derived_witness import probe_verdict
 from zerg.services.derived_witness import single_native_source
 from zerg.services.history_import_gate import DERIVED_MAX_YIELD_SECONDS
 from zerg.services.history_import_gate import IMPORT_YIELD_RECHECK_SECONDS
@@ -48,12 +55,19 @@ logger = logging.getLogger(__name__)
 
 CAPTURE_WITNESS = "capture.witness"
 DEFAULT_BINARY = "/usr/local/bin/longhouse-normalizer"
-# One epoch's request and answer each fit in one line; a large epoch is many MiB.
+# The longest answer line: one envelope's render. The shipper cuts envelopes
+# at a few MiB of raw, so this is a guard against a runaway line, not a size
+# any real envelope approaches.
 MAX_LINE_BYTES = 512 * 1024 * 1024
+# The longest wait for the normalizer's next line: one envelope's rebuild.
 REQUEST_TIMEOUT_SECONDS = 300.0
-# Raw plus media bytes one epoch request may carry; larger epochs are recorded
-# as too_large. The request is about 4/3 of this after base64.
-MAX_EPOCH_BYTES = 128 * 1024 * 1024
+# An epoch has no size limit. Its bytes travel in a spool file on the data
+# volume, read by the normalizer range by range, and its answer streams one
+# envelope at a time, so memory on both sides is one envelope's parse and
+# render; disk holds one copy of the epoch's raw while it rebuilds.
+SPOOL_DIRNAME = "normalizer-spool"
+# A spool outlives its request only when the process died mid-request.
+STALE_SPOOL_SECONDS = 6 * 3600.0
 # Background reads wait behind user and live work instead of failing fast.
 READ_QUEUE_SECONDS = 30.0
 SWEEP_IDLE_SECONDS = 60.0
@@ -164,33 +178,55 @@ class NormalizerWorker:
         except OSError:
             return
 
-    async def rebuild(self, request: dict[str, Any]) -> dict[str, Any]:
+    async def _readline(self, process: asyncio.subprocess.Process) -> bytes:
+        assert process.stdout is not None
+        try:
+            line = await asyncio.wait_for(process.stdout.readline(), self.timeout_seconds)
+        except (TimeoutError, ConnectionResetError, asyncio.LimitOverrunError, ValueError):
+            await self._kill()
+            raise
+        self._sample_rss()
+        if not line:
+            await self._kill()
+            raise RuntimeError("normalizer exited without answering")
+        return line
+
+    @asynccontextmanager
+    async def stream(self, request: dict[str, Any]) -> AsyncIterator["NormalizerAnswers"]:
+        """Send one request and read its answer envelope by envelope.
+
+        The worker is held until the closing line is read: a caller that
+        stops early has the rest drained, and one that fails or is cancelled
+        mid-answer drops the process, so no answer reaches the next caller.
+        """
         line_out = await asyncio.to_thread(lambda: json.dumps(request, separators=(",", ":")).encode() + b"\n")
         async with self._lock:
             process = await self._ensure()
-            assert process.stdin is not None and process.stdout is not None
+            assert process.stdin is not None
+            answers = NormalizerAnswers(self, process)
+            finished = False
             try:
                 process.stdin.write(line_out)
                 await process.stdin.drain()
-                line = await asyncio.wait_for(process.stdout.readline(), self.timeout_seconds)
-            except (TimeoutError, BrokenPipeError, ConnectionResetError, asyncio.LimitOverrunError, ValueError):
+                await answers.open()
+                yield answers
+                async for _unread in answers:
+                    pass
+                finished = True
+            except (BrokenPipeError, ConnectionResetError):
                 await self._kill()
                 raise
-            except asyncio.CancelledError:
-                # A request written but not answered would hand its answer to
-                # the next caller: drop the process instead.
-                process, self._process = self._process, None
-                if process is not None and process.returncode is None:
-                    process.kill()
-                raise
-            self._sample_rss()
-            if not line:
-                await self._kill()
-                raise RuntimeError("normalizer exited without answering")
-        answer = await asyncio.to_thread(json.loads, line)
-        if isinstance(answer, dict) and answer.get("revision"):
-            self.revision = str(answer["revision"])
-        return answer
+            finally:
+                if not finished:
+                    process, self._process = self._process, None
+                    if process is not None and process.returncode is None:
+                        process.kill()
+
+    async def rebuild(self, request: dict[str, Any]) -> dict[str, Any]:
+        """The whole answer at once, for requests of one envelope or none."""
+        async with self.stream(request) as answers:
+            envelopes = [answer async for answer in answers]
+        return {**(answers.trailer or {}), "envelopes": envelopes}
 
     async def probe(self) -> str | None:
         """Learn the engine's revision before there is anything to rebuild.
@@ -219,6 +255,127 @@ class NormalizerWorker:
                 except TimeoutError:
                     process.kill()
                     await process.wait()
+
+
+class NormalizerAnswers:
+    """One request's answer: the opening line, each envelope's, then the closing line."""
+
+    def __init__(self, worker: NormalizerWorker, process: asyncio.subprocess.Process) -> None:
+        self._worker = worker
+        self._process = process
+        self.head: dict[str, Any] = {}
+        self.trailer: dict[str, Any] | None = None
+        self.count = 0
+
+    @property
+    def generation(self) -> dict[str, Any] | None:
+        generation = (self.trailer or self.head).get("generation")
+        return generation if isinstance(generation, dict) else None
+
+    @property
+    def error(self) -> str | None:
+        return None if self.trailer is None or "error" not in self.trailer else str(self.trailer["error"])
+
+    def _learn(self, line: dict[str, Any]) -> None:
+        if line.get("revision"):
+            self._worker.revision = str(line["revision"])
+
+    async def open(self) -> None:
+        """Read the opening line, or the closing line of a request it could not read."""
+        line = json.loads(await self._worker._readline(self._process))
+        self._learn(line)
+        if line.get("done"):
+            self.trailer = line
+        else:
+            self.head = line
+
+    def __aiter__(self) -> "NormalizerAnswers":
+        return self
+
+    async def __anext__(self) -> dict[str, Any]:
+        if self.trailer is not None:
+            raise StopAsyncIteration
+        raw = await self._worker._readline(self._process)
+        line = await asyncio.to_thread(json.loads, raw) if len(raw) > 1 << 20 else json.loads(raw)
+        if line.get("done"):
+            self._learn(line)
+            self.trailer = line
+            raise StopAsyncIteration
+        self.count += 1
+        return line["envelope"]
+
+
+def spool_dir() -> Path:
+    """Where normalizer requests' bytes are written: the data volume, not a RAM /tmp."""
+    from zerg.config import get_settings
+
+    directory = get_settings().data_dir / SPOOL_DIRNAME
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def remove_stale_spools(directory: Path | None = None) -> int:
+    """Remove spools a dead process left behind; a live request never lasts this long."""
+    directory = directory or spool_dir()
+    removed = 0
+    cutoff = time.time() - STALE_SPOOL_SECONDS
+    for path in directory.glob("epoch-*"):
+        try:
+            if path.stat().st_mtime < cutoff:
+                path.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+class EpochSpool:
+    """The file one normalizer request's bytes travel in.
+
+    Records go first, end to end in request order (the normalizer finds each
+    by adding up lengths), then each media blob once at the offset it is
+    named by. The file is removed when the request is answered.
+    """
+
+    def __init__(self, directory: Path | None = None) -> None:
+        fd, name = tempfile.mkstemp(prefix="epoch-", dir=directory or spool_dir())
+        self.path = Path(name)
+        self._file = os.fdopen(fd, "wb")
+        self.size = 0
+        self.media: dict[str, dict[str, int]] = {}
+
+    def add_records(self, records: Any) -> list[dict[str, int]]:
+        assert not self.media, "records go before media"
+        wire = []
+        for record in records:
+            self._file.write(record.data)
+            wire.append({"source_position": record.source_position, "length": len(record.data)})
+            self.size += len(record.data)
+        return wire
+
+    def add_media(self, sha256: str, data: bytes) -> None:
+        if sha256 in self.media:
+            return
+        self.media[sha256] = {"offset": self.size, "length": len(data)}
+        self._file.write(data)
+        self.size += len(data)
+
+    def seal(self) -> None:
+        """Flush before the normalizer reads it."""
+        self._file.close()
+
+    def remove(self) -> None:
+        self._file.close()
+        self.path.unlink(missing_ok=True)
+
+
+@asynccontextmanager
+async def epoch_spool() -> AsyncIterator[EpochSpool]:
+    spool = await asyncio.to_thread(EpochSpool)
+    try:
+        yield spool
+    finally:
+        await asyncio.to_thread(spool.remove)
 
 
 def _as_ingested_facts(facts: object, row: dict[str, Any]) -> list[dict[str, Any]]:
@@ -456,7 +613,7 @@ async def shadow_session(
 
     def unanswered(row: dict[str, Any]) -> bool:
         previous = checked.get(row["envelope_id"])
-        if previous is None or previous["outcome"] == "error":
+        if previous is None or previous["outcome"] in RETRIED_OUTCOMES:
             return True
         stale = worker.revision is not None and previous["revision"] != worker.revision
         if previous["outcome"] in UNWITNESSED_OUTCOMES and row["provider"] in DERIVED_WITNESS_PROVIDERS:
@@ -528,8 +685,29 @@ async def shadow_session(
             for row in pending:
                 result(row, classified(row), refused.get(row["range_start"]))
             continue
+        # The pending rows still owed a result, by range start.
+        owed = {row["range_start"]: row for row in pending}
+        timed: list[dict[str, Any]] = []
+
+        def settle(
+            start: int,
+            outcome: str,
+            detail: str | None = None,
+            *,
+            normalized: bool = False,
+            owed: dict[int, dict[str, Any]] = owed,
+            timed: list[dict[str, Any]] = timed,
+        ) -> None:
+            row = owed.pop(start, None)
+            if row is not None:
+                result(row, outcome, detail)
+                if normalized:
+                    timed.append(results[-1])
+
+        phase = "reading stored inputs"
+        started = time.monotonic()
         try:
-            request, raw_specs = await _epoch_request(
+            async with epoch_request(
                 raw_workers=raw_workers,
                 inputs=inputs,
                 session_id=session_id,
@@ -538,82 +716,92 @@ async def shadow_session(
                 rows=rows,
                 capture=capture_with(capture, derived, epoch=epoch, at=inputs["epoch_opened_at"].get(epoch, "")),
                 media_by_envelope=media_by_envelope,
-            )
-        except _EpochTooLarge as exc:
-            for row in pending:
-                result(row, "too_large", str(exc))
-            continue
-        except _MediaMissing as exc:
-            for row in pending:
-                result(row, "media_missing", str(exc))
-            continue
-        except Exception as exc:  # noqa: BLE001 - retried after the cooldown
-            for row in pending:
-                result(row, "error", f"reading stored inputs: {type(exc).__name__}: {exc}")
-            continue
-        started = time.monotonic()
-        try:
-            response = await worker.rebuild(request)
+            ) as request:
+                phase = "normalizer"
+                probes = ProbeKeys()
+                if derived.payloads:
+                    # The same epoch with every value the host cannot derive changed,
+                    # first, so each envelope's verdict is known as its render arrives.
+                    try:
+                        probes = await probe_keys(worker, probe_request(request, derived), derived)
+                    except NormalizerUnavailable:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - retried after the cooldown
+                        for start in [start for start in owed if start in derived.payloads and not refused.get(start)]:
+                            settle(start, "error", f"normalizer probe: {type(exc).__name__}: {exc}")
+                async with worker.stream(request) as answers:
+                    async for answer in answers:
+                        start = int(answer.get("range_start", -1))
+                        row = owed.get(start)
+                        if row is None:
+                            continue
+                        if start not in witnessed:
+                            if start not in derived.payloads or refused.get(start):
+                                settle(start, classified(row), refused.get(start))
+                                continue
+                            try:
+                                verdict = probe_verdict(answer, probes, start, derived.reset_rows.get(start))
+                            except ProbeFailed as exc:
+                                settle(start, "error", f"normalizer probe: {exc}")
+                                continue
+                            if verdict is not None:
+                                settle(start, classified(row), verdict)
+                                continue
+                        if answer.get("error"):
+                            settle(start, "error", str(answer["error"]), normalized=True)
+                            continue
+                        laptop_object = render_by_envelope.get(row["envelope_id"])
+                        host_revisions = comparable_revisions(worker.revision)
+                        if laptop_object is not None and host_revisions and laptop_object.get("parser_revision") not in host_revisions:
+                            settle(
+                                start,
+                                "revision_skew",
+                                f"laptop {laptop_object.get('parser_revision')} host {worker.revision}",
+                                normalized=True,
+                            )
+                            continue
+                        phase = "comparing"
+                        try:
+                            outcome, detail = await _compare(
+                                catalog=catalog,
+                                raw_workers=raw_workers,
+                                render_workers=render_workers,
+                                session_id=session_id,
+                                owner_id=inputs.get("owner_id"),
+                                row=row,
+                                raw_spec=await read_raw(raw_workers, row),
+                                rebuilt=answer["render"],
+                                laptop_object=laptop_object,
+                                stored_facts=[
+                                    fact
+                                    for fact in provider_facts.get(epoch, [])
+                                    if row["range_start"] <= fact["source_position"] < row["range_end"]
+                                ],
+                                manifest_cache=manifest_cache,
+                                revision=worker.revision or "",
+                            )
+                        except Exception as exc:  # noqa: BLE001 - retried after the cooldown
+                            settle(start, "error", f"comparing: {type(exc).__name__}: {exc}", normalized=True)
+                            continue
+                        finally:
+                            phase = "normalizer"
+                        settle(start, outcome, detail, normalized=True)
+                if answers.error is not None:
+                    for start in list(owed):
+                        settle(start, "error", answers.error)
+                for start in list(owed):
+                    settle(start, "error", f"normalizer answered {answers.count} envelopes for {len(rows)}")
         except NormalizerUnavailable:
             raise
-        except Exception as exc:  # noqa: BLE001 - recorded per envelope
-            for row in pending:
-                result(row, "error", f"normalizer: {type(exc).__name__}: {exc}")
-            continue
-        if "error" in response:
-            for row in pending:
-                result(row, "error", str(response["error"]))
-            continue
-        if derived.payloads:
-            try:
-                refused.update(probe_agrees(response, await worker.rebuild(probe_request(request, derived)), derived))
-            except NormalizerUnavailable:
-                raise
-            except Exception as exc:  # noqa: BLE001 - retried after the cooldown
-                for row in pending:
-                    if row["range_start"] in derived.payloads:
-                        result(row, "error", f"normalizer probe: {type(exc).__name__}: {exc}")
-                pending = [row for row in pending if row["range_start"] not in derived.payloads]
+        except _MediaMissing as exc:
+            for start in list(owed):
+                settle(start, "media_missing", str(exc))
+        except Exception as exc:  # noqa: BLE001 - retried after the cooldown
+            for start in list(owed):
+                settle(start, "error", f"{phase}: {type(exc).__name__}: {exc}")
         per_envelope_us = int((time.monotonic() - started) * 1_000_000 / max(1, len(rows)))
-        answers = response.get("envelopes") or []
-        answer_by_start = {int(answer.get("range_start", -1)): answer for answer in answers}
-        for row in pending:
-            answer = answer_by_start.get(row["range_start"])
-            if row["range_start"] not in witnessed and (row["range_start"] not in derived.payloads or refused.get(row["range_start"])):
-                result(row, classified(row), refused.get(row["range_start"]))
-                continue
-            if answer is None:
-                result(row, "error", f"normalizer answered {len(answers)} envelopes for {len(rows)}")
-                continue
-            if answer.get("error"):
-                result(row, "error", str(answer["error"]), per_envelope_us)
-                continue
-            laptop_object = render_by_envelope.get(row["envelope_id"])
-            host_revisions = comparable_revisions(worker.revision)
-            if laptop_object is not None and host_revisions and laptop_object.get("parser_revision") not in host_revisions:
-                result(row, "revision_skew", f"laptop {laptop_object.get('parser_revision')} host {worker.revision}", per_envelope_us)
-                continue
-            try:
-                outcome, detail = await _compare(
-                    catalog=catalog,
-                    raw_workers=raw_workers,
-                    render_workers=render_workers,
-                    session_id=session_id,
-                    owner_id=inputs.get("owner_id"),
-                    row=row,
-                    raw_spec=raw_specs[row["envelope_id"]],
-                    rebuilt=answer["render"],
-                    laptop_object=laptop_object,
-                    stored_facts=[
-                        fact for fact in provider_facts.get(epoch, []) if row["range_start"] <= fact["source_position"] < row["range_end"]
-                    ],
-                    manifest_cache=manifest_cache,
-                    revision=worker.revision or "",
-                )
-            except Exception as exc:  # noqa: BLE001 - retried after the cooldown
-                result(row, "error", f"comparing: {type(exc).__name__}: {exc}", per_envelope_us)
-                continue
-            result(row, outcome, detail, per_envelope_us)
+        for row in timed:
+            row["elapsed_us"] = per_envelope_us
     return results
 
 
@@ -662,10 +850,6 @@ async def read_rebuild_inputs(catalog: CatalogClient, session_id: str) -> dict[s
     }
 
 
-class _EpochTooLarge(Exception):
-    pass
-
-
 class _MediaMissing(Exception):
     """A media blob the envelope references was deleted: the epoch can never be rebuilt."""
 
@@ -681,7 +865,21 @@ def comparable_revisions(revision: str | None) -> frozenset[str]:
     return frozenset(part for part in (revision or "").split("+") if part)
 
 
-async def _epoch_request(
+async def read_raw(raw_workers: RawObjectWorkerPool, row: dict[str, Any]) -> Any:
+    """One stored envelope's raw records."""
+    decoded = await raw_workers.read(
+        row["object_path"],
+        row["object_hash"],
+        row["tenant_id"],
+        lane="repair",
+        queue_timeout_seconds=READ_QUEUE_SECONDS,
+        operation_timeout_seconds=30.0,
+    )
+    return decoded.spec
+
+
+@asynccontextmanager
+async def epoch_request(
     *,
     raw_workers: RawObjectWorkerPool,
     inputs: dict[str, Any],
@@ -691,78 +889,70 @@ async def _epoch_request(
     rows: list[dict[str, Any]],
     capture: dict[tuple[str, int], dict[str, Any]],
     media_by_envelope: dict[str, list[dict[str, Any]]],
-) -> tuple[dict[str, Any], dict[str, Any]]:
-    envelopes = []
-    raw_specs: dict[str, Any] = {}
-    media_bytes: dict[str, str] = {}
-    total = 0
-    for row in rows:
-        decoded = await raw_workers.read(
-            row["object_path"],
-            row["object_hash"],
-            row["tenant_id"],
-            lane="repair",
-            queue_timeout_seconds=READ_QUEUE_SECONDS,
-            operation_timeout_seconds=30.0,
-        )
-        raw_specs[row["envelope_id"]] = decoded.spec
-        total += sum(len(record.data) for record in decoded.spec.records)
-        if total > MAX_EPOCH_BYTES:
-            raise _EpochTooLarge(f"epoch holds more than {MAX_EPOCH_BYTES} raw bytes")
-        facts = []
-        witness = capture.get((epoch, row["range_start"]))
-        if witness is not None:
-            facts.append({key: witness[key] for key in ("kind", "at", "source_position", "payload")})
-        refs = []
-        for media in media_by_envelope.get(row["envelope_id"], []):
-            refs.append(
-                {
-                    "sha256": media["media_hash"],
-                    "source_position": row["range_start"],
-                    "ref_key": media.get("ref_key") or "",
-                    "availability": "available",
-                }
-            )
-            if media["media_hash"] not in media_bytes:
+) -> AsyncIterator[dict[str, Any]]:
+    """The normalizer request for one stored epoch, its bytes in a spool file.
+
+    Raw objects are read one at a time and written straight to the spool, so
+    the server holds one envelope's records, whatever the epoch weighs. The
+    spool is removed when the caller is done with the request.
+    """
+    async with epoch_spool() as spool:
+        envelopes = []
+        wanted_media: dict[str, dict[str, Any]] = {}
+        for row in rows:
+            records = (await read_raw(raw_workers, row)).records
+            wire = await asyncio.to_thread(spool.add_records, records)
+            del records
+            facts = []
+            witness = capture.get((epoch, row["range_start"]))
+            if witness is not None:
+                facts.append({key: witness[key] for key in ("kind", "at", "source_position", "payload")})
+            refs = []
+            for media in media_by_envelope.get(row["envelope_id"], []):
+                refs.append(
+                    {
+                        "sha256": media["media_hash"],
+                        "source_position": row["range_start"],
+                        "ref_key": media.get("ref_key") or "",
+                        "availability": "available",
+                    }
+                )
                 if not media.get("object_path"):
                     if media.get("state") == "deleted":
                         raise _MediaMissing(f"media {media['media_hash']} was deleted")
                     raise LookupError(f"media {media['media_hash']} has no stored object ({media.get('state')})")
-                # A blob the host cannot read is an error, never a silent difference.
-                blob = await raw_workers.read_media(
-                    media["object_path"],
-                    media["media_hash"],
-                    lane="repair",
-                    queue_timeout_seconds=READ_QUEUE_SECONDS,
-                    operation_timeout_seconds=30.0,
-                )
-                total += len(blob.data)
-                if total > MAX_EPOCH_BYTES:
-                    raise _EpochTooLarge(f"epoch holds more than {MAX_EPOCH_BYTES} raw and media bytes")
-                media_bytes[media["media_hash"]] = base64.b64encode(blob.data).decode("ascii")
-        envelopes.append(
-            {
-                "range_start": row["range_start"],
-                "range_end": row["range_end"],
-                "records": [
-                    {"source_position": record.source_position, "data_b64": base64.b64encode(record.data).decode("ascii")}
-                    for record in decoded.spec.records
-                ],
-                "facts": facts,
-                "media": refs,
-            }
-        )
-    request = {
-        "id": epoch,
-        "provider": provider,
-        "session_id": session_id,
-        "source_epoch": epoch,
-        "epoch_opened_at": inputs["epoch_opened_at"].get(epoch, ""),
-        "range_kind": rows[0]["range_kind"],
-        "envelopes": envelopes,
-        "media": media_bytes,
-    }
-    return request, raw_specs
+                wanted_media.setdefault(media["media_hash"], media)
+            envelopes.append(
+                {
+                    "range_start": row["range_start"],
+                    "range_end": row["range_end"],
+                    "records": wire,
+                    "facts": facts,
+                    "media": refs,
+                }
+            )
+        for media_hash, media in wanted_media.items():
+            # A blob the host cannot read is an error, never a silent difference.
+            blob = await raw_workers.read_media(
+                media["object_path"],
+                media_hash,
+                lane="repair",
+                queue_timeout_seconds=READ_QUEUE_SECONDS,
+                operation_timeout_seconds=30.0,
+            )
+            await asyncio.to_thread(spool.add_media, media_hash, blob.data)
+        spool.seal()
+        yield {
+            "id": epoch,
+            "provider": provider,
+            "session_id": session_id,
+            "source_epoch": epoch,
+            "epoch_opened_at": inputs["epoch_opened_at"].get(epoch, ""),
+            "range_kind": rows[0]["range_kind"],
+            "spool": str(spool.path),
+            "envelopes": envelopes,
+            "media": spool.media,
+        }
 
 
 async def _compare(
@@ -1013,6 +1203,12 @@ def start_render_shadow() -> bool:
     catalog = get_catalogd_projector_client()
     if catalog is None:
         return False
+    try:
+        removed = remove_stale_spools()
+        if removed:
+            logger.info("Render shadow removed %d stale normalizer spools", removed)
+    except OSError:
+        logger.warning("Render shadow could not clean the normalizer spool directory", exc_info=True)
     _worker = NormalizerWorker()
     _context = {
         "catalog": catalog,

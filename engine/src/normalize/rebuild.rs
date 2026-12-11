@@ -16,8 +16,19 @@ use super::render::{
     storage_v2_media_refs,
 };
 use super::*;
-use crate::pipeline::source::{CapturedWitness, MemorySource, CAPTURE_WITNESS_FACT_KIND};
+use crate::pipeline::source::{
+    CapturedWitness, MemorySource, SourceBytes, SourceIdentity, CAPTURE_WITNESS_FACT_KIND,
+};
 use crate::raw_records::RawRecord;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// The bytes of one byte-offset source epoch, as a parse reads them. Each
+/// envelope parses with its own witness's identity, so the source is made
+/// per envelope.
+pub(crate) trait EpochBytes {
+    fn source(&self, identity: SourceIdentity) -> Box<dyn SourceBytes + '_>;
+}
 
 /// One source epoch's stored raw stream: accepted envelopes' records laid
 /// end to end from the first shipped position.
@@ -63,6 +74,62 @@ impl StoredSource {
     }
 }
 
+impl EpochBytes for StoredSource {
+    fn source(&self, identity: SourceIdentity) -> Box<dyn SourceBytes + '_> {
+        Box::new(MemorySource::at(identity, self.base, self.bytes.as_slice()))
+    }
+}
+
+/// A byte-offset epoch read from the host's spool file instead of memory:
+/// the spool's first `len` bytes are the epoch's records end to end, the
+/// first at source offset `base`. A parse reads only the ranges it asks for,
+/// so the normalizer never holds the epoch.
+pub(crate) struct SpooledSource {
+    path: PathBuf,
+    base: u64,
+    len: u64,
+}
+
+impl EpochBytes for SpooledSource {
+    fn source(&self, identity: SourceIdentity) -> Box<dyn SourceBytes + '_> {
+        Box::new(SpoolSource {
+            identity,
+            spooled: self,
+        })
+    }
+}
+
+struct SpoolSource<'a> {
+    identity: SourceIdentity,
+    spooled: &'a SpooledSource,
+}
+
+impl SourceBytes for SpoolSource<'_> {
+    fn identity(&self) -> &SourceIdentity {
+        &self.identity
+    }
+
+    fn len(&self) -> Result<u64> {
+        Ok(self.spooled.base + self.spooled.len)
+    }
+
+    fn reader(&self, start: u64, end: u64) -> Result<Box<dyn Read + '_>> {
+        // As `MemorySource`: a read that starts before the stored bytes sees
+        // nothing rather than the stored bytes shifted.
+        let base = self.spooled.base;
+        if start < base {
+            return Ok(Box::new(std::io::empty()));
+        }
+        let end = end.saturating_sub(base).min(self.spooled.len);
+        let start = (start - base).min(end);
+        // A handle per reader: a parse may hold two readers at once.
+        let mut file = std::fs::File::open(&self.spooled.path)
+            .with_context(|| format!("opening spool {}", self.spooled.path.display()))?;
+        file.seek(SeekFrom::Start(start))?;
+        Ok(Box::new(file.take(end - start)))
+    }
+}
+
 /// The captured witness an envelope shipped, with blob bytes from the host's
 /// content-addressed media store.
 pub(crate) fn envelope_witness(
@@ -105,17 +172,13 @@ pub(crate) struct RebuiltRender {
 /// Rebuild one byte-offset envelope's render and session facts from stored
 /// raw plus its captured witness.
 pub(crate) fn rebuild_envelope(
-    stored: &StoredSource,
+    stored: &dyn EpochBytes,
     envelope: &StorageV2Envelope,
     witness: &CapturedWitness,
 ) -> Result<RebuiltRender> {
-    let source = MemorySource::at(
-        witness.identity.clone(),
-        stored.base,
-        stored.bytes.as_slice(),
-    );
+    let source = stored.source(witness.identity.clone());
     let mut parse_result = parser::parse_source(
-        &source,
+        source.as_ref(),
         witness,
         envelope.range_start,
         Some(envelope.range_end),
@@ -445,8 +508,12 @@ pub(crate) fn rebuild_cursor_envelope(
 }
 
 /// One source epoch as a Runtime Host stores it: its accepted envelopes in
-/// range order, each with its raw records and its facts (the capture witness
-/// among them), plus the media bytes those envelopes reference.
+/// range order, each with its record boundaries and its facts (the capture
+/// witness among them). The bytes are in the spool file the host wrote for
+/// this request: every envelope's records end to end in request order from
+/// offset 0, then the media blobs at the offsets `media` names. The request
+/// line stays small whatever the epoch weighs, and the normalizer reads only
+/// what each parse asks for.
 #[derive(Debug, Deserialize)]
 pub(crate) struct EpochRequest {
     #[serde(default)]
@@ -456,21 +523,37 @@ pub(crate) struct EpochRequest {
     pub source_epoch: String,
     pub epoch_opened_at: String,
     pub range_kind: String,
-    pub envelopes: Vec<StoredEnvelope>,
-    /// Media bytes by sha256, base64.
+    /// The spool file; absent only when there are no envelopes.
     #[serde(default)]
-    pub media: HashMap<String, String>,
+    pub spool: Option<PathBuf>,
+    pub envelopes: Vec<StoredEnvelope>,
+    /// Media blobs in the spool, by sha256.
+    #[serde(default)]
+    pub media: HashMap<String, SpoolRange>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct StoredEnvelope {
     pub range_start: u64,
     pub range_end: u64,
-    pub records: Vec<StorageV2Record>,
+    pub records: Vec<SpooledRecord>,
     #[serde(default)]
     pub facts: Vec<StorageV2ProviderFact>,
     #[serde(default)]
     pub media: Vec<StorageV2MediaRef>,
+}
+
+/// One raw record: its source position and how many spool bytes it holds.
+#[derive(Debug, Deserialize)]
+pub(crate) struct SpooledRecord {
+    pub source_position: u64,
+    pub length: u64,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SpoolRange {
+    pub offset: u64,
+    pub length: u64,
 }
 
 /// The rebuild of each envelope of an epoch, or why one could not be rebuilt
@@ -485,51 +568,151 @@ pub(crate) struct EpochRender {
     pub error: Option<String>,
 }
 
+/// The spool file of one request, read by offset.
+struct Spool {
+    path: PathBuf,
+    file: std::fs::File,
+    len: u64,
+}
+
+impl Spool {
+    fn open(path: &Path) -> Result<Self> {
+        let file = std::fs::File::open(path)
+            .with_context(|| format!("opening spool {}", path.display()))?;
+        let len = file.metadata()?.len();
+        Ok(Self {
+            path: path.to_path_buf(),
+            file,
+            len,
+        })
+    }
+
+    fn read(&self, offset: u64, length: u64) -> Result<Vec<u8>> {
+        use std::os::unix::fs::FileExt;
+        anyhow::ensure!(
+            offset
+                .checked_add(length)
+                .is_some_and(|end| end <= self.len),
+            "spool range {offset}+{length} is past its end {}",
+            self.len
+        );
+        let mut bytes = vec![0; usize::try_from(length)?];
+        self.file.read_exact_at(&mut bytes, offset)?;
+        Ok(bytes)
+    }
+}
+
 impl EpochRequest {
-    fn envelopes(&self) -> Vec<StorageV2Envelope> {
-        self.envelopes
-            .iter()
-            .map(|stored| StorageV2Envelope {
-                protocol_version: 2,
-                tenant_id: String::new(),
-                machine_id: String::new(),
-                session_id: self.session_id.clone(),
-                provider: self.provider.clone(),
-                opaque_source_id: String::new(),
-                source_epoch: self.source_epoch.clone(),
-                predecessor_source_epoch: None,
-                epoch_opened_at: self.epoch_opened_at.clone(),
-                range_kind: self.range_kind.clone(),
-                range_start: stored.range_start,
-                range_end: stored.range_end,
-                render: None,
-                media: stored.media.clone(),
-                session: StorageV2SessionFacts {
-                    provider_session_id: None,
-                    environment: String::new(),
-                    project: None,
-                    cwd: None,
-                    git_repo: None,
-                    git_branch: None,
-                    provider_version: None,
-                    started_at: String::new(),
-                    last_activity_at: String::new(),
-                    ended_at: None,
-                    origin_kind: None,
-                    hidden_from_default_timeline: false,
-                    launch_actor: None,
-                    launch_surface: None,
-                    is_subagent: false,
-                    parent_provider_session_id: None,
-                    parent_tool_call_id: None,
-                    workflow_run_id: None,
-                    parent_longhouse_session_id: None,
-                },
-                records: stored.records.clone(),
-                facts: stored.facts.clone(),
-                expected_envelope_id: String::new(),
-            })
-            .collect()
+    /// Each envelope's first spool offset; records follow one another.
+    fn spool_offsets(&self, spool: &Spool) -> Result<Vec<u64>> {
+        let mut offsets = Vec::with_capacity(self.envelopes.len());
+        let mut offset = 0u64;
+        for stored in &self.envelopes {
+            offsets.push(offset);
+            for record in &stored.records {
+                offset = offset
+                    .checked_add(record.length)
+                    .context("spool offsets overflow")?;
+            }
+        }
+        anyhow::ensure!(
+            offset <= spool.len,
+            "the spool holds {} bytes but its records need {offset}",
+            spool.len
+        );
+        Ok(offsets)
+    }
+
+    /// The envelope as the shipper sent it, its records read from the spool.
+    fn envelope(&self, index: usize, spool: &Spool, offset: u64) -> Result<StorageV2Envelope> {
+        let stored = &self.envelopes[index];
+        let mut offset = offset;
+        let mut records = Vec::with_capacity(stored.records.len());
+        for record in &stored.records {
+            records.push(StorageV2Record::from_bytes(
+                record.source_position,
+                spool.read(offset, record.length)?,
+            ));
+            offset += record.length;
+        }
+        Ok(StorageV2Envelope {
+            protocol_version: 2,
+            tenant_id: String::new(),
+            machine_id: String::new(),
+            session_id: self.session_id.clone(),
+            provider: self.provider.clone(),
+            opaque_source_id: String::new(),
+            source_epoch: self.source_epoch.clone(),
+            predecessor_source_epoch: None,
+            epoch_opened_at: self.epoch_opened_at.clone(),
+            range_kind: self.range_kind.clone(),
+            range_start: stored.range_start,
+            range_end: stored.range_end,
+            render: None,
+            media: stored.media.clone(),
+            session: StorageV2SessionFacts {
+                provider_session_id: None,
+                environment: String::new(),
+                project: None,
+                cwd: None,
+                git_repo: None,
+                git_branch: None,
+                provider_version: None,
+                started_at: String::new(),
+                last_activity_at: String::new(),
+                ended_at: None,
+                origin_kind: None,
+                hidden_from_default_timeline: false,
+                launch_actor: None,
+                launch_surface: None,
+                is_subagent: false,
+                parent_provider_session_id: None,
+                parent_tool_call_id: None,
+                workflow_run_id: None,
+                parent_longhouse_session_id: None,
+            },
+            records,
+            facts: stored.facts.clone(),
+            expected_envelope_id: String::new(),
+        })
+    }
+
+    /// A byte-offset epoch laid out in the spool. Refuses a gap or overlap,
+    /// as `StoredSource::from_envelopes` does: a host missing bytes cannot
+    /// claim to rebuild.
+    fn spooled_source(&self, spool: &Spool) -> Result<SpooledSource> {
+        let base = self
+            .envelopes
+            .first()
+            .context("no stored envelopes")?
+            .range_start;
+        let mut end = base;
+        for stored in &self.envelopes {
+            anyhow::ensure!(
+                stored.range_start == end,
+                "stored raw is not contiguous: envelope starts at {} but stored bytes end at {end}",
+                stored.range_start
+            );
+            for record in &stored.records {
+                anyhow::ensure!(
+                    record.source_position == end,
+                    "raw record at {} is not contiguous",
+                    record.source_position
+                );
+                end += record.length;
+            }
+            anyhow::ensure!(
+                end == stored.range_end,
+                "envelope records do not cover {}..{}",
+                stored.range_start,
+                stored.range_end
+            );
+        }
+        Ok(SpooledSource {
+            path: spool.path.clone(),
+            base,
+            len: end - base,
+        })
     }
 }
 
@@ -545,61 +728,85 @@ pub(crate) fn with_witness_label(
     })
 }
 
-/// Rebuild every envelope of one stored epoch. The epoch's bytes are laid
-/// out once; each envelope parses its own range of them.
-pub(crate) fn rebuild_epoch(request: &EpochRequest) -> Result<Vec<EpochRender>> {
-    let envelopes = request.envelopes();
-    let media: HashMap<String, Vec<u8>> = request
-        .media
-        .iter()
-        .filter_map(|(sha, encoded)| {
-            BASE64_STANDARD
-                .decode(encoded)
-                .ok()
-                .map(|bytes| (sha.clone(), bytes))
-        })
-        .collect();
-    let provider = request.provider.to_ascii_lowercase();
-    let byte_offset = request.range_kind == "byte_offset";
-    let stored = if byte_offset {
-        Some(StoredSource::from_envelopes(envelopes.iter())?)
-    } else {
-        None
+/// Rebuild every envelope of one stored epoch, handing each answer to `emit`
+/// as soon as it is built, and return how many there were.
+///
+/// A byte-offset epoch is read from the spool range by range, so the
+/// normalizer holds one envelope's parse at a time however long the epoch
+/// is (a full-document source, Gemini or legacy Antigravity JSON, still
+/// reads its whole document, as it does on the laptop). A record-ordinal
+/// epoch (Cursor store, OpenCode database) rebuilds each envelope from every
+/// record before it, so its records are read into memory once.
+pub(crate) fn rebuild_epoch(
+    request: &EpochRequest,
+    emit: &mut dyn FnMut(EpochRender) -> Result<()>,
+) -> Result<usize> {
+    anyhow::ensure!(!request.envelopes.is_empty(), "no stored envelopes");
+    let spool = Spool::open(
+        request
+            .spool
+            .as_deref()
+            .context("a request with envelopes names no spool")?,
+    )?;
+    let offsets = request.spool_offsets(&spool)?;
+    let media = |sha: &str| {
+        request
+            .media
+            .get(sha)
+            .and_then(|range| spool.read(range.offset, range.length).ok())
     };
-    let mut out = Vec::with_capacity(envelopes.len());
-    for (index, envelope) in envelopes.iter().enumerate() {
-        let rebuilt = with_witness_label(
-            envelope,
-            (|| -> Result<RebuiltRender> {
-                if let Some(stored) = stored.as_ref() {
-                    let witness = envelope_witness(envelope, |sha| media.get(sha).cloned())?;
-                    rebuild_envelope(stored, envelope, &witness)
-                } else {
-                    let through: Vec<&StorageV2Envelope> = envelopes[..=index].iter().collect();
-                    match provider.as_str() {
-                        "opencode" => rebuild_opencode_envelope(&through, envelope),
-                        "cursor" => rebuild_cursor_envelope(&through, envelope),
-                        other => anyhow::bail!("no record-ordinal rebuild for provider {other}"),
-                    }
-                }
-            })(),
-        );
-        out.push(match rebuilt {
-            Ok(render) => EpochRender {
-                range_start: envelope.range_start,
-                range_end: envelope.range_end,
-                render: Some(render),
-                error: None,
-            },
-            Err(error) => EpochRender {
-                range_start: envelope.range_start,
-                range_end: envelope.range_end,
-                render: None,
-                error: Some(format!("{error:#}")),
-            },
-        });
+    let provider = request.provider.to_ascii_lowercase();
+    let answer = |envelope: &StorageV2Envelope, rebuilt: Result<RebuiltRender>| match rebuilt {
+        Ok(render) => EpochRender {
+            range_start: envelope.range_start,
+            range_end: envelope.range_end,
+            render: Some(render),
+            error: None,
+        },
+        Err(error) => EpochRender {
+            range_start: envelope.range_start,
+            range_end: envelope.range_end,
+            render: None,
+            error: Some(format!("{error:#}")),
+        },
+    };
+    // One envelope's panic is its own error; the rest of the epoch still answers.
+    let guarded = |rebuild: &dyn Fn() -> Result<RebuiltRender>| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(rebuild))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("normalizer panicked")))
+    };
+    if request.range_kind == "byte_offset" {
+        let stored = request.spooled_source(&spool)?;
+        for (index, offset) in offsets.iter().enumerate() {
+            let envelope = request.envelope(index, &spool, *offset)?;
+            let rebuilt = guarded(&|| {
+                let witness = envelope_witness(&envelope, media)?;
+                with_witness_label(&envelope, rebuild_envelope(&stored, &envelope, &witness))
+            });
+            emit(answer(&envelope, rebuilt))?;
+        }
+        return Ok(offsets.len());
     }
-    Ok(out)
+    let envelopes = offsets
+        .iter()
+        .enumerate()
+        .map(|(index, offset)| request.envelope(index, &spool, *offset))
+        .collect::<Result<Vec<_>>>()?;
+    for (index, envelope) in envelopes.iter().enumerate() {
+        let through: Vec<&StorageV2Envelope> = envelopes[..=index].iter().collect();
+        let rebuilt = guarded(&|| {
+            with_witness_label(
+                envelope,
+                match provider.as_str() {
+                    "opencode" => rebuild_opencode_envelope(&through, envelope),
+                    "cursor" => rebuild_cursor_envelope(&through, envelope),
+                    other => anyhow::bail!("no record-ordinal rebuild for provider {other}"),
+                },
+            )
+        });
+        emit(answer(envelope, rebuilt))?;
+    }
+    Ok(envelopes.len())
 }
 
 /// The render generation a host rebuild of this epoch belongs to: the same
@@ -622,9 +829,14 @@ pub(crate) fn epoch_generation(request: &EpochRequest) -> Option<Value> {
     }))
 }
 
-/// The Runtime Host's normalizer process: one JSON request per line on
-/// stdin, one JSON response per line on stdout, until stdin closes. A request
-/// that fails or panics answers with an error and the worker keeps serving.
+/// The Runtime Host's normalizer process. One JSON request per line on
+/// stdin; for each it could read, an opening line (`"begin": true`, the
+/// revision and the generation the rebuild belongs to), then one line per
+/// envelope as it is rebuilt (`{"envelope": ...}`); for every request, one
+/// closing line (`"done": true`) that repeats the revision and generation and
+/// carries the envelope count or the error that stopped the epoch. Streaming the answer keeps both sides at one
+/// envelope's render, not the epoch's. A request that fails or panics
+/// answers with an error and the worker keeps serving.
 pub(crate) fn serve_normalize_worker(
     input: impl std::io::BufRead,
     mut output: impl std::io::Write,
@@ -635,6 +847,8 @@ pub(crate) fn serve_normalize_worker(
             continue;
         }
         let mut generation = Value::Null;
+        // A failed write to the caller ends the worker; it is not the epoch's error.
+        let mut write_failed: Option<std::io::Error> = None;
         let mut response = match serde_json::from_str::<EpochRequest>(&line) {
             Err(error) => {
                 serde_json::json!({ "id": Value::Null, "error": format!("bad request: {error}") })
@@ -642,12 +856,37 @@ pub(crate) fn serve_normalize_worker(
             Ok(request) => {
                 generation = epoch_generation(&request).unwrap_or(Value::Null);
                 let started = std::time::Instant::now();
+                // What a caller seals each envelope's render into, before the first one arrives.
+                let mut opening = serde_json::json!({
+                    "id": request.id,
+                    "begin": true,
+                    "revision": normalizer_revision(),
+                });
+                if !generation.is_null() {
+                    opening["generation"] = generation.clone();
+                }
+                serde_json::to_writer(&mut output, &opening)?;
+                output.write_all(b"\n")?;
+                let mut emit = |render: EpochRender| -> Result<()> {
+                    let written = serde_json::to_writer(
+                        &mut output,
+                        &serde_json::json!({ "envelope": render }),
+                    )
+                    .map_err(std::io::Error::from)
+                    .and_then(|()| output.write_all(b"\n"));
+                    if let Err(error) = written {
+                        let message = format!("writing an answer: {error}");
+                        write_failed = Some(error);
+                        anyhow::bail!(message);
+                    }
+                    Ok(())
+                };
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    rebuild_epoch(&request)
+                    rebuild_epoch(&request, &mut emit)
                 })) {
-                    Ok(Ok(envelopes)) => serde_json::json!({
+                    Ok(Ok(count)) => serde_json::json!({
                         "id": request.id,
-                        "envelopes": envelopes,
+                        "envelope_count": count,
                         "elapsed_us": started.elapsed().as_micros() as u64,
                     }),
                     Ok(Err(error)) => {
@@ -659,6 +898,10 @@ pub(crate) fn serve_normalize_worker(
                 }
             }
         };
+        if let Some(error) = write_failed {
+            return Err(error).context("writing a normalize answer");
+        }
+        response["done"] = Value::from(true);
         // Every answer names the revision, so a caller learns it from a probe
         // before it has anything to rebuild.
         response["revision"] = Value::from(normalizer_revision());

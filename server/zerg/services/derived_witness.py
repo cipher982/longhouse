@@ -39,6 +39,7 @@ laptop captured.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -180,7 +181,7 @@ async def epoch_witnesses(
 
 
 def capture_with(capture: dict[tuple[str, int], dict[str, Any]], derived: DerivedWitnesses, *, epoch: str, at: str) -> dict:
-    """The stored witnesses plus the derived ones, keyed as `_epoch_request` reads them."""
+    """The stored witnesses plus the derived ones, keyed as `epoch_request` reads them."""
     merged = dict(capture)
     for start, payload in derived.payloads.items():
         merged[(epoch, start)] = witness_fact(payload, source_position=start, at=at)
@@ -206,31 +207,80 @@ def probe_request(request: dict[str, Any], derived: DerivedWitnesses) -> dict[st
     return {**request, "envelopes": envelopes}
 
 
-def probe_agrees(answer: dict[str, Any], probe_answer: dict[str, Any], derived: DerivedWitnesses) -> dict[int, str | None]:
-    """For each derived range: None when its render did not read a derived-only value, else why not."""
-    renders = {int(item.get("range_start", -1)): item for item in answer.get("envelopes") or []}
-    probes = {int(item.get("range_start", -1)): item for item in probe_answer.get("envelopes") or []}
-    verdicts: dict[int, str | None] = {}
-    for start in derived.payloads:
-        rendered, probed = renders.get(start), probes.get(start)
-        reset_row = derived.reset_rows.get(start)
-        if rendered is None or rendered.get("error") or rendered.get("render") is None:
-            verdicts[start] = f"not rebuilt: {(rendered or {}).get('error') or 'no answer'}"[:500]
-        elif reset_row is not None and reset_row not in {
-            record.get("event_id") for record in rendered["render"].get("records") or [] if record.get("branch_kind") == CONVERSATION_RESET
-        }:
-            verdicts[start] = "the rebuilt conversation reset is not the served one"
-        elif probed is None or _render_key(rendered, reset_row) != _render_key(probed, reset_row):
-            verdicts[start] = "the render reads a witness value the host does not store"
+class ProbeFailed(Exception):
+    """The normalizer gave no probe answer for a range, so nothing is known about it.
+
+    Unlike a refusal, which holds until the normalizer revision changes, this
+    is an error the sweep retries after its cooldown.
+    """
+
+
+@dataclass
+class ProbeKeys:
+    """Each derived range's probe render reduced to a digest, or why the probe of it failed."""
+
+    keys: dict[int, str] = field(default_factory=dict)
+    refused: dict[int, str] = field(default_factory=dict)
+
+    def add(self, answer: dict[str, Any], derived: DerivedWitnesses) -> None:
+        start = int(answer.get("range_start", -1))
+        if start not in derived.payloads:
+            return
+        if answer.get("error") or answer.get("render") is None:
+            # The engine refused this range with the probe's witness: its answer
+            # for this revision, as a render error is.
+            self.refused[start] = f"the probe failed: {answer.get('error') or 'no render'}"[:500]
         else:
-            verdicts[start] = None
-    return verdicts
+            self.keys[start] = _render_key(answer, derived.reset_rows.get(start))
+
+
+async def probe_keys(worker: Any, request: dict[str, Any], derived: DerivedWitnesses) -> ProbeKeys:
+    """Run the probe and keep only each derived range's digest; its renders stream past."""
+    probes = ProbeKeys()
+    async with worker.stream(request) as answers:
+        async for answer in answers:
+            probes.add(answer, derived)
+    if answers.error is not None:
+        raise ProbeFailed(answers.error)
+    return probes
+
+
+def probe_verdict(rendered: dict[str, Any] | None, probes: ProbeKeys, start: int, reset_row: str | None) -> str | None:
+    """None when this derived range's render did not read a derived-only value, else why not.
+
+    Raises `ProbeFailed` when the probe has no answer for the range.
+    """
+    if rendered is None or rendered.get("error") or rendered.get("render") is None:
+        return f"not rebuilt: {(rendered or {}).get('error') or 'no answer'}"[:500]
+    if reset_row is not None and reset_row not in {
+        record.get("event_id") for record in rendered["render"].get("records") or [] if record.get("branch_kind") == CONVERSATION_RESET
+    }:
+        return "the rebuilt conversation reset is not the served one"
+    if start in probes.refused:
+        return probes.refused[start]
+    if start not in probes.keys:
+        raise ProbeFailed(f"the probe answered nothing for range {start}")
+    if _render_key(rendered, reset_row) != probes.keys[start]:
+        return "the render reads a witness value the host does not store"
+    return None
+
+
+def probe_agrees(answer: dict[str, Any], probe_answer: dict[str, Any], derived: DerivedWitnesses) -> dict[int, str | None]:
+    """`probe_verdict` for every derived range of two whole answers."""
+    if probe_answer.get("error"):
+        raise ProbeFailed(str(probe_answer["error"]))
+    probes = ProbeKeys()
+    for item in probe_answer.get("envelopes") or []:
+        probes.add(item, derived)
+    renders = {int(item.get("range_start", -1)): item for item in answer.get("envelopes") or []}
+    return {start: probe_verdict(renders.get(start), probes, start, derived.reset_rows.get(start)) for start in derived.payloads}
 
 
 def _render_key(answer: dict[str, Any], reset_row: str | None) -> str:
-    """A render as compared by the probe; a reset row checked against the served one is set aside."""
+    """A render as compared by the probe, as a digest; a reset row checked against the served one is set aside."""
     render = answer.get("render") or {}
     records = render.get("records")
     if reset_row is not None and records is not None:
         records = [record for record in records if record.get("branch_kind") != CONVERSATION_RESET]
-    return json.dumps([render.get("withheld", False), records], sort_keys=True, separators=(",", ":"))
+    encoded = json.dumps([render.get("withheld", False), records], sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
