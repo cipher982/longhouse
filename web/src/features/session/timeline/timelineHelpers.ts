@@ -113,8 +113,6 @@ export function livePreviewSignature(item: TimelineItem): string {
   return `${timelineItemIdentity(item)}@${timelineItemTimestamp(item)}`;
 }
 
-export const squashText = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
-
 /** The React key a send and its transcript echo share. */
 export function sendKey(clientRequestId: string): string {
   return `send:${clientRequestId}`;
