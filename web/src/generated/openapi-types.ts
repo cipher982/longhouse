@@ -13478,7 +13478,7 @@ export interface operations {
                 include_state?: boolean;
                 /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
                 wake_rows?: boolean;
-                /** @description When true, each materialized commit arrives as a `transcript_changes` frame carrying its change set (session_id, base_revision, revision, rows, reset; transcript-replica.md), and the `connected` frame names the session's `materialized_revision`. Without it no such frame is sent. */
+                /** @description When true, each materialized commit arrives as a `transcript_changes` frame naming its revisions (session_id, base_revision, revision, reset; no rows: read them from `/transcript/changes?since=`; transcript-replica.md), and the `connected` frame names the session's `materialized_revision`. Without it no such frame is sent. */
                 transcript_changes?: boolean;
             };
             header?: never;

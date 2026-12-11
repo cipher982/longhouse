@@ -131,6 +131,11 @@ def build_turns(
     return turns
 
 
+# A background decode waits behind repair work (``zerg.services.render_shadow.READ_QUEUE_SECONDS``).
+_BACKGROUND_QUEUE_TIMEOUT_SECONDS = 30.0
+_BACKGROUND_OPERATION_TIMEOUT_SECONDS = 30.0
+
+
 async def _read_index(catalogd, session_id: UUID, owner_id: int) -> dict:
     try:
         return await catalogd.call(
@@ -142,12 +147,18 @@ async def _read_index(catalogd, session_id: UUID, owner_id: int) -> dict:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The session catalog is unavailable.") from exc
 
 
-async def index_user_entries(index: dict, *, session_id: UUID) -> tuple[list[dict[str, object]], list[dict], int]:
+async def index_user_entries(index: dict, *, session_id: UUID, lane: str = "user") -> tuple[list[dict[str, object]], list[dict], int]:
     """(user-record entries, object descriptors, objects decoded) of one already-read turn index payload.
 
     Entries are ``{event_id, order_key, parent_uuid, branch_kind, turn, preview}``,
     from the catalog where an object recorded them and decoded where it did not.
+    ``lane="background"`` (the transcript materializer) decodes on the render
+    pool's background lane, waiting behind repair work instead of failing fast.
     """
+
+    if lane not in {"user", "background"}:
+        raise ValueError("lane must be user or background")
+    background = lane == "background"
 
     generation_id = index.get("generation_id")
     objects = [item for item in index.get("objects") or [] if isinstance(item, dict)]
@@ -168,10 +179,13 @@ async def index_user_entries(index: dict, *, session_id: UUID) -> tuple[list[dic
                         workers.read(
                             str(item["object_path"]),
                             str(item["object_hash"]),
-                            lane="user",
+                            lane=lane,
                             # The transcript reader's timeout, so concurrent
                             # reads of the same object share one decode.
-                            queue_timeout_seconds=SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
+                            queue_timeout_seconds=_BACKGROUND_QUEUE_TIMEOUT_SECONDS
+                            if background
+                            else SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
+                            **({"operation_timeout_seconds": _BACKGROUND_OPERATION_TIMEOUT_SECONDS} if background else {}),
                         )
                         for item in batch
                     )

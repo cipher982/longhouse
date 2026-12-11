@@ -213,12 +213,17 @@ async def record_machine_sleeps(
         "machine.sleeps.record.v2",
         {"owner_id": owner_id, "device_id": device_id, "sleeps": sleeps, "received_at": now.isoformat()},
     )
-    # A sleep is a row in the transcripts of the sessions working across it,
-    # placed where it began.
-    from zerg.services.transcript_materializer import enqueue_transcript
-    from zerg.services.transcript_materializer import place_at
+    recorded = int(result.get("recorded") or 0)
+    if recorded:
+        # A new sleep is a row in the transcripts of the sessions working
+        # across it, placed where the earliest reported sleep began (catalogd
+        # names them only for sleeps it had not recorded before).
+        from zerg.services.transcript_materializer import enqueue_transcripts
+        from zerg.services.transcript_materializer import place_at
 
-    slept_from = place_at(min(sleep["slept_at"] for sleep in sleeps))
-    for session_id in result.get("affected_session_ids") or ():
-        enqueue_transcript(session_id, slept_from)
-    return MachineSleepsResponse(recorded=int(result.get("recorded") or 0))
+        def places() -> list[tuple[str, str | None]]:
+            slept_from = place_at(min(sleep["slept_at"] for sleep in sleeps))
+            return [(session_id, slept_from) for session_id in result.get("affected_session_ids") or ()]
+
+        enqueue_transcripts(places, hook="machine_sleeps")
+    return MachineSleepsResponse(recorded=recorded)

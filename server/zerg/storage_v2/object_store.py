@@ -104,6 +104,11 @@ class FilesystemImmutableObjectStore:
                 Path(temporary_name).unlink(missing_ok=True)
         return StoredObject(key=key, sha256=sha256, size=len(data), reused=False)
 
+    def touch(self, *, tenant_id: str, key: str) -> None:
+        """Set an object's mtime to now: an object a writer just reused is as young as a new one to an age-based orphan sweep."""
+        self._assert_tenant(tenant_id)
+        os.utime(self._path_for(key))
+
     def read_verified(self, *, tenant_id: str, key: str, sha256: str, max_bytes: int) -> bytes:
         _validate_request(tenant_id=tenant_id, key=key, sha256=sha256)
         self._assert_tenant(tenant_id)

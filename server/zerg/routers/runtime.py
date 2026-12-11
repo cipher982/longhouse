@@ -146,16 +146,30 @@ async def _admit_rejected_runtime_body(request: Request) -> None:
 _TRANSCRIPT_EVENT_KINDS = frozenset({"terminal_signal", "invocation_closed"})
 
 
-def _enqueue_transcript_events(events_by_session: dict[str, list]) -> None:
-    """Re-materialize each session from the earliest applied event that ends a run or closes an invocation."""
+def _transcript_event_places(events_by_session: dict[str, list]) -> list[tuple[str, str | None]]:
+    """Each session's earliest applied event that ends a run or closes an invocation, as a from place.
 
-    from zerg.services.transcript_materializer import enqueue_transcript
+    Runs inside ``enqueue_transcripts``' guard: the ``min`` raises on a batch
+    mixing aware and naive ``occurred_at`` values, and that must not fail the
+    batch the catalog already applied.
+    """
+
     from zerg.services.transcript_materializer import place_at
 
+    places: list[tuple[str, str | None]] = []
     for session_id, session_events in events_by_session.items():
         ended = [event.occurred_at for event in session_events if event.kind in _TRANSCRIPT_EVENT_KINDS]
         if ended:
-            enqueue_transcript(session_id, place_at(min(ended)))
+            places.append((session_id, place_at(min(ended))))
+    return places
+
+
+def _enqueue_transcript_events(events_by_session: dict[str, list]) -> None:
+    """Re-materialize each session from the earliest applied event that ends a run or closes an invocation. Never raises."""
+
+    from zerg.services.transcript_materializer import enqueue_transcripts
+
+    enqueue_transcripts(lambda: _transcript_event_places(events_by_session), hook="runtime_events")
 
 
 router = APIRouter(prefix="/agents/runtime", tags=["agents"], route_class=_RuntimeBatchRoute)

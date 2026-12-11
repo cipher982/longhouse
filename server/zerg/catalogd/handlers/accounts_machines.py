@@ -538,6 +538,17 @@ class AccountsMachinesHandlersMixin(_DaemonHandlerBase):
             sleeps=sleeps,
             received_at=received_at,
         )
+        # The sessions a new sleep shows in, read after the write commits (not
+        # inside it) and only for sleeps this call recorded: a repeat report
+        # changes no transcript.
+        new_sleeps = result.pop("new_sleeps", None) or []
+        result["affected_session_ids"] = (
+            await self._run_read_store(
+                self._store.sessions_working_across_sleeps, owner_id=params["owner_id"], device_id=device_id, sleeps=new_sleeps
+            )
+            if new_sleeps
+            else []
+        )
         return CatalogRpcResponse(id=request.id, result=result)
 
     async def _read_machine_sleeps(self, request: CatalogRpcRequest) -> CatalogRpcResponse:

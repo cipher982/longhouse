@@ -2,8 +2,9 @@
 
 Control-plane spec transcript-replica.md, contract 3 and 5. The materializer
 is real (a fake projection over a real chunk index); the published
-``transcript_changes`` payload, applied by the client's rule (a port of
-replica.ts applyChangeSet), must reproduce the stored rows.
+``transcript_changes`` notice carries revisions only; a client that reads the
+rows above its revision on that notice and applies them by the client's rule
+(a port of replica.ts applyChangeSet) must reproduce the stored rows.
 """
 
 from __future__ import annotations
@@ -34,7 +35,6 @@ from zerg.services.session_pubsub import get_pubsub
 from zerg.services.session_pubsub import reset_pubsub_for_test
 from zerg.services.session_pubsub import topic_session
 from zerg.services.transcript_materializer import CURRENT_TURN
-from zerg.services.transcript_materializer import MAX_CHANGE_SET_BYTES
 from zerg.services.transcript_materializer import TranscriptMaterializer
 from zerg.services.transcript_materializer import earliest_place
 from zerg.services.transcript_materializer import place_at
@@ -119,11 +119,20 @@ async def test_a_burst_is_one_run_per_session_and_one_frame_that_rebuilds_the_ro
             assert len(frames) == 2, "one frame for the first run, one for the burst"
             for frame in frames:
                 payload = frame.payload
-                assert set(payload) == {"kind", "session_id", "base_revision", "revision", "rows", "reset"}
+                # Revisions only: the topic's replay buffer never holds rows.
+                assert set(payload) == {"kind", "session_id", "base_revision", "revision", "reset"}
                 assert payload["kind"] == "transcript_changes" and payload["session_id"] == key and payload["reset"] is False
-                assert apply_change_set(replicas[key], payload) == "applied"
+            assert frames[0].payload["base_revision"] == 0 and frames[1].payload["base_revision"] == frames[0].payload["revision"]
             revision, stored = await read_stored_rows(by_id[key].session_id, catalogd=StoreCatalog(CatalogStore(catalog)), objects=objects)
-            assert replicas[key]["revision"] == revision
+            # A client woken by the first notice reads the rows above its revision (/transcript/changes?since=).
+            since = replicas[key]["revision"]
+            change = {
+                "base_revision": since,
+                "revision": revision,
+                "rows": [_as_wire(row) for row in stored if int(row.version or 0) > since],
+            }
+            assert apply_change_set(replicas[key], change) == "applied"
+            assert frames[-1].payload["revision"] == revision == replicas[key]["revision"]
             assert sorted(replicas[key]["rows"].values(), key=_window_key) == [_as_wire(row) for row in stored]
 
         # Nothing changed: a run, no frame.
@@ -227,22 +236,130 @@ async def test_a_session_that_keeps_failing_is_dropped_not_spun():
     assert attempts == 4
 
 
-def test_a_change_set_over_256_kb_is_published_as_a_reset():
-    small = transcript_changes_payload(
-        {"session_id": "s", "base_revision": 1, "revision": 2, "rows": [{"id": "a", "order": "1", "version": 2, "body": {}}]}
-    )
-    assert small == {
-        "kind": "transcript_changes",
-        "session_id": "s",
-        "base_revision": 1,
-        "revision": 2,
-        "rows": [{"id": "a", "order": "1", "version": 2, "body": {}}],
-        "reset": False,
-    }
+def test_the_published_notice_carries_no_rows_however_many_changed():
     rows = [{"id": str(index), "order": str(index), "version": 2, "body": {"text": "x" * 1_000}} for index in range(300)]
-    big = transcript_changes_payload({"session_id": "s", "base_revision": 1, "revision": 2, "rows": rows})
-    assert big["reset"] is True and big["rows"] == [] and big["revision"] == 2 and big["base_revision"] == 1
-    assert MAX_CHANGE_SET_BYTES == 256 * 1024
+    for changed in ([], rows[:1], rows):
+        assert transcript_changes_payload({"session_id": "s", "base_revision": 1, "revision": 2, "rows": changed}) == {
+            "kind": "transcript_changes",
+            "session_id": "s",
+            "base_revision": 1,
+            "revision": 2,
+            "reset": False,
+        }
+    assert transcript_changes_payload({"session_id": "s", "base_revision": 1, "revision": 9, "rows": [], "reset": True})["reset"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_backfill_run_publishes_nothing_and_a_live_enqueue_makes_it_live():
+    published: list[dict] = []
+
+    async def materialize(session_id, _from_place):
+        return {"session_id": str(session_id), "base_revision": 0, "revision": 5, "rows": [{"id": "a", "order": "1", "version": 5}]}
+
+    queue = TranscriptMaterializer(materialize=materialize, publish=published.append)
+    quiet, joined = uuid4(), uuid4()
+    queue.start()
+    try:
+        queue.enqueue(quiet, None, quiet=True)
+        queue.enqueue(joined, None, quiet=True)
+        # A live write to the same session before its backfill run: the run is live.
+        queue.enqueue(joined, CURRENT_TURN)
+        await queue.drain()
+    finally:
+        await queue.stop()
+    assert queue.runs == 2
+    assert [payload["session_id"] for payload in published] == [str(joined)]
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_passes_over_sessions_that_failed_or_stored_nothing():
+    from zerg.services.transcript_materializer import backfill_transcripts
+
+    empty, broken, good = str(uuid4()), str(uuid4()), str(uuid4())
+    runs: list[str] = []
+    stored: set[str] = set()
+
+    async def materialize(session_id, _from_place):
+        runs.append(str(session_id))
+        if str(session_id) == broken:
+            raise RuntimeError("render worker busy")
+        if str(session_id) == empty:
+            return {"session_id": empty, "base_revision": 0, "revision": 0, "rows": []}
+        stored.add(good)
+        return {"session_id": good, "base_revision": 0, "revision": 3, "rows": [{"id": "a"}]}
+
+    class Catalog:
+        async def call(self, method, params, **_kwargs):
+            assert method == "storage.session.transcript_chunks.unmaterialized.v2"
+            # The good session is materialized after its first run; the others stay listed.
+            listed = [empty, broken] + ([good] if good not in stored else [])
+            return {"sessions": [{"session_id": session_id} for session_id in listed], "next": None}
+
+    queue = TranscriptMaterializer(materialize=materialize, max_failures=0)
+    queue.start()
+    try:
+        first = await backfill_transcripts(Catalog(), queue, batch=8, pause_seconds=0)
+        assert first == {"sessions": 3, "batches": 1, "skipped": 0}
+        assert set(queue.unproductive) == {empty, broken}
+        runs.clear()
+        # The next (daily) pass does not redo them.
+        assert await backfill_transcripts(Catalog(), queue, batch=8, pause_seconds=0) == {"sessions": 0, "batches": 0, "skipped": 2}
+        assert runs == []
+        # A live write still runs one.
+        queue.enqueue(empty, CURRENT_TURN)
+        await queue.drain()
+        assert runs == [empty] and empty in queue.unproductive
+    finally:
+        await queue.stop()
+
+
+def test_the_kill_switch_makes_every_hook_a_no_op(monkeypatch):
+    monkeypatch.setattr(queue_module, "_queue", None)
+    monkeypatch.setenv("LONGHOUSE_TRANSCRIPT_MATERIALIZER_DISABLED", "1")
+    assert queue_module.start_transcript_materializer() is False
+    assert queue_module.get_transcript_materializer() is None
+
+    def compute():
+        raise AssertionError("a disabled materializer computes nothing")
+
+    queue_module.enqueue_transcripts(compute, hook="test")
+    queue_module.enqueue_transcript(uuid4(), None)
+    assert queue_module.get_transcript_materializer() is None
+
+
+@pytest.mark.asyncio
+async def test_the_backfill_is_off_unless_its_setting_turns_it_on(monkeypatch):
+    monkeypatch.delenv("LONGHOUSE_TRANSCRIPT_MATERIALIZER_DISABLED", raising=False)
+    monkeypatch.delenv("LONGHOUSE_TRANSCRIPT_BACKFILL", raising=False)
+    try:
+        assert queue_module.start_transcript_materializer() is True
+        assert queue_module.get_transcript_materializer() is not None and queue_module._backfill is None
+        await queue_module.stop_transcript_materializer()
+        monkeypatch.setenv("LONGHOUSE_TRANSCRIPT_BACKFILL", "1")
+        assert queue_module.start_transcript_materializer() is True
+        assert queue_module._backfill is not None and not queue_module._backfill.done()
+    finally:
+        await queue_module.stop_transcript_materializer()
+
+
+def test_a_hook_whose_arguments_raise_never_fails_its_caller(monkeypatch, caplog):
+    from datetime import UTC
+    from datetime import datetime
+
+    recorder = TranscriptMaterializer(materialize=functools.partial(asyncio.sleep, 0))
+    monkeypatch.setattr(queue_module, "_queue", recorder)
+    good = uuid4()
+
+    def mixed_times():
+        # The runtime hook's min over an aware and a naive occurred_at.
+        return [(good, place_at(min([datetime.now(UTC), datetime.now()])))]  # noqa: DTZ005 - naive on purpose
+
+    with caplog.at_level("ERROR"):
+        queue_module.enqueue_transcripts(mixed_times, hook="runtime_events")
+    assert recorder.pending() == {}
+    assert "hook runtime_events could not compute its sessions" in caplog.text
+    queue_module.enqueue_transcripts(lambda: [(good, "a"), ("not-a-uuid", "b")], hook="test")
+    assert recorder.pending() == {str(good): "a"}
 
 
 def test_enqueue_is_a_no_op_without_a_running_queue(monkeypatch):
@@ -306,13 +423,13 @@ async def test_the_backfill_materializes_sessions_without_chunks_newest_first_an
     queue.start()
     try:
         first = await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0, max_sessions=2)
-        assert first == {"sessions": 2, "batches": 1}
+        assert first == {"sessions": 2, "batches": 1, "skipped": 0}
         assert order == [str(sessions[0].session_id), str(sessions[2].session_id)]
         # A later pass (a restart, say) starts with what is left.
         rest = await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0)
         assert order[2:] == [str(sessions[3].session_id), str(sessions[4].session_id)]
         assert rest["sessions"] == 2
-        assert await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0) == {"sessions": 0, "batches": 0}
+        assert await backfill_transcripts(Catalog(store), queue, batch=2, pause_seconds=0) == {"sessions": 0, "batches": 0, "skipped": 0}
     finally:
         await queue.stop()
     for session in sessions:

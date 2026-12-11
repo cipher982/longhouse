@@ -314,6 +314,16 @@ class Settings:  # noqa: D401 – simple data container
         return _truthy(os.getenv("LLM_DISABLED"))
 
     @property
+    def transcript_materializer_disabled(self) -> bool:  # noqa: D401
+        """Kill switch: no transcript materializer queue, no backfill, and every enqueue hook is a no-op."""
+        return _truthy(os.getenv("LONGHOUSE_TRANSCRIPT_MATERIALIZER_DISABLED"))
+
+    @property
+    def transcript_backfill_enabled(self) -> bool:  # noqa: D401
+        """Run the transcript backfill (sessions with no chunks). Off until its cost on a real tenant is measured."""
+        return _truthy(os.getenv("LONGHOUSE_TRANSCRIPT_BACKFILL"))
+
+    @property
     def apns_enabled(self) -> bool:  # noqa: D401
         """Return True when APNs token-auth settings are fully configured."""
         return bool(self.apns_team_id and self.apns_key_id and self.apns_private_key_p8 and self.apns_topic)

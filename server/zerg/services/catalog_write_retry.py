@@ -78,14 +78,19 @@ async def finish_input_receipt(
         if catalogd is None:
             return False
         result = await catalogd.call("session.input.finish.v2", params, timeout_seconds=1.0)
-        receipt = result.get("receipt") if isinstance(result, dict) else None
-        if isinstance(receipt, dict):
-            from zerg.services.transcript_materializer import enqueue_transcript
-            from zerg.services.transcript_materializer import place_at
+        from zerg.services.transcript_materializer import enqueue_transcripts
+        from zerg.services.transcript_materializer import place_at
 
+        def places() -> list[tuple[str | None, str | None]]:
+            receipt = result.get("receipt") if isinstance(result, dict) else None
+            if not isinstance(receipt, dict):
+                return []
             # A link gives the delivered prompt its origin; a failure is a row of
             # its own (session-scoped, so any place reaches it).
-            enqueue_transcript(receipt.get("session_id"), place_at(receipt.get("durable_event_at") or receipt.get("created_at")))
+            session_id = receipt.get("session_id")
+            return [(str(session_id) if session_id else None, place_at(receipt.get("durable_event_at") or receipt.get("created_at")))]
+
+        enqueue_transcripts(places, hook="input_finish")
         return True
 
     try:

@@ -109,8 +109,9 @@ class FakeHistory:
     def key(self, event_id: str) -> tuple:
         return cursor_order_key(next(event["cursor"] for event in self.events if event["event_id"] == event_id))
 
-    async def read_page(self, *, session_id, owner_id, cursor, anchor, limit, branch_mode):
-        assert (session_id, owner_id, anchor, branch_mode) == (self.session_id, "42", "start", "all")
+    async def read_page(self, *, session_id, owner_id, cursor, anchor, limit, branch_mode, lane):
+        # A materializer run reads off the lane the pages people open use.
+        assert (session_id, owner_id, anchor, branch_mode, lane) == (self.session_id, "42", "start", "all", "background")
         after = cursor_order_key(cursor) if cursor is not None else None
         rest = [event for event in self.events if after is None or cursor_order_key(event["cursor"]) > after]
         self.reads.append((len(rest), limit))
@@ -488,11 +489,23 @@ async def test_first_materialization_of_a_claude_session_decodes_each_object_abo
         reads = 0
 
         async def read_many(self, items, **kwargs):
+            assert kwargs["lane"] == "background"
             return [await self.read(path, object_hash, **kwargs) for path, object_hash in items]
 
         async def read(self, path, *_args, **_kwargs):
             RenderPool.reads += 1
             return decoded[path]
+
+    class Cache:
+        puts = 0
+
+        def get(self, *_args):
+            return None
+
+        def put(self, *_args):
+            Cache.puts += 1
+
+    RenderPool.decoded_cache = Cache()
 
     session = SimpleNamespace(provider="claude", device_id=None, started_at=None, runtime_display=None, session_state=None)
 
@@ -531,3 +544,5 @@ async def test_first_materialization_of_a_claude_session_decodes_each_object_abo
     # window of 400 events), about 1x after (the cut-off last turn is read twice).
     assert before >= 3.5 * objects, before
     assert after <= 1.1 * objects, after
+    # Background reads leave the cache the pages people open share as they found it.
+    assert Cache.puts == 0

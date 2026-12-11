@@ -150,10 +150,13 @@ class SemanticV2Projector:
             if changed.get("resealed") or changed.get("rows_changed"):
                 publish_session_transcript_rewrite(session_id=session_id, provider="claude", source="semantic_projection")
                 from zerg.services.transcript_materializer import CURRENT_TURN
-                from zerg.services.transcript_materializer import enqueue_transcript
+                from zerg.services.transcript_materializer import enqueue_transcripts
 
                 # From the earliest resealed object; a corrected count alone moves no row.
-                enqueue_transcript(session_id, changed.get("resealed_from") if changed.get("resealed") else CURRENT_TURN)
+                enqueue_transcripts(
+                    lambda: [(session_id, changed.get("resealed_from") if changed.get("resealed") else CURRENT_TURN)],
+                    hook="semantic_projection",
+                )
         if repaired.get("complete") is not True:
             raise RuntimeError("semantic projection repair did not converge")
         # A Claude session owes an AI title only once its semantic projection

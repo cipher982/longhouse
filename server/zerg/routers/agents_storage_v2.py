@@ -64,7 +64,7 @@ from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryError
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryPermanentError
 from zerg.services.storage_v2_semantics import enrich_render_interaction_kinds
 from zerg.services.transcript_materializer import CURRENT_TURN
-from zerg.services.transcript_materializer import enqueue_transcript
+from zerg.services.transcript_materializer import enqueue_transcripts
 from zerg.services.transcript_materializer import ingest_from_place
 from zerg.speed.transcript_latency import SERVER_MS_HEADER
 from zerg.speed.transcript_latency import SHIP_TRACE_HEADER
@@ -118,6 +118,12 @@ _SESSION_DETAIL_CATALOG_TIMEOUT_SECONDS = 4.25
 _MEDIA_MANIFEST_CATALOG_TIMEOUT_SECONDS = 4.25
 _STORAGE_COMMIT_CATALOG_TIMEOUT_SECONDS = 10.0
 _SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS = 4.25
+# A background read (the transcript materializer) waits behind repair work on
+# the background lane rather than failing fast as a page a person waits on
+# does (``zerg.services.render_shadow.READ_QUEUE_SECONDS``).
+_BACKGROUND_READ_QUEUE_TIMEOUT_SECONDS = 30.0
+_BACKGROUND_READ_OPERATION_TIMEOUT_SECONDS = 30.0
+READ_LANES = frozenset({"user", "background"})
 
 router = APIRouter(prefix="/agents/storage/v2", tags=["agents"])
 logger = logging.getLogger(__name__)
@@ -1381,10 +1387,28 @@ class _CommitTimer:
 def _announce_media_arrival(session_ids) -> None:
     """Wake the pages of sessions whose rows name an image that just arrived, and re-materialize those rows."""
 
+    session_ids = list(session_ids)
     for session_id in session_ids:
         _publish_storage_ingest_wake(session_id=str(session_id), provider="", events_inserted=0)
-        # The rows naming the image are not known here; they are almost always the newest.
-        enqueue_transcript(session_id, CURRENT_TURN)
+    # The rows naming the image are not known here; they are almost always the newest.
+    enqueue_transcripts(lambda: [(session_id, CURRENT_TURN) for session_id in session_ids], hook="media_arrival")
+
+
+def _ingest_transcript_places(
+    session_id: UUID,
+    committed: dict[str, Any],
+    render_manifest: dict[str, Any] | None,
+    provider_facts: Any,
+    parent_session_id: object = None,
+) -> list[tuple[Any, str | None]]:
+    """Where an ingest commit can first change its session's transcript, and its parent's (``enqueue_transcripts``)."""
+
+    places: list[tuple[Any, str | None]] = [(session_id, ingest_from_place(committed, render_manifest, provider_facts))]
+    if isinstance(parent_session_id, str) and parent_session_id and parent_session_id != str(session_id):
+        # A child's delegation state is shown on the parent's rows of the
+        # turn that is running it; the parent cannot name the row.
+        places.append((parent_session_id, CURRENT_TURN))
+    return places
 
 
 def _publish_storage_ingest_wake(
@@ -1603,7 +1627,9 @@ async def _commit_admitted_envelope(
                         provider=spec.provider,
                         events_inserted=0,
                     )
-                    enqueue_transcript(spec.session_id, ingest_from_place({}, None, parsed["provider_facts"]))
+                    enqueue_transcripts(
+                        lambda: _ingest_transcript_places(spec.session_id, {}, None, parsed["provider_facts"]), hook="ingest_replay"
+                    )
                 replayed_title = _select_provider_title(parsed["provider_facts"])
                 if replayed_title is not None:
                     await _apply_provider_title(
@@ -1835,11 +1861,10 @@ async def _commit_admitted_envelope(
                     media_refs=parsed["media_refs"],
                 ),
             )
-            enqueue_transcript(spec.session_id, ingest_from_place(committed, render_manifest, parsed["provider_facts"]))
-            if isinstance(parent_session_id, str) and parent_session_id and parent_session_id != str(spec.session_id):
-                # A child's delegation state is shown on the parent's rows of
-                # the turn that is running it; the parent cannot name the row.
-                enqueue_transcript(parent_session_id, CURRENT_TURN)
+            enqueue_transcripts(
+                lambda: _ingest_transcript_places(spec.session_id, committed, render_manifest, parsed["provider_facts"], parent_session_id),
+                hook="ingest",
+            )
         timer.log_if_slow(lane)
         return committed_receipt
     except CatalogRemoteError as exc:
@@ -2485,6 +2510,7 @@ async def _row_at(
     session_id: UUID,
     owner_id: str,
     timing: ServerTimingRecorder,
+    lane: str = "user",
 ) -> dict[str, Any] | None:
     """The row at exactly the cursor's place in the cursor's generation, or None (another row, or none, stands there)."""
     if cursor.event_subordinal >= (1 << 32) - 1:
@@ -2499,6 +2525,7 @@ async def _row_at(
         limit=1,
         branch_mode="all",
         timing=timing,
+        lane=lane,
     )
     events = page.get("events")
     event = events[-1] if isinstance(events, list) and events else None
@@ -2512,6 +2539,7 @@ async def _row_in_generation(
     session_id: UUID,
     owner_id: str,
     timing: ServerTimingRecorder,
+    lane: str = "user",
 ) -> tuple[RenderDetailCursor, dict[str, Any]] | None:
     """A cursor from an older generation re-pointed at `generation_id`, and its row, when the row stands at the same place there.
 
@@ -2528,7 +2556,7 @@ async def _row_in_generation(
     if here.render_generation == cursor.render_generation:
         return None
     try:
-        row = await _row_at(here, session_id=session_id, owner_id=owner_id, timing=timing)
+        row = await _row_at(here, session_id=session_id, owner_id=owner_id, timing=timing, lane=lane)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_409_CONFLICT:
             return None
@@ -2569,10 +2597,30 @@ async def read_storage_v2_session_events_page(
     limit: int,
     branch_mode: str = "all",
     timing: ServerTimingRecorder | None = None,
+    lane: str = "user",
 ) -> dict[str, object]:
-    """Serialize immutable object reads for one session within this host."""
+    """Serialize immutable object reads for one session within this host.
 
+    ``lane="background"`` is a read no person waits on (the transcript
+    materializer): it skips the per-session user read lock, decodes on the
+    render pool's background lane, and leaves the shared decoded-object cache
+    as it found it (hits are used, misses are not stored).
+    """
+
+    if lane not in READ_LANES:
+        raise ValueError(f"read lane must be one of {sorted(READ_LANES)}")
     timing = timing or ServerTimingRecorder()
+    if lane == "background":
+        return await _read_storage_v2_session_events_page_admitted(
+            session_id=session_id,
+            owner_id=owner_id,
+            cursor=cursor,
+            anchor=anchor,
+            limit=limit,
+            branch_mode=branch_mode,
+            timing=timing,
+            lane=lane,
+        )
     lock = _session_detail_read_lock(session_id)
     admission_started_at = monotonic()
     await lock.acquire()
@@ -2600,6 +2648,7 @@ async def _read_storage_v2_session_events_page_admitted(
     limit: int,
     branch_mode: str = "all",
     timing: ServerTimingRecorder,
+    lane: str = "user",
 ) -> dict[str, object]:
     """Read one verified render page for a known owner.
 
@@ -2673,6 +2722,7 @@ async def _read_storage_v2_session_events_page_admitted(
             session_id=session_id,
             owner_id=owner_id,
             timing=timing,
+            lane=lane,
         )
         if moved is not None:
             return await _read_storage_v2_session_events_page_admitted(
@@ -2683,6 +2733,7 @@ async def _read_storage_v2_session_events_page_admitted(
                 limit=limit,
                 branch_mode=branch_mode,
                 timing=timing,
+                lane=lane,
             )
         raise _http_error(
             status.HTTP_409_CONFLICT,
@@ -2825,14 +2876,19 @@ async def _read_storage_v2_session_events_page_admitted(
                 else:
                     read_ahead[first + offset] = cached
             if misses:
+                background = lane == "background"
                 results = await workers.read_many(
                     [(str(batch[offset]["object_path"]), str(batch[offset]["object_hash"])) for offset in misses],
-                    lane="user",
-                    queue_timeout_seconds=_SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS,
+                    lane=lane,
+                    queue_timeout_seconds=(
+                        _BACKGROUND_READ_QUEUE_TIMEOUT_SECONDS if background else _SESSION_DETAIL_WORKER_QUEUE_TIMEOUT_SECONDS
+                    ),
+                    **({"operation_timeout_seconds": _BACKGROUND_READ_OPERATION_TIMEOUT_SECONDS} if background else {}),
                 )
                 for offset, result in zip(misses, results, strict=True):
                     read_ahead[first + offset] = result
-                    if cache is not None and not isinstance(result, BaseException):
+                    # A background read does not fill the cache the pages people open share.
+                    if cache is not None and not background and not isinstance(result, BaseException):
                         item = batch[offset]
                         cache.put(str(item["object_path"]), str(item["object_hash"]), result, int(item.get("uncompressed_size") or 0))
             read_ahead_end = stop

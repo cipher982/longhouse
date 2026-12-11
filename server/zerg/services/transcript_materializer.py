@@ -5,10 +5,18 @@ changed what a session's transcript shows calls ``enqueue_transcript(session,
 from_place)``. Enqueues coalesce per session, keeping the earliest place, so a
 burst of commits is one run; a session runs at most once at a time
 (single-flight), and a bounded number of sessions run at once. Each run is
-``materialize_session``; a run that changed rows publishes its change set on
-the session's pubsub topic as a ``transcript_changes`` message, the frame the
-session stream forwards to clients. A failed run is logged and retried with
+``materialize_session``; a live run that changed rows publishes a
+``transcript_changes`` notice on the session's pubsub topic (its revisions,
+never its rows: the topic's replay buffer keeps its last messages for as long
+as the process runs, so a client reads the rows from ``/transcript/changes``).
+A backfill run publishes nothing. A failed run is logged and retried with
 backoff; the worker itself never stops on a run's exception.
+
+Hook sites go through ``enqueue_transcripts``, which computes their (session,
+from place) pairs inside a guard: a hook can never fail the write it follows.
+``LONGHOUSE_TRANSCRIPT_MATERIALIZER_DISABLED`` turns the whole thing off (no
+queue, so every hook returns before computing anything);
+``LONGHOUSE_TRANSCRIPT_BACKFILL`` turns the backfill on (off by default).
 
 A from place is an order string (``zerg.storage_v2.materialized_transcript``):
 ``place_of_key`` for a render order key, ``place_at`` for a time, ``CURRENT_TURN``
@@ -22,6 +30,7 @@ import json
 import logging
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Sequence
 from datetime import UTC
 from datetime import datetime
@@ -35,8 +44,6 @@ from zerg.storage_v2.materialized_transcript import time_order
 logger = logging.getLogger(__name__)
 
 TRANSCRIPT_CHANGES_KIND = "transcript_changes"
-# Contract 5: a wake over this size carries ``reset`` instead of rows.
-MAX_CHANGE_SET_BYTES = 256 * 1024
 # Sessions materialized at once. A run projects a suffix through the render
 # worker pool the reads use; two keep a burst across sessions moving without
 # taking the pool from readers.
@@ -125,24 +132,22 @@ def _earlier(held: str | None, new: str | None) -> str | None:
 
 
 def transcript_changes_payload(result: dict[str, Any]) -> dict[str, Any]:
-    """The pubsub payload of one run's change set: ``{kind, session_id, base_revision, revision, rows, reset}``.
+    """The pubsub notice of one run: ``{kind, session_id, base_revision, revision, reset}``, no rows.
 
-    Over ``MAX_CHANGE_SET_BYTES`` encoded it carries ``reset: true`` and no
-    rows; a client then reads a fresh tail (contract 8).
+    The session topic's replay buffer keeps its last messages for the life of
+    the process, so the notice is a few fields whatever the run wrote; a
+    client holding ``base_revision`` reads the rows from
+    ``/transcript/changes?since=`` (contract 6), any other one from its own
+    revision.
     """
 
-    payload = {
+    return {
         "kind": TRANSCRIPT_CHANGES_KIND,
         "session_id": str(result["session_id"]),
         "base_revision": int(result["base_revision"]),
         "revision": int(result["revision"]),
-        "rows": list(result.get("rows") or []),
         "reset": result.get("reset") is True,
     }
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")
-    if len(encoded) > MAX_CHANGE_SET_BYTES:
-        payload = {**payload, "rows": [], "reset": True}
-    return payload
 
 
 def publish_transcript_changes(result: dict[str, Any]) -> None:
@@ -182,6 +187,12 @@ class TranscriptMaterializer:
         self.retry_max_seconds = retry_max_seconds
         self.max_failures = max_failures
         self._pending: dict[str, str | None] = {}
+        # Pending sessions only a backfill asked for: their runs publish nothing.
+        self._quiet: set[str] = set()
+        # Sessions whose last run failed or stored nothing (the projection
+        # serves no rows), with how many times in a row: the backfill passes
+        # them over (``backfill_transcripts``); a live enqueue still runs them.
+        self.unproductive: dict[str, int] = {}
         self._ready_at: dict[str, float] = {}
         self._failures: dict[str, int] = {}
         self._running: dict[str, asyncio.Task[None]] = {}
@@ -196,15 +207,28 @@ class TranscriptMaterializer:
 
     # ---- writers
 
-    def enqueue(self, session_id: UUID | str, from_place: str | None = None) -> None:
-        """Ask for ``session_id`` to be materialized from ``from_place`` (None: the whole session). Never blocks or raises."""
+    def enqueue(self, session_id: UUID | str, from_place: str | None = None, *, quiet: bool = False) -> None:
+        """Ask for ``session_id`` to be materialized from ``from_place`` (None: the whole session). Never blocks or raises.
+
+        ``quiet`` (the backfill) publishes nothing for the run; a live enqueue
+        of the same session before it runs makes it a live run again.
+        """
 
         try:
             key = str(UUID(str(session_id)))
         except ValueError:
             logger.warning("transcript materializer: ignoring an enqueue for a session id that is not a UUID: %r", session_id)
             return
-        self._pending[key] = _earlier(self._pending[key], from_place) if key in self._pending else from_place
+        if key in self._pending:
+            self._pending[key] = _earlier(self._pending[key], from_place)
+            if not quiet:
+                self._quiet.discard(key)
+        else:
+            self._pending[key] = from_place
+            if quiet:
+                self._quiet.add(key)
+            else:
+                self._quiet.discard(key)
         self._idle.clear()
         self._wake.set()
 
@@ -267,7 +291,9 @@ class TranscriptMaterializer:
                 if key in self._running or self._ready_at.get(key, 0.0) > now:
                     continue
                 place = self._pending.pop(key)
-                self._running[key] = asyncio.create_task(self._run(key, place), name=f"transcript-materialize:{key}")
+                quiet = key in self._quiet
+                self._quiet.discard(key)
+                self._running[key] = asyncio.create_task(self._run(key, place, quiet), name=f"transcript-materialize:{key}")
             if not self._pending and not self._running:
                 self._idle.set()
             waits = [self._ready_at[key] - now for key in self._pending if key not in self._running and key in self._ready_at]
@@ -277,7 +303,7 @@ class TranscriptMaterializer:
             except TimeoutError:
                 pass
 
-    async def _run(self, key: str, place: str | None) -> None:
+    async def _run(self, key: str, place: str | None, quiet: bool = False) -> None:
         loop = asyncio.get_running_loop()
         try:
             self.runs += 1
@@ -285,6 +311,7 @@ class TranscriptMaterializer:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - one session's failure must not stop the queue
+            self.unproductive[key] = self.unproductive.get(key, 0) + 1
             failures = self._failures.get(key, 0) + 1
             if failures > self.max_failures:
                 self._failures.pop(key, None)
@@ -294,7 +321,12 @@ class TranscriptMaterializer:
                 self._failures[key] = failures
                 delay = min(self.retry_max_seconds, self.retry_base_seconds * 2 ** (failures - 1))
                 self._ready_at[key] = loop.time() + delay
-                self._pending[key] = _earlier(self._pending[key], place) if key in self._pending else place
+                if key in self._pending:
+                    self._pending[key] = _earlier(self._pending[key], place)
+                else:
+                    self._pending[key] = place
+                    if quiet:
+                        self._quiet.add(key)
                 logger.warning(
                     "transcript materializer: session_id=%s failed (%s in a row), retrying in %.1fs: %s",
                     key,
@@ -306,7 +338,12 @@ class TranscriptMaterializer:
         else:
             self._failures.pop(key, None)
             self._ready_at.pop(key, None)
-            if result is not None and (result.get("rows") or result.get("reset") is True):
+            if result is None or int(result.get("revision") or 0) == 0:
+                # Nothing is stored for it: the projection serves no rows (or no session).
+                self.unproductive[key] = self.unproductive.get(key, 0) + 1
+            else:
+                self.unproductive.pop(key, None)
+            if not quiet and result is not None and (result.get("rows") or result.get("reset") is True):
                 try:
                     self._publish(result)
                     self.published += 1
@@ -345,30 +382,35 @@ async def backfill_transcripts(
 
     Walks ``storage.session.transcript_chunks.unmaterialized.v2`` page by
     page, hands ``batch`` sessions at a time to the queue from the session
-    start, and waits for them before the next batch (throttled by the
-    queue's concurrency and ``pause_seconds``). Resumable by construction: a
-    materialized session leaves the list, so a pass after a restart starts
-    with what is left. A session that fails stays on the list for the next pass.
+    start (quiet: a backfill run publishes nothing), and waits for them
+    before the next batch (throttled by the queue's concurrency and
+    ``pause_seconds``). Resumable by construction: a materialized session
+    leaves the list, so a pass after a restart starts with what is left. A
+    session whose last run in this process failed or stored nothing
+    (``queue.unproductive``) stays on the list but is passed over, so a daily
+    pass does not redo it; its next live write runs it again.
     """
 
-    totals = {"sessions": 0, "batches": 0}
+    totals = {"sessions": 0, "batches": 0, "skipped": 0}
     before: list[str] | None = None
     while True:
         page = await catalog.call("storage.session.transcript_chunks.unmaterialized.v2", {"before": before, "limit": batch})
-        sessions = [item["session_id"] for item in page.get("sessions") or ()]
+        listed = [str(item["session_id"]) for item in page.get("sessions") or ()]
+        sessions = [session_id for session_id in listed if session_id not in queue.unproductive]
+        totals["skipped"] += len(listed) - len(sessions)
         if max_sessions is not None:
             sessions = sessions[: max(0, max_sessions - totals["sessions"])]
-        if not sessions:
-            break
-        for session_id in sessions:
-            queue.enqueue(session_id, None)
-        await queue.settled(sessions, timeout=batch_timeout_seconds)
-        totals["sessions"] += len(sessions)
-        totals["batches"] += 1
+        if sessions:
+            for session_id in sessions:
+                queue.enqueue(session_id, None, quiet=True)
+            await queue.settled(sessions, timeout=batch_timeout_seconds)
+            totals["sessions"] += len(sessions)
+            totals["batches"] += 1
         before = page.get("next")
-        if before is None or (max_sessions is not None and totals["sessions"] >= max_sessions):
+        if not listed or before is None or (max_sessions is not None and totals["sessions"] >= max_sessions):
             break
-        await asyncio.sleep(pause_seconds)
+        if sessions:
+            await asyncio.sleep(pause_seconds)
     return totals
 
 
@@ -383,7 +425,9 @@ async def run_transcript_backfill_loop() -> None:
             catalog = get_catalogd_projector_client()
             if catalog is not None and _queue is not None:
                 totals = await backfill_transcripts(catalog, _queue)
-                logger.info("transcript backfill pass sessions=%d batches=%d", totals["sessions"], totals["batches"])
+                logger.info(
+                    "transcript backfill pass sessions=%d batches=%d skipped=%d", totals["sessions"], totals["batches"], totals["skipped"]
+                )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -402,15 +446,52 @@ def get_transcript_materializer() -> TranscriptMaterializer | None:
 
 
 def enqueue_transcript(session_id: UUID | str | None, from_place: str | None = None) -> None:
-    """Enqueue a session on this process's materializer; a no-op when it is not running (CLI, most tests)."""
+    """Enqueue a session on this process's materializer; a no-op when it is not running (disabled, CLI, most tests). Never raises."""
 
     if _queue is None or session_id is None or session_id == "":
         return
-    _queue.enqueue(session_id, from_place)
+    try:
+        _queue.enqueue(session_id, from_place)
+    except Exception:  # noqa: BLE001 - a hook never fails the write it follows
+        logger.exception("transcript materializer: enqueue failed session_id=%s", session_id)
 
 
-def start_transcript_materializer(*, backfill: bool = True) -> bool:
+Places = Iterable[tuple[UUID | str | None, str | None]]
+
+
+def enqueue_transcripts(compute: Callable[[], Places], *, hook: str) -> None:
+    """Every hook site's entry: enqueue the ``(session, from place)`` pairs ``compute()`` yields. Never raises.
+
+    ``compute`` runs inside the guard, so an argument a hook works out from
+    the write it follows (a ``min`` over times, a render manifest's first
+    key) cannot fail that write; it is logged under ``hook`` and dropped (the
+    session's next write, or a reader, materializes it). With the queue off
+    (the kill switch, a CLI) ``compute`` is not even called.
+    """
+
+    if _queue is None:
+        return
+    try:
+        pairs = list(compute())
+    except Exception:  # noqa: BLE001 - a hook never fails the write it follows
+        logger.exception("transcript materializer: hook %s could not compute its sessions; skipped", hook)
+        return
+    for session_id, from_place in pairs:
+        enqueue_transcript(session_id, from_place)
+
+
+def start_transcript_materializer(*, backfill: bool | None = None) -> bool:
+    """Start this process's queue, and the backfill when ``backfill`` (default: the setting) says so; False when disabled."""
+
+    from zerg.config import get_settings_unchecked
+
     global _queue, _backfill
+    settings = get_settings_unchecked()
+    if settings.transcript_materializer_disabled:
+        logger.warning("transcript materializer disabled (LONGHOUSE_TRANSCRIPT_MATERIALIZER_DISABLED); hooks are no-ops")
+        return False
+    if backfill is None:
+        backfill = settings.transcript_backfill_enabled
     if _queue is None:
         _queue = TranscriptMaterializer()
     _queue.start()
@@ -432,12 +513,12 @@ async def stop_transcript_materializer() -> None:
 
 __all__ = [
     "CURRENT_TURN",
-    "MAX_CHANGE_SET_BYTES",
     "TRANSCRIPT_CHANGES_KIND",
     "TranscriptMaterializer",
     "backfill_transcripts",
     "earliest_place",
     "enqueue_transcript",
+    "enqueue_transcripts",
     "get_transcript_materializer",
     "ingest_from_place",
     "place_at",

@@ -387,10 +387,16 @@ class AccountsMixin:
         sleeps: list[tuple[datetime, datetime]],
         received_at: datetime,
     ) -> dict[str, Any]:
-        """Keep each reported sleep once; a repeat of the same start updates its wake."""
+        """Keep each reported sleep once; a repeat of the same start updates its wake.
+
+        ``new_sleeps`` lists the sleeps this call recorded (not the repeats),
+        for the handler's after-commit read of the sessions they touch
+        (``sessions_working_across_sleeps``); the handler drops it from the answer.
+        """
 
         table = LiveMachineSleep.__table__
         recorded = 0
+        new_sleeps: list[tuple[datetime, datetime]] = []
         with _write_transaction(self.engine) as connection:
             for slept_at, woke_at in sleeps:
                 where = (table.c.owner_id == owner_id, table.c.device_id == device_id, table.c.slept_at == slept_at)
@@ -405,11 +411,19 @@ class AccountsMixin:
                         )
                     )
                     recorded += 1
+                    new_sleeps.append((slept_at, woke_at))
                 else:
                     connection.execute(update(table).where(*where).values(woke_at=woke_at, received_at=received_at))
             commit_seq = _advance_commit_seq(connection, received_at)
-            affected = _sessions_working_across(connection, owner_id=owner_id, device_id=device_id, sleeps=sleeps) if sleeps else []
-        return {"recorded": recorded, "commit_seq": str(commit_seq), "affected_session_ids": affected}
+        return {"recorded": recorded, "commit_seq": str(commit_seq), "new_sleeps": new_sleeps}
+
+    def sessions_working_across_sleeps(self, *, owner_id: int, device_id: str, sleeps: list[tuple[datetime, datetime]]) -> list[str]:
+        """Sessions of this machine whose transcript may show one of these sleeps (a read, after the sleeps' write commits)."""
+
+        if not sleeps:
+            return []
+        with _read_snapshot(self.engine) as connection:
+            return _sessions_working_across(connection, owner_id=owner_id, device_id=device_id, sleeps=sleeps)
 
     def read_machine_sleeps(self, *, owner_id: int, device_id: str, since: datetime, limit: int) -> dict[str, Any]:
         """Sleeps of one machine that ended at or after ``since``, oldest first."""
@@ -1309,8 +1323,9 @@ def _sessions_working_across(connection, *, owner_id: int, device_id: str, sleep
 
     catalog = LiveSessionCatalog.__table__
     storage = StorageSession.__table__
-    earliest = min(_as_aware_utc(slept_at) for slept_at, _woke in sleeps) - _SLEEP_RECENT_WORK
-    latest = max(_as_aware_utc(woke_at) for _slept, woke_at in sleeps)
+    earliest = min(slept_at if slept_at.tzinfo is not None else slept_at.replace(tzinfo=UTC) for slept_at, _woke in sleeps)
+    latest = max(woke_at if woke_at.tzinfo is not None else woke_at.replace(tzinfo=UTC) for _slept, woke_at in sleeps)
+    earliest -= _SLEEP_RECENT_WORK
     rows = connection.execute(
         select(catalog.c.session_id)
         .join(storage, storage.c.session_id == catalog.c.session_id)

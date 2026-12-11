@@ -10,12 +10,15 @@ import json
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 from uuid import uuid4
 
 import pytest
 
+from zerg.catalogd.client import CatalogClient
+from zerg.catalogd.server import CatalogDaemon
 from zerg.services import transcript_materializer
 from zerg.services.transcript_materializer import CURRENT_TURN
 from zerg.services.transcript_materializer import ingest_from_place
@@ -231,18 +234,28 @@ def test_a_run_end_crash_close_or_stop_notice_enqueues_from_when_it_happened(que
     assert queue.calls == [(session_id, place_at(ended_at))]
 
 
+def test_a_runtime_batch_mixing_aware_and_naive_times_is_not_failed_by_its_hook(queue):
+    """The batch is already applied when the hook runs: its min() raising must not reach the route."""
+    from zerg.routers.runtime import _enqueue_transcript_events
+
+    events = [
+        SimpleNamespace(kind="terminal_signal", occurred_at=datetime(2026, 12, 11, 12, 0, tzinfo=UTC)),
+        SimpleNamespace(kind="invocation_closed", occurred_at=datetime(2026, 12, 11, 12, 1)),  # noqa: DTZ001 - naive on purpose
+    ]
+    _enqueue_transcript_events({str(uuid4()): events})
+    assert queue.calls == []
+
+
 @pytest.mark.asyncio
 async def test_a_machine_sleep_enqueues_every_session_working_across_it(monkeypatch, queue, tmp_path):
     from zerg.catalogd.models import StorageSession
     from zerg.catalogd.schema import create_catalog_engine
     from zerg.catalogd.schema import initialize_catalog_schema
-    from zerg.catalogd.store import CatalogStore
     from zerg.models.live_store import LiveSessionCatalog
     from zerg.routers import agents_machine_presence as presence
 
     engine = create_catalog_engine(tmp_path / "catalog.db")
     initialize_catalog_schema(engine)
-    store = CatalogStore(engine)
     slept_at = datetime(2026, 12, 11, 3, 0, tzinfo=UTC)
     woke_at = slept_at + timedelta(hours=2)
     working, idle_before, other_machine = uuid4(), uuid4(), uuid4()
@@ -285,22 +298,39 @@ async def test_a_machine_sleep_enqueues_every_session_working_across_it(monkeypa
                 )
             )
 
-    async def catalog_call(method, params, **_kwargs):
-        assert method == "machine.sleeps.record.v2"
-        sleeps = [(datetime.fromisoformat(s["slept_at"]), datetime.fromisoformat(s["woke_at"])) for s in params["sleeps"]]
-        return store.record_machine_sleeps(
-            owner_id=params["owner_id"],
-            device_id=params["device_id"],
-            sleeps=sleeps,
-            received_at=datetime.fromisoformat(params["received_at"]),
-        )
-
-    monkeypatch.setattr(presence, "_catalog_call", catalog_call)
-    monkeypatch.setattr(presence, "_machine_presence_identity", lambda *_args: (7, "cinder"))
-    response = await presence.record_machine_sleeps(
-        presence.MachineSleepsIn(sleeps=[{"slept_at": slept_at, "woke_at": woke_at}]), request=None, db=None, token=None
-    )
     engine.dispose()
-    assert response.recorded == 1
-    assert queue.calls == [(str(working), place_at(slept_at))]
-    assert UUID(queue.calls[0][0]) == working
+    # The real catalogd handler: the sessions are read after the sleeps' write commits.
+    socket_dir = Path("/tmp") / f"lhcd-mt-sleeps-{uuid4().hex[:12]}"
+    socket_dir.mkdir(mode=0o700)
+    daemon = CatalogDaemon(database_path=tmp_path / "catalog.db", socket_path=socket_dir / "catalogd.sock")
+    await daemon.start()
+    client = CatalogClient(socket_dir / "catalogd.sock")
+    try:
+        monkeypatch.setattr(presence, "_catalog_call", client.call)
+        monkeypatch.setattr(presence, "_machine_presence_identity", lambda *_args: (7, "cinder"))
+        report = presence.MachineSleepsIn(sleeps=[{"slept_at": slept_at, "woke_at": woke_at}])
+        response = await presence.record_machine_sleeps(report, request=None, db=None, token=None)
+        assert response.recorded == 1
+        assert queue.calls == [(str(working), place_at(slept_at))]
+        assert UUID(queue.calls[0][0]) == working
+
+        # The engine reports a sleep again until it hears back: nothing new recorded, nothing enqueued.
+        queue.calls.clear()
+        again = await presence.record_machine_sleeps(report, request=None, db=None, token=None)
+        assert again.recorded == 0 and queue.calls == []
+        repeat = await client.call(
+            "machine.sleeps.record.v2",
+            {
+                "owner_id": 7,
+                "device_id": "cinder",
+                "sleeps": [{"slept_at": slept_at.isoformat(), "woke_at": woke_at.isoformat()}],
+                "received_at": now.isoformat(),
+            },
+        )
+        assert repeat["recorded"] == 0 and repeat["affected_session_ids"] == [] and "new_sleeps" not in repeat
+    finally:
+        await client.close()
+        await daemon.close()
+        for path in socket_dir.iterdir():
+            path.unlink(missing_ok=True)
+        socket_dir.rmdir()

@@ -537,21 +537,7 @@ def test_the_stream_forwards_change_sets_only_to_a_connection_that_asked(opted_i
     bus = SessionPubsub()
     session_id = uuid4()
     topic = topic_session(str(session_id))
-    change = {
-        "kind": "transcript_changes",
-        "session_id": str(session_id),
-        "base_revision": 7,
-        "revision": 9,
-        "rows": [
-            {
-                "id": "r1",
-                "order": "0a",
-                "version": 9,
-                "body": {"event": {"id": "r1", "media_refs": [{"blob_url": f"/api/media/{SHA}/blob"}]}},
-            }
-        ],
-        "reset": False,
-    }
+    change = {"kind": "transcript_changes", "session_id": str(session_id), "base_revision": 7, "revision": 9, "reset": False}
 
     async def run():
         request = _Request()
@@ -589,14 +575,8 @@ def test_the_stream_forwards_change_sets_only_to_a_connection_that_asked(opted_i
         assert connected["materialized_revision"] == 7
         assert [frame["event"] for frame in frames] == ["transcript_changes", "workspace_changed"]
         assert frames[0]["id"] == "1"
-        data = json.loads(frames[0]["data"])
-        url = data["rows"][0]["body"]["event"]["media_refs"][0].pop("blob_url")
-        # Signed for this reader; the published rows themselves stay unsigned.
-        assert parse_media_url_token(url.partition("?mt=")[2], sha256=SHA) == OWNER
-        assert change["rows"][0]["body"]["event"]["media_refs"][0]["blob_url"] == f"/api/media/{SHA}/blob"
-        expected = json.loads(json.dumps({key: value for key, value in change.items() if key != "kind"}))
-        expected["rows"][0]["body"]["event"]["media_refs"][0].pop("blob_url")
-        assert data == expected
+        # The notice names revisions; the client reads the rows from /transcript/changes?since=7.
+        assert json.loads(frames[0]["data"]) == {"session_id": str(session_id), "base_revision": 7, "revision": 9, "reset": False}
     else:
         assert "materialized_revision" not in connected
         # The change set is not even a wake to a connection that did not ask.

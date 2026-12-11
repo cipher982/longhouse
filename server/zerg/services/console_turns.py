@@ -132,9 +132,9 @@ def _enqueue_failed_turn(session_id: UUID | str) -> None:
     """A failed Console turn is a row of its own (a receipt failure, session-scoped): the materializer re-reads the head."""
 
     from zerg.services.transcript_materializer import CURRENT_TURN
-    from zerg.services.transcript_materializer import enqueue_transcript
+    from zerg.services.transcript_materializer import enqueue_transcripts
 
-    enqueue_transcript(session_id, CURRENT_TURN)
+    enqueue_transcripts(lambda: [(session_id, CURRENT_TURN)], hook="console_failed_turn")
 
 
 async def _record_invocation_close_from_reply(
@@ -184,11 +184,11 @@ async def _record_invocation_close_from_reply(
             {"events": [event.model_dump(mode="json")]},
             timeout_seconds=1.0,
         )
-        from zerg.services.transcript_materializer import enqueue_transcript
+        from zerg.services.transcript_materializer import enqueue_transcripts
         from zerg.services.transcript_materializer import place_at
 
         # The stop notice is a row placed when the invocation closed.
-        enqueue_transcript(session_id, place_at(event.occurred_at))
+        enqueue_transcripts(lambda: [(session_id, place_at(event.occurred_at))], hook="console_invocation_close")
     except Exception:
         # The engine's retained close event remains the durable retry path.
         logger.warning("Failed to record Console invocation close notice from its reply", exc_info=True)

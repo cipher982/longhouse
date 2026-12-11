@@ -816,7 +816,8 @@ async def repair_storage_session_semantic_projection(
                 )
                 counts["resealed"] += 1
                 # Where the earliest resealed row stands: the materializer's from place.
-                place = place_of_key(item.get("first_order_key"))
+                first_key = item.get("first_order_key")
+                place = place_of_key(first_key) if isinstance(first_key, str | list | tuple) else None
                 if place is not None:
                     held = counts.get("resealed_from")
                     counts["resealed_from"] = place if held is None else min(held, place)

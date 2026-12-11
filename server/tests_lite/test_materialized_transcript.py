@@ -606,3 +606,45 @@ async def test_a_session_that_never_stops_moving_raises(catalog, tmp_path):
 
     with pytest.raises(MaterializeConflict):
         await _materialize(catalog, session, objects, catalogd=Racing(store))
+
+
+@pytest.mark.asyncio
+async def test_a_lost_chunk_object_rebuilds_the_session_instead_of_failing_forever(catalog, tmp_path):
+    session = FakeSession(uuid4())
+    _seed_session(catalog, session.session_id)
+    for pos in range(CHUNK_ROWS * 2 + 5):
+        session.event(f"e{pos}", _key(pos), "user" if pos % 10 == 0 else "assistant", str(pos))
+    objects = ChunkObjects(tmp_path / "objects")
+    store = CatalogStore(catalog)
+    first = await _materialize(catalog, session, objects)
+    chunks = store.read_transcript_chunks(session_id=str(session.session_id))["chunks"]
+    assert len(chunks) == 3
+    # The orphan sweep (or a disk) took a chunk the index still names.
+    (tmp_path / "objects" / chunks[0]["object_path"]).unlink()
+    session.event("e999", _key(999), "assistant", "after the loss")
+
+    rebuilt = await _materialize(catalog, session, objects)
+    assert rebuilt["reset"] is True and rebuilt["base_revision"] == first["revision"] < rebuilt["revision"]
+    revision, stored = await read_stored_rows(session.session_id, catalogd=StoreCatalog(store), objects=objects)
+    assert revision == rebuilt["revision"]
+    # Every row the projection serves, the one written after the loss included.
+    assert len([row for row in stored if not row.hidden]) == len(session.rows()) == CHUNK_ROWS * 2 + 6
+    # Every object the index names now reads (read_stored_rows verified each one).
+    assert len(store.read_transcript_chunks(session_id=str(session.session_id))["chunks"]) == 3
+
+
+def test_writing_a_chunk_that_already_exists_makes_its_file_young_again(tmp_path):
+    import os
+
+    objects = ChunkObjects(tmp_path / "objects")
+    session_id = str(uuid4())
+    rows = [_row(index) for index in range(3)]
+    fields, created = objects.put(session_id, rows)
+    assert created
+    path = tmp_path / "objects" / fields["object_path"]
+    day_old = path.stat().st_mtime - 2 * 86_400
+    os.utime(path, (day_old, day_old))
+    again, created = objects.put(session_id, rows)
+    assert not created and again["object_hash"] == fields["object_hash"]
+    # The orphan sweep's 24 h age margin now covers the write that reused it.
+    assert path.stat().st_mtime > day_old + 86_400

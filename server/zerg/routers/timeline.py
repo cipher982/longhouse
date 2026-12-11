@@ -1770,20 +1770,19 @@ def _projection_delta_from_workspace(workspace: object) -> dict | None:
     return delta
 
 
-# A materialized commit's change set (transcript-replica.md, contract 5), published
-# by the materializer on the session topic. Its fields are flat on the payload.
+# A materialized commit's notice (transcript-replica.md, contract 5), published by
+# the materializer on the session topic: its revisions, never its rows (the
+# topic's replay buffer outlives them). A client reads the rows from
+# /transcript/changes?since=<its revision>.
 TRANSCRIPT_CHANGES_KIND = "transcript_changes"
-_TRANSCRIPT_CHANGE_FIELDS = ("session_id", "base_revision", "revision", "rows", "reset")
+_TRANSCRIPT_CHANGE_FIELDS = ("session_id", "base_revision", "revision")
 
 
-def _transcript_change_set(payload: dict | None, owner_id: int | None) -> dict | None:
-    """The SSE data of a ``transcript_changes`` message: the change set as published, its URLs signed for this reader."""
+def _transcript_change_set(payload: dict | None) -> dict | None:
+    """The SSE data of a ``transcript_changes`` message: ``{session_id, base_revision, revision, reset}``."""
     if not isinstance(payload, dict) or type(payload.get("revision")) is not int or type(payload.get("base_revision")) is not int:
         return None
     change = {name: payload[name] for name in _TRANSCRIPT_CHANGE_FIELDS if name in payload}
-    change["rows"] = (
-        transcript_reads.signed_change_rows(change.get("rows") or [], owner_id=owner_id) if owner_id else change.get("rows") or []
-    )
     change["reset"] = payload.get("reset") is True
     return change
 
@@ -2035,7 +2034,7 @@ async def _live_catalog_workspace_stream(
                     if _workspace_change_kind(message.payload) == TRANSCRIPT_CHANGES_KIND:
                         # Only a connection that asked for change sets hears of
                         # one; to every other one the message does not exist.
-                        change = _transcript_change_set(message.payload, owner_id) if transcript_changes else None
+                        change = _transcript_change_set(message.payload) if transcript_changes else None
                         if change is not None:
                             yield {"event": "transcript_changes", "id": str(message.seq), "data": json.dumps(change, default=str)}
                             observe_push(
@@ -2187,9 +2186,10 @@ async def stream_session_workspace(
     transcript_changes: bool = Query(
         False,
         description=(
-            "When true, each materialized commit arrives as a `transcript_changes` frame carrying its change set "
-            "(session_id, base_revision, revision, rows, reset; transcript-replica.md), and the `connected` frame names "
-            "the session's `materialized_revision`. Without it no such frame is sent."
+            "When true, each materialized commit arrives as a `transcript_changes` frame naming its revisions "
+            "(session_id, base_revision, revision, reset; no rows: read them from `/transcript/changes?since=`; "
+            "transcript-replica.md), and the `connected` frame names the session's `materialized_revision`. "
+            "Without it no such frame is sent."
         ),
     ),
     caller: Caller = Depends(get_current_browser_caller_short_lived),

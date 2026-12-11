@@ -8,6 +8,13 @@ The rows are today's projection, not a second implementation of it:
 ``project_suffix`` runs the workspace projection (the page read plus
 ``_page_items``) forward from a turn boundary to the head, and
 ``zerg.storage_v2.materialized_transcript`` freezes ids, diffs and chunks.
+
+**Off the user lane.** Every render object a run reads is decoded on the
+render pool's background lane, without the per-session read lock the pages
+people open take and without filling their shared decoded-object cache
+(``read_storage_v2_session_events_page(lane="background")``). The CPU-heavy
+steps (the projection of a page, the diff, the rechunk) run in a thread, so a
+long session's run does not hold the event loop for its whole length.
 """
 
 from __future__ import annotations
@@ -53,6 +60,7 @@ from zerg.storage_v2.materialized_transcript import served_rows
 from zerg.storage_v2.materialized_transcript import suffix_ids
 from zerg.storage_v2.materialized_transcript import turn_boundary
 from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
+from zerg.storage_v2.object_store import ObjectStoreError
 from zerg.utils.server_timing import ServerTimingRecorder
 
 logger = logging.getLogger(__name__)
@@ -74,6 +82,8 @@ CLAUDE_PAGE_EVENTS = 1_000_000
 # chunk read and the chunk write, sends the run round again.
 ATTEMPTS = 3
 _MAX_CHUNK_OBJECT_BYTES = 16 * 1024 * 1024
+# The render read lane of every run (see the module docstring).
+READ_LANE = "background"
 # The filesystem store is bound to its root, which is the tenant's own data
 # directory on a hosted Runtime Host; its tenant argument only labels requests.
 _STORE_TENANT = "local"
@@ -83,6 +93,10 @@ _U64_MAX = (1 << 64) - 1
 
 class MaterializeConflict(RuntimeError):
     """Other writers kept moving the session's chunks for every attempt."""
+
+
+class ChunkUnreadable(RuntimeError):
+    """A chunk object the index names is missing, or fails its hash or format check."""
 
 
 # ---------------------------------------------------------------- B: the projection, from a turn boundary
@@ -174,7 +188,8 @@ async def _project_suffix_once(*, session_id: UUID, owner_id: int, boundary_key:
         ),
     )
     media_refs = storage_result.get("media_refs") if storage_result is not None else None
-    generation_id = str((storage.get("session") or {}).get("current_render_generation") or "")
+    stored_session = storage.get("session") if isinstance(storage, dict) else None
+    generation_id = str((stored_session if isinstance(stored_session, dict) else {}).get("current_render_generation") or "")
     base_limit = CLAUDE_PAGE_EVENTS if infers_branches_from_parent_links(getattr(session, "provider", None)) else PAGE_EVENTS
     cursor_key = key_before(boundary_key) if boundary_key is not None else None
     if boundary_key is not None and cursor_key is None:
@@ -186,9 +201,10 @@ async def _project_suffix_once(*, session_id: UUID, owner_id: int, boundary_key:
     while True:
         cursor = _cursor_token(session_id, generation_id, cursor_key) if cursor_key is not None and generation_id else None
         page = await workspace.read_storage_v2_session_events_page(
-            session_id=session_id, owner_id=str(owner_id), cursor=cursor, anchor="start", limit=limit, branch_mode="all"
+            session_id=session_id, owner_id=str(owner_id), cursor=cursor, anchor="start", limit=limit, branch_mode="all", lane=READ_LANE
         )
-        events = [event for event in page.get("events") or [] if isinstance(event, dict)]
+        page_events = page.get("events")
+        events = [event for event in page_events if isinstance(event, dict)] if isinstance(page_events, list) else []
         more = page.get("has_more") is True
         cut = _last_turn_start(events) if more else None
         if more and cut is None and limit < MAX_PAGE_EVENTS:
@@ -196,19 +212,23 @@ async def _project_suffix_once(*, session_id: UUID, owner_id: int, boundary_key:
             continue
         kept = events[:cut] if cut is not None else events
         lookahead = events[cut] if cut is not None else None
-        items, _turn_ends = workspace._page_items(
-            owner_id=owner_id,
-            session_id=session_id,
-            session=session,
-            anchor="start",
-            cursor=cursor,
-            page={**page, "events": [*kept, *([lookahead] if lookahead is not None else [])], "has_more": more},
-            receipts=receipts,
-            facts=facts,
-            media_refs=media_refs if isinstance(media_refs, list) else [],
-            machine_sleeps=sleeps,
-        )
-        for row in served_rows(items, kept):
+
+        def project_page(page=page, cursor=cursor, kept=kept, lookahead=lookahead, more=more) -> list[ServedRow]:
+            items, _turn_ends = workspace._page_items(
+                owner_id=owner_id,
+                session_id=session_id,
+                session=session,
+                anchor="start",
+                cursor=cursor,
+                page={**page, "events": [*kept, *([lookahead] if lookahead is not None else [])], "has_more": more},
+                receipts=receipts,
+                facts=facts,
+                media_refs=media_refs if isinstance(media_refs, list) else [],
+                machine_sleeps=sleeps,
+            )
+            return served_rows(items, kept)
+
+        for row in await asyncio.to_thread(project_page):
             if row.key is None:
                 if lookahead is not None and row.item.get("event", {}).get("cursor") == lookahead.get("cursor"):
                     continue
@@ -241,6 +261,10 @@ class ChunkObjects:
         object_hash = hashlib.sha256(data).hexdigest()
         path = chunk_object_path(session_id, object_hash)
         stored = self.store.put_if_absent(tenant_id=_STORE_TENANT, key=path, data=data, sha256=object_hash)
+        if stored.reused:
+            # An identical object no index row names may be a day old: young
+            # again, the orphan sweep's age margin covers this write's index row.
+            self.store.touch(tenant_id=_STORE_TENANT, key=path)
         first, last = rows[0], rows[-1]
         return {
             "first_order": first.order,
@@ -257,15 +281,20 @@ class ChunkObjects:
         }, not stored.reused
 
     def get(self, session_id: str, chunk: dict[str, Any]) -> Chunk:
+        """One chunk's rows; ``ChunkUnreadable`` when its object is missing or fails verification."""
         self.reads += 1
-        data = self.store.read_verified(
-            tenant_id=_STORE_TENANT, key=str(chunk["object_path"]), sha256=str(chunk["object_hash"]), max_bytes=_MAX_CHUNK_OBJECT_BYTES
-        )
         version = int(chunk["version"])
+        try:
+            data = self.store.read_verified(
+                tenant_id=_STORE_TENANT, key=str(chunk["object_path"]), sha256=str(chunk["object_hash"]), max_bytes=_MAX_CHUNK_OBJECT_BYTES
+            )
+            rows = decode_chunk(data, session_id=session_id, chunk_version=version)
+        except (ObjectStoreError, ValueError) as exc:
+            raise ChunkUnreadable(f"transcript chunk {chunk.get('chunk_id')} of {session_id} is unreadable: {exc}") from exc
         return Chunk(
             chunk_id=int(chunk["chunk_id"]),
             version=version,
-            rows=decode_chunk(data, session_id=session_id, chunk_version=version),
+            rows=rows,
             object_path=str(chunk["object_path"]),
             object_hash=str(chunk["object_hash"]),
         )
@@ -404,7 +433,7 @@ async def _claude_parent_entries(catalogd: Any, session_id: UUID, owner_id: int)
     index = await catalogd.call("storage.session.turn_index.v2", {"session_id": str(session_id), "owner_id": str(owner_id)})
     if index.get("found") is not True or index.get("retired") is True:
         return []
-    entries, _objects, _decoded = await index_user_entries(index, session_id=session_id)
+    entries, _objects, _decoded = await index_user_entries(index, session_id=session_id, lane=READ_LANE)
     return entries
 
 
@@ -432,10 +461,9 @@ async def _session_of(catalogd: Any, session_id: UUID) -> tuple[int, str] | None
 
     result = await catalogd.call("storage.session.read.v2", {"session_id": str(session_id), "scope": "session"})
     session = result.get("session") if result.get("found") is True else None
-    owner = session.get("owner_id") if isinstance(session, dict) else None
-    if owner is None:
+    if not isinstance(session, dict) or session.get("owner_id") is None:
         return None
-    return int(owner), str(session.get("provider") or "")
+    return int(session["owner_id"]), str(session.get("provider") or "")
 
 
 async def _delete_unreferenced(catalogd: Any, objects: ChunkObjects, created: Sequence[dict[str, Any]]) -> int:
@@ -522,11 +550,90 @@ async def materialize_session(
             except _Moved:
                 logger.info("transcript materializer: chunks moved during the read, computing again session_id=%s", session_id)
                 continue
-            if outcome == "conflict":
+            except ChunkUnreadable as exc:
+                # Chunks are derived: a lost one costs a recompute, never a run that fails forever.
+                logger.warning("transcript materializer: %s; rebuilding the session from scratch", exc)
+                outcome = await _rebuild(session_id, owner_id=owner_id, catalogd=catalogd, objects=objects, project=project)
+            if isinstance(outcome, str):  # "conflict"
                 logger.info("transcript materializer: chunks moved underneath, computing again session_id=%s", session_id)
                 continue
             return outcome
     raise MaterializeConflict(f"transcript chunks of {session_id} kept changing for {ATTEMPTS} attempts")
+
+
+def _serves_new_user_row(view: _ChunkView, suffix: Suffix) -> bool:
+    """Whether the suffix serves a user row nothing stored holds (a Claude branch may reach back from it)."""
+
+    stored = view.rows()
+    stored_ids = {row.id for row in stored}
+    ids = suffix_ids(stored, suffix)
+    return any(
+        row.key is not None and row_id not in stored_ids and row.item.get("event", {}).get("role") == "user"
+        for row_id, row in zip(ids, suffix.rows, strict=True)
+    )
+
+
+def _diff(view: _ChunkView, suffix: Suffix, window_first: tuple[str, str] | None) -> tuple[list[StoredRow], set[str], set[Any]]:
+    """(changed rows, ids to probe, places to cover) of the suffix against the chunks loaded so far."""
+
+    stored = view.rows()
+    ids = suffix_ids(stored, suffix)
+    changed = plan_changes(stored, suffix, ids=ids)
+    if view.complete:
+        return changed, set(), set()
+    probes = probes_for({row.id for row in stored}, suffix, ids) - view.probed
+    covers = {row.place for row in changed if window_first is None or row.place < window_first} - view.covered
+    return changed, probes, covers
+
+
+async def _rebuild(
+    session_id: UUID, *, owner_id: int, catalogd: Any, objects: ChunkObjects, project: Projector
+) -> dict[str, Any] | str | None:
+    """Replace every chunk of a session with a fresh projection of the whole session, reading no stored chunk.
+
+    For a session one of whose chunk objects is gone or corrupt. Its rows
+    are assigned ids afresh and the change set says ``reset``: a client
+    reads a fresh tail rather than applying it. Same compare-and-swap as a
+    normal run ("conflict" when another write got there first).
+    """
+
+    index = await catalogd.call("storage.session.transcript_chunks.read.v2", {"session_id": str(session_id)})
+    if index.get("found") is not True:
+        return None
+    revision = int(index["revision"])
+    suffix = await project(session_id=session_id, owner_id=owner_id, boundary_key=None)
+    if suffix is None:
+        return None
+    changed = await asyncio.to_thread(plan_changes, [], suffix)
+    plan = await asyncio.to_thread(rechunk, [], changed)
+    written = await asyncio.to_thread(_put_chunks, objects, str(session_id), plan.write)
+    result = await catalogd.call(
+        "storage.session.transcript_chunks.write.v2",
+        {
+            "session_id": str(session_id),
+            "base_revision": revision,
+            "delete_chunk_ids": [int(chunk["chunk_id"]) for chunk in index.get("chunks") or ()],
+            "chunks": [fields for fields, _created in written],
+        },
+    )
+    if result.get("conflict") is True:
+        await _delete_unreferenced(catalogd, objects, [fields for fields, created in written if created])
+        return "conflict"
+    new_revision = int(result["revision"])
+    logger.info(
+        "transcript rebuilt session_id=%s base_revision=%s revision=%s rows=%s chunks_written=%s chunks_replaced=%s",
+        session_id,
+        revision,
+        new_revision,
+        len(changed),
+        len(written),
+        len(index.get("chunks") or ()),
+    )
+    return {
+        "session_id": str(session_id),
+        **change_set([replace(row, version=None) for row in changed], base_revision=revision, revision=new_revision),
+        "reset": True,
+    }
 
 
 async def _materialize_once(
@@ -557,13 +664,9 @@ async def _materialize_once(
     if suffix is None:
         return None
     while reach_back and boundary is not None:
-        stored = view.rows()
-        stored_ids = {row.id for row in stored}
-        ids = suffix_ids(stored, suffix)
-        if not any(
-            row.key is not None and row_id not in stored_ids and row.item.get("event", {}).get("role") == "user"
-            for row_id, row in zip(ids, suffix.rows, strict=True)
-        ):
+        if not await asyncio.to_thread(_serves_new_user_row, view, suffix):
+            break
+        if boundary.key is None:
             break
         earliest = branch_reach_back(await parent_entries(catalogd, session_id, owner_id), boundary.key)
         if earliest is None:
@@ -585,13 +688,9 @@ async def _materialize_once(
     if boundary is not None:
         window_first = next((chunk.first for chunk in window if chunk.last >= boundary.place), None)
     while True:
-        stored = view.rows()
-        ids = suffix_ids(stored, suffix)
-        changed = plan_changes(stored, suffix, ids=ids)
+        changed, probes, covers = await asyncio.to_thread(_diff, view, suffix, window_first)
         if view.complete:
             break
-        probes = probes_for({row.id for row in stored}, suffix, ids) - view.probed
-        covers = {row.place for row in changed if window_first is None or row.place < window_first} - view.covered
         if not probes and not covers:
             break
         view.probed |= probes
@@ -603,7 +702,7 @@ async def _materialize_once(
     revision = int(view.revision or 0)
     if not changed:
         return {"session_id": str(session_id), **change_set([], base_revision=revision, revision=revision)}
-    plan = rechunk(view.ordered(), changed)
+    plan = await asyncio.to_thread(lambda: rechunk(view.ordered(), changed))
     written = await asyncio.to_thread(_put_chunks, objects, str(session_id), plan.write)
     result = await catalogd.call(
         "storage.session.transcript_chunks.write.v2",
@@ -638,6 +737,7 @@ async def _materialize_once(
 
 __all__ = [
     "ChunkObjects",
+    "ChunkUnreadable",
     "MaterializeConflict",
     "key_before",
     "materialize_session",

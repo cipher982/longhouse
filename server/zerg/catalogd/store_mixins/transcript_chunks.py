@@ -19,6 +19,7 @@ from datetime import UTC
 from datetime import datetime
 from typing import Any
 
+from sqlalchemy import Engine
 from sqlalchemy import and_
 from sqlalchemy import delete
 from sqlalchemy import func
@@ -96,6 +97,8 @@ def _index_columns():
 
 
 class TranscriptChunksMixin:
+    engine: Engine
+
     def read_transcript_chunks(self, *, session_id: str) -> dict[str, Any]:
         """Every chunk index row of a session, oldest place first, and the session's materialized revision."""
 
@@ -155,7 +158,7 @@ class TranscriptChunksMixin:
             rows: dict[int, Any] = {}
 
             def add(statement) -> list[Any]:
-                result = connection.execute(statement).mappings().all()
+                result = list(connection.execute(statement).mappings().all())
                 for row in result:
                     rows[int(row["chunk_id"])] = row
                 return result

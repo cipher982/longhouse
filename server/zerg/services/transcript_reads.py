@@ -25,8 +25,10 @@ replica's ``from`` (or of its first held row).
 rows included (they hold their place, as in the replica). A changes read
 answers ``reset: true`` (and no rows) when more than ``CHANGES_MAX_CHUNKS``
 chunks changed (about 4,096 rows of 64-row chunks, without decoding them),
-or the changed rows number over ``CHANGES_MAX_ROWS`` or serialize to over
-``CHANGES_MAX_BYTES``. Each bound is several busy live minutes on one
+or the changed rows number over ``CHANGES_MAX_ROWS`` or come to over
+``CHANGES_MAX_BYTES``, estimated from their chunks' stored sizes (each
+changed row is its chunk's ``uncompressed_size`` over its ``row_count``)
+rather than by serializing them on the event loop. Each bound is several busy live minutes on one
 session (10-25 rows and 15-45 KB raw a minute, measured 2026-12-11), so a
 tab back from a short sleep catches up by rows and one back from a long one
 reads a fresh tail.
@@ -43,12 +45,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import copy
-import json
 import logging
 import re
 from collections.abc import Awaitable
 from collections.abc import Callable
+from collections.abc import Coroutine
 from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
@@ -61,6 +62,7 @@ from pydantic import BaseModel
 from zerg.catalogd.store_mixins.transcript_chunks import MAX_TRANSCRIPT_CHUNK_WINDOW
 from zerg.services import storage_v2_workspace as workspace
 from zerg.services.materialized_transcript import ChunkObjects
+from zerg.services.materialized_transcript import ChunkUnreadable
 from zerg.services.materialized_transcript import _cursor_token
 from zerg.services.materialized_transcript import default_chunk_objects
 from zerg.services.materialized_transcript import materialize_session
@@ -87,7 +89,7 @@ _ORDER = re.compile(r"[0-9a-z.]+")
 _MEDIA_PATH = re.compile(r"/api/media/([0-9A-Fa-f]{64})/blob")
 _ATTACHMENT_PATH = re.compile(r"/api/sessions/([^/?#]+)/input-attachments/([^/?#]+)/(\d+)")
 
-Materializer = Callable[..., Awaitable[dict[str, Any] | None]]
+Materializer = Callable[..., Coroutine[Any, Any, dict[str, Any] | None]]
 
 
 class TranscriptNotReady(Exception):
@@ -179,23 +181,6 @@ def sign_event(event: dict[str, Any], *, owner_id: int) -> None:
                 attachment["url"] = _signed(attachment["url"], owner_id=owner_id)
         if isinstance(origin.get("attachment_urls"), list):
             origin["attachment_urls"] = [_signed(url, owner_id=owner_id) for url in origin["attachment_urls"]]
-
-
-def signed_change_rows(rows: object, *, owner_id: int) -> object:
-    """Published change set rows with their URLs signed for one reader (copies; the published rows are shared)."""
-
-    if not isinstance(rows, list):
-        return rows
-    out = []
-    for row in rows:
-        event = row.get("body", {}).get("event") if isinstance(row, dict) and isinstance(row.get("body"), dict) else None
-        if not isinstance(event, dict):
-            out.append(row)
-            continue
-        event = copy.deepcopy(event)
-        sign_event(event, owner_id=owner_id)
-        out.append({**row, "body": {**row["body"], "event": event}})
-    return out
 
 
 def served_row(row: StoredRow, *, session_id: UUID, owner_id: int, generation_id: str | None, detail: str) -> dict[str, Any]:
@@ -414,12 +399,23 @@ async def read_changes(
 
     if since > revision or index.get("more") is True:
         return reset()
-    rows = [row for row in await _rows(objects, session_id, index["chunks"]) if int(row.version or 0) > since]
-    if len(rows) > CHANGES_MAX_ROWS:
-        return reset()
     generation_id = index.get("render_generation")
-    served = [served_row(row, session_id=session_id, owner_id=owner_id, generation_id=generation_id, detail=detail) for row in rows]
-    if len(json.dumps(served, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8")) > CHANGES_MAX_BYTES:
+    chunks = index["chunks"]
+
+    def load() -> list[dict[str, Any]] | None:
+        rows: list[StoredRow] = []
+        estimate = 0.0
+        for chunk in chunks:
+            changed = [row for row in objects.get(str(session_id), chunk).rows if int(row.version or 0) > since]
+            rows.extend(changed)
+            estimate += int(chunk.get("uncompressed_size") or 0) * len(changed) / max(1, int(chunk.get("row_count") or 0))
+        if len(rows) > CHANGES_MAX_ROWS or estimate > CHANGES_MAX_BYTES:
+            return None
+        rows.sort(key=lambda row: row.place)
+        return [served_row(row, session_id=session_id, owner_id=owner_id, generation_id=generation_id, detail=detail) for row in rows]
+
+    served = await asyncio.to_thread(load) if chunks else []
+    if served is None:
         return reset()
     return {"base_revision": since, "revision": revision, "rows": served, "reset": False}
 
@@ -434,6 +430,17 @@ async def answer(read: Awaitable[dict[str, Any] | None], session_id: UUID) -> JS
 
     try:
         result = await read
+    except ChunkUnreadable as exc:
+        # A lost chunk object: a whole-session run rebuilds the session's chunks.
+        from zerg.services.transcript_materializer import enqueue_transcript
+
+        logger.warning("transcript read: %s; asking for a rebuild", exc)
+        enqueue_transcript(session_id, None)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="This session's transcript is being prepared; retry shortly.",
+            headers={"Retry-After": str(MATERIALIZE_RETRY_AFTER_SECONDS)},
+        ) from exc
     except TranscriptNotReady as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -478,5 +485,4 @@ __all__ = [
     "read_window",
     "served_row",
     "sign_event",
-    "signed_change_rows",
 ]
