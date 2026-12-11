@@ -2445,7 +2445,7 @@ async def _row_at(
     session_id: UUID,
     owner_id: str,
     timing: ServerTimingRecorder,
-) -> dict[str, object] | None:
+) -> dict[str, Any] | None:
     """The row at exactly the cursor's place in the cursor's generation, or None (another row, or none, stands there)."""
     if cursor.event_subordinal >= (1 << 32) - 1:
         return None
@@ -2472,7 +2472,7 @@ async def _row_in_generation(
     session_id: UUID,
     owner_id: str,
     timing: ServerTimingRecorder,
-) -> tuple[RenderDetailCursor, dict[str, object]] | None:
+) -> tuple[RenderDetailCursor, dict[str, Any]] | None:
     """A cursor from an older generation re-pointed at `generation_id`, and its row, when the row stands at the same place there.
 
     Only a tagged (version 2) cursor names its row. Anything else, a row that
@@ -2501,7 +2501,7 @@ async def read_storage_v2_row_at_cursor(
     session_id: UUID,
     owner_id: str,
     cursor: RenderDetailCursor,
-) -> dict[str, object] | None:
+) -> dict[str, Any] | None:
     """The row a transcript cursor names, read from the current generation (event bodies)."""
     timing = ServerTimingRecorder()
     lock = _session_detail_read_lock(session_id)
