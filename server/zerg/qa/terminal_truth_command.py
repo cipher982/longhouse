@@ -34,7 +34,7 @@ The scripted model holds the provider's summary request behind a gate, so the co
 to look: while it is held, the session's served state (``presentation.primary``, what the web header, session list and
 phone read) must say "Compacting context" (key ``compacting``), from Claude's own PreCompact hook, Codex's
 ``contextCompaction`` item or Pi's ``session_before_compact`` event. Once the gate opens, the compaction row
-(``compaction_boundary``) must land in the served timeline and the state must stop saying compacting. The send itself is
+(``compaction_boundary``) must land in the served timeline and the state must read Idle (``/compact`` opens no turn). The send itself is
 answered while the compaction is still held: the provider has the command once it starts compacting, so the route must
 accept it then and its receipt must read delivered while the summary is still held, not wait for the compaction to end.
 Afterwards the receipt still reads delivered and the session is free: a message sent after the compaction reaches the
@@ -342,7 +342,7 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     while time.monotonic() < deadline:
         view = served_view(api, sid)
         rows, last = served_compaction_rows(view), served_primary(view)
-        if rows and last.get("key") != "compacting":
+        if rows and last.get("key") == "idle":
             break
         time.sleep(1)
     checks.append(
@@ -354,8 +354,9 @@ def compact_checks(api: RuntimeApi, sid: str, plan: CommandPlan, pas: Any, sends
     )
     checks.append(
         (
-            "after it, the served state no longer says compacting",
-            bool(last) and last.get("key") != "compacting",
+            # /compact opens no turn, so once it ends nothing is running: Idle, not "Working".
+            "after it, the served state says Idle",
+            last.get("key") == "idle",
             json.dumps(last)[:300],
         )
     )
