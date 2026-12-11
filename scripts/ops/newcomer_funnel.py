@@ -45,9 +45,10 @@ HOSTED = Path(
         ),
         Stage(
             "Get a Longhouse",
-            "choose an address, pay, wait for it to start",
+            "choose an address, launch it free, wait for it to start",
             60,
-            ("choose-subdomain", "checkout", "provisioning", "tenant-first-screen"),
+            # "checkout" is the pay-first step of runs before signup opened (2026-12-10).
+            ("choose-subdomain", "launch", "checkout", "provisioning", "tenant-first-screen"),
         ),
         Stage(
             "Connect a computer",
