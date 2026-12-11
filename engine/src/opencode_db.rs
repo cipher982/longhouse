@@ -586,18 +586,31 @@ fn parse_rows(
     shipped: Option<(&HashMap<String, u64>, &HashMap<String, u64>)>,
 ) -> Result<OpenCodeParse> {
     let context = opencode_context(conn, provider_session_id, &rows.session)?;
-    parse_rows_with_context(provider_session_id, rows, shipped, context)
+    parse_rows_with_context(provider_session_id, rows, shipped, context, &HashSet::new())
+}
+
+/// Whether a part is the marker OpenCode writes on a message it compacted on
+/// its own (`type: "compaction"`, `auto: true`).
+fn is_automatic_compaction_part(data: &str) -> bool {
+    data.contains("\"compaction\"")
+        && serde_json::from_str::<Value>(data).is_ok_and(|data| {
+            data.get("type").and_then(Value::as_str) == Some("compaction")
+                && data.get("auto").and_then(Value::as_bool) == Some(true)
+        })
 }
 
 /// Project rows into events. With `shipped` (the record ordinals of the
 /// shipped parts, then of the shipped messages), only those parts are
 /// projected and each source line is paired with its part's record ordinal;
-/// without, every part is. A pure function of the rows and the context.
+/// without, every part is. `auto_compacted_before` names messages compacted
+/// automatically by a part `rows` does not hold (a host rebuilding a later
+/// envelope holds only that envelope's parts). A pure function of its inputs.
 fn parse_rows_with_context(
     provider_session_id: &str,
     rows: &OpenCodeSessionRows,
     shipped: Option<(&HashMap<String, u64>, &HashMap<String, u64>)>,
     context: OpenCodeContext,
+    auto_compacted_before: &HashSet<String>,
 ) -> Result<OpenCodeParse> {
     let shipped_parts = shipped.map(|(parts, _)| parts);
     let shipped_messages = shipped.map(|(_, messages)| messages);
@@ -629,14 +642,9 @@ fn parse_rows_with_context(
     // summary's finished step does not end the turn.
     let auto_compacted: HashSet<&str> = parts
         .iter()
-        .filter(|part| part.data.contains("\"compaction\""))
-        .filter(|part| {
-            serde_json::from_str::<Value>(&part.data).is_ok_and(|data| {
-                data.get("type").and_then(Value::as_str) == Some("compaction")
-                    && data.get("auto").and_then(Value::as_bool) == Some(true)
-            })
-        })
+        .filter(|part| is_automatic_compaction_part(&part.data))
         .map(|part| part.message_id.as_str())
+        .chain(auto_compacted_before.iter().map(String::as_str))
         .collect();
 
     for part in parts.iter() {
@@ -1538,6 +1546,10 @@ pub fn parse_opencode_records(
     let mut parts: Vec<OpenCodePartRow> = Vec::new();
     let mut shipped_parts: HashMap<String, u64> = HashMap::new();
     let mut shipped_messages: HashMap<String, u64> = HashMap::new();
+    // OpenCode writes an automatic compaction's marker before the summary it
+    // asks for, so the marker can sit in an earlier envelope than the
+    // summary's finished step; the laptop read it all the same.
+    let mut auto_compacted_before: HashSet<String> = HashSet::new();
     let text = |record: &Value, field: &str| -> Result<String> {
         record
             .get(field)
@@ -1569,7 +1581,12 @@ pub fn parse_opencode_records(
                     data: text(&record, "message_data")?,
                 });
             }
-            Some("part") if *ordinal >= range_start => {
+            Some("part") if *ordinal < range_start => {
+                if is_automatic_compaction_part(&text(&record, "part_data")?) {
+                    auto_compacted_before.insert(text(&record, "message_id")?);
+                }
+            }
+            Some("part") => {
                 let id = text(&record, "part_id")?;
                 let index = *index_by_ordinal
                     .get(ordinal)
@@ -1604,6 +1621,7 @@ pub fn parse_opencode_records(
         &rows,
         Some((&shipped_parts, &shipped_messages)),
         witness.context,
+        &auto_compacted_before,
     )
 }
 
@@ -4500,6 +4518,119 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// OpenCode writes an automatic compaction's marker part before the
+    /// compaction call finishes, so a live laptop can ship the marker in one
+    /// envelope and the summary's finished step in the next. The host rebuild
+    /// of the second envelope still knows the compaction was automatic and
+    /// renders exactly what the laptop did: no turn end at the summary.
+    #[test]
+    fn host_rebuild_keeps_an_automatic_compaction_whose_marker_shipped_earlier() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("opencode.db");
+        create_fixture_db(&db_path);
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/golden/opencode/compaction.json"
+        ))
+        .unwrap();
+        let insert = |messages: &[String], parts: &[String]| {
+            let conn = Connection::open(&db_path).unwrap();
+            for message in fixture["messages"].as_array().unwrap() {
+                if !messages.iter().any(|id| message["id"] == id.as_str()) {
+                    continue;
+                }
+                let time = message["time"].as_i64().unwrap();
+                conn.execute(
+                    "INSERT INTO message (id, session_id, time_created, time_updated, data) VALUES (?1, 'ses_test', ?2, ?2, ?3)",
+                    params![message["id"].as_str().unwrap(), time, message["data"].to_string()],
+                )
+                .unwrap();
+            }
+            for part in fixture["parts"].as_array().unwrap() {
+                if !parts.iter().any(|id| part["id"] == id.as_str()) {
+                    continue;
+                }
+                let time = part["time"].as_i64().unwrap();
+                conn.execute(
+                    "INSERT INTO part (id, message_id, session_id, time_created, time_updated, data) VALUES (?1, ?2, 'ses_test', ?3, ?3, ?4)",
+                    params![
+                        part["id"].as_str().unwrap(),
+                        part["message"].as_str().unwrap(),
+                        time,
+                        part["data"].to_string()
+                    ],
+                )
+                .unwrap();
+            }
+        };
+        let ids = |prefix: &str, range: std::ops::RangeInclusive<u32>| -> Vec<String> {
+            range.map(|n| format!("{prefix}_{n:02}")).collect()
+        };
+        // The first envelope ends with the automatic compaction's marker.
+        let (messages, parts) = (ids("msg", 1..=7), ids("prt", 1..=13));
+        insert(&messages, &parts);
+        let first = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
+        let first_end = first.records.len() as u64;
+        let (messages, parts) = (ids("msg", 8..=12), ids("prt", 14..=24));
+        insert(&messages, &parts);
+
+        let stream = opencode_session_stream(&db_path, "ses_test", stream_now_ms()).unwrap();
+        let end = stream.records.len() as u64;
+        assert!(first_end > 0 && first_end < end);
+        let laptop = parse_opencode_stream(&db_path, &stream).unwrap();
+        let laptop_lines: Vec<(u64, u64)> = laptop
+            .result
+            .source_lines
+            .iter()
+            .zip(&laptop.line_ordinals)
+            .map(|(line, ordinal)| (line.source_offset, *ordinal))
+            .collect();
+        let records: Vec<(u64, Vec<u8>)> = stream
+            .records
+            .iter()
+            .enumerate()
+            .take(end as usize)
+            .map(|(ordinal, bytes)| (ordinal as u64, bytes.clone()))
+            .collect();
+        let witness = stream.capture_witness(&laptop.context, first_end, end);
+        let host = parse_opencode_records(&records, first_end, end, witness).unwrap();
+        let host_lines: Vec<(u64, u64)> = host
+            .result
+            .source_lines
+            .iter()
+            .zip(&host.line_ordinals)
+            .map(|(line, ordinal)| (line.source_offset, *ordinal))
+            .collect();
+        let laptop_rendered = crate::normalize::render::opencode_render_records_for_range(
+            &laptop.result,
+            &laptop_lines,
+            first_end,
+            end,
+        )
+        .unwrap();
+        let host_rendered = crate::normalize::render::opencode_render_records_for_range(
+            &host.result,
+            &host_lines,
+            first_end,
+            end,
+        )
+        .unwrap();
+        let turn_ends = |result: &ParseResult| {
+            result
+                .events
+                .iter()
+                .filter(|event| event.raw_type == "opencode_turn_end")
+                .count()
+        };
+        // prt_20 and prt_24 end turns in the second envelope; prt_16 (the
+        // automatic compaction's summary) does not.
+        assert_eq!(turn_ends(&host.result), 2, "host turn ends");
+        assert_eq!(
+            serde_json::to_value(&host_rendered).unwrap(),
+            serde_json::to_value(&laptop_rendered).unwrap(),
+            "the host rebuild renders what the laptop rendered"
+        );
     }
 
     #[test]
