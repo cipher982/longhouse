@@ -21,9 +21,9 @@ pub enum ItemKind {
     /// while a Cursor-backed turn runs). Readers drop it once a call row with
     /// the same `tool_call_id` exists, since that row is the complete call.
     ToolStart,
-    /// The provider compacted the conversation: its boundary marker or the
-    /// summary it resumed from. Set where the raw record alone cannot say so
-    /// (OpenCode, Cursor); the host classifies the other providers from raw.
+    /// The provider compacted the conversation: its boundary marker, the
+    /// summary it resumed from, or both in one row. Every provider's
+    /// compaction row carries it, with `compaction` saying which.
     /// Spec: control-plane/docs/specs/context-compaction.md.
     Compaction,
 }

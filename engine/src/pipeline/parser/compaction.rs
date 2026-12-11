@@ -190,7 +190,8 @@ fn probe_line(line: &str, flavor: Option<NativeFlavor>, event_key: &str) -> Opti
                 facts.pre_tokens = Some(input + probe.cache_read_tokens.unwrap_or(0));
                 facts.derived.push("pre_tokens".to_string());
             }
-            facts.summary_tokens = probe.output_tokens;
+            // No output is no summary size: Antigravity wrote no count.
+            facts.summary_tokens = probe.output_tokens.filter(|output| *output > 0);
             Some(Found::Facts(facts))
         }
         (Some(_), "compaction") => {
@@ -266,7 +267,10 @@ fn set_compaction(result: &mut ParseResult, indices: &[usize], facts: Compaction
         } else if no_text {
             event.content_text = Some("Conversation compacted".to_string());
         }
+        // The row keeps the time the provider stamped on it.
+        let provider_time = event.item.provider_time.take();
         event.item = ItemFacts::compaction(facts.clone());
+        event.item.provider_time = provider_time;
     }
 }
 

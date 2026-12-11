@@ -183,7 +183,7 @@ pub(super) struct CodexPending {
 }
 
 fn codex_text_is_internal_context(text: &str) -> bool {
-    let trimmed = text.trim_start();
+    let trimmed = text.trim();
     let Some(opening_end) = trimmed.find('>') else {
         return false;
     };

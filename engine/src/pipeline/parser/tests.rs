@@ -4054,6 +4054,30 @@ fn test_codex_context_injection_filtered() {
     );
 }
 
+/// Codex's goal continuation with whitespace after its closing tag is still
+/// the provider's context, as the host reads it (`str.strip`).
+#[test]
+fn test_codex_internal_context_with_trailing_whitespace_is_system() {
+    let dir = tempfile::tempdir().unwrap();
+    let goal_line = serde_json::json!({
+        "type": "response_item",
+        "timestamp": "2026-03-01T09:59:59Z",
+        "payload": {
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": "<codex_internal_context source=\"goal\">\n<objective>keep working</objective>\n</codex_internal_context>\n"}]
+        }
+    })
+    .to_string();
+    let path = dir
+        .path()
+        .join("019c638d-0000-0000-0000-000000000013.jsonl");
+    std::fs::write(&path, format!("{goal_line}\n")).unwrap();
+
+    let result = parse_session_file(&path, 0).unwrap();
+    assert_eq!(result.events.len(), 1);
+    assert_eq!(result.events[0].role, Role::System);
+}
+
 #[test]
 fn test_codex_console_run_once_context_unwrapped() {
     let dir = tempfile::tempdir().unwrap();
@@ -5715,6 +5739,31 @@ fn antigravity_checkpoint_is_one_whole_compaction_with_its_call_tokens() {
         .as_deref()
         .unwrap()
         .starts_with("# Resuming"));
+}
+
+/// A checkpoint stamped before the step ahead of it keeps the time
+/// Antigravity stamped once it is a compaction row, and an output count of
+/// zero is no summary size.
+#[test]
+fn antigravity_checkpoint_keeps_its_stamped_time_and_no_zero_summary_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = make_jsonl_file(
+        dir.path(),
+        "transcript_full.jsonl",
+        &[
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-10T16:19:55Z","content":"<USER_REQUEST>\nplan it\n</USER_REQUEST>"}"#,
+            r##"{"step_index":1,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","created_at":"2026-12-10T16:19:52Z","input_tokens":7463,"output_tokens":0,"content":"# Resuming from a compaction\n\nYou are continuing work on the task."}"##,
+        ],
+    );
+    let result = parse_session_file(&path, 0).unwrap();
+    let rows = compaction_rows(&result);
+    assert_eq!(rows.len(), 1);
+    let (event, facts) = rows[0];
+    assert_eq!(
+        event.item.provider_time.as_deref(),
+        Some("2026-12-10T16:19:52.000000Z")
+    );
+    assert_eq!(facts.summary_tokens, None);
 }
 
 /// Rows other than attachments in the chain, JSON with spaces after colons,

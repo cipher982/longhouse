@@ -47,7 +47,10 @@ pub(crate) mod render;
 // v13: Codex's goal continuation (`<codex_internal_context>`) is a system row
 // instead of nothing, `thread_goal_updated` is a `session.goal` fact, and a
 // Cursor harness block spanning several lines is context, not a prompt.
-pub(crate) const PARSER_REVISION: &str = "engine-parser-v13";
+// v14: Codex's goal continuation with whitespace after its closing tag is a
+// system row too, and an Antigravity checkpoint keeps `item.provider_time`
+// and reports no summary size when it wrote zero output tokens.
+pub(crate) const PARSER_REVISION: &str = "engine-parser-v14";
 pub(crate) const ORDERING_REVISION: &str = "semantic-order-v2";
 // v7: failed/aborted managed prose remains inspectable as abandoned output,
 // without authorizing it as a committed head reply. Replay historical sources.
