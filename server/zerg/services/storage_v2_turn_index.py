@@ -96,6 +96,7 @@ def build_turns(
         )
     turns: list[dict[str, object]] = []
     seen: set[tuple[str, int]] = set()
+    served: set[str] = set()
     for entry in ordered:
         if entry.get("turn") is not True:
             continue
@@ -107,6 +108,11 @@ def build_turns(
         if (event_id != engine_id and (engine_id, at) in primary_turns) or (event_id, at) in seen:
             continue
         seen.add((event_id, at))
+        if event_id in served:
+            # Two records under one id in one source: the reader names the
+            # later by its place (row_identity.name_repeats), so the turn does too.
+            event_id = f"pos-{entry['order_key'][5]}.{entry['order_key'][6]}:{event_id}"  # type: ignore[index]
+        served.add(event_id)
         preview = entry.get("preview")
         if turns and _is_fragment_of(str(turns[-1]["event_id"]), event_id):
             # The timeline joins a prompt's blocks with a blank line

@@ -287,3 +287,17 @@ async def test_a_record_one_source_wrote_twice_is_served_once(serve, limit):
     for anchor in ("tail", "start"):
         events = await session.page_all(anchor=anchor, limit=limit)
         assert [event["served_id"] for event in events] == [record.event_id for _, record in rows[:4]]
+
+
+def test_the_turn_index_names_a_repeated_id_by_its_place_as_the_reader_does():
+    def entry(event_id: str, at: int, position: int) -> dict:
+        return {
+            "event_id": event_id,
+            "order_key": [at, "cinder", "gemini", PARENT, str(UUID(int=1)), position, 0],
+            "turn": True,
+            "preview": str(at),
+        }
+
+    turns = build_turns([entry("u-1", 1_000, 0), entry("u-1", 2_000, 0)], infer_parent_branches=False, primary=("cinder", PARENT))
+
+    assert [turn["event_id"] for turn in turns] == ["u-1", "pos-0.0:u-1"]
