@@ -31,7 +31,6 @@ def test_product_read_route_classes_are_bounded_and_ignore_identifiers():
     assert _product_read_route_class("/agents/recall", "GET") == "recall"
     assert _product_read_route_class("/agents/recall/context", "GET") == "recall"
     assert _product_read_route_class("/timeline/recall/context", "GET") == "recall"
-    assert _product_read_route_class("/timeline/sessions/semantic", "GET") == "search"
     assert _product_read_route_class(f"/agents/sessions/{session_id}/action", "POST") is None
     assert _product_read_route_class("/unrelated/private-session-id", "GET") is None
 

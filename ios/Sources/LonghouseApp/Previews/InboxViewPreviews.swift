@@ -731,9 +731,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
                 visibleCount: 2,
                 residentCount: sessions.count,
                 remote: .idle,
-                remoteLane: nil,
                 onSearchAll: {},
-                onSearchByMeaning: {},
                 onRetry: {}
             )
         )
@@ -756,9 +754,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
                 visibleCount: 1,
                 residentCount: sessions.count,
                 remote: .loaded(sessions),
-                remoteLane: .lexical,
                 onSearchAll: {},
-                onSearchByMeaning: {},
                 onRetry: {}
             )
         )
@@ -781,9 +777,7 @@ private func firstRunImportedSessions() -> [SessionSummary] {
                 visibleCount: 0,
                 residentCount: sessions.count,
                 remote: .empty,
-                remoteLane: .lexical,
                 onSearchAll: {},
-                onSearchByMeaning: {},
                 onRetry: {}
             )
         )

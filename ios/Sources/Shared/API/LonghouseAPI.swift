@@ -1,12 +1,6 @@
 import Foundation
 import OSLog
 
-/// Which retrieval lane a session search asked for.
-enum TimelineSearchLane: String, Sendable, Equatable {
-    case lexical
-    case semantic
-}
-
 /// Server search routes cover all indexed history when the caller names no
 /// explicit `days_back`. iOS has no date-range picker of its own, so every
 /// server-lane search omits it and lets the server search everything, the
@@ -67,48 +61,19 @@ struct LonghouseAPI: Sendable {
         try await timelineSessions(limit: limit)
     }
 
-    /// Search sessions on exactly one lane. See ``TimelineSearchLane``.
+    /// Search sessions. The server runs keyword and meaning retrieval together
+    /// and fuses them, so there is one search and no lane to pick.
     ///
     /// `daysBack` is nil by default: with no date-range picker on iOS, a
     /// search covers all indexed history unless a caller explicitly narrows
     /// it, matching web and the machine API.
     func searchSessions(
         query: String,
-        lane: TimelineSearchLane,
         daysBack: Int? = nil,
         limit: Int = 30,
         deviceId: String? = nil
     ) async throws -> [SessionSummary] {
-        switch lane {
-        case .lexical:
-            return try await lexicalSearchSessions(
-                query: query,
-                daysBack: daysBack,
-                limit: limit,
-                deviceId: deviceId
-            )
-        case .semantic:
-            return try await semanticSearchSessions(
-                query: query,
-                daysBack: daysBack,
-                limit: limit,
-                deviceId: deviceId
-            )
-        }
-    }
-
-    /// Keyword search over the timeline's own index.
-    ///
-    /// Reads the same route the browser timeline reads, so the phone and the
-    /// browser cannot answer one query with different lanes, and the same
-    /// visibility policy applies to both.
-    func lexicalSearchSessions(
-        query: String,
-        daysBack: Int?,
-        limit: Int,
-        deviceId: String? = nil
-    ) async throws -> [SessionSummary] {
-        let url = Self.lexicalSearchURL(
+        let url = Self.searchURL(
             baseURL: baseURL,
             query: query,
             daysBack: daysBack,
@@ -138,35 +103,7 @@ struct LonghouseAPI: Sendable {
         )
     }
 
-    /// Dense paraphrase search. Slower, and the only lane that finds a session
-    /// whose words the user did not type.
-    func semanticSearchSessions(
-        query: String,
-        daysBack: Int?,
-        limit: Int,
-        deviceId: String? = nil
-    ) async throws -> [SessionSummary] {
-        let url = Self.semanticSearchURL(
-            baseURL: baseURL,
-            query: query,
-            daysBack: daysBack,
-            limit: limit,
-            deviceId: deviceId
-        )
-        var request = URLRequest(url: url)
-        request.addValue("application/json", forHTTPHeaderField: "Accept")
-
-        let (data, httpResponse) = try await data(for: request)
-        guard httpResponse.statusCode == 200 else {
-            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
-        }
-
-        let decoded = try JSONDecoder.snakeCase.decode(APISemanticSearchResponse.self, from: data)
-        try Self.refuseCutShortEmptyPage(sessionCount: decoded.sessions.count, degraded: decoded.degraded)
-        return decoded.sessions.map(\.searchSessionSummary)
-    }
-
-    static func lexicalSearchURL(
+    static func searchURL(
         baseURL: URL,
         query: String,
         daysBack: Int?,
@@ -180,34 +117,6 @@ struct LonghouseAPI: Sendable {
         var queryItems = [
             URLQueryItem(name: "query", value: query),
             URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "mode", value: TimelineSearchLane.lexical.rawValue),
-        ]
-        if let daysBack {
-            // Keep the position the explicit-range URL has always had.
-            queryItems.insert(URLQueryItem(name: "days_back", value: String(daysBack)), at: 1)
-        }
-        if let deviceId, !deviceId.isEmpty {
-            queryItems.append(URLQueryItem(name: "device_id", value: deviceId))
-        }
-        components.queryItems = queryItems
-        return components.url!
-    }
-
-    static func semanticSearchURL(
-        baseURL: URL,
-        query: String,
-        daysBack: Int?,
-        limit: Int,
-        deviceId: String? = nil
-    ) -> URL {
-        var components = URLComponents(
-            url: baseURL.appendingPathComponent("/api/timeline/sessions/semantic"),
-            resolvingAgainstBaseURL: false
-        )!
-        var queryItems = [
-            URLQueryItem(name: "query", value: query),
-            URLQueryItem(name: "limit", value: String(limit)),
-            URLQueryItem(name: "context_mode", value: "forensic"),
         ]
         if let daysBack {
             // Keep the position the explicit-range URL has always had.
@@ -1586,11 +1495,6 @@ struct LonghouseAPI: Sendable {
             }
         }
     }
-}
-
-private struct APISemanticSearchResponse: Decodable {
-    let sessions: [APISessionResponse]
-    var degraded: [SearchLaneNote]? = nil
 }
 
 extension LonghouseAPI {

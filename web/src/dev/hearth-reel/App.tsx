@@ -67,9 +67,6 @@ function Toolbar({ count }: { count: number }) {
     <div className="sessions-toolbar">
       <div className="sessions-search-row">
         <Input type="search" placeholder="Search sessions" className="sessions-search-input" readOnly />
-        <button type="button" className="sessions-ai-toggle">
-          <span className="sessions-ai-toggle-label">AI</span>
-        </button>
       </div>
       <div className="sessions-toolbar-actions">
         <div className="sessions-header-actions">

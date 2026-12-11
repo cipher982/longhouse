@@ -305,7 +305,6 @@ def _route_has_limit(route, bucket: str) -> bool:
         ("user_data", "GET", "/user-data/exports/{export_id}/download", "export-download"),
         ("user_data", "DELETE", "/user-data/account", "account-delete"),
         ("user_data", "DELETE", "/user-data/sessions/{session_id}", "session-delete"),
-        ("timeline", "GET", "/timeline/sessions/semantic", "browser-search"),
         ("timeline", "GET", "/timeline/recall", "browser-search"),
         ("timeline", "GET", "/timeline/recall/context", "browser-search"),
         ("timeline", "GET", "/timeline/sessions/{session_id}/export", "session-export"),

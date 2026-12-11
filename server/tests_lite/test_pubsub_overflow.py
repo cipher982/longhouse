@@ -88,7 +88,6 @@ def _params() -> TimelineSessionListParams:
         limit=20,
         offset=0,
         sort=None,
-        mode="lexical",
         context_mode="forensic",
     )
 

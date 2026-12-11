@@ -15,10 +15,6 @@ os.environ.setdefault("TESTING", "1")
 import zerg.database as zerg_database
 from zerg.routers import agents_search
 from zerg.routers import agents_sessions
-from zerg.services.catalog_read_gateway import CatalogReadError
-from zerg.services.session_views import MachineSearchLaneFailure
-from zerg.services.session_views import MachineSessionResponse
-from zerg.services.session_views import RecallMatch
 
 
 def _request(path: str) -> Request:
@@ -98,160 +94,6 @@ def test_recall_release_diagnostics_are_headers_not_json(monkeypatch):
 
     assert response.headers["X-Longhouse-Commit"] == "c" * 40
     assert response.headers["X-Recall-Embedding-Dims"].isdigit()
-
-
-def test_semantic_machine_search_uses_searchd_without_legacy_db(monkeypatch):
-    observed = {}
-
-    async def search_v2(**kwargs):
-        observed.update(kwargs)
-        return []
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_semantic_sessions", search_v2)
-
-    response = asyncio.run(
-        agents_search.semantic_search_sessions(
-            query="database migration",
-            project=None,
-            provider=None,
-            environment=None,
-            include_test=False,
-            days_back=14,
-            limit=10,
-            context_mode="forensic",
-            _auth=SimpleNamespace(owner_id=7),
-            _single=None,
-        )
-    )
-
-    assert response.total == 0
-    assert observed["owner_id"] == 7
-    assert observed["query"] == "database migration"
-    assert observed["environment"] is None
-
-
-def test_storage_v2_machine_search_hydrates_hits_with_owner_scope(monkeypatch):
-    session_id = "11111111-1111-4111-8111-111111111111"
-    observed = {}
-
-    async def search_v2(**kwargs):
-        assert kwargs["owner_id"] == 7
-        return [{"session_id": session_id, "content_snippet": "scoped hit"}]
-
-    def read_sessions(requested, *, owner_id):
-        observed.update(requested=requested, owner_id=owner_id)
-        return [(None, None, "9")]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_v2)
-    monkeypatch.setattr(agents_search, "read_live_catalog_sessions", read_sessions)
-
-    result = asyncio.run(
-        agents_search.search_storage_v2_sessions(
-            owner_id=7,
-            query="scoped hit",
-            project=None,
-            provider=None,
-            environment=None,
-            days_back=14,
-            limit=10,
-            include_test=False,
-        )
-    )
-
-    assert result == []
-    assert observed == {"requested": [agents_search.UUID(session_id)], "owner_id": 7}
-
-
-def test_machine_search_returns_index_hit_when_catalog_hydration_times_out(monkeypatch):
-    session_id = "11111111-1111-4111-8111-111111111111"
-    degraded: list[MachineSearchLaneFailure] = []
-
-    async def search_v2(**_kwargs):
-        return [
-            {
-                "session_id": session_id,
-                "provider": "codex",
-                "project": "longhouse",
-                "environment": "local",
-                "cwd": "/workspace/longhouse",
-                "git_repo": "cipher982/longhouse",
-                "started_at": "2026-08-17T00:00:00+00:00",
-                "user_messages": 2,
-                "assistant_messages": 3,
-                "tool_calls": 4,
-                "is_sidechain": 0,
-                "origin_kind": "console",
-                "search_event_id": 9,
-                "role": "assistant",
-                "content_snippet": "scoped hit",
-                "rank": -2.0,
-            }
-        ]
-
-    def read_sessions(_requested, *, owner_id):
-        assert owner_id == 7
-        raise CatalogReadError("catalog_unavailable", "catalog deadline")
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_v2)
-    monkeypatch.setattr(agents_search, "read_live_catalog_sessions", read_sessions)
-
-    result = asyncio.run(
-        agents_search.search_storage_v2_sessions(
-            owner_id=7,
-            query="scoped hit",
-            project=None,
-            provider=None,
-            environment=None,
-            days_back=14,
-            limit=10,
-            include_test=False,
-            degraded=degraded,
-        )
-    )
-
-    assert isinstance(result[0], MachineSessionResponse)
-    assert result[0].id == session_id
-    assert result[0].match_snippet == "scoped hit"
-    assert degraded[0].lane == "catalog"
-
-
-def test_machine_search_batches_catalog_hydration(monkeypatch):
-    rows = [
-        {
-            "session_id": f"00000000-0000-4000-8000-{index:012d}",
-            "environment": "production",
-            "user_messages": 1,
-        }
-        for index in range(100)
-    ]
-    page_sizes: list[int] = []
-
-    async def search_v2(**_kwargs):
-        return rows
-
-    def read_sessions(requested, *, owner_id):
-        assert owner_id == 7
-        page_sizes.append(len(requested))
-        return [(None, None, "9") for _ in requested]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_v2)
-    monkeypatch.setattr(agents_search, "read_live_catalog_sessions", read_sessions)
-
-    result = asyncio.run(
-        agents_search.search_storage_v2_sessions(
-            owner_id=7,
-            query="scoped hit",
-            project=None,
-            provider=None,
-            environment=None,
-            days_back=14,
-            limit=21,
-            include_test=False,
-        )
-    )
-
-    assert result == []
-    assert page_sizes == [20, 20]
 
 
 def test_recall_machine_search_uses_searchd_without_legacy_db(monkeypatch):
@@ -466,67 +308,15 @@ def test_recall_rejects_legacy_bulk_context_parameters_before_search():
     assert exc_info.value.detail["parameters"] == ["context_turns"]
 
 
-def test_semantic_session_search_overfetches_and_filters_hidden_autonomous_hits(monkeypatch):
-    observed = {}
-    session_ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(1, 6)]
-
-    async def dense_matches(**kwargs):
-        observed.update(kwargs)
-        return [RecallMatch(session_id=session_id, chunk_index=0, score=1.0 - index / 10) for index, session_id in enumerate(session_ids)]
-
-    class FakeSession:
-        def __init__(self, session_id, *, hidden=False, user_messages=1, sidechain=False):
-            self.id = session_id
-            self.user_hidden_from_timeline = hidden
-            self.user_messages = user_messages
-            self.is_sidechain = sidechain
-            self.environment = "production"
-
-        def model_copy(self, *, update):
-            self.match_score = update["match_score"]
-            return self
-
-    sessions = {
-        session_ids[0]: FakeSession(session_ids[0], hidden=True),
-        session_ids[1]: FakeSession(session_ids[1], user_messages=0),
-        session_ids[2]: FakeSession(session_ids[2], sidechain=True),
-        session_ids[3]: FakeSession(session_ids[3]),
-        session_ids[4]: FakeSession(session_ids[4]),
-    }
-
-    def read_session(session_id, *, owner_id):
-        assert owner_id == 7
-        return sessions[str(session_id)], None, "10"
-
-    monkeypatch.setattr(agents_search, "_semantic_recall_matches", dense_matches)
-    monkeypatch.setattr(agents_search, "read_live_catalog_session", read_session)
-
-    result = asyncio.run(
-        agents_search.search_storage_v2_semantic_sessions(
-            owner_id=7,
-            query="migration",
-            project=None,
-            provider=None,
-            environment=None,
-            days_back=14,
-            limit=2,
-            include_test=False,
-        )
-    )
-
-    assert observed["max_results"] == 10
-    assert [session.id for session in result] == session_ids[-2:]
-
-
 def test_machine_session_list_query_uses_searchd_without_legacy_db(monkeypatch):
     observed = {}
 
     async def search_v2(**kwargs):
         observed.update(kwargs)
-        return []
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical", "dense"], degraded=[])
 
     monkeypatch.setattr(zerg_database, "get_session_factory", _fail_legacy_factory)
-    monkeypatch.setattr(agents_sessions, "search_storage_v2_sessions", search_v2)
+    monkeypatch.setattr(agents_sessions, "search_sessions", search_v2)
 
     response = asyncio.run(
         agents_sessions.list_sessions(
@@ -542,7 +332,6 @@ def test_machine_session_list_query_uses_searchd_without_legacy_db(monkeypatch):
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             db=None,
             _auth=SimpleNamespace(owner_id=9),
@@ -551,12 +340,13 @@ def test_machine_session_list_query_uses_searchd_without_legacy_db(monkeypatch):
     )
 
     assert response.total == 0
+    assert response.lanes == ["lexical", "dense"]
     assert observed["owner_id"] == 9
 
 
 def test_machine_search_reports_partial_lexical_coverage_on_hits_and_misses(monkeypatch):
     async def search_v2(**_kwargs):
-        return []
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical"], degraded=[])
 
     async def coverage(**_kwargs):
         return {
@@ -569,7 +359,7 @@ def test_machine_search_reports_partial_lexical_coverage_on_hits_and_misses(monk
             "newest_session_at": "2026-08-02T00:00:00+00:00",
         }
 
-    monkeypatch.setattr(agents_sessions, "search_storage_v2_sessions", search_v2)
+    monkeypatch.setattr(agents_sessions, "search_sessions", search_v2)
     monkeypatch.setattr(agents_sessions, "read_search_coverage", coverage)
 
     # Route coverage comes from the combined lexical scope/projector helper.
@@ -587,7 +377,6 @@ def test_machine_search_reports_partial_lexical_coverage_on_hits_and_misses(monk
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             db=None,
             _auth=SimpleNamespace(owner_id=9),
@@ -648,40 +437,3 @@ def test_empty_lexical_recall_reports_projector_lag(monkeypatch):
     assert response.coverage is not None
     assert response.coverage.complete is False
     assert response.coverage.lagging_sessions == 2
-
-
-def test_machine_search_hit_carries_the_matched_event_role(monkeypatch):
-    session_id = "22222222-2222-4222-8222-222222222222"
-
-    class _Session:
-        user_hidden_from_timeline = False
-        environment = "test"
-        user_messages = 1
-        device_id = "device"
-
-        def model_copy(self, *, update):
-            return update
-
-    async def search_v2(**_kwargs):
-        return [{"session_id": session_id, "content_snippet": "joined marker", "role": "assistant", "rank": 0.0}]
-
-    def read_sessions(requested, *, owner_id):
-        return [(_Session(), None, "9") for _ in requested]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_v2)
-    monkeypatch.setattr(agents_search, "read_live_catalog_sessions", read_sessions)
-
-    result = asyncio.run(
-        agents_search.search_storage_v2_sessions(
-            owner_id=7,
-            query="joined marker",
-            project=None,
-            provider=None,
-            environment=None,
-            days_back=1,
-            limit=10,
-            include_test=True,
-        )
-    )
-
-    assert result == [{"match_snippet": "joined marker", "match_role": "assistant", "match_score": 0.0}]

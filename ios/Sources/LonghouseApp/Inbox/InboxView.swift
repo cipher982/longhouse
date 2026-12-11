@@ -195,12 +195,8 @@ struct TimelineView: View {
             visibleCount: filteredSessions.count,
             residentCount: residentSessions.count,
             remote: viewModel.searchState,
-            remoteLane: viewModel.searchLane,
             onSearchAll: {
-                viewModel.searchRemote(query: normalizedSearch, lane: .lexical, using: appState)
-            },
-            onSearchByMeaning: {
-                viewModel.searchRemote(query: normalizedSearch, lane: .semantic, using: appState)
+                viewModel.searchRemote(query: normalizedSearch, using: appState)
             },
             onRetry: { viewModel.retrySearch(using: appState) }
         )
@@ -375,11 +371,7 @@ struct TimelineView: View {
                 if normalizedSearch.isEmpty {
                     await viewModel.refresh(using: appState, reloadWidget: true, force: true)
                 } else {
-                    viewModel.searchRemote(
-                        query: normalizedSearch,
-                        lane: viewModel.searchLane ?? .lexical,
-                        using: appState
-                    )
+                    viewModel.searchRemote(query: normalizedSearch, using: appState)
                     await viewModel.awaitRemoteSearch()
                 }
             }
@@ -413,7 +405,7 @@ struct TimelineView: View {
                 if phase == .active {
                     Task {
                         await viewModel.resumeFromForeground(using: appState)
-                        if !normalizedSearch.isEmpty, viewModel.searchLane != nil {
+                        if !normalizedSearch.isEmpty, viewModel.searchState != .idle {
                             viewModel.retrySearch(using: appState)
                         }
                         consumePendingPushIfNeeded()

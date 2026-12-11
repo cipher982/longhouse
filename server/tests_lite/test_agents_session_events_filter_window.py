@@ -19,6 +19,7 @@ os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
 from zerg.routers import agents_sessions
+from zerg.routers.agents_search import SessionSearchPage
 
 
 def _event(index: int, role: str) -> dict:
@@ -260,9 +261,9 @@ async def test_search_branch_projects_instead_of_relying_on_response_model(monke
     )
 
     async def fake_search(**_kwargs):
-        return [session]
+        return SessionSearchPage(sessions=[session], lanes=["lexical"], degraded=[])
 
-    monkeypatch.setattr(agents_sessions, "search_storage_v2_sessions", fake_search)
+    monkeypatch.setattr(agents_sessions, "search_sessions", fake_search)
 
     result = await agents_sessions.list_sessions(
         project="zerg",
@@ -277,7 +278,6 @@ async def test_search_branch_projects_instead_of_relying_on_response_model(monke
         limit=20,
         offset=0,
         sort=None,
-        mode=None,
         context_mode="forensic",
         db=None,
         _auth=SimpleNamespace(owner_id=42),

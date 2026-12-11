@@ -34,15 +34,11 @@ from zerg.database import catalog_db_dependency
 from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
-from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalogd_supervisor import get_catalogd_client
-from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.searchd_supervisor import get_searchd_client
 from zerg.services.session_views import RECALL_COVERAGE_MAX_NAMED_SESSIONS
 from zerg.services.session_views import MachineSearchLaneFailure
-from zerg.services.session_views import MachineSessionResponse
-from zerg.services.session_views import MachineSessionsListResponse
 from zerg.services.session_views import RecallContextResponse
 from zerg.services.session_views import RecallContextTurn
 from zerg.services.session_views import RecallCoverage
@@ -53,7 +49,6 @@ from zerg.services.session_views import RecallMatch
 from zerg.services.session_views import RecallResponse
 from zerg.services.session_views import RecallSearchResult
 from zerg.services.session_views import SessionResponse
-from zerg.services.session_views import project_machine_session
 from zerg.utils.server_timing import ServerTimingRecorder
 
 router = APIRouter(prefix="/agents", tags=["agents"])
@@ -747,166 +742,6 @@ async def search_storage_v2_episode_embeddings(
     return _DenseQueryPayload.model_validate(result)
 
 
-async def search_storage_v2_sessions(
-    *,
-    owner_id: int,
-    query: str,
-    project: str | None,
-    provider: str | None,
-    environment: str | None,
-    days_back: int | None,
-    limit: int,
-    include_test: bool,
-    hide_autonomous: bool = False,
-    include_automation: bool = False,
-    device_id: str | None = None,
-    degraded: list[MachineSearchLaneFailure] | None = None,
-) -> list[SessionResponse | MachineSessionResponse]:
-    rows = await search_storage_v2_rows(
-        owner_id=owner_id,
-        query=query,
-        project=project,
-        provider=provider,
-        environment=environment,
-        days_back=days_back,
-        limit=200,
-        include_origin_hidden=include_automation,
-        include_test=include_test,
-        include_titles=True,
-        degraded=degraded,
-        device_id=device_id,
-    )
-    best_rows: dict[str, dict[str, object]] = {}
-    for row in rows:
-        session_id = str(row.get("session_id") or "")
-        if session_id and session_id not in best_rows:
-            best_rows[session_id] = row
-    sessions: list[SessionResponse | MachineSessionResponse] = []
-    candidates = [
-        item
-        for item in best_rows.items()
-        if device_id is not None
-        or _search_row_matches_filters(
-            item[1],
-            hide_autonomous=hide_autonomous,
-            include_automation=include_automation,
-            device_id=None,
-        )
-    ]
-    projected: list[object] = []
-    for offset in range(0, len(candidates), 20):
-        page = candidates[offset : offset + 20]
-        try:
-            projected.extend(
-                await asyncio.to_thread(
-                    read_live_catalog_sessions,
-                    [UUID(session_id) for session_id, _row in page],
-                    owner_id=owner_id,
-                )
-            )
-        except (CatalogReadError, CatalogRemoteError, CatalogUnavailable) as exc:
-            projected.extend([exc] * len(page))
-        if len(projected) >= limit:
-            break
-    for projection, (_session_id, row) in zip(projected, candidates, strict=False):
-        if isinstance(projection, BaseException):
-            if not isinstance(projection, (CatalogReadError, CatalogRemoteError, CatalogUnavailable)):
-                raise projection
-            if degraded is not None and not any(item.lane == "catalog" for item in degraded):
-                degraded.append(
-                    MachineSearchLaneFailure(
-                        lane="catalog",
-                        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                        code=getattr(projection, "code", None) or "catalog_unavailable",
-                        message=getattr(projection, "message", None) or "The live catalog is temporarily unavailable.",
-                        reason=(str(projection) if isinstance(projection, CatalogUnavailable) else None),
-                    )
-                )
-            fallback = _machine_session_from_search_row(row)
-            if fallback is not None and _search_row_matches_filters(
-                row,
-                hide_autonomous=hide_autonomous,
-                include_automation=include_automation,
-                device_id=device_id,
-            ):
-                sessions.append(fallback)
-            if len(sessions) >= limit:
-                break
-            continue
-        session, _provider_alias, _commit_seq = projection
-        if session is None:
-            continue
-        if session.user_hidden_from_timeline:
-            continue
-        if not include_test and session.environment in {"test", "e2e"}:
-            continue
-        if not include_automation and session.environment == "automation":
-            continue
-        if hide_autonomous and session.user_messages <= 0:
-            continue
-        if device_id is not None and session.device_id is not None and session.device_id != device_id:
-            continue
-        snippet = str(row.get("content_snippet") or row.get("tool_output_snippet") or "") or None
-        # The fallback row projection already names the matched role; the
-        # catalog projection must too, or a caller cannot tell an assistant
-        # reply from a user prompt that merely quoted the same words.
-        role = str(row["role"]) if row.get("role") is not None else None
-        sessions.append(session.model_copy(update={"match_snippet": snippet, "match_role": role, "match_score": lexical_match_score(row)}))
-        if len(sessions) >= limit:
-            break
-    return sessions
-
-
-def _search_row_matches_filters(
-    row: dict[str, object],
-    *,
-    hide_autonomous: bool,
-    include_automation: bool,
-    device_id: str | None,
-) -> bool:
-    # Searchd applies scope before top-k. A returned device identity also lets
-    # a derived row retain that scope when canonical hydration is unavailable.
-    if device_id is not None and row.get("device_id") != device_id:
-        return False
-    if hide_autonomous and int(row.get("user_messages") or 0) <= 0:
-        return False
-    if not include_automation and str(row.get("environment") or "") == "automation":
-        return False
-    return True
-
-
-def _machine_session_from_search_row(row: dict[str, object]) -> MachineSessionResponse | None:
-    """Keep a search hit useful when canonical catalog hydration times out."""
-
-    raw_started_at = row.get("started_at")
-    if not isinstance(raw_started_at, str):
-        return None
-    try:
-        started_at = datetime.fromisoformat(raw_started_at)
-    except ValueError:
-        return None
-    return MachineSessionResponse(
-        id=str(row.get("session_id") or ""),
-        provider=str(row.get("provider") or "unknown"),
-        origin_kind=str(row["origin_kind"]) if row.get("origin_kind") is not None else None,
-        project=str(row["project"]) if row.get("project") is not None else None,
-        environment=str(row["environment"]) if row.get("environment") is not None else None,
-        cwd=str(row["cwd"]) if row.get("cwd") is not None else None,
-        git_repo=str(row["git_repo"]) if row.get("git_repo") is not None else None,
-        started_at=started_at,
-        last_activity_at=started_at,
-        user_messages=int(row.get("user_messages") or 0),
-        assistant_messages=int(row.get("assistant_messages") or 0),
-        tool_calls=int(row.get("tool_calls") or 0),
-        is_sidechain=bool(row.get("is_sidechain")),
-        searchable=True,
-        match_event_id=int(row["search_event_id"]) if row.get("search_event_id") is not None else None,
-        match_snippet=str(row.get("content_snippet") or row.get("tool_output_snippet") or "") or None,
-        match_role=str(row["role"]) if row.get("role") is not None else None,
-        match_score=lexical_match_score(row),
-    )
-
-
 async def _semantic_recall(
     *,
     query: str,
@@ -1123,89 +958,6 @@ async def _semantic_recall_matches(
         device_id=device_id,
     )
     return result.matches
-
-
-async def search_storage_v2_semantic_sessions(
-    *,
-    owner_id: int,
-    query: str,
-    project: str | None,
-    provider: str | None,
-    environment: str | None,
-    days_back: int | None,
-    limit: int,
-    include_test: bool,
-    device_id: str | None = None,
-) -> list[SessionResponse]:
-    """Return full session views ranked by the actual resident dense lane."""
-
-    candidate_depth = min(200, max(limit, limit * CANDIDATE_DEPTH_FACTOR))
-    matches = await _semantic_recall_matches(
-        query=query,
-        project=project,
-        provider=provider,
-        environment=environment,
-        since_days=days_back,
-        include_test=include_test,
-        include_automation=False,
-        max_results=candidate_depth,
-        timeout_seconds=RECALL_ROUTE_TIMEOUT_SECONDS,
-        owner_id=owner_id,
-        device_id=device_id,
-    )
-    # One unreadable session must not fail the whole listing. These projections
-    # each hit catalogd, and catalogd is a single writer that a corpus
-    # re-projection can saturate; without this a transient RPC timeout on any one
-    # candidate turned the entire route into a bare 500 with no indication of
-    # which part failed. Candidates are over-fetched anyway, so a dropped one
-    # costs at most a result.
-    projected = await asyncio.gather(
-        *(asyncio.to_thread(read_live_catalog_session, UUID(match.session_id), owner_id=owner_id) for match in matches),
-        return_exceptions=True,
-    )
-    sessions: list[SessionResponse] = []
-    unreadable = 0
-    for projection, match in zip(projected, matches, strict=True):
-        if isinstance(projection, BaseException):
-            # `read_live_catalog_session` re-raises catalogd faults as
-            # CatalogReadError, so catching only the client-level types missed
-            # the one that actually reaches here.
-            if not isinstance(projection, (CatalogReadError, CatalogRemoteError, CatalogUnavailable)):
-                raise projection
-            unreadable += 1
-            continue
-        session, _provider_alias, _commit_seq = projection
-        if session is None or session.user_hidden_from_timeline or session.user_messages <= 0 or session.is_sidechain:
-            continue
-        if device_id is not None and session.device_id is not None and session.device_id != device_id:
-            continue
-        if environment is not None and session.environment != environment:
-            continue
-        if not include_test and session.environment in {"test", "e2e"}:
-            continue
-        if session.environment == "automation":
-            continue
-        sessions.append(session.model_copy(update={"match_score": match.score}))
-        if len(sessions) >= limit:
-            break
-    if unreadable:
-        logger.warning(
-            "Semantic session listing dropped %d of %d candidates whose catalog projection was unavailable",
-            unreadable,
-            len(matches),
-        )
-    if not sessions and unreadable:
-        # Everything the dense lane found was unreadable, so an empty list would
-        # claim the corpus holds nothing relevant. Fail loudly instead.
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={
-                "code": "session_projection_unavailable",
-                "message": "The catalog could not project any matching session.",
-                "unreadable_candidates": unreadable,
-            },
-        )
-    return sessions
 
 
 # Hydration gets its own slice of the request rather than the remainder. A lane
@@ -1801,37 +1553,6 @@ def _rrf_merge_recall_matches(
     return merged
 
 
-# Session-search modes as the API declares them. `semantic` and `dense` name the
-# same lane — the dense index is the semantic one — and both spellings are
-# already in the wild, so both resolve here rather than in each route.
-SESSION_SEARCH_MODES = ("lexical", "semantic", "dense", "hybrid")
-
-
-def normalize_session_search_mode(mode: Optional[str]) -> str:
-    """Resolve a declared search mode, or reject it.
-
-    Every session-search surface resolves the mode through this, because when
-    each route mapped it privately the same parameter meant two things: the
-    browser read ran lexical under every spelling, and the machine route ran
-    lexical and then switched to dense on a 503 — a mode switch the caller
-    never asked for and could not see.
-    """
-
-    if mode is None or not mode.strip():
-        return "lexical"
-    normalized = mode.strip().lower()
-    if normalized not in SESSION_SEARCH_MODES:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "code": "search_mode_unknown",
-                "message": f"mode must be one of: {', '.join(SESSION_SEARCH_MODES)}",
-                "mode": mode,
-            },
-        )
-    return normalized
-
-
 def _machine_lane_failures(failures: list[RecallLaneFailure]) -> list[MachineSearchLaneFailure]:
     """Re-label recall's lane failures for the session-list surfaces.
 
@@ -1852,7 +1573,16 @@ def _machine_lane_failures(failures: list[RecallLaneFailure]) -> list[MachineSea
     ]
 
 
-async def search_session_matches(
+@dataclass(frozen=True)
+class SessionSearchPage:
+    """Ranked, visible sessions for a typed query, with how they were found."""
+
+    sessions: list[SessionResponse]
+    lanes: list[Literal["lexical", "dense"]]
+    degraded: list[MachineSearchLaneFailure]
+
+
+async def search_sessions(
     *,
     owner_id: int,
     query: str,
@@ -1862,25 +1592,24 @@ async def search_session_matches(
     days_back: int | None,
     include_test: bool,
     include_automation: bool,
-    mode: str,
+    hide_autonomous: bool,
     limit: int,
     timeout_seconds: float,
-    degraded: list[MachineSearchLaneFailure],
     device_id: str | None = None,
-) -> tuple[list[RecallMatch], list[Literal["lexical", "dense"]]]:
-    """Rank sessions by the lanes the caller named.
+) -> SessionSearchPage:
+    """The one session search: keyword and meaning lanes fused, then hydrated.
 
-    The one implementation of session-search lane policy, so `hybrid` cannot
-    mean one algorithm on the browser and another on the machine surface. Every
-    lane that was asked for either contributes or is reported in ``degraded``;
-    nothing here swaps one lane for another without saying so.
+    Every surface that lists sessions for a typed query (browser, iOS, CLI, MCP
+    search_sessions) calls this, so the same words find the same sessions in the
+    same order everywhere. A lane that fails is reported in ``degraded``; the
+    other lane still answers.
     """
 
-    resolved = normalize_session_search_mode(mode)
+    degraded: list[MachineSearchLaneFailure] = []
     candidate_depth = min(200, max(limit, limit * CANDIDATE_DEPTH_FACTOR))
-
-    async def lexical() -> list[RecallMatch]:
-        return await _lexical_recall_matches(
+    lane_failures: list[RecallLaneFailure] = []
+    lexical_outcome, dense_outcome = await asyncio.gather(
+        _lexical_recall_matches(
             owner_id=owner_id,
             query=query,
             project=project,
@@ -1895,10 +1624,8 @@ async def search_session_matches(
             include_titles=True,
             degraded=degraded,
             device_id=device_id,
-        )
-
-    async def dense() -> list[RecallMatch]:
-        return await _semantic_recall_matches(
+        ),
+        _semantic_recall_matches(
             query=query,
             project=project,
             provider=provider,
@@ -1910,18 +1637,9 @@ async def search_session_matches(
             timeout_seconds=timeout_seconds,
             owner_id=owner_id,
             device_id=device_id,
-        )
-
-    if resolved == "lexical":
-        return _rank_single_lane(await lexical(), limit=limit, lane="lexical"), ["lexical"]
-    if resolved in {"semantic", "dense"}:
-        # The caller named exactly one lane, so failing it is the whole answer.
-        # Substituting lexical here is how a "finds by meaning" request returns
-        # keyword matches under a label that promised paraphrase recall.
-        return _rank_single_lane(await dense(), limit=limit, lane="dense"), ["dense"]
-
-    lane_failures: list[RecallLaneFailure] = []
-    lexical_outcome, dense_outcome = await asyncio.gather(lexical(), dense(), return_exceptions=True)
+        ),
+        return_exceptions=True,
+    )
     lexical_matches = _lane_result(lexical_outcome, lane="lexical", degraded=lane_failures)
     dense_matches = _lane_result(dense_outcome, lane="dense", degraded=lane_failures)
     degraded.extend(_machine_lane_failures(lane_failures))
@@ -1931,67 +1649,68 @@ async def search_session_matches(
         if isinstance(lexical_outcome, BaseException):
             raise lexical_outcome
         raise RuntimeError("session search produced no lanes")
-    served: list[Literal["lexical", "dense"]] = []
     if lexical_matches is not None:
-        served.append("lexical")
+        # Title hits and transcript hits arrive as separate runs; fusion reads
+        # list position as rank, so put the lane in score order first.
+        lexical_matches = _rank_single_lane(lexical_matches, limit=candidate_depth, lane="lexical")
+    lanes: list[Literal["lexical", "dense"]] = []
+    if lexical_matches is not None:
+        lanes.append("lexical")
     if dense_matches is not None:
-        served.append("dense")
-    return _rrf_merge_recall_matches(lexical_matches or [], dense_matches or [], limit=limit), served
+        lanes.append("dense")
+    matches = _rrf_merge_recall_matches(lexical_matches or [], dense_matches or [], limit=candidate_depth)
+
+    # Rank order is the answer, so it is preserved through hydration. Two lanes
+    # can name the same session, and an id the catalog cannot project costs
+    # only its own row.
+    match_by_session: dict[str, RecallMatch] = {}
+    ordered_ids: list[UUID] = []
+    for match in matches:
+        if match.session_id in match_by_session:
+            continue
+        try:
+            ordered_ids.append(UUID(match.session_id))
+        except ValueError:
+            continue
+        match_by_session[match.session_id] = match
+
+    sessions: list[SessionResponse] = []
+    for start in range(0, len(ordered_ids), _SEARCH_HYDRATION_BATCH_SIZE):
+        batch = ordered_ids[start : start + _SEARCH_HYDRATION_BATCH_SIZE]
+        projected = {
+            str(session.id): session
+            for session, _alias, _seq in await asyncio.to_thread(read_live_catalog_sessions, batch, owner_id=owner_id)
+            if session is not None
+        }
+        for session_id in batch:
+            session = projected.get(str(session_id))
+            if session is None or session.user_hidden_from_timeline:
+                continue
+            if not include_test and session.environment in {"test", "e2e"}:
+                continue
+            if not include_automation and session.environment == "automation":
+                continue
+            if hide_autonomous and session.user_messages <= 0:
+                continue
+            if device_id is not None and session.device_id is not None and session.device_id != device_id:
+                continue
+            match = match_by_session[str(session_id)]
+            sessions.append(
+                session.model_copy(
+                    update={
+                        "match_event_id": str(match.match_event_id) if match.match_event_id is not None else None,
+                        "match_snippet": match.evidence,
+                        "match_role": match.matched_role,
+                        "match_score": match.score,
+                    }
+                )
+            )
+        if len(sessions) >= limit:
+            break
+    return SessionSearchPage(sessions=sessions[:limit], lanes=lanes, degraded=degraded)
 
 
-@router.get("/sessions/semantic", response_model=MachineSessionsListResponse)
-async def semantic_search_sessions(
-    response: Response = None,
-    query: str = Query(..., description="Search query"),
-    project: Optional[str] = Query(None, description="Filter by project"),
-    provider: Optional[str] = Query(None, description="Filter by provider"),
-    environment: Optional[str] = Query(None, description="Filter by environment (production, development, test, e2e)"),
-    include_test: bool = Query(False, description="Include test/e2e sessions"),
-    device_id: Optional[str] = None,
-    days_back: Optional[int] = Query(None, ge=1, le=3650, description="Days to look back. Omit to search all indexed history."),
-    limit: int = Query(10, ge=1, le=50, description="Max results"),
-    context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
-    _auth: object = Depends(verify_agents_caller),
-    _single: None = Depends(require_single_tenant),
-) -> MachineSessionsListResponse:
-    """Search sessions by semantic similarity, scoped to the owner's storage-v2 catalog."""
-    timing = ServerTimingRecorder(surface="search")
-    if context_mode not in {"forensic", "active_context"}:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="context_mode must be one of: forensic, active_context",
-        )
-    if context_mode != "forensic":
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail={
-                "code": "search_mode_unsupported",
-                "message": "Storage-v2 search does not yet project active-context boundaries.",
-            },
-        )
-    with timing.span("search_query"):
-        sessions = await search_storage_v2_semantic_sessions(
-            owner_id=_catalog_owner_id(_auth),
-            query=query,
-            project=project,
-            provider=provider,
-            environment=environment,
-            days_back=days_back,
-            limit=limit,
-            include_test=include_test,
-            device_id=device_id,
-        )
-    # Machine surface: identity and provenance, none of the browser's control
-    # or presentation state. Ten full session payloads exceeded the MCP token
-    # cap before any transcript content came back.
-    result = MachineSessionsListResponse(
-        sessions=[project_machine_session(session) for session in sessions],
-        total=len(sessions),
-        has_real_sessions=bool(sessions),
-        lanes=["dense"],
-    )
-    timing.apply(response)
-    return result
+_SEARCH_HYDRATION_BATCH_SIZE = 20
 
 
 @router.get("/recall/context", response_model=RecallContextResponse, response_model_exclude_none=True)

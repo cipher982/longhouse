@@ -1495,23 +1495,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/timeline/sessions/semantic": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Semantic Search Timeline Sessions */
-        get: operations["semantic_search_timeline_sessions_timeline_sessions_semantic_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/timeline/recall/context": {
         parameters: {
             query?: never;
@@ -2084,26 +2067,6 @@ export interface paths {
         };
         /** List Provider Action Coverage */
         get: operations["list_provider_action_coverage_agents_providers_action_coverage_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/semantic": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Semantic Search Sessions
-         * @description Search sessions by semantic similarity, scoped to the owner's storage-v2 catalog.
-         */
-        get: operations["semantic_search_sessions_agents_sessions_semantic_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6664,21 +6627,6 @@ export interface components {
             payload?: {
                 [key: string]: unknown;
             };
-        };
-        /**
-         * SemanticSearchResponse
-         * @description Response for semantic search.
-         */
-        SemanticSearchResponse: {
-            /** Sessions */
-            sessions: components["schemas"]["SessionResponse"][];
-            /** Total */
-            total: number;
-            /**
-             * Has Real Sessions
-             * @default true
-             */
-            has_real_sessions: boolean;
         };
         /** SessionActionAvailability */
         SessionActionAvailability: {
@@ -13313,8 +13261,6 @@ export interface operations {
                 offset?: number;
                 /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
                 sort?: string | null;
-                /** @description Search mode: lexical|semantic|hybrid. Default: lexical. */
-                mode?: string | null;
                 /** @description Context projection mode: forensic|active_context */
                 context_mode?: string;
                 /** @description When true, subscribe without immediately replaying the already-fresh default timeline snapshot. */
@@ -13536,53 +13482,6 @@ export interface operations {
             };
         };
     };
-    semantic_search_timeline_sessions_timeline_sessions_semantic_get: {
-        parameters: {
-            query: {
-                /** @description Search query */
-                query: string;
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions */
-                include_test?: boolean;
-                device_id?: string | null;
-                /** @description Days to look back. Omit to search all indexed history. */
-                days_back?: number | null;
-                /** @description Max results */
-                limit?: number;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SemanticSearchResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     recall_timeline_context_timeline_recall_context_get: {
         parameters: {
             query: {
@@ -13692,8 +13591,6 @@ export interface operations {
                 offset?: number;
                 /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
                 sort?: string | null;
-                /** @description Search mode: lexical|semantic|hybrid. Default: lexical. */
-                mode?: string | null;
                 /** @description Context projection mode: forensic|active_context */
                 context_mode?: string;
             };
@@ -14726,53 +14623,6 @@ export interface operations {
             };
         };
     };
-    semantic_search_sessions_agents_sessions_semantic_get: {
-        parameters: {
-            query: {
-                /** @description Search query */
-                query: string;
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions */
-                include_test?: boolean;
-                device_id?: string | null;
-                /** @description Days to look back. Omit to search all indexed history. */
-                days_back?: number | null;
-                /** @description Max results */
-                limit?: number;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineSessionsListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     recall_context_agents_recall_context_get: {
         parameters: {
             query: {
@@ -14953,8 +14803,6 @@ export interface operations {
                 offset?: number;
                 /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
                 sort?: string | null;
-                /** @description Search mode: lexical|semantic|hybrid. Default: lexical. */
-                mode?: string | null;
                 /** @description Context projection mode: forensic|active_context */
                 context_mode?: string;
             };

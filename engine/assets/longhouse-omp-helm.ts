@@ -52,7 +52,7 @@ const COORDINATION_CONTRACT = {
   "tools": [
     {
       "name": "search_sessions",
-      "description": "Find past sessions by transcript content, or list recent sessions when query is omitted. Use this to recover earlier work before asking the user to redo it. Omit query to list the most recently active sessions (project/provider/days_back/limit still apply) — no need to guess search terms. Returns sessions, not event text; follow a hit with tail(session_id, roles=\"user,assistant\") to read it. A zero-result response carries a `coverage` block naming the indexed session count, providers, and date range that were actually searched — read it before concluding anything is absent, and never report absence from a 503. For search by meaning, use recall.",
+      "description": "Find past sessions by transcript content, or list recent sessions when query is omitted. Use this to recover earlier work before asking the user to redo it. Omit query to list the most recently active sessions (project/provider/days_back/limit still apply) — no need to guess search terms. Returns sessions, not event text; follow a hit with tail(session_id, roles=\"user,assistant\") to read it. A zero-result response carries a `coverage` block naming the indexed session count, providers, and date range that were actually searched — read it before concluding anything is absent, and never report absence from a 503. Matches by keyword and by meaning. Use recall when you want the matching passage itself rather than the session.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -71,7 +71,7 @@ const COORDINATION_CONTRACT = {
           "days_back": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 90,
+            "maximum": 3650,
             "description": "Days to look back. With a query, omit to search all history; without one, omit for the recent 14 days."
           },
           "limit": {
@@ -108,9 +108,9 @@ const COORDINATION_CONTRACT = {
           },
           "since_days": {
             "type": "integer",
-            "default": 90,
             "minimum": 1,
-            "maximum": 365
+            "maximum": 3650,
+            "description": "Days to look back. Omit to search all history."
           },
           "max_results": {
             "type": "integer",
@@ -711,7 +711,7 @@ export function registerLonghouseCoordination(
       if (params.days_back !== undefined && params.days_back !== null)
         query.set(
           "days_back",
-          String(Math.max(1, Math.min(90, Number(params.days_back) || 14))),
+          String(Math.max(1, Math.min(3650, Number(params.days_back) || 14))),
         );
       if (params.include_automation === true)
         query.set("include_automation", "true");
@@ -750,7 +750,9 @@ export function registerLonghouseCoordination(
         query.set("provider", params.provider.trim());
       if (params.include_automation === true)
         query.set("include_automation", "true");
-      query.set("since_days", bounded(params.since_days, 90, 1, 365));
+      // Omitted since_days means all indexed history; the API applies it.
+      if (params.since_days !== undefined && params.since_days !== null)
+        query.set("since_days", bounded(params.since_days, 365, 1, 3650));
       query.set("max_results", bounded(params.max_results, 5, 1, 10));
       const response = await api(`/api/agents/recall?${query}`, {
         token: settings.token(),

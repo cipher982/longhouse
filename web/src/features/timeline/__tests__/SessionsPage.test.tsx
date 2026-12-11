@@ -308,7 +308,7 @@ describe("SessionsPage", () => {
 
   it("hydrates timeline filters directly from the URL", async () => {
     renderSessionsPage(
-      "/timeline?project=zerg&provider=codex&device_id=laptop&days_back=30&query=fix%20bug&mode=hybrid&sort=recent&hide_autonomous=false&limit=150"
+      "/timeline?project=zerg&provider=codex&device_id=laptop&days_back=30&query=fix%20bug&sort=recent&hide_autonomous=false&limit=150"
     );
 
     await waitFor(() => {
@@ -319,7 +319,6 @@ describe("SessionsPage", () => {
         days_back: 30,
         query: "fix bug",
         limit: 100,
-        mode: "hybrid",
         sort: "recency",
         hide_autonomous: false,
       });
@@ -960,34 +959,7 @@ describe("SessionsPage", () => {
     });
   });
 
-  it("reports a dead AI lane instead of claiming it ran", async () => {
-    mockUseAgentSessions.mockReturnValue({
-      data: {
-        ...makeSessionsResponse(),
-        lanes: ["lexical"],
-        degraded: [
-          {
-            lane: "dense",
-            status_code: 503,
-            code: "search_unavailable",
-            message: "The derived search index is unavailable.",
-          },
-        ],
-      },
-      isLoading: false,
-      error: null,
-      refetch: vi.fn(),
-    });
-
-    renderSessionsPage("/timeline?query=provider&mode=hybrid");
-
-    expect(
-      await screen.findByText("Meaning search is unavailable, so these results are keyword matches."),
-    ).toBeInTheDocument();
-    expect(screen.getByTitle("AI search is unavailable, so these are keyword matches")).toBeInTheDocument();
-  });
-
-  it("does not report a degraded lane the request never asked for", async () => {
+  it("says when meaning search is down and only keyword matches came back", async () => {
     mockUseAgentSessions.mockReturnValue({
       data: {
         ...makeSessionsResponse(),
@@ -1008,8 +980,9 @@ describe("SessionsPage", () => {
 
     renderSessionsPage("/timeline?query=provider");
 
-    await screen.findByPlaceholderText("Search sessions");
-    expect(screen.queryByText(/Meaning search is unavailable/)).not.toBeInTheDocument();
+    expect(
+      await screen.findByText("Meaning search is unavailable, so these results are keyword matches."),
+    ).toBeInTheDocument();
   });
 
   it("says a keyword search was cut short instead of letting an empty page read as no match", async () => {

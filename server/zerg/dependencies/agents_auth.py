@@ -109,7 +109,6 @@ def _managed_session_token_allowed(request: Request, token: ManagedSessionToken)
                 "/agents/recall",
                 "/agents/recall/context",
                 "/agents/sessions",
-                "/agents/sessions/semantic",
                 "/agents/sessions/wall",
             }:
                 return True

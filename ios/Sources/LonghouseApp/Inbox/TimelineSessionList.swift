@@ -91,13 +91,9 @@ struct TimelineSessionList: View {
                     Text("No session in your indexed history matches “\(search.query)”.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    if search.remoteLane == .lexical {
-                        meaningSearchRow(search)
-                    } else {
-                        Button("Try again", action: search.onRetry)
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                    }
+                    Button("Try again", action: search.onRetry)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
                 }
                 .padding(.vertical, 4)
             case .loaded(let sessions):
@@ -112,7 +108,7 @@ struct TimelineSessionList: View {
         search: TimelineSearchPresentation
     ) -> some View {
         HStack {
-            Text(search.remoteLane == .semantic ? "By meaning" : "From all sessions")
+            Text("From all sessions")
                 .font(.headline.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
@@ -134,24 +130,6 @@ struct TimelineSessionList: View {
             }
             .buttonStyle(.plain)
         }
-
-        // Offered after a keyword answer, not only after an empty one. Meaning
-        // search earns its cost on the paraphrase the keyword lane ranked
-        // weakly, which is exactly the case an empty-result trigger misses.
-        if search.remoteLane == .lexical {
-            meaningSearchRow(search)
-        }
-    }
-
-    @ViewBuilder
-    private func meaningSearchRow(_ search: TimelineSearchPresentation) -> some View {
-        searchActionRow(
-            title: "Search by meaning instead",
-            detail: "Slower. Finds sessions that never used these words.",
-            systemImage: "sparkle.magnifyingglass",
-            identifier: "timeline-search-by-meaning",
-            action: search.onSearchByMeaning
-        )
     }
 
     private func searchActionRow(
@@ -268,11 +246,7 @@ struct TimelineSearchPresentation {
     let visibleCount: Int
     let residentCount: Int
     let remote: TimelineSearchState
-    /// Which lane produced ``remote``'s results, if any. Determines whether the
-    /// meaning-search row is offered.
-    let remoteLane: TimelineSearchLane?
     let onSearchAll: () -> Void
-    let onSearchByMeaning: () -> Void
     let onRetry: () -> Void
 }
 

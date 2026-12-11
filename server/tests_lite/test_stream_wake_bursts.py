@@ -60,7 +60,6 @@ def _machine_params(device_id=None) -> TimelineSessionListParams:
         limit=40,
         offset=0,
         sort=None,
-        mode="lexical",
         hide_autonomous=True,
         include_test=False,
         include_automation=False,

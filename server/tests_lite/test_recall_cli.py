@@ -82,7 +82,6 @@ def test_recall_readable_output_is_a_compact_browseable_index(monkeypatch):
     assert "longhouse-server recall-context rr1_" in result.output
     assert client.params == {
         "query": "IMEI",
-        "since_days": 14,
         "max_results": 5,
     }
 

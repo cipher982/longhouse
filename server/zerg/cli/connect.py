@@ -183,13 +183,13 @@ def recall(
         "--provider",
         help="Filter by provider (claude, codex, antigravity, opencode)",
     ),
-    days_back: int = typer.Option(
-        14,
+    days_back: int | None = typer.Option(
+        None,
         "--days-back",
         "-d",
         min=1,
-        max=365,
-        help="Days to look back (1-365)",
+        max=3650,
+        help="Days to look back (default: all history)",
     ),
     limit: int = typer.Option(
         5,
@@ -240,9 +240,10 @@ def recall(
     # Build query params
     params: dict = {
         "query": query,
-        "since_days": days_back,
         "max_results": limit,
     }
+    if days_back is not None:
+        params["since_days"] = days_back
     if project:
         params["project"] = project
     if provider:

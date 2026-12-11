@@ -54,7 +54,6 @@ def _params(*, device_id: str | None = None, limit: int = 20) -> TimelineSession
         limit=limit,
         offset=0,
         sort=None,
-        mode="lexical",
         context_mode="forensic",
     )
 

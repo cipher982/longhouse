@@ -40,7 +40,6 @@ def validate_managed_hook_scope(auth: object, params: SessionListParams) -> None
         or params.days_back is None
         or params.days_back > 7
         or params.sort not in {None, "recency"}
-        or params.mode != "lexical"
         or params.context_mode != "forensic"
         or not params.hide_autonomous
     ):

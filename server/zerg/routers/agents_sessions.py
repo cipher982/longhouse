@@ -33,10 +33,10 @@ from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.dependencies.request_db import no_request_db
+from zerg.middleware.request_timeout import ARCHIVE_READ_TIMEOUT_SECONDS
 from zerg.models.device_token import DeviceToken
 from zerg.routers.agents_search import read_search_coverage
-from zerg.routers.agents_search import search_storage_v2_semantic_sessions
-from zerg.routers.agents_search import search_storage_v2_sessions
+from zerg.routers.agents_search import search_sessions
 from zerg.routers.backpressure import catalog_backpressure_headers
 from zerg.routers.backpressure import catalog_read_unavailable
 from zerg.services.archive_transcript import ArchiveTranscriptUnavailable
@@ -76,7 +76,6 @@ from zerg.services.session_resume import SessionResumeIntentResponse
 from zerg.services.session_resume import build_session_resume_intent
 from zerg.services.session_views import EventsListResponse
 from zerg.services.session_views import MachineSearchCoverage
-from zerg.services.session_views import MachineSearchLaneFailure
 from zerg.services.session_views import MachineSessionResponse
 from zerg.services.session_views import MachineSessionsListResponse
 from zerg.services.session_views import SessionEventBodiesResponse
@@ -204,7 +203,6 @@ async def stream_agent_sessions(
         limit=limit,
         offset=0,
         sort=None,
-        mode="lexical",
         hide_autonomous=True,
         include_test=False,
         include_automation=False,
@@ -395,7 +393,6 @@ async def list_sessions(
         None,
         description="Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present.",
     ),
-    mode: Optional[str] = Query("lexical", description="Search mode: lexical|semantic|hybrid. Default: lexical."),
     context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
     db: Session | None = Depends(session_detail_db_dependency),
     _auth: object = Depends(verify_agents_caller),
@@ -425,7 +422,6 @@ async def list_sessions(
             limit=limit,
             offset=offset,
             sort=sort,
-            mode=mode,
             context_mode=context_mode,
         )
         # Before the read: the catalog read paths below do not enforce the
@@ -442,55 +438,20 @@ async def list_sessions(
                         "message": "Storage-v2 search does not yet project active-context boundaries.",
                     },
                 )
-            degraded: list[MachineSearchLaneFailure] = []
-            try:
-                sessions = await search_storage_v2_sessions(
-                    owner_id=int(owner_id),
-                    query=query,
-                    project=project,
-                    provider=provider,
-                    environment=environment,
-                    days_back=days_back,
-                    limit=limit + offset,
-                    include_test=include_test,
-                    hide_autonomous=hide_autonomous,
-                    include_automation=include_automation,
-                    device_id=device_id,
-                    degraded=degraded,
-                )
-                lanes = ["lexical"]
-            except HTTPException as exc:
-                detail = exc.detail if isinstance(exc.detail, dict) else {}
-                if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE or detail.get("code") != "search_unavailable":
-                    raise
-                try:
-                    sessions = await search_storage_v2_semantic_sessions(
-                        owner_id=int(owner_id),
-                        query=query,
-                        project=project,
-                        provider=provider,
-                        environment=environment,
-                        days_back=days_back,
-                        limit=limit + offset,
-                        include_test=include_test,
-                        device_id=device_id,
-                    )
-                except Exception:
-                    raise exc from None
-                degraded.append(
-                    MachineSearchLaneFailure(
-                        lane="lexical",
-                        status_code=exc.status_code,
-                        code=str(detail.get("code") or "search_unavailable"),
-                        message=str(detail.get("message") or "The lexical search lane is unavailable."),
-                        reason=str(detail["reason"]) if detail.get("reason") is not None else None,
-                    )
-                )
-                lanes = ["dense"]
-            page = sessions[offset : offset + limit]
-            machine_sessions = [
-                session if isinstance(session, MachineSessionResponse) else project_machine_session(session) for session in page
-            ]
+            page = await search_sessions(
+                owner_id=int(owner_id),
+                query=query,
+                project=project,
+                provider=provider,
+                environment=environment,
+                days_back=days_back,
+                include_test=include_test,
+                include_automation=include_automation,
+                hide_autonomous=hide_autonomous,
+                device_id=device_id,
+                limit=limit + offset,
+                timeout_seconds=ARCHIVE_READ_TIMEOUT_SECONDS,
+            )
             # Hits are not exhaustive while search-v2 is rebuilding, so report
             # lexical coverage on every search page rather than only on misses.
             coverage_payload = None
@@ -501,17 +462,12 @@ async def list_sessions(
                 except ValidationError:
                     coverage_payload = None
             return MachineSessionsListResponse(
-                sessions=machine_sessions,
-                total=len(sessions),
-                has_real_sessions=bool(sessions),
-                lanes=lanes,
-                degraded=degraded,
+                sessions=[project_machine_session(session) for session in page.sessions[offset : offset + limit]],
+                total=len(page.sessions),
+                has_real_sessions=bool(page.sessions),
+                lanes=page.lanes,
+                degraded=page.degraded,
                 coverage=coverage_payload,
-            )
-        if (mode or "lexical") != "lexical":
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={"code": "search_query_required", "message": "Semantic and hybrid modes require a query."},
             )
         listing = await asyncio.to_thread(
             list_live_catalog_sessions,

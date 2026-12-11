@@ -148,56 +148,12 @@
    * filter buttons in the same row (Ember spec, Phase 3 §5): transparent,
    * inset hairline in the strong border token, secondary text, 3px radius,
    * 32px tall. */
-  .sessions-ai-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
-    height: 32px;
-    padding: 0 var(--space-3);
-    background: transparent;
-    border: none;
-    box-shadow: inset 0 0 0 1px var(--color-border-primary);
-    border-radius: 3px;
-    color: var(--color-text-secondary);
-    cursor: pointer;
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-medium);
-    font-family: var(--font-family-base);
-    white-space: nowrap;
-    flex-shrink: 0;
-    transition:
-      background var(--motion-duration-fast) var(--motion-easing-standard),
-      box-shadow var(--motion-duration-fast) var(--motion-easing-standard),
-      color var(--motion-duration-fast) var(--motion-easing-standard);
-  }
 
-  .sessions-ai-toggle:hover {
-    color: var(--color-text-primary);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-border-primary) 70%, white 15%);
-  }
 
-  .sessions-ai-toggle:focus-visible {
-    outline: 2px solid var(--color-brand-primary);
-    outline-offset: 2px;
-  }
 
-  .sessions-ai-toggle--active {
-    background: var(--color-brand-accent-subtle, rgba(255, 149, 0, 0.12));
-    box-shadow: inset 0 0 0 1px var(--color-brand-accent);
-    color: var(--color-brand-accent);
-  }
 
-  .sessions-ai-toggle--active:hover {
-    background: var(--color-brand-accent-subtle, rgba(255, 149, 0, 0.18));
-  }
 
-  .sessions-ai-toggle-label {
-    font-size: var(--font-size-xs);
-    font-weight: var(--font-weight-semibold);
-    letter-spacing: 0.03em;
-  }
 
-  /* Sort toggle has a subtle left border to visually separate from AI toggle */
   .sessions-sort-toggle {
     margin-left: var(--space-1);
     border-color: var(--border-glass-1);
@@ -585,10 +541,6 @@
       line-height: 1.2;
     }
 
-    .sessions-ai-toggle {
-      min-height: 38px;
-      padding: 0 10px;
-    }
 
     .sessions-toolbar-actions {
       width: 100%;

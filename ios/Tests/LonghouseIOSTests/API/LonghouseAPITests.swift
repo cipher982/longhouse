@@ -47,12 +47,12 @@ struct LonghouseAPITests {
     }
 
     @Test
-    func lexicalSearchUsesTheBrowserTimelineRoute() throws {
-        // Both lanes authenticate with the browser cookie, so both MUST hit
+    func searchUsesTheBrowserTimelineRoute() throws {
+        // Search authenticates with the browser cookie, so it MUST hit
         // /api/timeline/*, NOT the device-token-gated /api/agents/* sibling.
         let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
 
-        let url = LonghouseAPI.lexicalSearchURL(
+        let url = LonghouseAPI.searchURL(
             baseURL: baseURL,
             query: "provider channel",
             daysBack: 90,
@@ -66,40 +66,17 @@ struct LonghouseAPITests {
             URLQueryItem(name: "query", value: "provider channel"),
             URLQueryItem(name: "days_back", value: "90"),
             URLQueryItem(name: "limit", value: "25"),
-            URLQueryItem(name: "mode", value: "lexical"),
         ])
     }
 
     @Test
-    func semanticSearchUsesTheDenseLaneRoute() throws {
-        let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
-
-        let url = LonghouseAPI.semanticSearchURL(
-            baseURL: baseURL,
-            query: "provider channel",
-            daysBack: 90,
-            limit: 25
-        )
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(components.path == "/api/timeline/sessions/semantic")
-        #expect(!components.path.contains("/agents/"))
-        #expect(components.queryItems == [
-            URLQueryItem(name: "query", value: "provider channel"),
-            URLQueryItem(name: "days_back", value: "90"),
-            URLQueryItem(name: "limit", value: "25"),
-            URLQueryItem(name: "context_mode", value: "forensic"),
-        ])
-    }
-
-    @Test
-    func lexicalSearchOmitsDaysBackByDefaultToCoverAllIndexedHistory() throws {
+    func searchOmitsDaysBackByDefaultToCoverAllIndexedHistory() throws {
         // No date-range picker exists on iOS, so a search with no explicit
         // `daysBack` must not silently narrow to a recent window: it omits
         // the parameter entirely and lets the server search everything.
         let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
 
-        let url = LonghouseAPI.lexicalSearchURL(
+        let url = LonghouseAPI.searchURL(
             baseURL: baseURL,
             query: "provider channel",
             daysBack: nil,
@@ -110,26 +87,6 @@ struct LonghouseAPITests {
         #expect(components.queryItems == [
             URLQueryItem(name: "query", value: "provider channel"),
             URLQueryItem(name: "limit", value: "25"),
-            URLQueryItem(name: "mode", value: "lexical"),
-        ])
-    }
-
-    @Test
-    func semanticSearchOmitsDaysBackByDefaultToCoverAllIndexedHistory() throws {
-        let baseURL = try #require(URL(string: "https://demo.longhouse.ai"))
-
-        let url = LonghouseAPI.semanticSearchURL(
-            baseURL: baseURL,
-            query: "provider channel",
-            daysBack: nil,
-            limit: 25
-        )
-        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-
-        #expect(components.queryItems == [
-            URLQueryItem(name: "query", value: "provider channel"),
-            URLQueryItem(name: "limit", value: "25"),
-            URLQueryItem(name: "context_mode", value: "forensic"),
         ])
     }
 

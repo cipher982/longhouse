@@ -105,7 +105,7 @@ def test_lexical_search_row_computes_window_start_when_days_back_is_explicit(mon
 
 
 # ---------------------------------------------------------------------------
-# Machine surface: /api/agents/sessions and /api/agents/sessions/semantic
+# Machine surface: /api/agents/sessions
 # ---------------------------------------------------------------------------
 
 
@@ -114,9 +114,9 @@ def test_agents_sessions_search_defaults_to_all_history_without_explicit_days_ba
 
     async def search_v2(**kwargs):
         observed.update(kwargs)
-        return []
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical"], degraded=[])
 
-    monkeypatch.setattr(agents_sessions, "search_storage_v2_sessions", search_v2)
+    monkeypatch.setattr(agents_sessions, "search_sessions", search_v2)
 
     response = asyncio.run(
         agents_sessions.list_sessions(
@@ -132,7 +132,6 @@ def test_agents_sessions_search_defaults_to_all_history_without_explicit_days_ba
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             db=None,
             _auth=SimpleNamespace(owner_id=9),
@@ -167,7 +166,6 @@ def test_agents_sessions_listing_keeps_default_window_without_a_query(monkeypatc
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             db=None,
             _auth=SimpleNamespace(owner_id=9),
@@ -176,34 +174,6 @@ def test_agents_sessions_listing_keeps_default_window_without_a_query(monkeypatc
     )
 
     assert observed["days_back"] == DEFAULT_LIST_DAYS_BACK
-
-
-def test_semantic_machine_search_accepts_an_absent_days_back(monkeypatch):
-    observed = {}
-
-    async def search_v2(**kwargs):
-        observed.update(kwargs)
-        return []
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_semantic_sessions", search_v2)
-
-    response = asyncio.run(
-        agents_search.semantic_search_sessions(
-            query="database migration",
-            project=None,
-            provider=None,
-            environment=None,
-            include_test=False,
-            days_back=None,
-            limit=10,
-            context_mode="forensic",
-            _auth=SimpleNamespace(owner_id=7),
-            _single=None,
-        )
-    )
-
-    assert response.total == 0
-    assert observed["days_back"] is None
 
 
 def test_recall_accepts_an_absent_since_days(monkeypatch):
@@ -240,14 +210,14 @@ def test_recall_accepts_an_absent_since_days(monkeypatch):
 def test_timeline_sessions_search_defaults_to_all_history_without_explicit_days_back(monkeypatch):
     observed = {}
 
-    async def fake_search_session_matches(**kwargs):
+    async def fake_search_sessions(**kwargs):
         observed.update(kwargs)
-        return [], ["lexical"]
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical"], degraded=[])
 
     async def fake_read_search_coverage(**_kwargs):
         return None
 
-    monkeypatch.setattr(timeline._search_router, "search_session_matches", fake_search_session_matches)
+    monkeypatch.setattr(timeline._search_router, "search_sessions", fake_search_sessions)
     monkeypatch.setattr(timeline._search_router, "read_search_coverage", fake_read_search_coverage)
 
     result = asyncio.run(
@@ -266,7 +236,6 @@ def test_timeline_sessions_search_defaults_to_all_history_without_explicit_days_
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             current_user=SimpleNamespace(owner_id=7),
         )
@@ -279,14 +248,14 @@ def test_timeline_sessions_search_defaults_to_all_history_without_explicit_days_
 def test_timeline_sessions_search_explicit_range_still_narrows(monkeypatch):
     observed = {}
 
-    async def fake_search_session_matches(**kwargs):
+    async def fake_search_sessions(**kwargs):
         observed.update(kwargs)
-        return [], ["lexical"]
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical"], degraded=[])
 
     async def fake_read_search_coverage(**_kwargs):
         return None
 
-    monkeypatch.setattr(timeline._search_router, "search_session_matches", fake_search_session_matches)
+    monkeypatch.setattr(timeline._search_router, "search_sessions", fake_search_sessions)
     monkeypatch.setattr(timeline._search_router, "read_search_coverage", fake_read_search_coverage)
 
     asyncio.run(
@@ -305,7 +274,6 @@ def test_timeline_sessions_search_explicit_range_still_narrows(monkeypatch):
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             current_user=SimpleNamespace(owner_id=7),
         )
@@ -339,7 +307,6 @@ def test_timeline_sessions_listing_keeps_default_window_without_a_query(monkeypa
             limit=20,
             offset=0,
             sort=None,
-            mode="lexical",
             context_mode="forensic",
             current_user=SimpleNamespace(owner_id=7),
         )

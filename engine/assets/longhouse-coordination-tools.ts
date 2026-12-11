@@ -335,7 +335,7 @@ export function registerLonghouseCoordination(
       if (params.days_back !== undefined && params.days_back !== null)
         query.set(
           "days_back",
-          String(Math.max(1, Math.min(90, Number(params.days_back) || 14))),
+          String(Math.max(1, Math.min(3650, Number(params.days_back) || 14))),
         );
       if (params.include_automation === true)
         query.set("include_automation", "true");
@@ -374,7 +374,9 @@ export function registerLonghouseCoordination(
         query.set("provider", params.provider.trim());
       if (params.include_automation === true)
         query.set("include_automation", "true");
-      query.set("since_days", bounded(params.since_days, 90, 1, 365));
+      // Omitted since_days means all indexed history; the API applies it.
+      if (params.since_days !== undefined && params.since_days !== null)
+        query.set("since_days", bounded(params.since_days, 365, 1, 3650));
       query.set("max_results", bounded(params.max_results, 5, 1, 10));
       const response = await api(`/api/agents/recall?${query}`, {
         token: settings.token(),

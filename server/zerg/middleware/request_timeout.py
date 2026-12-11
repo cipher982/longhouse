@@ -59,7 +59,6 @@ _ARCHIVE_READ_EXACT_PATHS = {
     "/agents/machines/health",
     "/agents/usage-stats",
     "/timeline/filters",
-    "/timeline/sessions/semantic",
     "/timeline/sessions/summary",
 }
 
@@ -80,8 +79,6 @@ def _product_read_route_class(api_path: str, method: str) -> str | None:
         "/timeline/recall/context",
     }:
         return "recall"
-    if api_path in {"/agents/sessions/semantic", "/timeline/sessions/semantic"}:
-        return "search"
     if api_path.startswith("/agents/worklog/"):
         return "worklog"
     if api_path in {"/agents/sessions", "/timeline/sessions", "/agents/storage/v2/sessions"}:

@@ -188,7 +188,6 @@ export function SessionSwitcher({
       query: debouncedQuery || undefined,
       limit: SWITCHER_SEARCH_LIMIT,
       sort: "relevance",
-      mode: "hybrid",
     }),
     [debouncedQuery],
   );

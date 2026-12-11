@@ -148,7 +148,7 @@ struct TimelineViewModelConnectivityTests {
         await waitUntil { await api.requestCount() == 2 }
         #expect(model.state == .loaded([cinder, legacy]))
 
-        model.searchRemote(query: "migration", lane: .lexical, using: appState)
+        model.searchRemote(query: "migration", using: appState)
         await model.awaitRemoteSearch()
         #expect(model.searchState == .loaded([cinder, legacy]))
         model.stopStream()
@@ -240,20 +240,17 @@ struct TimelineViewModelConnectivityTests {
         await model.refresh(using: appState, force: true)
         #expect(model.state == .loaded([resident]))
 
-        model.searchRemote(query: "provider channel", lane: .lexical, using: appState)
+        model.searchRemote(query: "provider channel", using: appState)
         await model.awaitRemoteSearch()
 
         #expect(model.searchState == .loaded([hit]))
-        #expect(model.searchLane == .lexical)
         // The resident rows are the filter's corpus. They are what the user is
         // looking at, so a server round trip must not disturb them.
         #expect(model.state == .loaded([resident]))
         #expect(await api.searchRequestCount() == 1)
-        #expect(await api.observedSearchLanes() == [.lexical])
 
         model.clearSearch()
         #expect(model.searchState == .idle)
-        #expect(model.searchLane == nil)
         #expect(model.state == .loaded([resident]))
     }
 
@@ -266,7 +263,7 @@ struct TimelineViewModelConnectivityTests {
         let appState = makeAppState()
 
         await model.refresh(using: appState, force: true)
-        model.searchRemote(query: "old query", lane: .lexical, using: appState)
+        model.searchRemote(query: "old query", using: appState)
         await model.awaitRemoteSearch()
         #expect(model.searchState == .loaded([hit]))
 
@@ -274,7 +271,6 @@ struct TimelineViewModelConnectivityTests {
         model.cancelRemoteSearch()
 
         #expect(model.searchState == .idle)
-        #expect(model.searchLane == nil)
         // Neither a full-screen loading state nor an emptied list: the timeline
         // the user is filtering has to survive every keystroke.
         #expect(model.state == .loaded([resident]))
@@ -474,7 +470,6 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
     private let onRequest: (@Sendable (Int) async -> Void)?
     private var requests = 0
     private var searchRequests = 0
-    private var observedLanes: [TimelineSearchLane] = []
 
     init(
         _ responses: [FakeTimelineResponse],
@@ -513,13 +508,11 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
 
     func searchSessions(
         query: String,
-        lane: TimelineSearchLane,
         daysBack: Int?,
         limit: Int,
         deviceId: String?
     ) async throws -> [SessionSummary] {
         searchRequests += 1
-        observedLanes.append(lane)
         switch searchResponse {
         case .success(let sessions):
             return sessions
@@ -528,10 +521,6 @@ private actor FakeTimelineSessionsClient: TimelineSessionsClient {
         case .notAuthenticated:
             throw LonghouseAPIError.notAuthenticated
         }
-    }
-
-    func observedSearchLanes() -> [TimelineSearchLane] {
-        observedLanes
     }
 }
 

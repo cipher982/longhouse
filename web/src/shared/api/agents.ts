@@ -747,7 +747,6 @@ export interface AgentSessionFilters {
   query?: string;
   limit?: number;
   offset?: number;
-  mode?: "lexical" | "semantic" | "hybrid";
   sort?: "relevance" | "recency";
   hide_autonomous?: boolean;
   include_hidden?: boolean;
@@ -858,8 +857,6 @@ export async function fetchAgentSessions(
   if (filters.query) params.set("query", filters.query);
   if (filters.limit) params.set("limit", String(filters.limit));
   if (filters.offset) params.set("offset", String(filters.offset));
-  if (filters.mode && filters.mode !== "lexical")
-    params.set("mode", filters.mode);
   if (filters.sort) params.set("sort", filters.sort);
   if (filters.hide_autonomous === false) params.set("hide_autonomous", "false");
   if (filters.include_hidden) params.set("include_hidden", "true");
@@ -867,8 +864,7 @@ export async function fetchAgentSessions(
   const queryString = params.toString();
   const path = `${TIMELINE_SESSIONS_PREFIX}${queryString ? `?${queryString}` : ""}`;
 
-  const groupedQueryMode =
-    !!filters.query || (filters.mode != null && filters.mode !== "lexical");
+  const groupedQueryMode = !!filters.query;
   if (groupedQueryMode) {
     const response = await request<TimelineSessionsListResponse>(path, {
       method: "GET",
@@ -902,8 +898,6 @@ function buildTimelineSessionsParams(
   if (filters.query) params.set("query", filters.query);
   if (filters.limit) params.set("limit", String(filters.limit));
   if (filters.offset) params.set("offset", String(filters.offset));
-  if (filters.mode && filters.mode !== "lexical")
-    params.set("mode", filters.mode);
   if (filters.sort) params.set("sort", filters.sort);
   if (filters.hide_autonomous === false) params.set("hide_autonomous", "false");
   if (filters.include_hidden) params.set("include_hidden", "true");

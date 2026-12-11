@@ -63,7 +63,6 @@ class SessionListParams:
     limit: int
     offset: int
     sort: str | None
-    mode: str | None
     context_mode: str
     include_automation: bool = False
     include_hidden: bool = False

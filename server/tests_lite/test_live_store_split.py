@@ -482,7 +482,6 @@ def test_hot_pause_request_reaches_the_timeline_card_before_archive_convergence(
         limit=10,
         offset=0,
         sort=None,
-        mode="lexical",
         context_mode="default",
         include_automation=True,
     )

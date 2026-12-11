@@ -93,7 +93,6 @@ export default function SessionsPage() {
     includeHidden,
     daysBack,
     searchQuery,
-    aiSearch,
     sortOrder,
     limit,
   } = urlState;
@@ -181,10 +180,6 @@ export default function SessionsPage() {
     },
     [updateFilterState]
   );
-  const handleAiSearchToggle = useCallback(
-    () => updateFilterState((previous) => ({ ...previous, aiSearch: !previous.aiSearch })),
-    [updateFilterState]
-  );
   const handleSortOrderChange = useCallback(
     (value: SortOrder) => updateFilterState({ sortOrder: value }),
     [updateFilterState]
@@ -192,16 +187,15 @@ export default function SessionsPage() {
 
   const documentVisible = useDocumentVisible();
   const wallNowMs = useWallClock(documentVisible, 60_000);
-  const debouncedQuery = useDebouncedValue(searchQuery, aiSearch ? 700 : 300);
-  const aiSearchPending = aiSearch && searchQuery !== debouncedQuery;
+  const debouncedQuery = useDebouncedValue(searchQuery, 300);
 
   // The server's default listing covers only the last 14 days. When that window
   // is empty on an unfiltered timeline, ask once more for all history so older
   // imported sessions show up instead of the "connect a machine" empty state.
   const [widenedToAllHistory, setWidenedToAllHistory] = useState(false);
 
-  // Build filters — mode and sort are passed through to the backend.
-  // Hybrid mode sends a single request; the backend handles RRF fusion.
+  // Build filters. A query runs the one session search (keyword and meaning
+  // lanes fused on the server).
   const filters: AgentSessionFilters = useMemo(
     () => ({
       project: project || undefined,
@@ -217,15 +211,14 @@ export default function SessionsPage() {
           : undefined),
       query: debouncedQuery || undefined,
       limit,
-      mode: aiSearch ? "hybrid" : undefined,
       sort: debouncedQuery ? (sortOrder === "recent" ? "recency" : "relevance") : undefined,
       hide_autonomous: hideAutonomous ? undefined : false,
       include_hidden: includeHidden ? true : undefined,
     }),
-    [project, provider, deviceId, daysBack, widenedToAllHistory, debouncedQuery, limit, aiSearch, sortOrder, hideAutonomous, includeHidden]
+    [project, provider, deviceId, daysBack, widenedToAllHistory, debouncedQuery, limit, sortOrder, hideAutonomous, includeHidden]
   );
 
-  const timelineStreamEligible = !debouncedQuery && !aiSearch && typeof EventSource !== "undefined";
+  const timelineStreamEligible = !debouncedQuery && typeof EventSource !== "undefined";
   const timelineStreamBootstrapKeysRef = useRef<Set<string>>(new Set());
   const timelineStreamBootstrapKey = useMemo(() => JSON.stringify(filters), [filters]);
 
@@ -285,9 +278,8 @@ export default function SessionsPage() {
   const total = data?.total || 0;
   const hasRealSessions = data?.has_real_sessions ?? true;
   const groupedQueryMode = data?.query_grouping_mode === "grouped_results";
-  // A partial answer is a fact about the result, not a detail: without this the
-  // AI toggle keeps claiming meaning search while showing keyword matches.
-  const denseLaneDegraded = aiSearch && (data?.degraded ?? []).some((failure) => failure.lane === "dense");
+  // A partial answer is a fact about the result: say when only keyword matches came back.
+  const denseLaneDegraded = (data?.degraded ?? []).some((failure) => failure.lane === "dense");
   // The keyword walk stopped at its time budget: the rows are the best of the
   // newest matches it reached, so an empty or short list is not "no match".
   const searchCutShort = (data?.degraded ?? []).some((failure) => failure.code === "search_cut_short");
@@ -388,7 +380,6 @@ export default function SessionsPage() {
       includeHidden: false,
       daysBack: null,
       searchQuery: "",
-      aiSearch: false,
       sortOrder: DEFAULT_SORT_ORDER,
       limit: PAGE_SIZE,
     });
@@ -563,43 +554,6 @@ export default function SessionsPage() {
               onChange={(e) => handleSearchQueryChange(e.target.value)}
               className="sessions-search-input"
             />
-            <button
-              type="button"
-              className={`sessions-ai-toggle${aiSearch ? " sessions-ai-toggle--active" : ""}`}
-              onClick={handleAiSearchToggle}
-              aria-pressed={aiSearch}
-              title={
-                aiSearch
-                  ? denseLaneDegraded
-                    ? "AI search is unavailable, so these are keyword matches"
-                    : "AI search is on: finds sessions by meaning (slower)"
-                  : "AI search: find sessions by meaning instead of exact words"
-              }
-            >
-              {aiSearch && (isLoading || aiSearchPending) ? (
-                <Spinner size="sm" />
-              ) : (
-                <svg
-                  xmlns="http://www.w3.org/2000/svg"
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
-                  <path d="M20 3v4" />
-                  <path d="M22 5h-4" />
-                  <path d="M4 17v2" />
-                  <path d="M5 18H3" />
-                </svg>
-              )}
-              <span className="sessions-ai-toggle-label">AI</span>
-            </button>
             {debouncedQuery && (
               <div
                 className="sessions-search-mode sessions-sort-toggle"

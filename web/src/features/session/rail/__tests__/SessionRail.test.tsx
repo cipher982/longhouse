@@ -438,7 +438,7 @@ describe("session switcher", () => {
     expect(rows[0]).toHaveTextContent("CLK350 Thermostat, Cluster LCD, Convertible Top…");
     expect(rows[0]).toHaveAttribute("data-source", "archive");
     expect(fetchAgentSessionsMock).toHaveBeenCalledWith(
-      { query: "clk350", limit: 20, sort: "relevance", mode: "hybrid" },
+      { query: "clk350", limit: 20, sort: "relevance" },
       expect.anything(),
     );
     expect(screen.getByTestId("session-switcher-match")).toHaveTextContent("ordered the thermostat for the clk350");

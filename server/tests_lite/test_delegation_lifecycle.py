@@ -1202,7 +1202,6 @@ def test_child_tool_hooks_update_native_progress_and_stream_delta_without_resurr
             limit=20,
             offset=0,
             sort="recent",
-            mode="all",
             context_mode="all",
         ),
         owner_id=owner,

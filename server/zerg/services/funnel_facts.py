@@ -59,7 +59,7 @@ _IOS_USER_AGENT = re.compile(r"^(Longhouse-iOS\b|Longhouse/[^\s]+ CFNetwork/)")
 
 # Routes whose success means "a person searched" / "a person sent an instruction".
 # Wire paths, as the outermost middleware sees them (the API is mounted at /api).
-_SEARCH_PATHS = frozenset({"/api/timeline/sessions", "/api/timeline/sessions/semantic", "/api/timeline/recall"})
+_SEARCH_PATHS = frozenset({"/api/timeline/sessions", "/api/timeline/recall"})
 _STEER_PATH = re.compile(r"^/api/sessions/[^/]+/(input|inputs-multipart|send-live)$")
 # Opening one session (detail, tail, events...). `stream`, `semantic` and `summary` are not sessions.
 _OPEN_SESSION_PATH = re.compile(r"^/api/timeline/sessions/(?!stream$|semantic$|summary$)[^/]+(/(?!stream$)[^/]+)*$")

@@ -57,7 +57,6 @@ from zerg.services.import_status import read_import_status
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import list_live_catalog_timeline
 from zerg.services.live_catalog_timeline import read_live_catalog_session
-from zerg.services.live_catalog_timeline import read_live_catalog_sessions
 from zerg.services.live_catalog_timeline import stream_live_catalog_timeline
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.machine_models import machine_model_choices
@@ -71,11 +70,8 @@ from zerg.services.session_resume import SessionResumeIntentResponse
 from zerg.services.session_resume import build_session_resume_intent
 from zerg.services.session_views import FiltersResponse
 from zerg.services.session_views import MachineSearchCoverage
-from zerg.services.session_views import MachineSearchLaneFailure
 from zerg.services.session_views import RecallContextResponse
-from zerg.services.session_views import RecallMatch
 from zerg.services.session_views import RecallResponse
-from zerg.services.session_views import SemanticSearchResponse
 from zerg.services.session_views import SessionEventBodiesResponse
 from zerg.services.session_views import SessionMobileTailResponse
 from zerg.services.session_views import SessionPreferencesResponse
@@ -126,16 +122,9 @@ async def _search_storage_v2_timeline(
     owner_id: int,
     params: TimelineSessionListParams,
 ) -> TimelineSessionsListResponse:
-    """Rank sessions with the lanes the caller named, then project timeline cards.
+    """Project the one session search (``agents_search.search_sessions``) as timeline cards."""
 
-    Lane policy lives in ``agents_search.search_session_matches`` so the browser
-    read and the machine read cannot answer the same `mode` differently. This
-    function owns only the browser projection: which hits survive the visibility
-    policy, and what a card looks like.
-    """
-
-    degraded: list[MachineSearchLaneFailure] = []
-    matches, lanes = await _search_router.search_session_matches(
+    page = await _search_router.search_sessions(
         owner_id=owner_id,
         query=str(params.query),
         project=params.project,
@@ -144,69 +133,22 @@ async def _search_storage_v2_timeline(
         days_back=params.days_back,
         include_test=params.include_test,
         include_automation=params.include_automation,
+        hide_autonomous=params.hide_autonomous,
         device_id=params.device_id,
-        mode=params.mode or "lexical",
         limit=params.limit + params.offset,
         timeout_seconds=ARCHIVE_READ_TIMEOUT_SECONDS,
-        degraded=degraded,
     )
-
-    # Rank order is the answer, so it is preserved through hydration rather than
-    # recovered from it. Two lanes can name the same session, and an id the
-    # index returned but the catalog cannot project costs its own row.
-    match_by_session: dict[str, RecallMatch] = {}
-    ordered_ids: list[UUID] = []
-    for match in matches:
-        if match.session_id in match_by_session:
-            continue
-        try:
-            session_id = UUID(match.session_id)
-        except ValueError:
-            continue
-        match_by_session[match.session_id] = match
-        ordered_ids.append(session_id)
-
-    projected: dict[str, SessionResponse] = {}
-    for start in range(0, len(ordered_ids), _SEARCH_RESULT_HYDRATION_BATCH_SIZE):
-        batch = ordered_ids[start : start + _SEARCH_RESULT_HYDRATION_BATCH_SIZE]
-        for session, _provider_alias, _commit_seq in await asyncio.to_thread(
-            read_live_catalog_sessions,
-            batch,
-            owner_id=owner_id,
-        ):
-            if session is not None:
-                projected[str(session.id)] = session
-
-    cards: list[TimelineSessionCardResponse] = []
-    for session_id in ordered_ids:
-        session = projected.get(str(session_id))
-        if session is None:
-            continue
-        if session.user_hidden_from_timeline:
-            continue
-        if not params.include_test and session.environment in {"test", "e2e"}:
-            continue
-        if params.hide_autonomous and session.user_messages <= 0:
-            continue
-        match = match_by_session[str(session_id)]
-        session = session.model_copy(
-            update={
-                "match_event_id": str(match.match_event_id) if match.match_event_id is not None else None,
-                "match_snippet": match.evidence,
-                "match_score": match.score,
-            }
+    cards = [
+        TimelineSessionCardResponse(
+            thread_id=session.id,
+            timeline_anchor_at=session.timeline_anchor_at,
+            head=session,
+            continuation_count=1,
+            started_origin_label=session.origin_label or session.environment,
+            head_origin_label=session.origin_label or session.environment,
         )
-        cards.append(
-            TimelineSessionCardResponse(
-                thread_id=session.id,
-                timeline_anchor_at=session.timeline_anchor_at,
-                head=session,
-                continuation_count=1,
-                started_origin_label=session.origin_label or session.environment,
-                head_origin_label=session.origin_label or session.environment,
-            )
-        )
-    page = cards[params.offset : params.offset + params.limit]
+        for session in page.sessions
+    ]
     # Use the same index/projector summary as the machine API so browser search
     # hits and misses cannot hide an in-progress rebuild.
     coverage = None
@@ -217,11 +159,11 @@ async def _search_storage_v2_timeline(
         except ValueError:
             pass
     return TimelineSessionsListResponse(
-        sessions=page,
+        sessions=cards[params.offset : params.offset + params.limit],
         total=len(cards),
         has_real_sessions=bool(cards),
-        lanes=lanes,
-        degraded=degraded,
+        lanes=page.lanes,
+        degraded=page.degraded,
         coverage=coverage,
     )
 
@@ -329,50 +271,6 @@ def list_browser_machine_models(
 
 
 @router.get(
-    "/sessions/semantic",
-    response_model=SemanticSearchResponse,
-    dependencies=[Depends(limit_per_account("browser-search", limit=120, window_seconds=60))],
-)
-async def semantic_search_timeline_sessions(
-    response: Response = None,
-    query: str = Query(..., description="Search query"),
-    project: Optional[str] = Query(None, description="Filter by project"),
-    provider: Optional[str] = Query(None, description="Filter by provider"),
-    environment: Optional[str] = Query(None, description="Filter by environment (production, development, test, e2e)"),
-    include_test: bool = Query(False, description="Include test/e2e sessions"),
-    device_id: Optional[str] = None,
-    days_back: Optional[int] = Query(None, ge=1, le=3650, description="Days to look back. Omit to search all indexed history."),
-    limit: int = Query(10, ge=1, le=50, description="Max results"),
-    context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
-    current_user=Depends(get_current_browser_caller),
-):
-    timing = ServerTimingRecorder(surface="search")
-    if context_mode != "forensic":
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "search_mode_unsupported",
-                "message": "Storage-v2 search does not yet project active-context boundaries.",
-            },
-        )
-    with timing.span("search_query"):
-        sessions = await _search_router.search_storage_v2_semantic_sessions(
-            owner_id=int(current_user.owner_id),
-            query=query,
-            project=project,
-            provider=provider,
-            environment=environment,
-            include_test=include_test,
-            device_id=device_id,
-            days_back=days_back,
-            limit=limit,
-        )
-    result = SemanticSearchResponse(sessions=sessions, total=len(sessions), has_real_sessions=bool(sessions))
-    timing.apply(response)
-    return result
-
-
-@router.get(
     "/recall/context",
     response_model=RecallContextResponse,
     response_model_exclude_none=True,
@@ -434,7 +332,6 @@ async def recall_timeline_sessions(
         since_days=since_days,
         max_results=max_results,
         include_automation=include_automation,
-        mode=mode,
         _auth=current_user,
         _single=None,
     )
@@ -475,7 +372,6 @@ async def list_timeline_sessions(
         None,
         description="Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present.",
     ),
-    mode: Optional[str] = Query("lexical", description="Search mode: lexical|semantic|hybrid. Default: lexical."),
     context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
     current_user=Depends(get_current_browser_caller),
 ):
@@ -498,7 +394,6 @@ async def list_timeline_sessions(
         limit=effective_limit,
         offset=offset,
         sort=sort,
-        mode=mode,
         context_mode=context_mode,
     )
     try:
@@ -557,7 +452,6 @@ async def stream_timeline_sessions(
         None,
         description="Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present.",
     ),
-    mode: Optional[str] = Query("lexical", description="Search mode: lexical|semantic|hybrid. Default: lexical."),
     context_mode: str = Query("forensic", description="Context projection mode: forensic|active_context"),
     skip_initial_replay: bool = Query(
         False,
@@ -566,7 +460,7 @@ async def stream_timeline_sessions(
     caller: Caller = Depends(get_current_browser_caller_short_lived),
 ) -> EventSourceResponse:
     try:
-        validate_timeline_stream_contract(query=query, sort=sort, mode=mode)
+        validate_timeline_stream_contract(query=query, sort=sort)
     except SessionListingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
@@ -585,7 +479,6 @@ async def stream_timeline_sessions(
         offset=offset,
         sort=sort,
         include_hidden=include_hidden,
-        mode=mode,
         context_mode=context_mode,
     )
 
@@ -645,7 +538,6 @@ async def list_timeline_session_summaries(
         limit=effective_limit,
         offset=offset,
         sort=None,
-        mode="lexical",
         context_mode="forensic",
     )
     if query:
@@ -754,7 +646,6 @@ async def get_timeline_filters(
                 limit=100,
                 offset=offset,
                 sort=None,
-                mode="lexical",
                 context_mode="forensic",
             ),
             owner_id=_browser_owner_id(current_user),

@@ -27,8 +27,8 @@ class TimelineStreamRequest(Protocol):
     async def is_disconnected(self) -> bool: ...
 
 
-def validate_timeline_stream_contract(*, query: str | None, sort: str | None, mode: str | None) -> None:
-    if _stream_supports_preflight(query=query, sort=sort, mode=mode):
+def validate_timeline_stream_contract(*, query: str | None, sort: str | None) -> None:
+    if _stream_supports_preflight(query=query, sort=sort):
         return
     raise SessionListingError(
         400,
@@ -44,6 +44,6 @@ def _effective_stream_sort(query: str | None, sort: str | None) -> str:
     return sort or ("relevance" if query else "recency")
 
 
-def _stream_supports_preflight(*, query: str | None, sort: str | None, mode: str | None) -> bool:
+def _stream_supports_preflight(*, query: str | None, sort: str | None) -> bool:
     effective_sort = _effective_stream_sort(query, sort)
-    return query is None and mode in (None, "lexical") and effective_sort == "recency"
+    return query is None and effective_sort == "recency"

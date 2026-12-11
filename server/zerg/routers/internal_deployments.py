@@ -752,7 +752,6 @@ async def _served_reads(probe_session: Any) -> str:
         limit=20,
         offset=0,
         sort=None,
-        mode="lexical",
         context_mode="forensic",
     )
     with _timed_stage("served_timeline"):

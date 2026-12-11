@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
@@ -20,6 +19,11 @@ import zerg.routers.agents_search as agents_search
 import zerg.routers.timeline as timeline_router
 import zerg.services.live_catalog_timeline as live_catalog_timeline
 import zerg.services.runtime_admission as runtime_admission_module
+from tests_lite._session_search_fakes import install_session_search
+from tests_lite._session_search_fakes import make_match
+from tests_lite._session_search_fakes import make_session
+from tests_lite._session_search_fakes import new_ids
+from tests_lite._session_search_fakes import run_search
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import initialize_catalog_schema
 from zerg.catalogd.state_writer import read_typed_session_heads
@@ -47,8 +51,6 @@ from zerg.services.live_catalog_timeline import project_catalog_sessions_snapsho
 from zerg.services.live_catalog_timeline import project_catalog_timeline_snapshot
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.session_runtime import RuntimeEventIngest
-from zerg.services.session_views import RecallMatch
-from zerg.services.session_views import SessionResponse
 from zerg.services.timeline_session_listing import TimelineSessionListParams
 
 
@@ -66,7 +68,6 @@ def _params(**overrides):
         "limit": 20,
         "offset": 0,
         "sort": None,
-        "mode": "lexical",
         "context_mode": "forensic",
     }
     values.update(overrides)
@@ -548,7 +549,7 @@ def test_canonical_detail_requires_owner_scope_before_catalog_read(monkeypatch):
 @pytest.mark.asyncio
 async def test_storage_v2_browser_search_reports_lexical_rebuild_coverage(monkeypatch):
     async def search_matches(**_kwargs):
-        return [], ["lexical"]
+        return agents_search.SessionSearchPage(sessions=[], lanes=["lexical"], degraded=[])
 
     async def coverage(**_kwargs):
         return {
@@ -558,7 +559,7 @@ async def test_storage_v2_browser_search_reports_lexical_rebuild_coverage(monkey
             "lagging_sessions": 2,
         }
 
-    monkeypatch.setattr(timeline_router._search_router, "search_session_matches", search_matches)
+    monkeypatch.setattr(timeline_router._search_router, "search_sessions", search_matches)
     monkeypatch.setattr(timeline_router._search_router, "read_search_coverage", coverage)
 
     result = await timeline_router._search_storage_v2_timeline(owner_id=7, params=_params(query="needle"))
@@ -574,229 +575,26 @@ async def test_storage_v2_browser_search_reports_lexical_rebuild_coverage(monkey
 
 
 @pytest.mark.asyncio
-async def test_storage_v2_browser_search_batches_catalog_hydration(monkeypatch):
-    session_ids = [uuid4() for _ in range(12)]
-    active = 0
-    maximum_active = 0
-    page_sizes: list[int] = []
-
-    async def search_rows(*, limit, **_kwargs):
-        # One bounded index walk, whatever the page size.
-        assert limit <= 200
-        return [
-            {
-                "session_id": str(session_id),
-                "content_snippet": "bounded hit",
-                "rank": float(index + 1),
-            }
-            for index, session_id in enumerate(session_ids)
-        ]
-
-    async def fake_to_thread(function, *args, **kwargs):
-        nonlocal active, maximum_active
-        active += 1
-        maximum_active = max(maximum_active, active)
-        await asyncio.sleep(0)
-        try:
-            return function(*args, **kwargs)
-        finally:
-            active -= 1
-
-    def read_sessions(requested, *, owner_id):
-        page_sizes.append(len(requested))
-        return [
-            (
-                SessionResponse.model_construct(
-                    id=str(session_id),
-                    user_hidden_from_timeline=False,
-                    environment="development",
-                    user_messages=1,
-                    timeline_anchor_at=datetime.now(timezone.utc),
-                    origin_label="cube",
-                    match_snippet=None,
-                    match_score=None,
-                ),
-                None,
-                "9",
-            )
-            for session_id in requested
-        ]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_rows)
-    monkeypatch.setattr(timeline_router, "read_live_catalog_sessions", read_sessions)
-    monkeypatch.setattr(timeline_router.asyncio, "to_thread", fake_to_thread)
-
-    result = await timeline_router._search_storage_v2_timeline(owner_id=7, params=_params(query="needle", limit=12))
-
-    assert result.total == 12
-    assert maximum_active == 1
-    assert page_sizes == [12]
-
-
-@pytest.mark.asyncio
-async def test_storage_v2_browser_search_semantic_mode_runs_only_the_dense_lane(monkeypatch):
-    session_id = uuid4()
-    calls: list[str] = []
-
-    async def search_rows(**_kwargs):
-        calls.append("lexical")
-        return []
-
-    async def semantic_matches(**kwargs):
-        calls.append("dense")
-        return [RecallMatch(session_id=str(session_id), chunk_index=0, score=0.9, evidence="a paraphrase")]
-
-    def read_sessions(requested, *, owner_id):
-        return [
-            (
-                SessionResponse.model_construct(
-                    id=str(session_id),
-                    user_hidden_from_timeline=False,
-                    environment="development",
-                    user_messages=1,
-                    timeline_anchor_at=datetime.now(timezone.utc),
-                    origin_label="cube",
-                    match_snippet=None,
-                    match_score=None,
-                ),
-                None,
-                "9",
-            )
-            for _session_id in requested
-        ]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_rows)
-    monkeypatch.setattr(agents_search, "_semantic_recall_matches", semantic_matches)
-    monkeypatch.setattr(timeline_router, "read_live_catalog_sessions", read_sessions)
-
-    result = await timeline_router._search_storage_v2_timeline(
-        owner_id=7,
-        params=_params(query="needle", mode="semantic"),
+async def test_storage_v2_browser_search_projects_the_one_search_as_cards(monkeypatch):
+    shared, dense_only = new_ids(2)
+    install_session_search(
+        monkeypatch,
+        lexical=[make_match(shared, evidence="lex")],
+        dense=[make_match(dense_only, evidence="dense")],
     )
 
-    # A request that named one lane must not run the other, or "finds by
-    # meaning" is just keyword search wearing a different label.
-    assert calls == ["dense"]
-    assert result.lanes == ["dense"]
-    assert result.sessions[0].head.match_snippet == "a paraphrase"
+    async def no_coverage(**_kwargs):
+        return None
 
+    monkeypatch.setattr(timeline_router._search_router, "read_search_coverage", no_coverage)
 
-@pytest.mark.asyncio
-async def test_storage_v2_browser_search_hybrid_fuses_both_lanes(monkeypatch):
-    lexical_only = uuid4()
-    shared = uuid4()
-    dense_only = uuid4()
+    result = await timeline_router._search_storage_v2_timeline(owner_id=7, params=_params(query="needle", limit=1, offset=1))
 
-    async def search_rows(**_kwargs):
-        return [
-            {"session_id": str(lexical_only), "content_snippet": "lex", "rank": 1.0},
-            {"session_id": str(shared), "content_snippet": "lex", "rank": 2.0},
-        ]
-
-    async def semantic_matches(**_kwargs):
-        return [
-            RecallMatch(session_id=str(shared), chunk_index=0, score=0.9, evidence="dense"),
-            RecallMatch(session_id=str(dense_only), chunk_index=0, score=0.8, evidence="dense"),
-        ]
-
-    def read_sessions(requested, *, owner_id):
-        return [
-            (
-                SessionResponse.model_construct(
-                    id=str(session_id),
-                    user_hidden_from_timeline=False,
-                    environment="development",
-                    user_messages=1,
-                    timeline_anchor_at=datetime.now(timezone.utc),
-                    origin_label="cube",
-                    match_snippet=None,
-                    match_score=None,
-                ),
-                None,
-                "9",
-            )
-            for session_id in requested
-        ]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_rows)
-    monkeypatch.setattr(agents_search, "_semantic_recall_matches", semantic_matches)
-    monkeypatch.setattr(timeline_router, "read_live_catalog_sessions", read_sessions)
-
-    result = await timeline_router._search_storage_v2_timeline(
-        owner_id=7,
-        params=_params(query="needle", mode="hybrid"),
-    )
-
+    # Offset pages the ranked cards; total counts every visible hit.
     assert result.lanes == ["lexical", "dense"]
-    assert result.degraded == []
-    # Agreement outranks either lane's solo hits, and every ranked id survives.
-    assert [card.head.id for card in result.sessions] == [str(shared), str(lexical_only), str(dense_only)]
-
-
-@pytest.mark.asyncio
-async def test_storage_v2_browser_search_hybrid_reports_a_dead_lane(monkeypatch):
-    session_id = uuid4()
-
-    async def search_rows(**_kwargs):
-        return [{"session_id": str(session_id), "content_snippet": "lex", "rank": 1.0}]
-
-    async def semantic_matches(**_kwargs):
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "search_unavailable", "message": "The derived search index is unavailable."},
-        )
-
-    def read_sessions(requested, *, owner_id):
-        return [
-            (
-                SessionResponse.model_construct(
-                    id=str(session_id),
-                    user_hidden_from_timeline=False,
-                    environment="development",
-                    user_messages=1,
-                    timeline_anchor_at=datetime.now(timezone.utc),
-                    origin_label="cube",
-                    match_snippet=None,
-                    match_score=None,
-                ),
-                None,
-                "9",
-            )
-            for _session_id in requested
-        ]
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_rows)
-    monkeypatch.setattr(agents_search, "_semantic_recall_matches", semantic_matches)
-    monkeypatch.setattr(timeline_router, "read_live_catalog_sessions", read_sessions)
-
-    result = await timeline_router._search_storage_v2_timeline(
-        owner_id=7,
-        params=_params(query="needle", mode="hybrid"),
-    )
-
-    # A half-served hybrid is a result the caller can judge; the same request
-    # must never come back looking like a complete two-lane answer.
-    assert result.lanes == ["lexical"]
-    assert [failure.lane for failure in result.degraded] == ["dense"]
-    assert result.degraded[0].code == "search_unavailable"
-    assert result.total == 1
-
-
-@pytest.mark.asyncio
-async def test_storage_v2_browser_search_rejects_an_unknown_mode(monkeypatch):
-    async def search_rows(**_kwargs):
-        pytest.fail("an unknown mode must not reach the index")
-
-    monkeypatch.setattr(agents_search, "search_storage_v2_rows", search_rows)
-
-    with pytest.raises(HTTPException) as raised:
-        await timeline_router._search_storage_v2_timeline(
-            owner_id=7,
-            params=_params(query="needle", mode="fuzzy"),
-        )
-
-    assert raised.value.status_code == 422
-    assert raised.value.detail["code"] == "search_mode_unknown"
+    assert result.total == 2
+    assert [card.head.id for card in result.sessions] == [dense_only]
+    assert result.sessions[0].head.match_snippet == "dense"
 
 
 def test_canonical_timeline_projects_all_rows_at_snapshot_commit(monkeypatch):
@@ -2467,13 +2265,6 @@ def test_live_catalog_timeline_returns_typed_archive_requirement_for_search(tmp_
         list_live_catalog_timeline(params=_params(query="sqlite"), owner_id=1)
 
 
-def test_live_catalog_timeline_ignores_search_mode_without_query(tmp_path):
-    # mode=hybrid with no query is an ordinary list request; it must not be
-    # rejected as a search (regression: web client sends mode without query).
-    with pytest.raises(CatalogReadError):
-        list_live_catalog_timeline(params=_params(mode="hybrid"), owner_id=None)
-
-
 def test_live_catalog_machine_list_reuses_bounded_projection(tmp_path):
     engine = make_live_engine(f"sqlite:///{tmp_path / 'live.db'}")
     initialize_catalog_schema(engine)
@@ -3158,6 +2949,14 @@ def test_live_catalog_timeline_reconnect_across_restart_replays_the_page(monkeyp
     assert [event["event"] for event in events if event["event"].startswith("session_")] == ["session_upsert"]
 
 
+async def _no_dense(**_kwargs):
+    return []
+
+
+def _read_visible(requested, *, owner_id):
+    return [(make_session(session_id), None, "9") for session_id in requested]
+
+
 @pytest.mark.asyncio
 async def test_lexical_session_search_ranks_strong_bm25_and_title_matches_first(monkeypatch):
     # bm25() is negative and more negative is stronger. Searchd returns rows in
@@ -3185,21 +2984,11 @@ async def test_lexical_session_search_ranks_strong_bm25_and_title_matches_first(
     monkeypatch.setattr(agents_search, "get_searchd_client", lambda: _Searchd())
     monkeypatch.setattr(agents_search, "_session_title_search", titles)
 
-    matches, lanes = await agents_search.search_session_matches(
-        owner_id=7,
-        query="nomad",
-        project=None,
-        provider=None,
-        environment=None,
-        days_back=None,
-        include_test=False,
-        include_automation=False,
-        mode="lexical",
-        limit=10,
-        timeout_seconds=5.0,
-        degraded=[],
-    )
+    monkeypatch.setattr(agents_search, "_semantic_recall_matches", _no_dense)
+    monkeypatch.setattr(agents_search, "read_live_catalog_sessions", _read_visible)
 
-    assert lanes == ["lexical"]
-    assert [match.session_id for match in matches] == [titled, weak, title_only, strong]
-    assert matches[0].evidence == "titled hit"
+    page = await run_search(query="nomad", days_back=None)
+    matches = page.sessions
+
+    assert [session.id for session in matches] == [titled, weak, title_only, strong]
+    assert matches[0].match_snippet == "titled hit"

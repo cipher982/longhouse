@@ -59,12 +59,13 @@ tools:
       follow a hit with tail(session_id, roles="user,assistant") to read it. A zero-result
       response carries a `coverage` block naming the indexed session count, providers,
       and date range that were actually searched — read it before concluding anything is
-      absent, and never report absence from a 503. For search by meaning, use recall.
+      absent, and never report absence from a 503. Matches by keyword and by meaning. Use recall
+      when you want the matching passage itself rather than the session.
     properties:
       query: {type: string, description: Text to match in session content. Omit or leave blank to list recent sessions by last activity.}
       project: {type: string, description: "Optional project filter, e.g. g55"}
       provider: {type: string, description: Optional provider filter}
-      days_back: {type: integer, minimum: 1, maximum: 90, description: "Days to look back. With a query, omit to search all history; without one, omit for the recent 14 days."}
+      days_back: {type: integer, minimum: 1, maximum: 3650, description: "Days to look back. With a query, omit to search all history; without one, omit for the recent 14 days."}
       limit: {type: integer, default: 10, minimum: 1, maximum: 100}
       include_automation: {type: boolean, default: false, description: "Include Hatch and background automation sessions (hidden by default)."}
     required: []
@@ -82,7 +83,7 @@ tools:
       query: {type: string, description: "What you are looking for, in natural language."}
       project: {type: string, description: "Optional project filter, e.g. g55"}
       provider: {type: string, description: Optional provider filter}
-      since_days: {type: integer, default: 90, minimum: 1, maximum: 365}
+      since_days: {type: integer, minimum: 1, maximum: 3650, description: "Days to look back. Omit to search all history."}
       max_results: {type: integer, default: 5, minimum: 1, maximum: 10}
       mode: {type: string, enum: [auto, lexical, semantic], default: auto, description: "Which lanes to search. Prefer auto: it fuses both and degrades to whichever is available."}
       include_automation: {type: boolean, default: false, description: "Include Hatch and background automation sessions in recall results."}

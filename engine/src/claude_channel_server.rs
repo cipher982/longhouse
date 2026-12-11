@@ -593,14 +593,14 @@ async fn call_coordination_tool(id: Value, params: Option<&Value>, state: &Bridg
             }
             // Omitted days_back means all history for a query and the recent
             // window for a listing; the API applies that. A given value is
-            // clamped to the archive's 90-day cap rather than forwarded as a 422.
+            // clamped to the route's bounds rather than forwarded as a 422.
             if arguments
                 .get("days_back")
                 .is_some_and(|value| !value.is_null())
             {
                 request = request.query(&[(
                     "days_back",
-                    clamp_i64(arguments.get("days_back"), 14, 1, 90).to_string(),
+                    clamp_i64(arguments.get("days_back"), 14, 1, 3650).to_string(),
                 )]);
             }
             if arguments
@@ -646,15 +646,20 @@ async fn call_coordination_tool(id: Value, params: Option<&Value>, state: &Bridg
             {
                 request = request.query(&[("include_automation", "true")]);
             }
-            request
-                .query(&[(
+            // Omitted since_days means all indexed history; the API applies it.
+            if arguments
+                .get("since_days")
+                .is_some_and(|value| !value.is_null())
+            {
+                request = request.query(&[(
                     "since_days",
-                    clamp_i64(arguments.get("since_days"), 90, 1, 365).to_string(),
-                )])
-                .query(&[(
-                    "max_results",
-                    clamp_i64(arguments.get("max_results"), 5, 1, 10).to_string(),
-                )])
+                    clamp_i64(arguments.get("since_days"), 365, 1, 3650).to_string(),
+                )]);
+            }
+            request.query(&[(
+                "max_results",
+                clamp_i64(arguments.get("max_results"), 5, 1, 10).to_string(),
+            )])
         }
         "recall_context" => {
             let Some(result_ref) = arguments

@@ -5,7 +5,7 @@
   "tools": [
     {
       "name": "search_sessions",
-      "description": "Find past sessions by transcript content, or list recent sessions when query is omitted. Use this to recover earlier work before asking the user to redo it. Omit query to list the most recently active sessions (project/provider/days_back/limit still apply) — no need to guess search terms. Returns sessions, not event text; follow a hit with tail(session_id, roles=\"user,assistant\") to read it. A zero-result response carries a `coverage` block naming the indexed session count, providers, and date range that were actually searched — read it before concluding anything is absent, and never report absence from a 503. For search by meaning, use recall.",
+      "description": "Find past sessions by transcript content, or list recent sessions when query is omitted. Use this to recover earlier work before asking the user to redo it. Omit query to list the most recently active sessions (project/provider/days_back/limit still apply) — no need to guess search terms. Returns sessions, not event text; follow a hit with tail(session_id, roles=\"user,assistant\") to read it. A zero-result response carries a `coverage` block naming the indexed session count, providers, and date range that were actually searched — read it before concluding anything is absent, and never report absence from a 503. Matches by keyword and by meaning. Use recall when you want the matching passage itself rather than the session.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -24,7 +24,7 @@
           "days_back": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 90,
+            "maximum": 3650,
             "description": "Days to look back. With a query, omit to search all history; without one, omit for the recent 14 days."
           },
           "limit": {
@@ -61,9 +61,9 @@
           },
           "since_days": {
             "type": "integer",
-            "default": 90,
             "minimum": 1,
-            "maximum": 365
+            "maximum": 3650,
+            "description": "Days to look back. Omit to search all history."
           },
           "max_results": {
             "type": "integer",

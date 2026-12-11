@@ -23,7 +23,6 @@ export interface SessionsUrlState {
   // default recent window. An explicit value always narrows either one.
   daysBack: number | null;
   searchQuery: string;
-  aiSearch: boolean;
   sortOrder: SortOrder;
   limit: number;
 }
@@ -43,12 +42,6 @@ export function parsePositiveIntParam(
 export function readSessionsUrlState(
   searchParams: URLSearchParams,
 ): SessionsUrlState {
-  const mode = searchParams.get("mode");
-  const aiSearch =
-    mode === "hybrid" ||
-    mode === "semantic" ||
-    mode === "smart" ||
-    searchParams.get("semantic") === "1";
   const deviceId =
     searchParams.get("device_id") || searchParams.get("environment") || "";
 
@@ -65,7 +58,6 @@ export function readSessionsUrlState(
       ? parsePositiveIntParam(searchParams.get("days_back"), DEFAULT_DAYS_BACK)
       : null,
     searchQuery: searchParams.get("query") || "",
-    aiSearch,
     sortOrder:
       searchParams.get("sort") === "recent" ? "recent" : DEFAULT_SORT_ORDER,
     limit: parsePositiveIntParam(
@@ -87,7 +79,6 @@ export function buildSessionsSearchParams(
   if (state.deviceId) params.set("device_id", state.deviceId);
   if (state.daysBack !== null) params.set("days_back", String(state.daysBack));
   if (state.searchQuery) params.set("query", state.searchQuery);
-  if (state.aiSearch) params.set("mode", "hybrid");
   if (state.searchQuery && state.sortOrder !== DEFAULT_SORT_ORDER)
     params.set("sort", state.sortOrder);
   if (!state.hideAutonomous) params.set("hide_autonomous", "false");

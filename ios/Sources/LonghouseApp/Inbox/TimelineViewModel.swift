@@ -6,7 +6,6 @@ protocol TimelineSessionsClient: Sendable {
     func recentSessions(limit: Int, deviceId: String?) async throws -> [SessionSummary]
     func searchSessions(
         query: String,
-        lane: TimelineSearchLane,
         daysBack: Int?,
         limit: Int,
         deviceId: String?
@@ -61,9 +60,6 @@ enum TimelineSearchState: Equatable {
 final class TimelineViewModel: ObservableObject {
     @Published private(set) var state: TimelineLoadState = .initial
     @Published private(set) var searchState: TimelineSearchState = .idle
-    /// Which lane produced ``searchState``'s results. Nil before the server has
-    /// been asked, and cleared whenever the query changes.
-    @Published private(set) var searchLane: TimelineSearchLane?
     @Published private(set) var connectivity = TimelineConnectivityState()
     @Published private(set) var connectivityNow = Date()
     /// True while a foreground or stale-cache refresh is in flight so Hearth
@@ -94,7 +90,6 @@ final class TimelineViewModel: ObservableObject {
     private var searchGeneration: UInt64 = 0
     private var searchTask: Task<Void, Never>?
     private var lastSearchQuery: String?
-    private var lastSearchLane: TimelineSearchLane?
     private let apiFactory: (String) -> TimelineSessionsClient?
     private let streamFactory: (URL, Int, String?) -> TimelineSessionsStreamSource
     private let deviceId: String?
@@ -195,7 +190,6 @@ final class TimelineViewModel: ObservableObject {
         searchGeneration &+= 1
         searchTask?.cancel()
         searchTask = nil
-        searchLane = nil
         searchState = .idle
     }
 
@@ -204,7 +198,7 @@ final class TimelineViewModel: ObservableObject {
     /// Returns immediately; the work runs in ``searchTask`` so a keystroke can
     /// cancel it, and so the caller's button press never blocks the UI. The
     /// timeline keeps its own rows for the whole duration of this call.
-    func searchRemote(query: String, lane: TimelineSearchLane, using appState: AppState) {
+    func searchRemote(query: String, using appState: AppState) {
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else {
             cancelRemoteSearch()
@@ -214,8 +208,6 @@ final class TimelineViewModel: ObservableObject {
         searchGeneration &+= 1
         let generation = searchGeneration
         lastSearchQuery = normalized
-        lastSearchLane = lane
-        searchLane = lane
         searchState = .loading
 
         searchTask = Task { [weak self] in
@@ -227,7 +219,6 @@ final class TimelineViewModel: ObservableObject {
             do {
                 let sessions = self.scopedSessions(try await api.searchSessions(
                     query: normalized,
-                    lane: lane,
                     daysBack: self.searchDaysBack,
                     limit: self.searchLimit,
                     deviceId: self.deviceId
@@ -254,11 +245,11 @@ final class TimelineViewModel: ObservableObject {
         await searchTask?.value
     }
 
-    /// Repeat the last lane for the last query, so a retry after a failure or a
-    /// pull-to-refresh does not silently change what is being asked.
+    /// Repeat the last query, so a retry after a failure or a pull-to-refresh
+    /// does not silently change what is being asked.
     func retrySearch(using appState: AppState) {
-        guard let query = lastSearchQuery, let lane = lastSearchLane else { return }
-        searchRemote(query: query, lane: lane, using: appState)
+        guard let query = lastSearchQuery else { return }
+        searchRemote(query: query, using: appState)
     }
 
     func refresh(using appState: AppState, reloadWidget: Bool = false, force: Bool = false) async {

@@ -821,9 +821,3 @@ extension APITimelineSessionCardResponse {
         )
     }
 }
-
-extension APISessionResponse {
-    var searchSessionSummary: SessionSummary {
-        sessionSummary(headOriginLabel: originLabel)
-    }
-}

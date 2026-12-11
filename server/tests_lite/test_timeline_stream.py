@@ -46,13 +46,13 @@ class _ConnectedRequest:
 
 
 @pytest.mark.parametrize(
-    ("query", "sort", "mode"),
+    ("query", "sort"),
     [
-        ("thread-card-needle", None, "lexical"),
-        (None, None, "hybrid"),
+        ("thread-card-needle", None),
+        (None, "relevance"),
     ],
 )
-def test_timeline_stream_rejects_non_threaded_query_contracts(tmp_path, query, sort, mode):
+def test_timeline_stream_rejects_non_threaded_query_contracts(tmp_path, query, sort):
     session_local = _make_db(tmp_path, "timeline_stream_reject_contract.db")
     now = datetime.now(timezone.utc)
 
@@ -79,7 +79,6 @@ def test_timeline_stream_rejects_non_threaded_query_contracts(tmp_path, query, s
                     limit=20,
                     offset=0,
                     sort=sort,
-                    mode=mode,
                     context_mode="forensic",
                 )
             )
