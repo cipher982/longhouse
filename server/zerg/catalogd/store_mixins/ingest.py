@@ -80,6 +80,7 @@ from zerg.provider_contract.session_visibility_policy import evaluate_origin_vis
 from zerg.provider_contract.session_visibility_policy import primary_worker_only_clause
 from zerg.storage_v2.contracts import EnvelopeIdentity
 from zerg.storage_v2.contracts import envelope_id as compute_envelope_id
+from zerg.storage_v2.row_identity import primary_source
 from zerg.storage_v2.turn_state import EMPTY_TURN_STATE
 from zerg.storage_v2.turn_state import decode_turn_json
 from zerg.storage_v2.turn_state import encode_turn_json
@@ -300,6 +301,12 @@ def _render_append(
         return "source_replaced"
     previous_last = existing_generation["last_order_key"]
     first = render_manifest["first_order_key"]
+    # A row outside the session's primary source is served under an id that
+    # names its source, or folded into the primary row it copies, and only a
+    # read decides which (zerg.storage_v2.row_identity).
+    primary = primary_source(existing_generation["first_order_key"])
+    if first is not None and primary is not None and primary_source(first) != primary:
+        return "secondary_source"
     # A render with no rows appends nothing, which is still an append.
     if first is not None and previous_last is not None and (first == previous_last or _maximum_order_key(previous_last, first) != first):
         return "out_of_order"

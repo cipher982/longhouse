@@ -2456,7 +2456,13 @@ class StorageMixin:
             )
             rows: list[Any] = []
             decode: set[str] = set()
+            first_order_key = None
             if deleted is None and generation_id is not None:
+                # The served id of a turn depends on whether it sits in the
+                # session's primary source (zerg.storage_v2.row_identity).
+                first_order_key = connection.execute(
+                    select(RenderGeneration.__table__.c.first_order_key).where(RenderGeneration.__table__.c.generation_id == generation_id)
+                ).scalar_one_or_none()
                 # One narrow pass over the generation decides which rows are
                 # needed; only those are read in full.
                 outline = connection.execute(
@@ -2506,6 +2512,7 @@ class StorageMixin:
                 # A retired shadow keeps its row; the caller resolves its alias.
                 "retired": session_row is not None and "retired" in {session_row["raw_state"], session_row["render_state"]},
                 "generation_id": generation_id,
+                "first_order_key": first_order_key,
                 "objects": [
                     {
                         "object_id": str(row["object_id"]),

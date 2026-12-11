@@ -100,6 +100,11 @@ from zerg.storage_v2.render_objects import RenderObjectValidationError
 from zerg.storage_v2.render_objects import RenderRecord
 from zerg.storage_v2.render_objects import decode_render_object
 from zerg.storage_v2.render_objects import encode_render_object
+from zerg.storage_v2.row_identity import ReadCopies
+from zerg.storage_v2.row_identity import Source
+from zerg.storage_v2.row_identity import name_repeats
+from zerg.storage_v2.row_identity import primary_source
+from zerg.storage_v2.row_identity import served_row_id
 from zerg.storage_v2.tool_starts import superseded_tool_start_ids
 from zerg.utils import fast_json
 from zerg.utils.server_timing import ServerTimingRecorder
@@ -1908,6 +1913,15 @@ async def _commit_admitted_envelope(
         raise _http_error(status.HTTP_422_UNPROCESSABLE_ENTITY, "invalid_envelope", str(exc)) from exc
 
 
+def _time_edge_order_key(order_time_us: int, *, anchor: str) -> tuple[int, str, str, str, str, int, int]:
+    """An order key just outside every row at ``order_time_us``: before them for a start read, after them for a tail read.
+
+    Every row has a non-empty machine id, so ``(t, "", ...)`` sorts before all
+    rows at time t and ``(t + 1, "", ...)`` after them.
+    """
+    return (order_time_us if anchor == "start" else order_time_us + 1, "", "", "", "", 0, 0)
+
+
 def _cursor_order_key(cursor: RenderDetailCursor) -> tuple[int, str, str, str, str, int, int]:
     return (
         cursor.order_time_us,
@@ -1990,7 +2004,15 @@ def _render_event_wire(
     record: RenderRecord,
     *,
     interaction_kind: str | None = None,
+    primary: Source | None = None,
 ) -> dict[str, object]:
+    """One render record as the reader serves it.
+
+    ``event_id`` is the engine id the server joins facts, receipts and
+    branches by; ``served_id`` is the id clients key the row by, which names
+    the source for rows outside the session's primary one
+    (``zerg.storage_v2.row_identity``). ``primary`` None serves engine ids.
+    """
     spec = decoded.spec
     try:
         seconds, microseconds = divmod(record.order_time_us, 1_000_000)
@@ -2017,6 +2039,7 @@ def _render_event_wire(
         content_text = provider_notification_display_text(spec.provider, content_text) or content_text
     return {
         "event_id": record.event_id,
+        "served_id": served_row_id(record.event_id, machine_id=spec.machine_id, opaque_source_id=spec.opaque_source_id, primary=primary),
         "cursor": render_detail_cursor_token(cursor),
         "timestamp": timestamp,
         "role": role,
@@ -2591,7 +2614,15 @@ async def _read_storage_v2_session_events_page_admitted(
             "catalog_unavailable",
             "The session catalog is temporarily unavailable.",
         )
-    cursor_order_key = json.dumps(_cursor_order_key(decoded_cursor), separators=(",", ":")) if decoded_cursor is not None else None
+    # The manifest window reaches every object holding a row at the cursor's
+    # time: copies of one record share its time, and the read folds a copy
+    # only when it holds the primary row too (zerg.storage_v2.row_identity).
+    # Rows are still served strictly past the cursor.
+    cursor_order_key = (
+        json.dumps(_time_edge_order_key(decoded_cursor.order_time_us, anchor=anchor), separators=(",", ":"))
+        if decoded_cursor is not None
+        else None
+    )
     retain_product_metrics = timing is not None and timing.product_surface is not None
     try:
         with timing.span("render_manifest"):
@@ -2663,6 +2694,7 @@ async def _read_storage_v2_session_events_page_admitted(
             "Abandoned event counts require verified semantic repair of this render generation.",
             headers={"Retry-After": "60"},
         )
+    primary = primary_source(generation.get("first_order_key"))
     try:
         generation_id = UUID(str(generation["generation_id"]))
         total = int(generation["event_count"])
@@ -2798,6 +2830,8 @@ async def _read_storage_v2_session_events_page_admitted(
     claude_generation = False
     claude_branch_records: list[tuple[tuple[int, str, str, str, str, int, int], RenderRecord]] = []
     claude_semantic_event_ids: set[str] = set()
+    # Every record the read decodes, the page's or not: what a copy is recognised by.
+    copies = ReadCopies(primary)
     next_object_index = 0
     cursor_key = _cursor_order_key(decoded_cursor) if decoded_cursor is not None else None
     object_read_duration_ms = 0.0
@@ -2830,6 +2864,7 @@ async def _read_storage_v2_session_events_page_admitted(
                     raise ValueError("render object does not match its catalog manifest")
                 for record in spec.records:
                     key = _render_record_order_key(decoded, record)
+                    copies.see(machine_id=spec.machine_id, opaque_source_id=spec.opaque_source_id, event_id=record.event_id, key=key)
                     if claude_generation:
                         claude_branch_records.append((key, record))
                     # Reads never open raw: the object's stored kind is served
@@ -2866,6 +2901,7 @@ async def _read_storage_v2_session_events_page_admitted(
                                 decoded,
                                 record,
                                 interaction_kind=interaction_kind,
+                                primary=primary,
                             )
                         except ValueError:
                             # One unserializable row must not cost the reader
@@ -2888,21 +2924,27 @@ async def _read_storage_v2_session_events_page_admitted(
             if next_object_index >= len(objects):
                 # The stop checks below read the next unread descriptor.
                 await fetch_more_objects()
+            # The page is counted without copies of primary rows: once the read
+            # stops, every row of the boundary timestamps is in, so the fold
+            # is exact for the rows the page serves.
+            served_events = copies.fold(ordered_events)
             if claude_generation and anchor == "tail":
-                visible_events = ordered_events
+                visible_events = served_events
                 if branch_mode == "head":
                     seen_abandoned_ids = _claude_abandoned_event_ids(claude_branch_records)
-                    visible_events = [(key, wire) for key, wire in ordered_events if wire.get("event_id") not in seen_abandoned_ids]
+                    visible_events = [(key, wire) for key, wire in served_events if wire.get("event_id") not in seen_abandoned_ids]
                 if len(visible_events) >= limit:
                     cutoff = visible_events[-limit][0]
-                    if next_object_index >= len(objects) or _manifest_last_key(objects[next_object_index]) < cutoff:
+                    # Whole timestamps: a copy and the row it copies share one.
+                    if next_object_index >= len(objects) or _manifest_last_key(objects[next_object_index])[0] < cutoff[0]:
                         break
-            elif not claude_generation and len(ordered_events) > limit:
-                cutoff = ordered_events[limit][0] if anchor == "start" else ordered_events[-limit - 1][0]
+            elif not claude_generation and len(served_events) > limit:
+                cutoff = served_events[limit][0] if anchor == "start" else served_events[-limit - 1][0]
+                # Whole timestamps: a copy and the row it copies share one.
                 if (
                     next_object_index >= len(objects)
-                    or (anchor == "start" and _manifest_first_key(objects[next_object_index]) > cutoff)
-                    or (anchor == "tail" and _manifest_last_key(objects[next_object_index]) < cutoff)
+                    or (anchor == "start" and _manifest_first_key(objects[next_object_index])[0] > cutoff[0])
+                    or (anchor == "tail" and _manifest_last_key(objects[next_object_index])[0] < cutoff[0])
                 ):
                     break
     except RenderObjectWorkerBusy as exc:
@@ -2942,6 +2984,7 @@ async def _read_storage_v2_session_events_page_admitted(
     superseded_starts = superseded_tool_start_ids(wire for _, wire in ordered_events)
     if superseded_starts:
         ordered_events = [(key, wire) for key, wire in ordered_events if wire.get("event_id") not in superseded_starts]
+    ordered_events = name_repeats(copies.fold(ordered_events), session_id=session_id)
 
     page = ordered_events[:limit] if anchor == "start" else ordered_events[-limit:]
     has_more = len(ordered_events) > limit or next_object_index < len(objects) or objects_truncated

@@ -33,6 +33,9 @@ from zerg.storage_v2.branching import infers_branches_from_parent_links
 from zerg.storage_v2.branching import superseded_user_event_ids
 from zerg.storage_v2.render_objects import RenderObjectCorruptError
 from zerg.storage_v2.render_objects import aggregate_render_object
+from zerg.storage_v2.row_identity import Source
+from zerg.storage_v2.row_identity import primary_source
+from zerg.storage_v2.row_identity import served_row_id
 
 _CATALOG_TIMEOUT_SECONDS = 5.0
 _PREVIEW_CHARS = 500
@@ -61,10 +64,30 @@ def build_turns(
     *,
     infer_parent_branches: bool,
     branch_mode: str = "head",
+    primary: Source | None = None,
 ) -> list[dict[str, object]]:
-    """Turn rows from user-record entries, applying the transcript's branch rule and fragment merge."""
+    """Turn rows from user-record entries, applying the transcript's branch rule, fragment merge and served ids.
+
+    A turn carries the id its row is served under: a turn outside the
+    session's ``primary`` source names its source, and a copy (a primary
+    turn's engine id at its time, or one source's turn written twice) is the
+    turn it copies (``zerg.storage_v2.row_identity``).
+    """
 
     ordered = sorted(entries, key=lambda entry: tuple(entry["order_key"]))  # type: ignore[arg-type]
+    served_ids: dict[int, str] = {}
+    primary_turns: set[tuple[str, int]] = set()
+    for entry in ordered:
+        order_key = entry["order_key"]
+        served = served_row_id(
+            str(entry["event_id"]),
+            machine_id=str(order_key[1]),  # type: ignore[index]
+            opaque_source_id=str(order_key[3]),  # type: ignore[index]
+            primary=primary,
+        )
+        served_ids[id(entry)] = served
+        if served == str(entry["event_id"]):
+            primary_turns.add((served, int(order_key[0])))  # type: ignore[index]
     superseded: set[str] = set()
     if infer_parent_branches:
         superseded = superseded_user_event_ids(
@@ -72,12 +95,18 @@ def build_turns(
             for entry in ordered
         )
     turns: list[dict[str, object]] = []
+    seen: set[tuple[str, int]] = set()
     for entry in ordered:
         if entry.get("turn") is not True:
             continue
-        event_id = str(entry["event_id"])
-        if branch_mode == "head" and (entry.get("branch_kind") == "abandoned" or event_id in superseded):
+        engine_id = str(entry["event_id"])
+        if branch_mode == "head" and (entry.get("branch_kind") == "abandoned" or engine_id in superseded):
             continue
+        event_id = served_ids[id(entry)]
+        at = int(entry["order_key"][0])  # type: ignore[index]
+        if (event_id != engine_id and (engine_id, at) in primary_turns) or (event_id, at) in seen:
+            continue
+        seen.add((event_id, at))
         preview = entry.get("preview")
         if turns and _is_fragment_of(str(turns[-1]["event_id"]), event_id):
             # The timeline joins a prompt's blocks with a blank line
@@ -175,6 +204,7 @@ async def _decode_index_turns(
         entries,
         infer_parent_branches=any(infers_branches_from_parent_links(provider) for provider in providers),
         branch_mode=branch_mode,
+        primary=primary_source(index.get("first_order_key")),
     )
     return turns, (str(generation_id) if generation_id is not None else None), len(objects) - len(pending), decoded_objects, True
 

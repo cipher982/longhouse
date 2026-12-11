@@ -62,6 +62,7 @@ from zerg.services.transcript_lite import DETAIL_LITE
 from zerg.services.transcript_lite import DETAIL_MODES
 from zerg.services.transcript_lite import lite_workspace
 from zerg.storage_v2.contracts import decode_render_detail_cursor_token
+from zerg.storage_v2.row_identity import served_event_id
 from zerg.storage_v2.tool_starts import is_tool_start
 from zerg.storage_v2.tool_starts import running_tool_start_call_ids
 from zerg.utils.server_timing import ServerTimingRecorder
@@ -378,7 +379,7 @@ def _event_projection(
     machine: str | None = None,
     sleeps: list[tuple[datetime, datetime]] | None = None,
 ) -> dict[str, object]:
-    event_id = str(event["event_id"])
+    event_id = served_event_id(event)
     content_text, input_origin = served_user_text(event, input_origin)
     tool_call_id = str(event["tool_call_id"]) if event.get("tool_call_id") else None
     item_facts = event.get("item") if isinstance(event.get("item"), Mapping) else {}
@@ -663,7 +664,7 @@ def _workspace_envelope(
         machine_sleeps=machine_sleeps,
     )
     events = page.get("events") if page is not None else []
-    latest_event_id = str(events[-1]["event_id"]) if events else None
+    latest_event_id = served_event_id(events[-1]) if events else None
     fingerprint_payload = {
         "session_commit_seq": session_commit_seq,
         "storage_commit_seq": storage.get("commit_seq") if storage is not None else None,
@@ -1186,7 +1187,7 @@ def _page_items(
     hidden_positions = _queued_copies_of_delivered_notices(facts)
     if hidden_positions:
         hidden_ids = {
-            str(event["event_id"])
+            served_event_id(event)
             for event in events
             if event.get("interaction_kind") == "provider_notification" and _event_source_position(event) in hidden_positions
         }
@@ -1616,7 +1617,7 @@ async def _stitch_projection_page(
                 if idx == total_segments - 1:
                     focus_events = kept_events
                 if latest_event_id is None:
-                    latest_event_id = str(kept_events[-1]["event_id"])
+                    latest_event_id = served_event_id(kept_events[-1])
                 blocks_reversed.append(
                     _project_seg(idx, kept_events, seg_cursor=cur_cursor, seg_total=seg_total, seg_has_more=seg_has_more)
                 )
@@ -1771,7 +1772,7 @@ async def _stitch_projection_page(
             if kept_events:
                 if idx == total_segments - 1:
                     focus_events = kept_events
-                latest_event_id = str(kept_events[-1]["event_id"])
+                latest_event_id = served_event_id(kept_events[-1])
                 items.extend(_project_seg(idx, kept_events, seg_cursor=cur_cursor, seg_total=seg_total, seg_has_more=seg_has_more))
                 remaining -= len(kept_events)
 
@@ -1847,7 +1848,7 @@ def _stitched_workspace_envelope(
     latest_event_id = (
         str(page_meta.get("latest_event_id"))
         if isinstance(page_meta, Mapping) and page_meta.get("latest_event_id")
-        else (str(focus_events[-1]["event_id"]) if focus_events else None)
+        else (served_event_id(focus_events[-1]) if focus_events else None)
     )
     fingerprint_payload = {
         "session_commit_seq": focus_seg.session_commit_seq,
@@ -2473,7 +2474,7 @@ async def read_storage_v2_event_bodies(
         if event is None:
             return None
         return {
-            "id": str(event["event_id"]),
+            "id": served_event_id(event),
             "cursor": token,
             "content_text": served_user_text(event, None)[0],
             "tool_name": event.get("tool_name"),

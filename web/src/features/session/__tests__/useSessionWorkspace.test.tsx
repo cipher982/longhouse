@@ -278,6 +278,46 @@ describe("useSessionWorkspace", () => {
     expect(result.current.loadedEntryCount).toBe(2);
   });
 
+  it("never folds rows whose served ids differ, even when their engine ids match", () => {
+    // An Antigravity parent and two workers shipped into it all mint
+    // `antigravity-step-0-user`; the server names the workers' sources, so
+    // each prompt is its own row (transcript-revision-sync.md, "Row identity").
+    seedHookMocks(0);
+    const prompt = (id: string, second: number, text: string) => ({
+      kind: "event",
+      session_id: baseSession.id,
+      timestamp: new Date(Date.parse("2026-11-22T15:54:00.000Z") + second * 1_000).toISOString(),
+      event: { ...makeEvents(1)[0], id, role: "user", content_text: text },
+    });
+    const parent = prompt("antigravity-step-0-user", 0, "parent prompt");
+    const workerA = prompt("src-3c3ed4f1:antigravity-step-0-user", 10, "worker A task");
+    const workerB = prompt("src-a6d2b899:antigravity-step-0-user", 10, "worker B task");
+    const later = prompt("antigravity-step-4-user", 20, "parent follow-up");
+    agentSessionMocks.useAgentSessionProjectionInfinite.mockReturnValue({
+      data: {
+        pages: [
+          { page_offset: 0, items: [parent, workerA], total: 4, abandoned_events: 0 },
+          // The newer page repeats one held row (a read that overlapped): that one row shows once.
+          { page_offset: 2, items: [workerA, workerB, later], total: 4, abandoned_events: 0 },
+        ],
+      },
+      isLoading: false,
+      error: null,
+      fetchPreviousPage: vi.fn(),
+      hasPreviousPage: false,
+      isFetchingPreviousPage: false,
+    });
+
+    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
+
+    expect(result.current.events.map((event) => event.content_text)).toEqual([
+      "parent prompt",
+      "worker A task",
+      "worker B task",
+      "parent follow-up",
+    ]);
+  });
+
   it("scrolls the timeline list to the latest context when the container is already scrollable", async () => {
     const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
     const list = makeScrollableTimelineList({

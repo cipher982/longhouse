@@ -59,13 +59,15 @@ def _iso(at_s: float) -> str:
 class _Transcript:
     """One provider source file, shipped one envelope at a time."""
 
-    def __init__(self, stack, monkeypatch, provider: str) -> None:
+    def __init__(self, stack, monkeypatch, provider: str, *, source: str = "history.jsonl", session: _Transcript | None = None) -> None:
         self.stack = stack
         self.monkeypatch = monkeypatch
         self.provider = provider
-        self.session_id = uuid4()
+        self.source = source
+        # Another source file of an existing session (a worker shipped into its parent).
+        self.session_id = session.session_id if session is not None else uuid4()
         self.epoch = uuid4()
-        self.generation = str(uuid4())
+        self.generation = session.generation if session is not None else str(uuid4())
         self.offset = 0
         self.wakes: list[dict] = []
         original = storage_router._publish_storage_ingest_wake
@@ -93,7 +95,7 @@ class _Transcript:
             tenant_id=tenant_id,
             machine_id="cinder",
             provider=self.provider,
-            opaque_source_id="history.jsonl",
+            opaque_source_id=self.source,
             source_epoch=self.epoch,
             range_kind="byte_offset",
             range_start=start,
@@ -106,7 +108,7 @@ class _Transcript:
             "machine_id": "cinder",
             "session_id": str(self.session_id),
             "provider": self.provider,
-            "opaque_source_id": "history.jsonl",
+            "opaque_source_id": self.source,
             "source_epoch": str(self.epoch),
             "predecessor_source_epoch": None,
             "epoch_opened_at": "2026-09-01T12:00:00+00:00",
@@ -428,3 +430,36 @@ def test_a_wake_without_rows_skips_a_backfill_and_an_unappended_commit():
         None,
         "media",
     )
+
+
+@pytest.mark.asyncio
+async def test_a_second_source_is_read_not_pushed_and_its_rows_keep_their_own_ids(monkeypatch):
+    """A worker file shipped into its parent session mints the same positional ids as the parent.
+
+    Its rows are served under ids that name their source, so a client keyed by
+    id shows both; a wake never pushes them (only a read folds copies), and the
+    primary source's next rows still push and equal a read.
+    """
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-wake-sources-") as stack:
+        parent = _Transcript(stack, monkeypatch, "antigravity")
+        await parent.ship([_record("antigravity-step-0-user", "user", 0, content_text="parent prompt")])
+        await parent.ship([_record("antigravity-step-1-content", "assistant", 1, content_text="spawning a worker")])
+        worker = _Transcript(stack, monkeypatch, "antigravity", source="worker.jsonl", session=parent)
+        joined = await worker.ship(
+            [
+                _record("antigravity-step-0-user", "user", 2, content_text="worker task"),
+                _record("antigravity-step-1-content", "assistant", 3, content_text="worker done"),
+            ]
+        )
+        assert joined["rows_skipped"] == "secondary_source" and "rows_token" not in joined
+        held = await parent.read()
+        events = [item["event"] for item in held["items"]]
+        assert [event["content_text"] for event in events] == ["parent prompt", "spawning a worker", "worker task", "worker done"]
+        assert len({event["id"] for event in events}) == 4
+        assert [event["id"] for event in events[:2]] == ["antigravity-step-0-user", "antigravity-step-1-content"]
+        assert all(
+            event["id"].startswith("src-") and event["id"].endswith(engine)
+            for event, engine in zip(events[2:], ["step-0-user", "step-1-content"], strict=True)
+        )
+        more = await parent.ship([_record("antigravity-step-2-content", "assistant", 4, content_text="parent continues")])
+        await _assert_push_equals_read(parent, held, more)
