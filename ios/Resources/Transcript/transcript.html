@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-9oM257E5Nwxa1nILTDFmew9ExQ5LvCDMymceYrUgt+w='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-JAkUzIqsSRTrEncmlanlsTmFQc1eFFPcLGiLTSnCkHA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -3250,16 +3250,63 @@ summary:has(> .run-dot) {
 			docY: rows[0].docY,
 			fallbacks: rows.slice(1)
 		};
+		const inner = first ? innermostKeyedRow(first) : null;
+		if (found && first && inner) found = {
+			node: inner,
+			docY: inner.getBoundingClientRect().top + scrollY,
+			within: {
+				outer: first,
+				key: inner.getAttribute("data-open-key")
+			},
+			fallbacks: rows
+		};
 		anchor = found;
 		observedHeight = el.getBoundingClientRect().height;
+	}
+	/**
+	* The deepest row with a `data-open-key` inside `outer` that crosses the top
+	* of the viewport, or failing that the first one just below it. Walks one
+	* child per level, so a work row of hundreds of calls costs a few reads.
+	*/
+	function innermostKeyedRow(outer) {
+		let found = null;
+		let node = outer;
+		for (;;) {
+			let next = null;
+			for (const child of Array.from(node.children)) {
+				const rect = child.getBoundingClientRect();
+				if (rect.height <= 0) continue;
+				if (rect.bottom > .5) {
+					next = child;
+					break;
+				}
+			}
+			if (!next) return found;
+			if (next.hasAttribute("data-open-key")) found = next;
+			if (next.getBoundingClientRect().top > .5) return found;
+			node = next;
+		}
 	}
 	/** A rebuilt row keeps its place: the anchor follows it to its new node. */
 	function retargetAnchor(replaced) {
 		if (!anchor || replaced.size === 0) return;
 		const to = (node) => replaced.get(node) ?? node;
+		let node = to(anchor.node);
+		let within = anchor.within;
+		if (within && replaced.has(within.outer)) {
+			const outer = to(within.outer);
+			const key = within.key;
+			const again = Array.from(outer.querySelectorAll("[data-open-key]")).find((e) => e.getAttribute("data-open-key") === key);
+			node = again ?? node;
+			within = again ? {
+				outer,
+				key
+			} : void 0;
+		}
 		anchor = {
-			node: to(anchor.node),
+			node,
 			docY: anchor.docY,
+			within,
 			fallbacks: anchor.fallbacks.map((f) => ({
 				node: to(f.node),
 				docY: f.docY
@@ -3271,7 +3318,7 @@ summary:has(> .run-dot) {
 		const live = [{
 			node: anchor.node,
 			docY: anchor.docY
-		}, ...anchor.fallbacks].find((c) => c.node.isConnected);
+		}, ...anchor.fallbacks].find((c) => c.node.isConnected && c.node.getClientRects().length > 0);
 		if (!live) return;
 		const delta = live.node.getBoundingClientRect().top + window.scrollY - live.docY;
 		if (Math.abs(delta) > .5) {
@@ -3288,10 +3335,12 @@ summary:has(> .run-dot) {
 	/** The row at the top of the viewport and where its top edge is on screen. */
 	function readingRow() {
 		captureAnchor();
-		return anchor ? {
-			node: anchor.node,
-			top: anchor.docY - window.scrollY
-		} : null;
+		if (!anchor) return null;
+		const node = anchor.within?.outer ?? anchor.node;
+		return {
+			node,
+			top: node.getBoundingClientRect().top
+		};
 	}
 	/** Put `node` back where `readingRow` saw it, in a document that was reloaded. */
 	function showRowAt(node, top) {

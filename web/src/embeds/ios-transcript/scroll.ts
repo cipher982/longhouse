@@ -29,6 +29,12 @@ interface Anchor {
    * would undo a scroll that has not yet fired its event.
    */
   docY: number;
+  /**
+   * When `node` is a row inside a top-level row (a call in an open work row),
+   * that top-level row and the row's `data-open-key`, so the row is found
+   * again when its top-level row is rebuilt.
+   */
+  within?: { outer: Element; key: string };
   /** Rows around it, nearest first, so a vanished anchor has a successor. */
   fallbacks: { node: Element; docY: number }[];
 }
@@ -116,17 +122,67 @@ export function captureAnchor(): void {
     }
   }
   if (rows.length) found = { node: rows[0].node, docY: rows[0].docY, fallbacks: rows.slice(1) };
+  // A tall top-level row (an open work row of calls) holds the rows the
+  // reader is actually reading. One of those changing height above the top
+  // edge moves them without moving the top-level row, so anchor the
+  // innermost keyed row there and keep the top-level row as its successor.
+  const inner = first ? innermostKeyedRow(first) : null;
+  if (found && first && inner) {
+    found = {
+      node: inner,
+      docY: inner.getBoundingClientRect().top + scrollY,
+      within: { outer: first, key: inner.getAttribute("data-open-key")! },
+      fallbacks: rows,
+    };
+  }
   anchor = found;
   observedHeight = el.getBoundingClientRect().height;
+}
+
+/**
+ * The deepest row with a `data-open-key` inside `outer` that crosses the top
+ * of the viewport, or failing that the first one just below it. Walks one
+ * child per level, so a work row of hundreds of calls costs a few reads.
+ */
+function innermostKeyedRow(outer: Element): Element | null {
+  let found: Element | null = null;
+  let node: Element = outer;
+  for (;;) {
+    let next: Element | null = null;
+    for (const child of Array.from(node.children)) {
+      const rect = child.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.bottom > 0.5) {
+        next = child;
+        break;
+      }
+    }
+    if (!next) return found;
+    if (next.hasAttribute("data-open-key")) found = next;
+    // A row that starts below the edge is the one to hold; nothing inside it is nearer.
+    if (next.getBoundingClientRect().top > 0.5) return found;
+    node = next;
+  }
 }
 
 /** A rebuilt row keeps its place: the anchor follows it to its new node. */
 export function retargetAnchor(replaced: Map<Element, Element>): void {
   if (!anchor || replaced.size === 0) return;
   const to = (node: Element) => replaced.get(node) ?? node;
+  let node = to(anchor.node);
+  let within = anchor.within;
+  if (within && replaced.has(within.outer)) {
+    // The top-level row was rebuilt: find the same inner row in the new one.
+    const outer = to(within.outer);
+    const key = within.key;
+    const again = Array.from(outer.querySelectorAll("[data-open-key]")).find((e) => e.getAttribute("data-open-key") === key);
+    node = again ?? node;
+    within = again ? { outer, key } : undefined;
+  }
   anchor = {
-    node: to(anchor.node),
+    node,
     docY: anchor.docY,
+    within,
     fallbacks: anchor.fallbacks.map((f) => ({ node: to(f.node), docY: f.docY })),
   };
 }
@@ -134,7 +190,8 @@ export function retargetAnchor(replaced: Map<Element, Element>): void {
 function restoreAnchor(source: ShiftSource): void {
   if (!anchor) return;
   const candidates = [{ node: anchor.node, docY: anchor.docY }, ...anchor.fallbacks];
-  const live = candidates.find((c) => c.node.isConnected);
+  // A row inside a closed disclosure has no box to measure.
+  const live = candidates.find((c) => c.node.isConnected && c.node.getClientRects().length > 0);
   if (!live) return;
   const delta = live.node.getBoundingClientRect().top + window.scrollY - live.docY;
   if (Math.abs(delta) > 0.5) {
@@ -152,7 +209,10 @@ function restoreAnchor(source: ShiftSource): void {
 /** The row at the top of the viewport and where its top edge is on screen. */
 export function readingRow(): { node: Element; top: number } | null {
   captureAnchor();
-  return anchor ? { node: anchor.node, top: anchor.docY - window.scrollY } : null;
+  if (!anchor) return null;
+  // The top-level row: a reloaded document is found again by its item key.
+  const node = anchor.within?.outer ?? anchor.node;
+  return { node, top: node.getBoundingClientRect().top };
 }
 
 /** Put `node` back where `readingRow` saw it, in a document that was reloaded. */

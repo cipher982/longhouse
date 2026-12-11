@@ -397,6 +397,61 @@ export const scenarios: Scenario[] = [
     },
   },
   {
+    name: "reflow_above_reader",
+    about: "A long row above the reader is rewritten to one line (the web's reflow fault: a 229 px row folded). The row they read must not move.",
+    async run(h) {
+      const build = (folded: boolean): Item[] =>
+        conversation(30).map((item) => (item.id === "a6" && folded ? { ...item, body: "TOK_A6 Folded to one line." } : item));
+      await h.render(build(false), true);
+      const below = await h.page.evaluate(() => {
+        const row = [...document.getElementById("root")!.children].find((e) => e.textContent!.includes("TOK_A6"))!;
+        return row.getBoundingClientRect().bottom + scrollY;
+      });
+      await h.scrollAway(below + 400);
+      const token = await h.pickAnchor();
+      const top0 = (await h.snap(token)).top!;
+      await h.startSampling(token);
+      await h.render(build(true), false);
+      await h.settle(3);
+      return [le("anchor drift", drift(await h.stopSampling(), top0), 1, "pt")];
+    },
+  },
+  {
+    name: "reflow_inside_open_work",
+    about:
+      "The reader is inside an open work row of 20 calls, reading call 12; call 4 above it, in the same row, has its 40-line output cut to one line. Call 12 must not move.",
+    async run(h) {
+      const build = (cut: boolean): Item[] => {
+        const out: Item[] = [userItem(0), assistantItem(0)];
+        for (let k = 1; k <= 20; k++) out.push(toolItem(k, "done", k === 4 ? (cut ? 1 : 40) : 3));
+        return [...out, ...conversation(10, { from: 1 })];
+      };
+      await h.render(build(false), true);
+      await openWork(h);
+      await h.page.evaluate(() => {
+        for (const d of document.querySelectorAll("details.tool")) (d as HTMLDetailsElement).open = true;
+      });
+      await h.settle(2);
+      // The innermost element naming the call: the row a reader inside the work row reads.
+      const callTop = () =>
+        h.page.evaluate(() => {
+          const calls = [...document.querySelectorAll("details.tool")].filter((d) => d.textContent!.includes("TOK_T12 "));
+          const call = calls[calls.length - 1];
+          return call ? call.getBoundingClientRect().top : null;
+        });
+      const docTop = await h.page.evaluate(() => {
+        const calls = [...document.querySelectorAll("details.tool")].filter((d) => d.textContent!.includes("TOK_T12 "));
+        return calls[calls.length - 1].getBoundingClientRect().top + scrollY;
+      });
+      await h.scrollAway(docTop - 200);
+      const top0 = (await callTop())!;
+      await h.render(build(true), false);
+      await h.settle(3);
+      const top1 = await callTop();
+      return [le("call 12 drift", top1 === null ? Infinity : Math.abs(top1 - top0), 1, "pt")];
+    },
+  },
+  {
     name: "stream_update_cost",
     about:
       "Synchronous cost of one update (decode, DOM, forced layout) on a 120-row transcript. Advisory: machine-dependent, and paint is excluded because headless WebKit paces frames at 130-400 ms even for an empty page.",
