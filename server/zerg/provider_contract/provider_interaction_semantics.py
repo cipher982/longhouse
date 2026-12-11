@@ -1037,9 +1037,10 @@ def _compaction_boundary_record(
         message = raw.get("message")
         if isinstance(message, Mapping) and message.get("role") == "compactionSummary":
             return True
-    # Antigravity's resume summary: the checkpoint the conversation continues from.
+    # Antigravity's resume summary: the checkpoint the conversation continues
+    # from. One not marked DONE is no compaction, as the engine reads it.
     if provider == "antigravity" and row_type == "CHECKPOINT" and raw.get("source") == "SYSTEM":
-        return True
+        return raw.get("status") in (None, "DONE")
     return False
 
 

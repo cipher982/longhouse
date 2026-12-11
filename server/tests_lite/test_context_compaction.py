@@ -61,6 +61,17 @@ def test_a_user_row_named_checkpoint_is_not_a_compaction():
     )
 
 
+def test_an_antigravity_checkpoint_that_did_not_finish_is_not_a_compaction():
+    """The engine gives only a DONE checkpoint compaction facts; the row the
+    server classifies must agree, or the reader serves a compaction from the
+    legacy path. Every checkpoint on david010 (533, both machines, 2026-12-11)
+    is DONE; nothing else has been seen to say what another status means."""
+    raw = {"source": "SYSTEM", "type": "CHECKPOINT", "status": "RUNNING", "content": RESUME}
+    assert classify_provider_interaction("antigravity", role="system", content_text="x", raw_json=raw)["interaction_kind"] != (
+        INTERACTION_COMPACTION_BOUNDARY
+    )
+
+
 def test_claude_session_title_is_not_a_compaction():
     raw = {"type": "summary", "summary": "Fix the login bug", "leafUuid": "u9"}
     assert classify_provider_interaction("claude", role="system", content_text="x", raw_json=raw)["interaction_kind"] != (
