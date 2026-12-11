@@ -1812,70 +1812,37 @@ describe("useSessionWorkspace", () => {
     expect(result.current.abandonedEvents).toBe(1);
   });
 
-  it("preserves evicted tail items when the live window shifts forward", () => {
-    const events = makeEvents(5);
-    const olderPage = {
-      page_offset: 0,
-      items: events.slice(0, 2).map((event) => ({
-        kind: "event",
-        session_id: baseSession.id,
-        timestamp: event.timestamp,
-        event,
-      })),
-      total: events.length,
-      abandoned_events: 0,
-    };
-    const initialTailPage = {
-      page_offset: 2,
-      items: events.slice(2, 4).map((event) => ({
-        kind: "event",
-        session_id: baseSession.id,
-        timestamp: event.timestamp,
-        event,
-      })),
-      total: events.length,
-      abandoned_events: 0,
-    };
-    const shiftedTailPage = {
-      page_offset: 3,
-      items: events.slice(3, 5).map((event) => ({
-        kind: "event",
-        session_id: baseSession.id,
-        timestamp: event.timestamp,
-        event,
-      })),
-      total: events.length,
-      abandoned_events: 0,
-    };
-
-    let currentPages = [olderPage, initialTailPage];
-    agentSessionMocks.useAgentSessionProjectionInfinite.mockImplementation(() => ({
+  it("shows the newest copy of a row held on two pages, where it first appears", () => {
+    // An older page still holds the copy from when the row was running; the
+    // tail read since holds it finished. First-wins showed the stale one.
+    const events = makeEvents(3);
+    const item = (event: (typeof events)[number]) => ({
+      kind: "event",
+      session_id: baseSession.id,
+      timestamp: event.timestamp,
+      event,
+    });
+    const stale = { ...events[1], content_text: "STALE copy" };
+    const fresh = { ...events[1], content_text: "FRESH copy" };
+    agentSessionMocks.useAgentSessionProjectionInfinite.mockReturnValue({
       data: {
-        pages: currentPages,
+        pages: [
+          { generation_id: "gen-1", items: [item(events[0]), item(stale)], total: 3, abandoned_events: 0 },
+          { generation_id: "gen-1", items: [item(fresh), item(events[2])], total: 3, abandoned_events: 0 },
+        ],
       },
       isLoading: false,
       error: null,
       fetchPreviousPage: vi.fn(),
       hasPreviousPage: false,
       isFetchingPreviousPage: false,
-    }));
+    });
 
-    const { result, rerender } = renderHook(() => useSessionWorkspace(baseSession.id));
+    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
 
-    expect(
-      result.current.items
-        .filter((item) => item.kind === "message")
-        .map((item) => item.event.id),
-    ).toEqual([1, 2, 3, 4]);
-
-    currentPages = [olderPage, shiftedTailPage];
-    rerender();
-
-    expect(
-      result.current.items
-        .filter((item) => item.kind === "message")
-        .map((item) => item.event.id),
-    ).toEqual([1, 2, 3, 4, 5]);
+    const messages = result.current.items.filter((entry) => entry.kind === "message");
+    expect(messages.map((entry) => entry.event.id)).toEqual([1, 2, 3]);
+    expect(messages[1].kind === "message" && messages[1].event.content_text).toBe("FRESH copy");
   });
 
   it("derives highlight selection from the projection model without mutating manual selection", () => {

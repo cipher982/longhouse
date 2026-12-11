@@ -148,7 +148,12 @@ export function useAgentSessionWorkspace(
 }
 
 type ProjectionPageParam =
-  | { anchor: "tail"; cursor?: string }
+  /**
+   * `retained`: rows that slid out of the tail window while the page was
+   * open, kept so nothing the reader saw vanishes. At most one such page, just
+   * above the tail.
+   */
+  | { anchor: "tail"; cursor?: string; retained?: true }
   | { anchor: "start"; offset: number; limit: number };
 
 /**
@@ -244,10 +249,6 @@ type ProjectionInfiniteKey = [
   { limit: number; branch_mode: "head" | "all" },
 ];
 
-export function holdsOlderPages(data: InfiniteData<AgentSessionProjectionResponse> | undefined): boolean {
-  return (data?.pages.length ?? 0) > 1;
-}
-
 function projectionItemKey(item: AgentSessionProjectionResponse["items"][number]): string {
   if (item.kind === "event" && item.event) return `event:${item.event.id}`;
   if (item.kind === "action" && item.action) return `action:${item.action.id}`;
@@ -255,46 +256,108 @@ function projectionItemKey(item: AgentSessionProjectionResponse["items"][number]
 }
 
 /**
- * Replaces the newest window of an already-paged transcript, keeping the older
- * pages the reader scrolled up through. Returns null when the old pages can't
- * be stitched to the new tail (another generation or head session, or the
- * window moved past the old tail entirely), which means: start over from the
- * tail.
+ * Rows that slid out of the tail window the page keeps while the reader has
+ * loaded nothing above them, so a session left open for days stays bounded.
+ * Older ones are dropped from the top and stay loadable from there.
+ */
+export const MAX_RETAINED_ROWS = 400;
+
+type ProjectionPages = InfiniteData<AgentSessionProjectionResponse>;
+
+const isRetainedParam = (param: unknown): boolean =>
+  typeof param === "object" && param !== null && (param as { retained?: unknown }).retained === true;
+
+/** The same transcript: rows from one can be joined to rows from the other. */
+function sameTranscript(
+  held: AgentSessionProjectionResponse | undefined,
+  fresh: AgentSessionProjectionResponse,
+): boolean {
+  if (!held) return false;
+  const generationCompatible =
+    held.generation_id === fresh.generation_id || (held.generation_id == null && fresh.generation_id != null);
+  return generationCompatible && held.head_session_id === fresh.head_session_id;
+}
+
+/**
+ * Drops the oldest retained rows past MAX_RETAINED_ROWS when the retained page
+ * is the top of what the page holds. The cut starts at a row with a cursor, so
+ * scrolling up reads the dropped rows back.
+ */
+function capRetained(data: ProjectionPages): ProjectionPages {
+  if (data.pages.length !== 2 || !isRetainedParam(data.pageParams[0])) return data;
+  const retained = data.pages[0];
+  let from = retained.items.length - MAX_RETAINED_ROWS;
+  if (from <= 0) return data;
+  while (from < retained.items.length && !retained.items[from].event?.cursor) from += 1;
+  const items = retained.items.slice(from);
+  if (items.length === 0) return data;
+  return {
+    pages: [
+      {
+        ...retained,
+        items,
+        has_more: true,
+        next_cursor: items[0].event?.cursor ?? null,
+        page_offset: (retained.page_offset ?? 0) + from,
+      },
+      data.pages[1],
+    ],
+    pageParams: data.pageParams,
+  };
+}
+
+/**
+ * Replaces the newest rows of an already-paged transcript with a fresh tail
+ * whose first row the held pages already hold, keeping every row above that
+ * one: the older pages the reader scrolled up through, and the rows that slid
+ * out of the tail window (kept on one retained page above the tail). Rows from
+ * the fresh tail replace held copies, so a tool call that finished shows it.
+ * Returns null when the fresh tail can't be joined to the held pages (another
+ * generation or head session, or no held row matches its first row).
  */
 export function stitchProjectionTail(
-  data: InfiniteData<AgentSessionProjectionResponse>,
+  data: ProjectionPages,
   freshTail: AgentSessionProjectionResponse,
-): InfiniteData<AgentSessionProjectionResponse> | null {
+): ProjectionPages | null {
   const oldTail = data.pages[data.pages.length - 1];
-  const generationCompatible =
-    oldTail?.generation_id === freshTail.generation_id ||
-    (oldTail?.generation_id == null && freshTail.generation_id != null);
-  if (
-    !oldTail ||
-    !generationCompatible ||
-    oldTail.head_session_id !== freshTail.head_session_id
-  ) {
-    return null;
-  }
+  if (!sameTranscript(oldTail, freshTail)) return null;
   const firstFreshKey = freshTail.items[0] ? projectionItemKey(freshTail.items[0]) : null;
-  const overlapAt = firstFreshKey
-    ? oldTail.items.findIndex((item) => projectionItemKey(item) === firstFreshKey)
-    : -1;
-  if (overlapAt < 0) return null;
+  if (!firstFreshKey) return null;
+  // The newest held copy of the fresh tail's first row: usually in the old
+  // tail, in an older page when the fresh rows reach further back.
+  let pageAt = -1;
+  let rowAt = -1;
+  for (let p = data.pages.length - 1; p >= 0 && pageAt < 0; p -= 1) {
+    const at = data.pages[p].items.findIndex((item) => projectionItemKey(item) === firstFreshKey);
+    if (at >= 0) {
+      pageAt = p;
+      rowAt = at;
+    }
+  }
+  if (pageAt < 0) return null;
 
-  // Rows that slid out of the window stay as history; rows still in it come
-  // from the fresh page so their state (a tool call finishing) updates.
-  const slidOut = oldTail.items.slice(0, overlapAt);
-  const olderPages = data.pages.slice(0, -1);
-  const olderParams = data.pageParams.slice(0, -1);
-  return {
-    pages: slidOut.length
-      ? [...olderPages, { ...oldTail, items: slidOut }, freshTail]
-      : [...olderPages, freshTail],
-    pageParams: slidOut.length
-      ? [...olderParams, data.pageParams[data.pageParams.length - 1], { anchor: "tail" }]
-      : [...olderParams, { anchor: "tail" }],
-  };
+  const kept = data.pages[pageAt];
+  const above = kept.items.slice(0, rowAt);
+  const pages = data.pages.slice(0, pageAt);
+  const pageParams = data.pageParams.slice(0, pageAt);
+  if (above.length > 0) {
+    if (pageAt < data.pages.length - 1) {
+      // An older page the fresh rows reach into keeps what it held above them.
+      pages.push({ ...kept, items: above });
+      pageParams.push(data.pageParams[pageAt]);
+    } else if (pages.length > 0 && isRetainedParam(pageParams[pageParams.length - 1])) {
+      // Rows that slid out join the retained page above the tail.
+      const retained = pages[pages.length - 1];
+      pages[pages.length - 1] = { ...retained, items: [...retained.items, ...above] };
+    } else {
+      // The old tail's own cursor and has_more describe the rows above its first row.
+      pages.push({ ...kept, items: above });
+      pageParams.push({ anchor: "tail", retained: true });
+    }
+  }
+  pages.push(freshTail);
+  pageParams.push({ anchor: "tail" });
+  return capRetained({ pages, pageParams });
 }
 
 function projectionInfiniteQueries(queryClient: QueryClient, sessionId: string) {
@@ -435,6 +498,121 @@ export function applyProjectionDelta(
   return { pages: [...data.pages.slice(0, -1), freshTail], pageParams: data.pageParams };
 }
 
+/** Rows asked for per read when joining held pages to a fresh tail (the server's most). */
+const JOIN_READ_ROWS = 1000;
+/** Reads one round spends joining held pages to a fresh tail; the next round continues. */
+const MAX_JOIN_READS = 5;
+/** Reads one round spends re-reading tool calls held above the tail that were still running. */
+const MAX_HISTORY_REREADS = 3;
+/** Rows each of those reads asks for: the call, and calls started beside it. */
+const HISTORY_REREAD_ROWS = 20;
+
+const single = (tail: AgentSessionProjectionResponse): ProjectionPages => ({
+  pages: [tail],
+  pageParams: [{ anchor: "tail" }],
+});
+
+const rowTime = (item: AgentSessionProjectionResponse["items"][number] | undefined): number =>
+  item ? Date.parse(item.timestamp) : Number.NaN;
+
+/**
+ * Where a join starts reading forward in the held pages: before the last few
+ * rows, or before a tool call in the held tail that is still running, so the
+ * rows whose state may have changed are read again.
+ */
+function joinStart(data: ProjectionPages): string | null {
+  const items = data.pages.flatMap((page) => page.items);
+  const tailFrom = items.length - (tailPage(data)?.items.length ?? 0);
+  let index = Math.max(1, items.length - DELTA_OVERLAP_EVENTS);
+  const firstRunning = items.findIndex((item, at) => at >= tailFrom && item.event?.tool_call_state === "running");
+  if (firstRunning >= 1) index = Math.min(index, firstRunning);
+  for (let at = index - 1; at >= 0; at -= 1) {
+    const cursor = items[at].event?.cursor;
+    if (cursor) return cursor;
+  }
+  return null;
+}
+
+/**
+ * What a full tail read joins onto the held pages. A fresh tail that starts
+ * inside them needs nothing more. One that starts past them (more new rows
+ * arrived than one page holds) is joined by reading forward from the held
+ * rows until the fresh tail's first row, so the reader keeps every row they
+ * had and nothing between is skipped; a gap too big for one round joins what
+ * it read and leaves the tail's revision unknown, so the next round continues
+ * from there. Another generation (a host rebuild) is read back as far as the
+ * oldest held row, so the rows the reader was looking at are on the page again.
+ * Throws when a read fails: the held pages stay as they are.
+ */
+async function joinFreshTail(
+  sessionId: string,
+  branch_mode: "head" | "all",
+  held: ProjectionPages,
+  fresh: AgentSessionProjectionResponse,
+): Promise<{ tail: AgentSessionProjectionResponse } | { reset: ProjectionPages }> {
+  const heldTail = tailPage(held);
+  if (!sameTranscript(heldTail, fresh)) {
+    const oldest = rowTime(held.pages[0]?.items[0]);
+    const above: AgentSessionProjectionResponse[] = [];
+    let top = fresh;
+    for (let read = 0; read < MAX_JOIN_READS; read += 1) {
+      if (!top.has_more || !top.next_cursor || !(rowTime(top.items[0]) >= oldest)) break;
+      try {
+        top = await fetchAgentSessionProjection(sessionId, {
+          limit: JOIN_READ_ROWS,
+          anchor: "tail",
+          cursor: top.next_cursor,
+          branch_mode,
+        });
+      } catch {
+        // The old generation's rows are gone either way: show what was read.
+        break;
+      }
+      if (top.generation_id !== fresh.generation_id || top.items.length === 0) break;
+      above.unshift(top);
+    }
+    if (above.length === 0) return { reset: single(fresh) };
+    const first = above[0];
+    return {
+      reset: {
+        pages: [{ ...first, items: above.flatMap((page) => page.items) }, fresh],
+        pageParams: [{ anchor: "tail", cursor: fresh.next_cursor ?? undefined }, { anchor: "tail" }],
+      },
+    };
+  }
+  if (stitchProjectionTail(held, fresh)) return { tail: fresh };
+  const start = joinStart(held);
+  const firstFreshKey = fresh.items[0] ? projectionItemKey(fresh.items[0]) : null;
+  if (!start || !firstFreshKey) return { reset: single(fresh) };
+  const rows: AgentSessionProjectionResponse["items"] = [];
+  let cursor = start;
+  let last: AgentSessionProjectionResponse | null = null;
+  for (let read = 0; read < MAX_JOIN_READS; read += 1) {
+    last = await fetchAgentSessionProjection(sessionId, {
+      limit: JOIN_READ_ROWS,
+      anchor: "start",
+      cursor,
+      branch_mode,
+    });
+    if (!sameTranscript(heldTail, last)) throw new Error("generation changed while joining the tail");
+    const at = last.items.findIndex((item) => projectionItemKey(item) === firstFreshKey);
+    if (at >= 0) {
+      rows.push(...last.items.slice(0, at));
+      return { tail: { ...fresh, items: [...rows, ...fresh.items], next_cursor: rows[0]?.event?.cursor ?? fresh.next_cursor } };
+    }
+    rows.push(...last.items);
+    if (!last.has_more || !last.next_cursor) {
+      // Read to the end without meeting the fresh tail's first row: these rows
+      // are the newer read of the same span.
+      return { tail: { ...fresh, items: rows, transcript_revision: last.transcript_revision ?? fresh.transcript_revision } };
+    }
+    cursor = last.next_cursor;
+  }
+  // More rows than one round reads: join what was read, and leave the
+  // revision unknown so the transcript lane reads again from its end.
+  return { tail: { ...fresh, items: rows, transcript_revision: null } };
+}
+
 async function refreshTailInFull(
   queryClient: QueryClient,
   sessionId: string,
@@ -450,18 +628,136 @@ async function refreshTailInFull(
     return false;
   }
   tailReadFromNetworkAt.set(freshTail, Date.now());
-  queryClient.setQueryData<InfiniteData<AgentSessionProjectionResponse>>(queryKey, (current) => {
-    if (!current) return { pages: [freshTail], pageParams: [{ anchor: "tail" }] };
+  const held = queryClient.getQueryData<ProjectionPages>(queryKey);
+  let joined: Awaited<ReturnType<typeof joinFreshTail>> = { tail: freshTail };
+  if (held && held.pages.length > 0 && !isOlderThanHeld(tailPage(held), freshTail)) {
+    try {
+      joined = await joinFreshTail(sessionId, branch_mode, held, freshTail);
+    } catch {
+      return false;
+    }
+  }
+  let landed = true;
+  queryClient.setQueryData<ProjectionPages>(queryKey, (current) => {
+    if (!current || current.pages.length === 0) return single(freshTail);
     if (isOlderThanHeld(tailPage(current), freshTail)) return current;
-    if (!holdsOlderPages(current)) return { pages: [freshTail], pageParams: [{ anchor: "tail" }] };
-    return (
-      stitchProjectionTail(current, freshTail) ?? {
-        pages: [freshTail],
-        pageParams: [{ anchor: "tail" }],
-      }
-    );
+    if ("reset" in joined) return joined.reset;
+    const next = stitchProjectionTail(current, joined.tail) ?? stitchProjectionTail(current, freshTail);
+    // The held pages moved while the join read and no longer fit it: keep
+    // them, and let the next round read again.
+    if (!next) landed = false;
+    return next ?? current;
   });
+  if (!landed) return false;
+  await rereadRunningAboveTail(queryClient, sessionId, queryKey, null);
   return true;
+}
+
+/**
+ * Tool calls held above the tail window that were still running when their
+ * rows slid out of it. A full tail read or a delta never reads them again, so
+ * without this a call that finished later kept its spinner until a reload.
+ * Re-reads each (all of them, or those a new row names by tool_call_id) and
+ * puts the newer copy in place, a few reads per round.
+ */
+async function rereadRunningAboveTail(
+  queryClient: QueryClient,
+  sessionId: string,
+  queryKey: ProjectionInfiniteKey,
+  only: Set<string> | null,
+): Promise<void> {
+  const { branch_mode } = queryKey[2];
+  const tried = new Set<string>();
+  for (let read = 0; read < MAX_HISTORY_REREADS; read += 1) {
+    const data = queryClient.getQueryData<ProjectionPages>(queryKey);
+    const tail = tailPage(data);
+    if (!data || !tail || data.pages.length < 2) return;
+    const above = data.pages.slice(0, -1).flatMap((page) => page.items);
+    const at = above.findIndex((item) => {
+      const event = item.event;
+      if (event?.tool_call_state !== "running" || tried.has(projectionItemKey(item))) return false;
+      return only === null || (event.tool_call_id != null && only.has(event.tool_call_id));
+    });
+    if (at < 0) return;
+    let before = at - 1;
+    while (before >= 0 && !above[before].event?.cursor) before -= 1;
+    let after = at + 1;
+    const rows = [...above, ...tail.items];
+    while (after < rows.length && !rows[after].event?.cursor) after += 1;
+    let page: AgentSessionProjectionResponse;
+    try {
+      if (before >= 0) {
+        page = await fetchAgentSessionProjection(sessionId, {
+          limit: HISTORY_REREAD_ROWS,
+          anchor: "start",
+          cursor: above[before].event!.cursor!,
+          branch_mode,
+        });
+      } else if (after < rows.length) {
+        page = await fetchAgentSessionProjection(sessionId, {
+          limit: after - at,
+          anchor: "tail",
+          cursor: rows[after].event!.cursor!,
+          branch_mode,
+        });
+      } else {
+        return;
+      }
+    } catch {
+      return;
+    }
+    // A call this read covered and that is still running is not read again this round.
+    tried.add(projectionItemKey(above[at]));
+    for (const item of page.items) tried.add(projectionItemKey(item));
+    queryClient.setQueryData<ProjectionPages>(queryKey, (current) => replaceAboveTail(current, page));
+  }
+}
+
+/** Puts newer copies of rows held above the tail in place (the tail has its own reads). */
+function replaceAboveTail(
+  current: ProjectionPages | undefined,
+  read: AgentSessionProjectionResponse,
+): ProjectionPages | undefined {
+  const tail = tailPage(current);
+  if (!current || !tail || !sameTranscript(tail, read) || read.generation_id !== tail.generation_id) return current;
+  const newer = new Map(read.items.map((item) => [projectionItemKey(item), item]));
+  let changed = false;
+  const pages = current.pages.map((page, index) => {
+    if (index === current.pages.length - 1) return page;
+    let pageChanged = false;
+    const items = page.items.map((item) => {
+      const fresh = newer.get(projectionItemKey(item));
+      if (!fresh || fresh === item) return item;
+      pageChanged = true;
+      return fresh;
+    });
+    if (!pageChanged) return page;
+    changed = true;
+    return { ...page, items };
+  });
+  return changed ? { pages, pageParams: current.pageParams } : current;
+}
+
+/** The tool calls new rows name, when one of them is held above the tail as still running. */
+function runningAboveTailNamedBy(
+  data: ProjectionPages | undefined,
+  rows: AgentSessionProjectionResponse["items"],
+): Set<string> | null {
+  if (!data || data.pages.length < 2) return null;
+  const running = new Set<string>();
+  for (const page of data.pages.slice(0, -1)) {
+    for (const item of page.items) {
+      const id = item.event?.tool_call_state === "running" ? item.event.tool_call_id : null;
+      if (id) running.add(id);
+    }
+  }
+  if (running.size === 0) return null;
+  const named = new Set<string>();
+  for (const item of rows) {
+    const id = item.event?.tool_call_id;
+    if (id && running.has(id)) named.add(id);
+  }
+  return named.size > 0 ? named : null;
 }
 
 function isDeadlineAbort(error: unknown): boolean {
@@ -515,7 +811,10 @@ export async function refreshAgentSessionProjectionTail(
         applied = next !== null;
         return next ?? current;
       });
-      return applied || refreshTailInFull(queryClient, sessionId, queryKey);
+      if (!applied) return refreshTailInFull(queryClient, sessionId, queryKey);
+      const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), delta.items);
+      if (named) await rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
+      return true;
     }),
   );
   return results.every(Boolean);
@@ -580,6 +879,9 @@ export function applyPushedProjectionDelta(
       if (next === null) applied = false;
       return next ?? current;
     });
+    // A pushed row may finish a call held above the tail: read that call again.
+    const named = runningAboveTailNamedBy(queryClient.getQueryData(queryKey), delta.items);
+    if (named) void rereadRunningAboveTail(queryClient, sessionId, queryKey, named);
   }
   return applied;
 }

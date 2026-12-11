@@ -1,7 +1,15 @@
 /** The same turn on a bad day. Every tape must hold its rules under every fault that applies. */
-import type { Step, Tape } from "./tape";
+import { makeEvent, projectionEvent } from "../../ui-fixtures/sessionDetailStress";
+import { SESSION_ID } from "./states";
+import { TAPE_EPOCH, type Item, type Step, type Tape } from "./tape";
 
 type Timed = Tape["steps"][number];
+
+let nextId = 800_000;
+const message = (at: number, text: string): Item =>
+  projectionEvent(makeEvent(nextId++, "assistant", new Date(TAPE_EPOCH + at).toISOString(), { content_text: text }), SESSION_ID);
+const filler = (at: number, count: number, label: string): Item[] =>
+  Array.from({ length: count }, (_, i) => message(at + i, `${label} ${i + 1}: the agent kept writing while the page was not reading.`));
 
 const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>, index: number, at: number) => Timed[]): Timed[] => {
   let index = 0;
@@ -20,6 +28,8 @@ const mapIngest = (tape: Tape, change: (step: Extract<Step, { kind: "ingest" }>,
 export const FAULT_TAPES: Partial<Record<string, readonly string[]>> = {
   never_served: ["send_then_work", "commentary_between_calls", "thinking_then_tools", "reader_away", "failure_ends_turn"],
   restart: ["send_then_work", "thinking_then_tools"],
+  flood: ["reader_away", "send_then_work"],
+  evicted_call: ["thinking_then_tools"],
 };
 
 export const FAULTS: Record<string, (tape: Tape) => Tape> = {
@@ -40,6 +50,30 @@ export const FAULTS: Record<string, (tape: Tape) => Tape> = {
   restart: (tape) => {
     const end = tape.steps[tape.steps.length - 1].at;
     return { ...tape, pageSize: 12, steps: [...tape.steps, { at: end + 300, step: { kind: "restart" } as Step }] };
+  },
+  /**
+   * More rows than one tail read holds arrive between two reads (300 against the host's 200-row page; here 40
+   * against 12) while the page holds older pages. A tail read then no longer overlapped the held pages, the page
+   * started over from the fresh tail, and a reader scrolled up lost what they were reading.
+   */
+  flood: (tape) => {
+    const end = tape.steps[tape.steps.length - 1].at;
+    return { ...tape, pageSize: 12, steps: [...tape.steps, { at: end + 300, step: { kind: "ingest", items: filler(end + 300, 40, "Flood row") } }] };
+  },
+  /**
+   * The first call runs while rows arrive in small batches, so each tail read slides it further up until it leaves
+   * the tail window; then it finishes. The page kept the copy from when it slid out and showed a spinner until reload.
+   */
+  evicted_call: (tape) => {
+    const steps = [...tape.steps];
+    const callAt = steps.findIndex(({ step }) => step.kind === "ingest" && step.items.some((i) => i.event?.tool_call_state === "running"));
+    const callId = callAt >= 0 && steps[callAt].step.kind === "ingest" ? steps[callAt].step.items.find((i) => i.event?.tool_call_state === "running")?.event?.tool_call_id : null;
+    const doneAt = steps.findIndex(({ step }, i) => i > callAt && step.kind === "ingest" && step.items.some((it) => it.event?.tool_call_id === callId && it.event?.tool_call_state !== "running"));
+    if (!callId || doneAt < 0) throw new Error(`evicted_call: ${tape.name} has no call that finishes`);
+    const [done] = steps.splice(doneAt, 1);
+    const end = steps[steps.length - 1].at;
+    const batches = [0, 1, 2, 3].map((i) => ({ at: end + 300 + i * 400, step: { kind: "ingest", items: filler(end + 300 + i * 400, 5, `Batch ${i + 1} row`) } as Step }));
+    return { ...tape, pageSize: 12, steps: [...steps, ...batches, { at: end + 2_000, step: done.step }] };
   },
   /** The stream drops in the middle of the turn and comes back. */
   dropped_stream: (tape) => {

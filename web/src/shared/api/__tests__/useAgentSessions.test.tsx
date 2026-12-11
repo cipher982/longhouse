@@ -168,8 +168,10 @@ describe("refreshAgentSessionProjectionTail", () => {
     };
     apiMocks.fetchAgentSessionProjection.mockImplementation(
       async (_sessionId: string, options: { cursor?: string }) => {
-        if (options.cursor === "cursor-3") return makeCursorPage([3, 4], { nextCursor: "cursor-1" });
-        if (options.cursor === "cursor-1") return makeCursorPage([1, 2], { nextCursor: null });
+        if (options.cursor === "cursor-3") {
+          return makeCursorPage([3, 4], { nextCursor: "cursor-1", generationId: server.generationId });
+        }
+        if (options.cursor === "cursor-1") return makeCursorPage([1, 2], { nextCursor: null, generationId: server.generationId });
         return makeCursorPage(server.tail, {
           nextCursor: "cursor-3",
           generationId: server.generationId,
@@ -247,7 +249,7 @@ describe("refreshAgentSessionProjectionTail", () => {
     expect(eventIds(result.current.data?.pages)).toEqual([1, 2, 3, 4, 5, 6]);
   });
 
-  it("starts over from the tail when the projection generation changed", async () => {
+  it("reads a new projection generation back over the pages the reader had loaded", async () => {
     const { queryClient, result, server } = await scrolledUpTranscript();
     server.generationId = "gen-2";
 
@@ -255,8 +257,16 @@ describe("refreshAgentSessionProjectionTail", () => {
       await refreshAgentSessionProjectionTail(queryClient, "session-1");
     });
 
-    expect(apiMocks.fetchAgentSessionProjection).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(eventIds(result.current.data?.pages)).toEqual([5, 6]));
+    // The rows the reader was looking at come back from the new generation
+    // instead of the page starting over at the tail.
+    const held = queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>([
+      "agent-session-projection-infinite",
+      "session-1",
+      { limit: 2, branch_mode: "head" },
+    ]);
+    expect(eventIds(held?.pages)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(held?.pages.every((page) => page.generation_id === "gen-2")).toBe(true);
+    await waitFor(() => expect(result.current.data).toBe(held));
   });
 });
 

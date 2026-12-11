@@ -50,7 +50,6 @@ import {
   type AgentEventId,
   type AgentSession,
   type AgentSessionProjectionItem,
-  type AgentSessionProjectionResponse,
   type AgentSessionWorkspaceResponse,
   type SessionTranscriptPreview,
   fetchSessionSubagents,
@@ -67,8 +66,6 @@ const PUSHED_DELTA_WAIT_MS = 2_000;
 // lag is invisible, and the transcript has its own revision-driven lane.
 export const BASE_REFRESH_MIN_INTERVAL_MS = 1_000;
 const INITIAL_EVENTS_PAGE_SIZE = 200;
-/** Cap retained tail-evicted rows so a 24/7 open session stays bounded in DOM/heap. */
-const MAX_EVICTED_TAIL_ITEMS = 400;
 const AUTO_SCROLL_MAX_ATTEMPTS = 12;
 const AUTO_SCROLL_EPSILON_PX = 1;
 /** Fallback polling interval when SSE stream is disconnected.
@@ -144,21 +141,23 @@ function getProjectionItemKey(item: AgentSessionProjectionItem): string {
   return `seam:${item.session_id}:${item.timestamp}`;
 }
 
-function mergeProjectionItems(
-  ...itemGroups: AgentSessionProjectionItem[][]
-): AgentSessionProjectionItem[] {
+/**
+ * One row per key, where it first appears, carrying its newest copy: pages are
+ * oldest first and the tail is read most recently, so a later copy of a row
+ * (a tool call that finished) wins over an older page's.
+ */
+function mergeProjectionItems(items: AgentSessionProjectionItem[]): AgentSessionProjectionItem[] {
+  const newest = new Map<string, AgentSessionProjectionItem>();
+  for (const item of items) newest.set(getProjectionItemKey(item), item);
+  if (newest.size === items.length) return items;
   const merged: AgentSessionProjectionItem[] = [];
-  const seen = new Set<string>();
-
-  for (const items of itemGroups) {
-    for (const item of items) {
-      const key = getProjectionItemKey(item);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      merged.push(item);
-    }
+  for (const item of items) {
+    const key = getProjectionItemKey(item);
+    const latest = newest.get(key);
+    if (!latest) continue;
+    merged.push(latest);
+    newest.delete(key);
   }
-
   return merged;
 }
 
@@ -902,21 +901,12 @@ export function useSessionWorkspace(
   >(undefined);
   const [timelineListElement, setTimelineListElement] =
     useState<HTMLDivElement | null>(null);
-  const [evictedTailItems, setEvictedTailItems] = useState<
-    AgentSessionProjectionItem[]
-  >([]);
   const highlightedEventRef = useRef<AgentEventId | null>(null);
   const autoScrolledSelectionRef = useRef(false);
-  const lastTailPageRef = useRef<AgentSessionProjectionResponse | null>(null);
 
   const registerTimelineList = useCallback((node: HTMLDivElement | null) => {
     setTimelineListElement((current) => (current === node ? current : node));
   }, []);
-
-  useEffect(() => {
-    setEvictedTailItems([]);
-    lastTailPageRef.current = null;
-  }, [sessionId, branchMode]);
 
   const sortedProjectionPages = useMemo(() => {
     if (!projectionPagesData) return [];
@@ -928,48 +918,12 @@ export function useSessionWorkspace(
     );
   }, [projectionPagesData]);
 
-  useEffect(() => {
-    const tailPage =
-      sortedProjectionPages.length > 0
-        ? sortedProjectionPages[sortedProjectionPages.length - 1]
-        : (workspaceData?.projection ?? null);
-    if (!tailPage) return;
-
-    const previousTailPage = lastTailPageRef.current;
-    lastTailPageRef.current = tailPage;
-
-    if (!previousTailPage) return;
-
-    const previousOffset = previousTailPage.page_offset ?? 0;
-    const currentOffset = tailPage.page_offset ?? 0;
-    if (currentOffset <= previousOffset) return;
-
-    const evictedCount = currentOffset - previousOffset;
-    const droppedItems = previousTailPage.items.slice(0, evictedCount);
-    if (droppedItems.length === 0) return;
-
-    setEvictedTailItems((current) => {
-      const merged = mergeProjectionItems(current, droppedItems);
-      return merged.length > MAX_EVICTED_TAIL_ITEMS
-        ? merged.slice(merged.length - MAX_EVICTED_TAIL_ITEMS)
-        : merged;
-    });
-  }, [sortedProjectionPages, workspaceData?.projection]);
-
-  const projectionItems = useMemo(() => {
-    if (sortedProjectionPages.length === 0) return evictedTailItems;
-
-    const tailPage = sortedProjectionPages[sortedProjectionPages.length - 1];
-    const historicalItems = sortedProjectionPages
-      .slice(0, -1)
-      .flatMap((page) => page.items);
-
-    return mergeProjectionItems(
-      historicalItems,
-      evictedTailItems,
-      tailPage.items,
-    );
-  }, [sortedProjectionPages, evictedTailItems]);
+  // Rows that slid out of the tail window stay on a retained page
+  // (stitchProjectionTail), so every row the page shows is in the pages.
+  const projectionItems = useMemo(
+    () => mergeProjectionItems(sortedProjectionPages.flatMap((page) => page.items)),
+    [sortedProjectionPages],
+  );
 
   // Count rendered transcript entries (events and actions), not seam dividers.
   const loadedEntryCount = useMemo(

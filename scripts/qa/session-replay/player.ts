@@ -21,6 +21,10 @@ export interface Frame {
   live: string;
   composerHead?: string;
   turnEnds?: TurnEndSample[];
+  /** Row ids of calls drawn as still running on rows of their own. */
+  pending?: string[];
+  /** Calls drawn as still running, on their own rows or counted by a work row. */
+  running?: number;
   gap: number;
   scrollTop: number;
 }
@@ -60,6 +64,10 @@ const INIT = `
       const count = Number(el.getAttribute("data-action-count") ?? (kind === "activity-group" ? (flat(el).match(/\\d+/) || [0])[0] : 0));
       return { node: ids.get(el), kind, text: flat(el).slice(0, 4000), count, top: r.top, height: r.height };
     });
+    // Calls drawn as still running: rows of their own, and the "N running" of closed work rows.
+    const loose = Array.from(document.querySelectorAll('.timeline-pane__rows [data-status="pending"][id]')).filter((el) => !el.closest(".tl-work"));
+    const pending = loose.map((el) => el.id);
+    const running = loose.length + Array.from(document.querySelectorAll(".timeline-pane__rows .tl-work__running")).reduce((n, el) => n + (parseInt(el.textContent, 10) || 0), 0);
     const dock = document.querySelector(".timeline-pane__dock");
     // The plan is its own row in the dock: it comes with the agent's first plan and stays.
     // When the status strip floats above the dock (position: absolute), the plan does not
@@ -76,7 +84,7 @@ const INIT = `
       text: flat(el),
     }));
     return { t: performance.now() - t0, rows, dock: dock ? dock.getBoundingClientRect().height - planHeight : 0, live: flat(live),
-      composerHead: flat(head), turnEnds,
+      composerHead: flat(head), turnEnds, pending, running,
       gap: list ? list.scrollHeight - list.clientHeight - list.scrollTop : 0, scrollTop: list ? list.scrollTop : 0 };
   }
   function tick() { if (!on) return; frames.push(read()); requestAnimationFrame(tick); }
@@ -182,6 +190,11 @@ export class Player {
           page.items = page.items.slice(-this.tape.pageSize);
           page.has_more = true;
           page.next_cursor = (page.items[0].event as any)?.cursor ?? null;
+        } else if (this.tape.pageSize && !tailward && page.items.length > this.tape.pageSize) {
+          // A forward read stops after pageSize rows too; the cursor for the rest is its last row.
+          page.items = page.items.slice(0, this.tape.pageSize);
+          page.has_more = true;
+          page.next_cursor = (page.items[page.items.length - 1].event as any)?.cursor ?? null;
         }
         await sleep(this.fetchMs);
         return json(route, body);

@@ -1432,10 +1432,10 @@ session-replay: ## Replay whole turns on the web session page and judge every fr
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@bun scripts/qa/session-replay.ts $(if $(ONLY),--only=$(ONLY),) $(if $(FAULTS),--faults=$(FAULTS),) $(if $(TAPE),--tape=$(TAPE),) $(if $(STRIPS),--strips,) $(if $(REPORT),--report,) $(if $(OUT),--out=$(OUT),)
 
-test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves or a host restart; evidence lands in artifacts/session-replay
+test-session-replay: ## @internal session-replay in CI: every generated tape plain, and the tapes in FAULT_TAPES with rows the host never serves, a host restart, a flood of rows between reads, or a call that finishes after leaving the tail; evidence lands in artifacts/session-replay
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@# One browser at a time: three on a 4-CPU CI container starved frames.
-	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart --jobs=1 --out=artifacts/session-replay
+	@bun scripts/qa/session-replay.ts --faults=none,never_served,restart,flood,evicted_call --jobs=1 --out=artifacts/session-replay
 
 landing-screenshots: ## @internal Regenerate the landing showcase images (Timeline/Search/Session Detail) from the current UI with curated fixtures
 	@./scripts/ui/landing-screenshots.sh

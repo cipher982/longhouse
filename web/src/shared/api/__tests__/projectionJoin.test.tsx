@@ -1,0 +1,283 @@
+/**
+ * The paged transcript keeps what the reader had when a tail read does not
+ * overlap the held pages, and rows held above the tail keep updating.
+ * A fake host pages its rows the way the server does: a tail read returns the
+ * newest `limit` rows before a cursor, a forward read the `limit` rows after one.
+ */
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  applyPushedProjectionDelta,
+  refreshAgentSessionProjectionTail,
+  useAgentSessionProjectionInfinite,
+} from "../useAgentSessions";
+import type { AgentSessionProjectionResponse } from "../index";
+
+const apiMocks = vi.hoisted(() => ({
+  fetchAgentSessions: vi.fn(),
+  fetchAgentSessionProjection: vi.fn(),
+  fetchAgentSessionWorkspace: vi.fn(),
+  fetchAgentFilters: vi.fn(),
+  fetchRecall: vi.fn(),
+  fetchRecallContext: vi.fn(),
+}));
+
+vi.mock("../index", () => apiMocks);
+
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+interface Host {
+  ids: number[];
+  generationId: string;
+  revision: number;
+  /** Tool calls by row id: their tool_call_id and whether they still run. */
+  calls: Map<number, { callId: string; running: boolean }>;
+  /** Result rows by row id: the call they finish. */
+  results: Map<number, string>;
+  failForward?: boolean;
+}
+
+function row(host: Host, id: number) {
+  const call = host.calls.get(id);
+  const result = host.results.get(id);
+  return {
+    kind: "event" as const,
+    session_id: "s",
+    timestamp: new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + id * 1000).toISOString(),
+    event: {
+      id,
+      cursor: `${host.generationId}:c-${id}`,
+      role: result ? "tool" : "assistant",
+      content_text: `event ${id}`,
+      tool_name: call || result ? "Bash" : null,
+      tool_input_json: null,
+      tool_output_text: result ? "done" : null,
+      tool_call_id: call?.callId ?? result ?? null,
+      tool_call_state: call ? (call.running ? ("running" as const) : ("completed" as const)) : null,
+      timestamp: new Date(Date.UTC(2026, 11, 10, 12, 0, 0) + id * 1000).toISOString(),
+    },
+  };
+}
+
+function served(host: Host, ids: number[], hasMore: boolean, nextCursor: string | null): AgentSessionProjectionResponse {
+  return {
+    root_session_id: "s",
+    focus_session_id: "s",
+    head_session_id: "s",
+    path_session_ids: ["s"],
+    items: ids.map((id) => row(host, id)),
+    total: host.ids.length,
+    generation_id: host.generationId,
+    has_more: hasMore,
+    next_cursor: nextCursor,
+    transcript_revision: host.revision,
+  };
+}
+
+function serve(host: Host) {
+  apiMocks.fetchAgentSessionProjection.mockImplementation(
+    async (_session: string, options: { limit: number; anchor?: string; cursor?: string }) => {
+      const at = (cursor: string) => host.ids.indexOf(Number(cursor.split(":c-")[1]));
+      if (options.anchor === "tail") {
+        const before = options.cursor ? at(options.cursor) : host.ids.length;
+        const from = Math.max(0, before - options.limit);
+        const ids = host.ids.slice(from, before);
+        return served(host, ids, from > 0, from > 0 ? `${host.generationId}:c-${ids[0]}` : null);
+      }
+      if (host.failForward) throw new Error("offline");
+      const after = at(options.cursor!) + 1;
+      const ids = host.ids.slice(after, after + options.limit);
+      const more = after + options.limit < host.ids.length;
+      return served(host, ids, more, more ? `${host.generationId}:c-${ids[ids.length - 1]}` : null);
+    },
+  );
+}
+
+let sessionCounter = 0;
+
+/** The page as the reader left it: the tail, and `older` pages loaded above it. */
+async function openTranscript(host: Host, limit: number, older: number) {
+  sessionCounter += 1;
+  const sessionId = `join-${sessionCounter}`;
+  serve(host);
+  const tail = await apiMocks.fetchAgentSessionProjection(sessionId, { limit, anchor: "tail" });
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const { result } = renderHook(() => useAgentSessionProjectionInfinite(sessionId, { limit, initialPage: tail }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  });
+  await waitFor(() => expect(result.current.data?.pages).toHaveLength(1));
+  for (let i = 0; i < older; i += 1) {
+    await act(async () => {
+      await result.current.fetchPreviousPage();
+    });
+  }
+  await waitFor(() => expect(result.current.data?.pages).toHaveLength(1 + older));
+  apiMocks.fetchAgentSessionProjection.mockClear();
+  const key = ["agent-session-projection-infinite", sessionId, { limit, branch_mode: "head" }];
+  const data = () => queryClient.getQueryData<{ pages: AgentSessionProjectionResponse[] }>(key)!;
+  const ids = () => data().pages.flatMap((page) => page.items.map((item) => item.event?.id));
+  const refresh = () =>
+    act(async () => {
+      await refreshAgentSessionProjectionTail(queryClient, sessionId);
+    });
+  return { queryClient, sessionId, result, data, ids, refresh };
+}
+
+const host = (ids: number[], over: Partial<Host> = {}): Host => ({
+  ids,
+  generationId: "gen-1",
+  revision: 1,
+  calls: new Map(),
+  results: new Map(),
+  ...over,
+});
+
+describe("a tail read that does not overlap the held pages", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("keeps every page the reader loaded and fills the rows in between", async () => {
+    const server = host(range(1, 40));
+    const page = await openTranscript(server, 10, 2);
+    expect(page.ids()).toEqual(range(11, 40));
+    const loaded = page.data().pages[0];
+
+    // 300 rows against a 200-row page on the host; here 40 against 10.
+    server.ids = range(1, 80);
+    server.revision = 2;
+    await page.refresh();
+
+    // Before: the page fell back to the fresh tail alone (71-80), and a reader
+    // scrolled up through 11-30 lost them and landed at the tail.
+    expect(page.ids()).toEqual(range(11, 80));
+    expect(page.data().pages[0]).toBe(loaded);
+    expect(page.data().pages.at(-1)?.transcript_revision).toBe(2);
+  });
+
+  it("keeps the rows a reader had when only the tail was held", async () => {
+    const server = host(range(1, 20));
+    const page = await openTranscript(server, 5, 0);
+    server.ids = range(1, 40);
+    await page.refresh();
+    expect(page.ids()).toEqual(range(16, 40));
+  });
+
+  it("joins a gap larger than one round over the next round, never skipping rows", async () => {
+    const server = host(range(1, 20));
+    const page = await openTranscript(server, 5, 2);
+    server.ids = range(1, 6_020);
+    server.revision = 2;
+
+    await page.refresh();
+    const first = page.ids()!;
+    expect(first.slice(0, 15)).toEqual(range(6, 20));
+    expect(first).toEqual(range(6, first[first.length - 1]!));
+    // Not caught up: the tail's revision is unknown, so the transcript lane reads again.
+    expect(page.data().pages.at(-1)?.transcript_revision).toBeNull();
+
+    await page.refresh();
+    expect(page.ids()).toEqual(range(6, 6_020));
+    expect(page.data().pages.at(-1)?.transcript_revision).toBe(2);
+  });
+
+  it("keeps the held pages when a read joining them fails", async () => {
+    const server = host(range(1, 20));
+    const page = await openTranscript(server, 5, 2);
+    server.ids = range(1, 40);
+    server.failForward = true;
+
+    let ok: boolean | undefined;
+    await act(async () => {
+      ok = await refreshAgentSessionProjectionTail(page.queryClient, page.sessionId);
+    });
+    expect(ok).toBe(false);
+    expect(page.ids()).toEqual(range(6, 20));
+  });
+
+  it("reads a new generation back as far as the reader had loaded", async () => {
+    const server = host(range(1, 20));
+    const page = await openTranscript(server, 5, 2);
+    // A host rebuild promotes a new render of the same rows.
+    server.generationId = "gen-2";
+    await page.refresh();
+
+    const pages = page.data().pages;
+    expect(pages.every((p) => p.generation_id === "gen-2")).toBe(true);
+    expect(page.ids()).toEqual(expect.arrayContaining(range(6, 20)));
+    expect(page.ids()).toEqual(range(page.ids()![0]!, 20));
+  });
+
+  it("keeps rows that slid out of the tail, up to a bound, and leaves the rest loadable", async () => {
+    const server = host(range(1, 200));
+    const page = await openTranscript(server, 100, 0);
+    server.ids = range(1, 1_200);
+    await page.refresh();
+    const pages = page.data().pages;
+    expect(pages).toHaveLength(2);
+    expect(pages[0].items.length).toBeLessThanOrEqual(400);
+    expect(page.ids()).toEqual(range(page.ids()![0]!, 1_200));
+    // Scrolling up reads what was dropped.
+    expect(pages[0].has_more).toBe(true);
+    expect(pages[0].next_cursor).toBe(`gen-1:c-${pages[0].items[0].event?.id}`);
+  });
+});
+
+describe("a tool call held above the tail window", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const eventOf = (page: Awaited<ReturnType<typeof openTranscript>>, id: number) =>
+    page.data().pages.flatMap((p) => p.items).find((item) => item.event?.id === id)?.event;
+
+  async function longCall() {
+    // Call 5 starts and runs while 55 more rows arrive; the reader loaded every page.
+    const server = host(range(1, 60), { calls: new Map([[5, { callId: "call-5", running: true }]]) });
+    const page = await openTranscript(server, 30, 1);
+    expect(eventOf(page, 5)?.tool_call_state).toBe("running");
+    return { server, page };
+  }
+
+  const finish = (server: Host) => {
+    server.calls.set(5, { callId: "call-5", running: false });
+    server.results.set(63, "call-5");
+    server.ids = range(1, 65);
+    server.revision += 1;
+  };
+
+  it("shows the call finished after a full tail read", async () => {
+    const { server, page } = await longCall();
+    finish(server);
+    await page.refresh();
+    // Before: the held copy kept tool_call_state "running", a spinner until reload.
+    await waitFor(() => expect(eventOf(page, 5)?.tool_call_state).toBe("completed"));
+  });
+
+  it("shows the call finished when a delta brings its result", async () => {
+    const { server, page } = await longCall();
+    // A first full read starts the once-a-minute clock, so the next round is a delta.
+    await page.refresh();
+    expect(eventOf(page, 5)?.tool_call_state).toBe("running");
+    apiMocks.fetchAgentSessionProjection.mockClear();
+
+    finish(server);
+    await page.refresh();
+    const calls = apiMocks.fetchAgentSessionProjection.mock.calls.map((call) => call[1]);
+    expect(calls[0]).toMatchObject({ anchor: "start" });
+    await waitFor(() => expect(eventOf(page, 5)?.tool_call_state).toBe("completed"));
+  });
+
+  it("shows the call finished when the stream pushes its result", async () => {
+    const { server, page } = await longCall();
+    await page.refresh();
+    finish(server);
+    const anchor = 60;
+    const pushed = { ...served(server, range(61, 65), false, null), anchor_cursor: `gen-1:c-${anchor}` };
+
+    await act(async () => {
+      expect(applyPushedProjectionDelta(page.queryClient, page.sessionId, pushed)).toBe(true);
+    });
+    await waitFor(() => expect(eventOf(page, 5)?.tool_call_state).toBe("completed"));
+  });
+});

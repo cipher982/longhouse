@@ -1,6 +1,7 @@
 /** The rules, frame by frame. They name what a reader would complain about, not how the page is built. */
 import type { Frame, Played, RowSample } from "./player";
 import type { Tape } from "./tape";
+import type { AgentEventId } from "../../../web/src/shared/api/agents";
 import { LIVE_ROW_PROVIDERS } from "../../../web/src/shared/session/model/liveItems";
 
 export interface Check { name: string; value: number; budget: number; unit: string; pass: boolean; evidence?: string }
@@ -172,6 +173,21 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     }
   }
   add("work rows between messages", pile, 1, "rows", pileAt);
+
+  // 6b. A call the host served as finished does not keep its spinner, wherever its row sits: at the end of the
+  // tape the page shows no more calls running than the host's rows say still run.
+  const state = new Map<AgentEventId, boolean>();
+  for (const { step } of truth) {
+    if (step.kind !== "ingest" || step.served === false) continue;
+    for (const item of step.items) {
+      const event = item.event;
+      if (event?.tool_name && event.role === "assistant") state.set(event.id, event.tool_call_state === "running");
+    }
+  }
+  const stillRunning = [...state.values()].filter(Boolean).length;
+  const last = frames[frames.length - 1];
+  const spinning = Math.max(0, (last.running ?? 0) - stillRunning);
+  add("finished calls still running", spinning, 0, "rows", `${Math.round(last.t)} ms: ${last.running} shown running, ${stillRunning} still running on the host ${(last.pending ?? []).join(", ")}`);
 
   // 7. Fidelity DOM invariants: no leaked task-notification XML markup in provider notification
   // rows, no legacy delegation count nouns ("N subagents"/"N shells") in the composer header,
