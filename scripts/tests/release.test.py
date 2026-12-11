@@ -338,6 +338,9 @@ def test_record_version_pushes_one_commit_and_survives_a_lost_race() -> None:
         changed = sh(repo.origin, "git", "diff", "--name-only", "main^", "main").splitlines()
         assert sorted(changed) == sorted(MANIFESTS), changed
         assert cr.record_version("v0.1.2", dry_run=False, cwd=repo.work) == ""  # main already declares it
+        # A rerun of a superseded release never walks main back to an older version.
+        assert cr.record_version("v0.1.1", dry_run=False, cwd=repo.work) == ""
+        assert sh(repo.origin, "git", "rev-parse", "main") == pushed
         assert sh(repo.work, "git", "worktree", "list", "--porcelain").count("worktree ") == 1  # scratch removed
     finally:
         repo.close()

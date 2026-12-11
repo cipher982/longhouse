@@ -496,9 +496,17 @@ def finalize(version: str) -> None:
 # --- record-version ------------------------------------------------------------------------------------------------
 
 
+def main_declared_version(tree: Path) -> str:
+    """The version main's server/pyproject.toml declares (every manifest carries the same one)."""
+    match = re.search(r'(?m)^version = "([^"\n]*)"', (tree / "server" / "pyproject.toml").read_text(encoding="utf-8"))
+    if match is None:
+        raise Refused(f"{tree / 'server' / 'pyproject.toml'} declares no version")
+    return match.group(1)
+
+
 def record_version(version: str, *, dry_run: bool, attempts: int = 5, cwd: Path = ROOT) -> str:
     """Write `version` into main's manifests and push it, replaying on a fresh main when another push wins the race.
-    Returns the pushed commit, or "" when main already declares the version (or in a dry run)."""
+    Returns the pushed commit, or "" when main already declares the version or a newer one (or in a dry run)."""
     bare = version.removeprefix("v")
     with tempfile.TemporaryDirectory(prefix="cut-release-record-") as scratch:
         tree = Path(scratch) / "main"
@@ -508,6 +516,12 @@ def record_version(version: str, *, dry_run: bool, attempts: int = 5, cwd: Path 
                 if tree.exists():
                     git("worktree", "remove", "--force", str(tree), cwd=cwd)
                 git("worktree", "add", "--quiet", "--detach", str(tree), "origin/main", cwd=cwd)
+                declared = main_declared_version(tree)
+                if version_key(f"v{declared}") > version_key(version):
+                    # A rerun of a superseded release (v0.1.101 after v0.1.102 shipped, 2026-12-11) must not walk
+                    # main's manifests back.
+                    print(f"main already declares {declared}, newer than {bare}; not recording {bare}")
+                    return ""
                 changed = run([sys.executable, str(tree / STAMP_SCRIPT), version, "--root", str(tree)], cwd=tree)
                 if not changed:
                     print(f"main already declares {bare}")
