@@ -55,6 +55,13 @@ CONTROL_PLANE_URL="${CONTROL_PLANE_URL:-${CP_URL:-https://control.longhouse.ai}}
 CP_URL="${CP_URL:-$CONTROL_PLANE_URL}"
 WAIT_SECS="${WAIT_SECS:-90}"
 SMOKE_CURL_MAX_TIME="${SMOKE_CURL_MAX_TIME:-5}"
+# Each check is one request, and right after a deploy one of them sometimes gets no answer at all (HTTP 000, an
+# empty body) while the runtime is fine: five Release runs failed that way on 2026-12-11, canary and dogfood in the
+# same second once. Every request here retries a failed transfer twice. Without --fail an HTTP status is not a
+# curl error, so a 401 or 404 is graded at once; a 5xx or 429 is retried, then graded.
+curl() {
+    command curl --retry 2 --retry-all-errors --retry-delay 1 "$@"
+}
 # How long a degraded-but-ready runtime may take to settle after a restart before the health contract fails.
 SMOKE_HEALTH_SETTLE_SECONDS="${SMOKE_HEALTH_SETTLE_SECONDS:-120}"
 SMOKE_HEALTH_SETTLE_INTERVAL="${SMOKE_HEALTH_SETTLE_INTERVAL:-5}"
