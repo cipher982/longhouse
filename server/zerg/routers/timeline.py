@@ -2002,6 +2002,8 @@ async def _live_catalog_workspace_stream(
                                 "server_fanout_at_ms": _workspace_server_fanout_at_ms(message.payload),
                                 "pubsub_seq": message.seq,
                                 **({"replayed": True} if replayed else {}),
+                                # Ingest timing the browser echoes back on paint (zerg/speed/transcript_latency.py).
+                                **({"trace": message.payload["trace"]} if isinstance(message.payload.get("trace"), dict) else {}),
                                 **(_canary_workspace_marker_fields(message.payload) if include_canary_markers else {}),
                                 "transcript_preview": preview,
                                 **({"transcript_revision": frame_transcript_revision} if frame_transcript_revision is not None else {}),

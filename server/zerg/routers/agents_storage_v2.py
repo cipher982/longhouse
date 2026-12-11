@@ -38,6 +38,7 @@ from zerg.config import get_settings
 from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_caller
+from zerg.middleware.request_metrics import RECEIVED_AT_SCOPE_KEY
 from zerg.models.device_token import DeviceToken
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_COMPACTION_BOUNDARY
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
@@ -60,6 +61,12 @@ from zerg.services.shape_canary import canary as shape_canary
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryError
 from zerg.services.storage_v2_semantics import StorageV2SemanticRecoveryPermanentError
 from zerg.services.storage_v2_semantics import enrich_render_interaction_kinds
+from zerg.speed.transcript_latency import SERVER_MS_HEADER
+from zerg.speed.transcript_latency import SHIP_TRACE_HEADER
+from zerg.speed.transcript_latency import ShipTrace
+from zerg.speed.transcript_latency import newest_row_ms
+from zerg.speed.transcript_latency import observe_ingest
+from zerg.speed.transcript_latency import parse_ship_trace
 from zerg.storage_v2.branching import infers_branches_from_parent_links
 from zerg.storage_v2.branching import superseded_user_event_ids
 from zerg.storage_v2.contracts import DurableReceipt
@@ -1338,6 +1345,13 @@ class _CommitTimer:
         self._started = self._last = monotonic()
         self._stages: dict[str, float] = {}
 
+    @property
+    def started(self) -> float:
+        return self._started
+
+    def stages_ms(self) -> dict[str, float]:
+        return dict(self._stages)
+
     def mark(self, name: str) -> None:
         now = monotonic()
         self._stages[name] = self._stages.get(name, 0.0) + (now - self._last) * 1000.0
@@ -1358,6 +1372,7 @@ def _publish_storage_ingest_wake(
     provider: str,
     events_inserted: int,
     parent_session_id: str | None = None,
+    trace: dict[str, float | None] | None = None,
 ) -> None:
     """Wake the focused session and timeline subscribers after state-changing ingest work."""
     from zerg.services.session_pubsub import TOPIC_TIMELINE
@@ -1373,7 +1388,9 @@ def _publish_storage_ingest_wake(
         "server_fanout_at_ms": int(datetime.now(UTC).timestamp() * 1000),
     }
     bus = get_pubsub()
-    bus.publish(topic_session(session_id), payload)
+    # The transcript latency trace (zerg/speed/transcript_latency.py) rides
+    # only on the focused session's wake: that is the frame a viewer paints.
+    bus.publish(topic_session(session_id), {**payload, "trace": trace} if trace else payload)
     if parent_session_id and parent_session_id != session_id:
         bus.publish(
             topic_session(parent_session_id),
@@ -1397,6 +1414,8 @@ async def _commit_admitted_envelope(
     lane: str,
     raw_workers: RawObjectWorkerPool,
     render_workers: RenderObjectWorkerPool,
+    ship_trace: ShipTrace | None = None,
+    received_at: float | None = None,
 ) -> dict[str, object]:
     settings = get_settings()
     tenant_id = canonical_text(settings.archive_primary_tenant_id, "tenant_id", 255)
@@ -1678,11 +1697,22 @@ async def _commit_admitted_envelope(
                 wire_bytes=_declared_body_bytes(request),
             )
             parent_session_id = committed.get("delegation_parent_session_id")
+            trace = None
+            if ship_trace is not None and lane == "live" and received_at is not None:
+                trace = observe_ingest(
+                    ship_trace,
+                    received_at=received_at,
+                    stages_ms={**timer.stages_ms(), "before_handler": max(0.0, (timer.started - received_at) * 1000.0)},
+                    newest_row_at_ms=newest_row_ms(render_spec.records) if render_spec is not None else None,
+                    host_rendered=host_render is not None,
+                    session_id=str(spec.session_id),
+                )
             _publish_storage_ingest_wake(
                 session_id=str(spec.session_id),
                 provider=spec.provider,
                 events_inserted=int(render_manifest["event_count"] or 0) if render_manifest is not None else 0,
                 parent_session_id=parent_session_id if isinstance(parent_session_id, str) and parent_session_id else None,
+                trace=trace,
             )
         timer.log_if_slow(lane)
         return committed_receipt
@@ -2757,9 +2787,13 @@ async def read_storage_v2_session_events(
 @router.post("/envelopes")
 async def commit_storage_v2_envelope(
     request: Request,
+    response: Response,
     auth_token: DeviceToken | object | None = Depends(verify_agents_caller),
     _single: None = Depends(require_single_tenant),
 ) -> dict[str, object]:
+    received_at = request.scope.get(RECEIVED_AT_SCOPE_KEY)
+    if not isinstance(received_at, float):
+        received_at = monotonic()
     lane = request.headers.get("X-Longhouse-Storage-Lane", "").strip().lower()
     if lane not in {"live", "repair"}:
         raise _http_error(
@@ -2767,13 +2801,18 @@ async def commit_storage_v2_envelope(
             "invalid_lane",
             "X-Longhouse-Storage-Lane must be live or repair.",
         )
-    return await _commit_admitted_envelope(
+    receipt = await _commit_admitted_envelope(
         request,
         auth_token,
         lane=lane,
         raw_workers=get_raw_object_worker_pool(),
         render_workers=get_render_object_worker_pool(),
+        ship_trace=parse_ship_trace(request.headers.get(SHIP_TRACE_HEADER)) if lane == "live" else None,
+        received_at=received_at,
     )
+    # The engine subtracts this from its round trip to get the network's share.
+    response.headers[SERVER_MS_HEADER] = f"{(monotonic() - received_at) * 1000.0:.1f}"
+    return receipt
 
 
 __all__ = ["MAX_WIRE_BODY_BYTES", "commit_storage_v2_envelope", "router", "storage_v2_capabilities"]

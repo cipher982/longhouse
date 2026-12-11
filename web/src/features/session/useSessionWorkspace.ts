@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   applyPushedProjectionDelta,
@@ -16,6 +23,11 @@ import {
   emitStateRenderBeacon,
   recordServerClockSkew,
 } from "./renderBeacon";
+import {
+  noteTranscriptCommit,
+  noteTranscriptDelta,
+  noteTranscriptWake,
+} from "./transcriptLatencyBeacon";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { activityClaimIsStale } from "@/shared/session/activityEvidence";
 import {
@@ -612,6 +624,11 @@ export function useSessionWorkspace(
         },
         onWorkspaceChanged: (data) => {
           recordServerClockSkew(data?.server_now_ms);
+          noteTranscriptWake(
+            sessionId,
+            data,
+            heldTranscriptRevision(queryClient, sessionId),
+          );
           armFreshnessDeadline();
           const frameKind = classifyWorkspaceChange(data);
           if (frameKind) activityFeed.push(frameKind);
@@ -730,6 +747,7 @@ export function useSessionWorkspace(
             if (deltaWait !== null) runTranscript();
             return;
           }
+          noteTranscriptDelta(sessionId, deltaRevision);
           // The rows are on the page (or were already). Stop waiting once
           // the held transcript reaches what the frames reported.
           if (deltaWait !== null && !behind(awaitedRevision)) {
@@ -864,6 +882,16 @@ export function useSessionWorkspace(
     enabled: Boolean(workspaceData),
     initialPage: workspaceData?.projection ?? null,
   });
+
+  // Time live rows to the paint after the commit that holds them.
+  useLayoutEffect(() => {
+    if (sessionId) {
+      noteTranscriptCommit(
+        sessionId,
+        heldTranscriptRevision(queryClient, sessionId),
+      );
+    }
+  }, [projectionPagesData, sessionId, queryClient]);
 
   const [manualSelectedKey, setManualSelectedKey] = useState<string | null>(
     null,

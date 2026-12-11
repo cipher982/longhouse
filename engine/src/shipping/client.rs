@@ -1190,12 +1190,29 @@ impl ShipperClient {
             request = request.timeout(request_timeout);
         }
         request = crate::request_id::tag(request, &url);
+        // Live envelopes carry the job's timing (crate::ship_trace).
+        let traced = lane == "live";
+        if traced {
+            let sent_at_ms = chrono::Utc::now().timestamp_millis();
+            if let Some(value) = crate::ship_trace::header_value(sent_at_ms) {
+                request = request.header(crate::ship_trace::SHIP_TRACE_HEADER, value);
+            }
+        }
+        let sent = std::time::Instant::now();
         let response = request
             .send()
             .await
             .context("storage-v2 envelope POST failed")?;
         let status = response.status();
         let headers = response.headers().clone();
+        if traced && status.is_success() {
+            crate::ship_trace::record_round_trip(
+                sent.elapsed(),
+                headers
+                    .get(crate::ship_trace::SERVER_MS_HEADER)
+                    .and_then(|value| value.to_str().ok()),
+            );
+        }
         let runtime_epoch = headers
             .get("X-Longhouse-Runtime-Epoch")
             .and_then(|value| value.to_str().ok());

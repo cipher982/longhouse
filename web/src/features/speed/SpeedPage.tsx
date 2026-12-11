@@ -122,6 +122,8 @@ export function SpeedReport({ report }: { report: SpeedResponse }) {
   const scale = waterfallScale([...report.write_path, ...report.read_path]);
   const writeBars = waterfallBars(report.write_path, scale);
   const readBars = waterfallBars(report.read_path, scale);
+  const transcriptPath = report.transcript_path ?? [];
+  const transcriptBars = waterfallBars(transcriptPath, waterfallScale(transcriptPath));
   const rpcs = report.catalog_rpcs;
   const rpcRows = catalogRpcRows(rpcs.methods);
   const loop = report.event_loop;
@@ -159,6 +161,15 @@ export function SpeedReport({ report }: { report: SpeedResponse }) {
         <PathBars id="write-path" title="Write path, machine to catalog" note="Solid is p50, the lighter extension p95. One scale for both paths; hops do not add up." bars={writeBars} />
         <PathBars id="read-path" title="Read path, catalog to paint" note="The timeline read runs inside each push; paint is measured in the browser." bars={readBars} />
       </div>
+
+      {transcriptBars.length > 0 && (
+        <PathBars
+          id="transcript-path"
+          title="Transcript row, provider to paint"
+          note="One live row per hop, each on one clock; upload and SSE to browser are half a measured round trip. Machine and server hops cover every live envelope, the rest only rows a browser painted."
+          bars={transcriptBars}
+        />
+      )}
 
       <section className="speed-section" aria-labelledby="speed-catalog">
         <h2 id="speed-catalog" className="speed-section-title">Catalog load</h2>

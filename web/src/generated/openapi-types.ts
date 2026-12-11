@@ -9939,6 +9939,11 @@ export interface components {
              */
             p95_ms?: number | null;
             /**
+             * P99 Ms
+             * @description Empty under 100 samples
+             */
+            p99_ms?: number | null;
+            /**
              * Diagnostic
              * @default false
              */
@@ -10018,6 +10023,11 @@ export interface components {
              * @description Catalog to browser paint
              */
             read_path: components["schemas"]["SpeedHop"][];
+            /**
+             * Transcript Path
+             * @description A live transcript row from the provider's write to browser paint, one hop per clock (zerg/speed/transcript_latency.py)
+             */
+            transcript_path?: components["schemas"]["SpeedHop"][];
             /** Route Groups */
             route_groups: components["schemas"]["SpeedRouteGroup"][];
             catalog_rpcs: components["schemas"]["SpeedCatalogRpcs"];

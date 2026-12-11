@@ -130,6 +130,7 @@ mod report_bundle;
 mod request_id;
 mod resource_usage;
 mod scheduler;
+mod ship_trace;
 mod shipping;
 mod shipping_stats;
 mod sign_in;

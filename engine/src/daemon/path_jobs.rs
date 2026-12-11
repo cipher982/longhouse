@@ -105,12 +105,28 @@ pub(super) fn start_ready_jobs(
     while let Some(job) = next_job {
         let task_context = task_context.clone();
         let shutdown = task_context.shutdown.subscribe();
-        spawn_path_worker(in_flight, shutdown, move || run_path_job(job, task_context));
+        let trace = ship_trace_for(&job.observation);
+        spawn_path_worker(in_flight, shutdown, move || {
+            crate::ship_trace::scope(trace, run_path_job(job, task_context))
+        });
         next_job = if live_only {
             scheduler.pop_launchable_live()
         } else {
             scheduler.pop_launchable()
         };
+    }
+}
+
+/// The timing a live envelope POST reports (`crate::ship_trace`).
+fn ship_trace_for(observation: &ObservationTrace) -> crate::ship_trace::ShipTrace {
+    crate::ship_trace::ShipTrace {
+        observed_at_ms: observation.observed_at_ms,
+        latest_observed_at_ms: observation
+            .latest_observed_at_ms
+            .unwrap_or(observation.observed_at_ms)
+            .max(observation.observed_at_ms),
+        enqueued_at_ms: observation.enqueued_at_ms,
+        started_at_ms: now_ms(),
     }
 }
 

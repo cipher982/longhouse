@@ -456,6 +456,47 @@ async def timeline_paint_beacon(batch: TimelinePaintBatch, request: Request) -> 
     return {"accepted": accepted}
 
 
+class TranscriptPaintSample(BaseModel):
+    """One live transcript row a browser painted, with the ingest trace its wake carried."""
+
+    session_id: str | None = Field(None, max_length=128)
+    trace: dict[str, float | None] = Field(..., description="The wake frame's `trace`: p, e, u, s in ms")
+    server_fanout_at_ms: int | None = Field(None, description="The wake frame's publish stamp (server clock)")
+    frame_server_now_ms: int | None = Field(None, description="The wake frame's server_now_ms (server clock)")
+    wake_to_delta_ms: float | None = Field(None, ge=0, le=600_000, description="Wake frame to pushed rows arriving (browser clock)")
+    wake_to_rows_ms: float = Field(..., ge=0, le=600_000, description="Wake frame to the React commit holding the rows (browser clock)")
+    commit_to_paint_ms: float = Field(..., ge=0, le=600_000, description="That commit to the next paint (browser clock)")
+    via: Literal["delta", "http"] = "http"
+
+
+class TranscriptPaintBatch(BaseModel):
+    surface: Literal["web", "ios"] = "web"
+    rtt_ms: float | None = Field(None, ge=0, le=60_000, description="The browser's previous beacon round trip")
+    samples: list[TranscriptPaintSample] = Field(..., max_length=50)
+
+
+@beacon_router.post("/transcript-latency", include_in_schema=False)
+async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Request) -> dict:
+    """Observe the frame and browser hops of painted transcript rows. Histograms and a log line; nothing is persisted."""
+    if not _take_token(request.client.host if request.client else "unknown", time.monotonic()):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many beacons")
+    from zerg.speed.transcript_latency import observe_paint
+
+    for sample in batch.samples:
+        observe_paint(
+            session_id=sample.session_id,
+            trace={key: sample.trace.get(key) for key in ("p", "e", "u", "s")},
+            server_fanout_at_ms=sample.server_fanout_at_ms,
+            frame_server_now_ms=sample.frame_server_now_ms,
+            browser_rtt_ms=batch.rtt_ms,
+            wake_to_delta_ms=sample.wake_to_delta_ms,
+            wake_to_rows_ms=sample.wake_to_rows_ms,
+            commit_to_paint_ms=sample.commit_to_paint_ms,
+            via=sample.via,
+        )
+    return {"accepted": len(batch.samples)}
+
+
 class WebVitalSample(BaseModel):
     name: Literal["LCP", "INP", "TTFB", "CLS"]
     value: float = Field(..., ge=0, le=600_000, description="Milliseconds, or the unitless score for CLS")

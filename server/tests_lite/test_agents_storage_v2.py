@@ -856,12 +856,19 @@ async def test_storage_v2_envelope_is_accepted_before_worker_warmup_and_replayed
             assert capabilities.json()["tenant_id"] == tenant_id
             assert capabilities.json()["machine_id"] == "cinder"
 
+            sent_ms = int(datetime.now(UTC).timestamp() * 1000)
             response = await client.post(
                 "/agents/storage/v2/envelopes",
                 json=payload,
-                headers={"X-Longhouse-Storage-Lane": "live"},
+                headers={
+                    "X-Longhouse-Storage-Lane": "live",
+                    # engine/src/ship_trace.rs: engine wall-clock stamps and its last network round trip.
+                    "X-Longhouse-Ship-Trace": f"v1 o={sent_ms - 50} l={sent_ms - 40} q={sent_ms - 35} s={sent_ms - 30} t={sent_ms} n=40",
+                },
             )
             assert response.status_code == 200, response.text
+            # The engine subtracts the server's own time from its round trip.
+            assert float(response.headers["X-Longhouse-Server-Ms"]) >= 0
             with (
                 bus.subscribe(topic_session(payload["session_id"]), since_seq=0) as session_sub,
                 bus.subscribe(TOPIC_TIMELINE, since_seq=0) as timeline_sub,
@@ -874,7 +881,11 @@ async def test_storage_v2_envelope_is_accepted_before_worker_warmup_and_replayed
                 timeline_msg = await timeline_sub.next_message(timeout=0.1)
             assert session_msg is not None
             assert timeline_msg is not None
-            assert session_msg.payload == timeline_msg.payload
+            # The latency trace rides only on the session's own wake.
+            session_payload = dict(session_msg.payload)
+            trace = session_payload.pop("trace")
+            assert trace["e"] == 40.0 and trace["u"] == 20.0 and trace["s"] >= 0
+            assert session_payload == timeline_msg.payload
             assert session_msg.payload["kind"] == "ingest"
             assert session_msg.payload["source"] == "storage_v2"
             assert session_msg.payload["events_inserted"] == 2

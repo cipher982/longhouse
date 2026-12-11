@@ -324,6 +324,13 @@ try:
         buckets=LATENCY_BUCKETS_SECONDS,
     )
 
+    transcript_latency_seconds = Histogram(
+        "transcript_latency_seconds",
+        "One hop of a live transcript row's trip from the provider's write to browser paint (zerg/speed/transcript_latency.py)",
+        labelnames=("hop",),
+        buckets=LATENCY_BUCKETS_SECONDS,
+    )
+
     web_vitals_seconds = Histogram(
         "web_vitals_seconds",
         "Browser web vitals (LCP, INP, TTFB) per page load",
@@ -623,6 +630,7 @@ except ModuleNotFoundError:  # pragma: no cover – metrics disabled when lib ab
     event_loop_lag_seconds = _NoopHistogram()  # type: ignore[assignment]
     pubsub_overflow_total = _NoopCounter()  # type: ignore[assignment]
     timeline_paint_seconds = _NoopHistogram()  # type: ignore[assignment]
+    transcript_latency_seconds = _NoopHistogram()  # type: ignore[assignment]
     web_vitals_seconds = _NoopHistogram()  # type: ignore[assignment]
     web_vitals_cls = _NoopHistogram()  # type: ignore[assignment]
 

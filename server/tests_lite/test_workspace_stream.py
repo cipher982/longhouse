@@ -1179,3 +1179,39 @@ def test_live_preview_frame_does_not_wait_for_a_catalog_read():
     assert frame["change_kind"] == "transcript_preview"
     assert lookups == [], "a preview frame must not trigger a catalog commit lookup"
     assert elapsed < 0.9
+
+
+def test_live_ingest_frame_carries_the_wake_trace():
+    """The ingest timing on a session wake reaches the browser on its workspace frame (zerg/speed/transcript_latency.py)."""
+    from zerg.services.session_pubsub import get_pubsub
+    from zerg.services.session_pubsub import reset_pubsub_for_test
+    from zerg.services.session_pubsub import topic_session
+
+    reset_pubsub_for_test()
+    session_id = uuid4()
+    trace = {"p": 4.0, "e": 21.0, "u": 9.5, "s": 63.2}
+
+    async def _run():
+        stream = timeline_mod._live_catalog_workspace_stream(
+            _DisconnectAfterNCycles(50),
+            session_id=session_id,
+            skip_initial=True,
+            last_event_id=None,
+            owner_id=None,
+        )
+        async for event in stream:
+            data = json.loads(event["data"]) if event.get("event") == "workspace_changed" else None
+            if data is not None and data.get("pubsub_seq") == 0:
+                get_pubsub().publish(
+                    topic_session(str(session_id)),
+                    {"kind": "ingest", "session_id": str(session_id), "server_fanout_at_ms": 1_000, "trace": trace},
+                )
+                continue
+            if data is not None:
+                return data
+        return None
+
+    frame = asyncio.run(_run())
+    assert frame is not None and frame["change_kind"] == "ingest"
+    assert frame["trace"] == trace
+    assert frame["server_fanout_at_ms"] == 1_000 and frame["server_now_ms"] >= 1_000

@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  noteTranscriptCommit,
+  noteTranscriptDelta,
+  noteTranscriptWake,
+  resetTranscriptLatencyBeacon,
+} from "../transcriptLatencyBeacon";
+import type { SessionWorkspaceStreamChange } from "@/shared/api/agents";
+
+function wake(
+  revision: number,
+  extra: Partial<SessionWorkspaceStreamChange> = {},
+): SessionWorkspaceStreamChange {
+  return {
+    session_id: "s1",
+    change_kind: "ingest",
+    latest_event_id: 0,
+    thread_session_count: 1,
+    server_fanout_at_ms: 1_000,
+    server_now_ms: 1_004,
+    transcript_revision: revision,
+    trace: { p: 5, e: 20, u: 10, s: 60 },
+    ...extra,
+  };
+}
+
+describe("transcriptLatencyBeacon", () => {
+  let now = 0;
+  const posts: Array<Record<string, unknown>> = [];
+
+  beforeEach(() => {
+    resetTranscriptLatencyBeacon();
+    posts.length = 0;
+    now = 100;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      now += 7;
+      callback(now);
+      return 1;
+    });
+    vi.spyOn(window, "setTimeout").mockImplementation(((
+      callback: () => void,
+    ) => {
+      now += 3;
+      callback();
+      return 1;
+    }) as unknown as typeof window.setTimeout);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        posts.push(JSON.parse(String(init.body)));
+        return { ok: true } as Response;
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("times a pushed row from its wake to the paint after the commit that holds it", () => {
+    noteTranscriptWake("s1", wake(8), 7);
+    now = 140;
+    noteTranscriptDelta("s1", 8);
+    now = 150;
+    noteTranscriptCommit("s1", 7); // an older commit: still waiting
+    expect(posts).toHaveLength(0);
+    noteTranscriptCommit("s1", 8);
+    expect(posts).toHaveLength(1);
+    const [sample] = posts[0].samples as Array<Record<string, unknown>>;
+    expect(sample).toMatchObject({
+      session_id: "s1",
+      trace: { p: 5, e: 20, u: 10, s: 60 },
+      server_fanout_at_ms: 1_000,
+      frame_server_now_ms: 1_004,
+      wake_to_delta_ms: 40,
+      wake_to_rows_ms: 50,
+      commit_to_paint_ms: 10,
+      via: "delta",
+    });
+    expect(posts[0].rtt_ms).toBeNull();
+  });
+
+  it("ignores replayed, untraced and already held wakes", () => {
+    noteTranscriptWake("s1", wake(8, { replayed: true }), 7);
+    noteTranscriptWake("s1", wake(8, { trace: undefined }), 7);
+    noteTranscriptWake("s1", wake(8), 8);
+    noteTranscriptCommit("s1", 9);
+    expect(posts).toHaveLength(0);
+  });
+
+  it("marks a row read over HTTP when no delta came", () => {
+    noteTranscriptWake("s1", wake(3), 2);
+    now = 2_200;
+    noteTranscriptCommit("s1", 3);
+    const [sample] = posts[0].samples as Array<Record<string, unknown>>;
+    expect(sample).toMatchObject({
+      via: "http",
+      wake_to_delta_ms: null,
+      wake_to_rows_ms: 2_100,
+    });
+  });
+});

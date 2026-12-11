@@ -1113,6 +1113,8 @@ export interface SessionWorkspaceStreamChange {
   transcript_revision?: number | null;
   /** Replayed from the server's buffer on reconnect: its fanout stamp is how long this tab was away. */
   replayed?: boolean;
+  /** Ingest timing of a live envelope (ms): provider to seen, engine, upload, server. Echoed back on paint. */
+  trace?: Record<string, number | null>;
 }
 
 /** The newest head rows, pushed after an ingest wake (opt-in). */

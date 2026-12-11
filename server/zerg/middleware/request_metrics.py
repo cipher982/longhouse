@@ -23,6 +23,8 @@ from zerg.speed.ledger import observe
 
 _METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 UNMATCHED_ROUTE = "unmatched"
+# Monotonic time this middleware first saw the request.
+RECEIVED_AT_SCOPE_KEY = "longhouse.received_monotonic"
 
 
 def route_template(scope: Scope) -> str:
@@ -43,6 +45,8 @@ class RequestMetricsMiddleware:
             return
 
         started = time.monotonic()
+        # The transcript latency trace times ingest from here, before auth.
+        scope[RECEIVED_AT_SCOPE_KEY] = started
         status_code = 0
         streaming = False
 

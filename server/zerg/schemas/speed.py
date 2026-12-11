@@ -46,6 +46,7 @@ class SpeedHop(BaseModel):
     n: int | None = None
     p50_ms: float | None = Field(None, description="Empty under 2 samples")
     p95_ms: float | None = Field(None, description="Empty under 20 samples")
+    p99_ms: float | None = Field(None, description="Empty under 100 samples")
     diagnostic: bool = False
     note: str | None = Field(None, description="What the hop covers, in a phrase")
 
@@ -164,6 +165,10 @@ class SpeedResponse(BaseModel):
     slos: list[SpeedSloResult]
     write_path: list[SpeedHop] = Field(..., description="Machine to catalog commit")
     read_path: list[SpeedHop] = Field(..., description="Catalog to browser paint")
+    transcript_path: list[SpeedHop] = Field(
+        default_factory=list,
+        description="A live transcript row from the provider's write to browser paint, one hop per clock (zerg/speed/transcript_latency.py)",
+    )
     route_groups: list[SpeedRouteGroup]
     catalog_rpcs: SpeedCatalogRpcs
     event_loop: SpeedEventLoop

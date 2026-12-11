@@ -19,6 +19,7 @@ from zerg.speed.query import speed_verdict
 from zerg.speed.slos import OTHER_ROUTE_GROUP
 from zerg.speed.slos import load_slos
 from zerg.speed.slos import load_speed_config
+from zerg.speed.transcript_latency import transcript_path
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ def _hop(
         "n": merged.count,
         "p50_ms": merged.reported_ms(0.50),
         "p95_ms": merged.reported_ms(0.95),
+        "p99_ms": merged.reported_ms(0.99),
         "diagnostic": diagnostic,
         "note": note,
     }
@@ -362,6 +364,7 @@ def build_speed_report(
         "slos": [slo_result(slo, rows) for slo in load_slos()],
         "write_path": write_path,
         "read_path": read_path,
+        "transcript_path": transcript_path(rows),
         "route_groups": _route_groups(rows, minutes),
         "catalog_rpcs": _catalog_rpcs(rows, minutes),
         "event_loop": _event_loop(rows),
