@@ -62,7 +62,10 @@ final class HostedLoginSmokeUITests: XCTestCase {
         let box = ReachabilityBox()
         let done = DispatchSemaphore(value: 0)
         URLSession.shared.dataTask(with: request) { _, response, _ in
-            box.reachable = (response as? HTTPURLResponse)?.statusCode == 200
+            // longhouse.ai's static landing page answers every path with HTML and a 200;
+            // only a demo server answers this route with JSON.
+            let http = response as? HTTPURLResponse
+            box.reachable = http?.statusCode == 200 && http?.mimeType == "application/json"
             done.signal()
         }.resume()
         _ = done.wait(timeout: .now() + 10)
