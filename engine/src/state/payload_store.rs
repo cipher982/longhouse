@@ -159,6 +159,8 @@ pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result
     file.write_all(bytes)
         .with_context(|| format!("writing the payload {}", temporary.display()))?;
     sync_payload(&file).with_context(|| format!("syncing the payload {}", temporary.display()))?;
+    #[cfg(test)]
+    test_hooks::slow_sync();
     drop(file);
     std::fs::rename(&temporary, &target)
         .with_context(|| format!("publishing the payload {}", target.display()))?;
@@ -180,6 +182,21 @@ pub(crate) mod test_hooks {
 
     thread_local! {
         static AFTER_PUBLISH: RefCell<Option<Hook>> = const { RefCell::new(None) };
+        static SYNC_DELAY: std::cell::Cell<std::time::Duration> =
+            const { std::cell::Cell::new(std::time::Duration::ZERO) };
+    }
+
+    /// Make every `fsync` on this thread take at least `delay`, the way a busy
+    /// disk does during an import, so a test can see who waits on it.
+    pub(crate) fn set_sync_delay(delay: std::time::Duration) {
+        SYNC_DELAY.with(|slot| slot.set(delay));
+    }
+
+    pub(super) fn slow_sync() {
+        let delay = SYNC_DELAY.with(std::cell::Cell::get);
+        if !delay.is_zero() {
+            std::thread::sleep(delay);
+        }
     }
 
     pub(crate) fn set_after_publish(hook: impl FnOnce(&Path) + 'static) {

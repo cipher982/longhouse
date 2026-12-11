@@ -206,7 +206,11 @@ impl Drop for PooledConnection {
                 Ok(guard) => guard,
                 Err(_) => return,
             };
-            if idle.len() < self.pool.capacity {
+            // A live lease's writer wait must not follow the connection into
+            // the next lease, which may be backlog work.
+            if idle.len() < self.pool.capacity
+                && super::db::set_writer_lane(&conn, super::db::WriterLane::Backlog).is_ok()
+            {
                 idle.push(IdleConnection {
                     conn,
                     file_id: Some(file_id),

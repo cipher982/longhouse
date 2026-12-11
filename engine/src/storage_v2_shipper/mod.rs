@@ -166,6 +166,12 @@ fn preparation_result<T>(result: Result<T>) -> Result<T> {
     result.map_err(|source| StorageV2PreparationError { source }.into())
 }
 
+/// A preparation failure with this cause, as a path job sees it.
+#[cfg(test)]
+pub(crate) fn preparation_error_for_test(source: anyhow::Error) -> anyhow::Error {
+    preparation_result::<()>(Err(source)).unwrap_err()
+}
+
 /// Stored envelopes go on the wire as-is, so this level is the wire's. With
 /// records as text, level 3 compresses captured envelopes 5.2x at a few
 /// milliseconds of engine CPU per envelope.

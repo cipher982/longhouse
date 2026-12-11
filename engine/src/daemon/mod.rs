@@ -6001,6 +6001,34 @@ mod tests {
     }
 
     #[test]
+    fn a_live_preparation_that_lost_the_writer_retries_on_the_live_lane() {
+        let busy = || {
+            crate::storage_v2_shipper::preparation_error_for_test(anyhow::Error::new(
+                rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                    Some("database is locked".to_string()),
+                ),
+            ))
+        };
+        let unsupported = crate::storage_v2_shipper::preparation_error_for_test(anyhow::anyhow!(
+            "unsupported local shape"
+        ));
+        assert_eq!(
+            preparation_retry_priority(WorkPriority::Live, &busy()),
+            WorkPriority::Live
+        );
+        assert_eq!(
+            preparation_retry_priority(WorkPriority::Live, &unsupported),
+            WorkPriority::Retry,
+            "a source that cannot be prepared must not spin on the live lane"
+        );
+        assert_eq!(
+            preparation_retry_priority(WorkPriority::Scan, &busy()),
+            WorkPriority::Retry
+        );
+    }
+
+    #[test]
     fn test_live_retry_delay_is_shorter_than_background_retry() {
         assert_eq!(
             local_retry_delay(WorkPriority::Live),

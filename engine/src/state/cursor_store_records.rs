@@ -24,21 +24,15 @@ fn records_root(conn: &Connection) -> Result<std::path::PathBuf> {
     Ok(crate::state::payload_store::root_for_connection(conn)?.join("records"))
 }
 
-/// Seal one record and return the columns its row keeps: an empty blob (the
-/// bytes are a file now), the byte length, and the file's path.
-fn seal_record(conn: &Connection, hash: &str, bytes: &[u8]) -> Result<(Vec<u8>, i64, String)> {
-    let root = records_root(conn)?;
-    let sealed = crate::state::payload_store::seal_record(&root, bytes)?;
+/// Seal one record's bytes as a file named by its hash and return its length.
+fn seal_record(root: &std::path::Path, hash: &str, bytes: &[u8]) -> Result<i64> {
+    let sealed = crate::state::payload_store::seal_record(root, bytes)?;
     anyhow::ensure!(
         sealed.sha256 == hash,
         "Cursor record hash {hash} does not match its sealed payload {}",
         sealed.sha256
     );
-    Ok((
-        Vec::new(),
-        i64::try_from(sealed.len).context("Cursor record exceeds SQLite INTEGER")?,
-        sealed.relative_path,
-    ))
+    i64::try_from(sealed.len).context("Cursor record exceeds SQLite INTEGER")
 }
 
 /// Read a record's bytes back, whether it is file-backed or a legacy blob.
@@ -66,61 +60,66 @@ fn record_bytes_for(conn: &Connection, hash: &str, blob: &[u8], len: i64) -> Res
 /// committed, the same source record repairs that row in place: the row and
 /// its position remain the durable identity, while the exact source bytes are
 /// sealed again before shipping can continue.
+///
+/// Record files are written and fsynced before SQLite's writer lock is taken.
+/// Sealing a page under the lock (up to 256 records, each a write, an fsync
+/// and a rename) held the one writer for seconds on a busy disk during a
+/// Cursor history import, and every live job's writes queued behind it until
+/// the 5 s busy timeout. Under the lock the transaction only inserts rows and
+/// stats the presealed files. Both deleters of record files (the receipted
+/// drain and the startup sweep) run under the writer lock, so a file present
+/// now stays present until this transaction commits the row that references
+/// it; one removed in between is sealed again under the lock. A file sealed
+/// here whose row is never committed is an orphan the startup sweep removes.
 pub fn append_unseen_cursor_records(
     conn: &mut Connection,
     source_epoch: Uuid,
     records: &[Vec<u8>],
 ) -> Result<u64> {
     let epoch = source_epoch.to_string();
-    // A Cursor capture may already hold a wider preparation savepoint so root
-    // ordering, epoch selection, raw records, and pending-envelope persistence
-    // commit atomically. Nested savepoints work in both contexts. The first
-    // metadata write below acquires SQLite's writer before seal_record can
-    // publish a file, so a locked startup sweep cannot observe an uncommitted
-    // payload as an orphan.
-    let transaction = conn.savepoint()?;
-    let next = next_position(&transaction, &epoch)?;
-    let mut next = next;
+    let root = records_root(conn)?;
+    // Deduplication is normally the hot path: an unchanged record has a row
+    // with a file and costs one indexed read here, no stat or seal.
+    let mut presealed = std::collections::HashSet::new();
+    for bytes in records {
+        let hash = hex_hash(bytes);
+        if presealed.contains(&hash) {
+            continue;
+        }
+        let existing = existing_record(conn, &epoch, &hash)?;
+        let needs_file = match existing {
+            None => true,
+            // A live row with an empty inline blob owns a file; only a missing
+            // one is repaired. A drained row (length 0) is never resurrected.
+            Some((existing_len, ref existing_blob)) => {
+                existing_len > 0
+                    && existing_blob.is_empty()
+                    && !crate::state::payload_store::exists(
+                        &root,
+                        &crate::state::payload_store::relative_path_for(&hash, "rec"),
+                    )
+            }
+        };
+        if needs_file {
+            seal_record(&root, &hash, bytes)?;
+            presealed.insert(hash);
+        }
+    }
+
+    // IMMEDIATE, not deferred: the reads below would otherwise start a read
+    // transaction that SQLite refuses to upgrade, at once and without the busy
+    // wait, whenever another connection holds the writer.
+    let transaction = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut next = next_position(&transaction, &epoch)?;
     for bytes in records {
         let hash = hex_hash(bytes);
         let record_bytes_len =
             i64::try_from(bytes.len()).context("Cursor record exceeds SQLite INTEGER")?;
-        // Deduplication is normally the hot path: do not stat or reseal an
-        // unchanged payload. A live row with an empty inline blob is the one
-        // repair case; only there do we inspect the hash-addressed file.
-        let existing: Option<(i64, Vec<u8>)> = transaction
-            .query_row(
-                "SELECT record_bytes_len, record_bytes
-                 FROM cursor_store_raw_record
-                 WHERE source_epoch = ?1 AND record_hash = ?2",
-                params![epoch, hash],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        if let Some((existing_len, existing_blob)) = existing {
+        if let Some((existing_len, existing_blob)) = existing_record(&transaction, &epoch, &hash)? {
             if existing_len > 0 && existing_blob.is_empty() {
-                let root = records_root(&transaction)?;
-                let relative = crate::state::payload_store::relative_path_for(&hash, "rec");
-                if crate::state::payload_store::exists(&root, &relative) {
-                    continue;
-                }
-                // Record the repaired metadata before publishing its
-                // replacement. This write owns SQLite's writer for the entire
-                // seal sequence, and a rollback restores the old row state.
-                let prepared = transaction.execute(
-                    "UPDATE cursor_store_raw_record
-                     SET record_bytes = X'', record_bytes_len = ?1
-                     WHERE source_epoch = ?2 AND record_hash = ?3
-                       AND record_bytes_len > 0 AND length(record_bytes) = 0",
-                    params![record_bytes_len, epoch, hash],
-                )?;
+                let sealed_len = keep_sealed_record(&root, &hash, bytes)?;
                 anyhow::ensure!(
-                    prepared == 1,
-                    "Cursor raw record changed while preparing missing payload repair"
-                );
-                let (_blob, sealed_len, _path) = seal_record(&transaction, &hash, bytes)?;
-                anyhow::ensure!(
-                    sealed_len == record_bytes_len,
+                    sealed_len == existing_len,
                     "Cursor raw record length changed while sealing missing payload repair"
                 );
             }
@@ -128,23 +127,14 @@ pub fn append_unseen_cursor_records(
             // vanished, and a drained row must never be resurrected.
             continue;
         }
-
-        // Insert the row's final metadata before sealing. The INSERT acquires
-        // the writer before seal_record publishes bytes; commit occurs only
-        // after the file is sealed. If sealing fails, savepoint rollback
-        // removes the row and leaves only sweepable files.
-        let inserted = transaction.execute(
+        transaction.execute(
             "INSERT INTO cursor_store_raw_record (
                  source_epoch, record_hash, source_position, record_bytes,
                  record_bytes_len, created_at
-             ) VALUES (?1, ?2, ?3, X'', ?4, ?5)
-             ON CONFLICT(source_epoch, record_hash) DO NOTHING",
+             ) VALUES (?1, ?2, ?3, X'', ?4, ?5)",
             params![epoch, hash, next, record_bytes_len, Utc::now().to_rfc3339()],
         )?;
-        if inserted == 0 {
-            continue;
-        }
-        let (_blob, sealed_len, _path) = seal_record(&transaction, &hash, bytes)?;
+        let sealed_len = keep_sealed_record(&root, &hash, bytes)?;
         anyhow::ensure!(
             sealed_len == record_bytes_len,
             "Cursor raw record length changed while sealing payload"
@@ -155,6 +145,29 @@ pub fn append_unseen_cursor_records(
     }
     transaction.commit()?;
     Ok(next)
+}
+
+/// The length and inline blob of an epoch's row for these record bytes.
+fn existing_record(conn: &Connection, epoch: &str, hash: &str) -> Result<Option<(i64, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT record_bytes_len, record_bytes
+         FROM cursor_store_raw_record
+         WHERE source_epoch = ?1 AND record_hash = ?2",
+        params![epoch, hash],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+/// Under the writer lock, the length of a record file sealed before it, sealing
+/// it again only if a deleter removed it in between.
+fn keep_sealed_record(root: &std::path::Path, hash: &str, bytes: &[u8]) -> Result<i64> {
+    let relative = crate::state::payload_store::relative_path_for(hash, "rec");
+    if crate::state::payload_store::exists(root, &relative) {
+        return i64::try_from(bytes.len()).context("Cursor record exceeds SQLite INTEGER");
+    }
+    seal_record(root, hash, bytes)
 }
 
 /// Payloads of records that still hold unshipped bytes.
@@ -799,6 +812,7 @@ pub fn record_position(
 mod tests {
     use super::*;
     use crate::state::db::open_db;
+    use std::time::Duration;
 
     fn seed_epoch(conn: &Connection, epoch: Uuid) {
         let now = Utc::now().to_rfc3339();
@@ -834,6 +848,218 @@ mod tests {
             params![epoch.to_string(), Utc::now().to_rfc3339()],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn sealing_cursor_records_does_not_hold_the_writer_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let mut conn = open_db(Some(&db_path)).unwrap();
+        let epoch = Uuid::new_v4();
+        seed_epoch(&conn, epoch);
+        let probe: std::rc::Rc<std::cell::RefCell<Option<rusqlite::Result<()>>>> =
+            Default::default();
+        let observed = probe.clone();
+        crate::state::payload_store::test_hooks::set_after_publish(move |_| {
+            let other = crate::state::db::open_connection(&db_path).unwrap();
+            other.busy_timeout(std::time::Duration::ZERO).unwrap();
+            *observed.borrow_mut() = Some(other.execute_batch("BEGIN IMMEDIATE; COMMIT;"));
+        });
+
+        append_unseen_cursor_records(&mut conn, epoch, &[b"record".to_vec()]).unwrap();
+
+        let probe = probe.borrow_mut().take().expect("a record was sealed");
+        assert!(
+            probe.is_ok(),
+            "another connection must be able to write while a record is sealed: {probe:?}"
+        );
+        assert_eq!(cursor_record_count(&conn, epoch).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_append_waits_for_a_busy_writer_instead_of_failing_at_once() {
+        // A deferred transaction that has read cannot wait for the writer:
+        // SQLite returns SQLITE_BUSY at once. On cinder 1,900 Cursor appends
+        // failed that way within 250 ms of starting during one import.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        let mut conn = open_db(Some(&db_path)).unwrap();
+        let epoch = Uuid::new_v4();
+        seed_epoch(&conn, epoch);
+        let holder = crate::state::db::open_connection(&db_path).unwrap();
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let release = std::thread::spawn(move || {
+            holder.execute_batch("BEGIN IMMEDIATE").unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            holder.execute_batch("COMMIT").unwrap();
+        });
+        held_rx.recv().unwrap();
+
+        let appended = append_unseen_cursor_records(&mut conn, epoch, &[b"record".to_vec()]);
+        release.join().unwrap();
+
+        assert_eq!(appended.unwrap(), 1);
+    }
+
+    /// The live stalls of the 2026-12-11 Cursor history imports (cinder and
+    /// cube-ws). Up to sixteen backlog jobs spooled Cursor pages at once, and
+    /// each sealed (wrote, fsynced, renamed) every record file while holding
+    /// SQLite's one writer lock, so a live job's own short writes queued
+    /// behind those fsyncs until the 5 s busy timeout. The appends also read
+    /// before they wrote in a deferred transaction, which SQLite refuses at
+    /// once, without waiting, when another connection holds the writer.
+    ///
+    /// Four import workers spool pages on a disk where every fsync takes
+    /// 10 ms. Before the fix the first live write failed after 5.0 s.
+    #[test]
+    fn a_live_write_does_not_wait_behind_a_cursor_import() {
+        let import = live_writes_during_a_cursor_import(4, 32, Duration::from_millis(10));
+        import.assert_live_never_waited(Duration::from_millis(250));
+    }
+
+    /// Short transactions alone leave the live job racing sixteen backlog
+    /// writers for a lock SQLite does not queue: at the default backoff a live
+    /// write waited 1.8 s here (p50 79 ms). The live lane polls every
+    /// millisecond and took the writer within 24 ms.
+    #[test]
+    fn a_live_write_takes_the_writer_first_when_the_import_saturates_it() {
+        let import = live_writes_during_a_cursor_import(16, 256, Duration::ZERO);
+        import.assert_live_never_waited(Duration::from_millis(250));
+    }
+
+    struct ImportContention {
+        pages: usize,
+        live_waits: Vec<Duration>,
+        live_failures: Vec<String>,
+        append_failures: Vec<String>,
+    }
+
+    impl ImportContention {
+        fn assert_live_never_waited(&self, bound: Duration) {
+            let worst = self.live_waits.iter().max().copied().unwrap_or_default();
+            assert!(self.pages > 0, "the import made no progress at all");
+            assert!(
+                self.live_failures.is_empty(),
+                "live writes failed behind the import: {:?}",
+                self.live_failures
+            );
+            assert!(
+                worst < bound,
+                "a live write waited {worst:?} behind the import (waits {:?})",
+                self.live_waits
+            );
+            assert!(
+                self.append_failures.is_empty(),
+                "{} of the import's appends failed, first: {:?}",
+                self.append_failures.len(),
+                self.append_failures.first()
+            );
+        }
+    }
+
+    /// Run `workers` backlog connections that each spool fresh pages of
+    /// `records_per_page` Cursor records, every fsync taking `sync_delay`,
+    /// while a live connection makes twenty source-epoch writes (the IMMEDIATE
+    /// write every live envelope does) through the live writer lane.
+    fn live_writes_during_a_cursor_import(
+        workers: usize,
+        records_per_page: usize,
+        sync_delay: Duration,
+    ) -> ImportContention {
+        use crate::state::db::{set_writer_lane, WriterLane};
+        use crate::state::source_epoch::{observe_source, SourceChangeHint, SourceLane};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("state.db");
+        drop(open_db(Some(&db_path)).unwrap());
+        let pool = crate::state::db_pool::ConnectionPool::new(Some(&db_path), workers + 1).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let append_failures = Arc::new(Mutex::new(Vec::<String>::new()));
+        let pages = Arc::new(AtomicUsize::new(0));
+        let epochs: Vec<Uuid> = {
+            let conn = pool.get().unwrap();
+            (0..workers)
+                .map(|_| {
+                    let epoch = Uuid::new_v4();
+                    seed_epoch(&conn, epoch);
+                    epoch
+                })
+                .collect()
+        };
+        let handles: Vec<_> = epochs
+            .into_iter()
+            .enumerate()
+            .map(|(worker, epoch)| {
+                let pool = pool.clone();
+                let stop = Arc::clone(&stop);
+                let append_failures = Arc::clone(&append_failures);
+                let pages = Arc::clone(&pages);
+                std::thread::spawn(move || {
+                    crate::state::payload_store::test_hooks::set_sync_delay(sync_delay);
+                    let mut conn = pool.get().unwrap();
+                    set_writer_lane(&conn, WriterLane::Backlog).unwrap();
+                    let mut page = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        let records: Vec<Vec<u8>> = (0..records_per_page)
+                            .map(|record| format!("worker {worker} page {page} record {record}"))
+                            .map(String::into_bytes)
+                            .collect();
+                        match append_unseen_cursor_records(&mut conn, epoch, &records) {
+                            Ok(_) => {
+                                pages.fetch_add(1, Ordering::Relaxed);
+                            }
+                            Err(error) => {
+                                append_failures.lock().unwrap().push(format!("{error:#}"))
+                            }
+                        }
+                        page += 1;
+                    }
+                })
+            })
+            .collect();
+
+        // Let the import take the writer before the live job arrives.
+        std::thread::sleep(Duration::from_millis(200));
+        let mut live = pool.get().unwrap();
+        set_writer_lane(&live, WriterLane::Live).unwrap();
+        let mut live_waits = Vec::new();
+        let mut live_failures = Vec::new();
+        for write in 1..=20u64 {
+            let started = Instant::now();
+            if let Err(error) = observe_source(
+                &mut live,
+                "cursor",
+                "live-transcript",
+                "live-incarnation",
+                write * 1_000,
+                SourceLane::Durable,
+                0,
+                None,
+                None,
+                SourceChangeHint::None,
+            ) {
+                // One 5 s timeout proves the point; do not wait out twenty.
+                live_failures.push(format!("{error:#} after {:?}", started.elapsed()));
+                break;
+            }
+            live_waits.push(started.elapsed());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        stop.store(true, Ordering::Relaxed);
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let append_failures = std::mem::take(&mut *append_failures.lock().unwrap());
+        ImportContention {
+            pages: pages.load(Ordering::Relaxed),
+            live_waits,
+            live_failures,
+            append_failures,
+        }
     }
 
     #[test]

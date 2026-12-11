@@ -90,6 +90,59 @@ fn configure_fast_connection(conn: &Connection) -> Result<()> {
     )?;
     Ok(())
 }
+/// Which shipping lane a pooled connection is writing for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WriterLane {
+    Live,
+    Backlog,
+}
+
+/// How long a connection waits for SQLite's writer lock before failing.
+const WRITER_WAIT: Duration = Duration::from_millis(5_000);
+/// How often a live writer looks for the lock while it waits.
+const LIVE_WRITER_POLL: Duration = Duration::from_millis(1);
+
+/// Make a pooled connection wait for the writer the way its lane should.
+///
+/// SQLite has no queue for its one writer lock: a waiter sleeps and tries
+/// again, and its default sleeps grow to 100 ms. Whoever tries the moment the
+/// lock frees takes it, so during an import the sixteen backlog jobs kept
+/// taking it back from a live job that was asleep. A live connection looks
+/// every millisecond instead, so it takes the writer as soon as the current
+/// (short) backlog transaction ends. Backlog keeps SQLite's default backoff.
+/// Both give up after the same 5 s. Set on every lease: pooled connections
+/// move between lanes.
+pub fn set_writer_lane(conn: &Connection, lane: WriterLane) -> rusqlite::Result<()> {
+    match lane {
+        WriterLane::Live => conn.busy_handler(Some(wait_for_writer_live)),
+        WriterLane::Backlog => conn.busy_timeout(WRITER_WAIT),
+    }
+}
+
+fn wait_for_writer_live(attempts: i32) -> bool {
+    let polls = WRITER_WAIT.as_millis() / LIVE_WRITER_POLL.as_millis();
+    if u128::try_from(attempts).unwrap_or(u128::MAX) >= polls {
+        return false;
+    }
+    std::thread::sleep(LIVE_WRITER_POLL);
+    true
+}
+
+/// Whether an error chain is SQLite refusing the lock (`SQLITE_BUSY` or
+/// `SQLITE_LOCKED`): contention that passes, not a fault in the source.
+pub fn is_sqlite_lock_contention(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(ffi_err, _))
+                if matches!(
+                    ffi_err.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    })
+}
+
 /// Open a fresh connection to an already-initialized shipper DB with a custom busy timeout.
 ///
 /// Skips the full schema bootstrap `open_db` runs at startup. Suitable for fast-path

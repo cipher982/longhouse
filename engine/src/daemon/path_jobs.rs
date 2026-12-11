@@ -305,6 +305,17 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         },
     };
 
+    let writer_lane = if result.job.priority == WorkPriority::Live {
+        crate::state::db::WriterLane::Live
+    } else {
+        crate::state::db::WriterLane::Backlog
+    };
+    if let Err(error) = crate::state::db::set_writer_lane(&conn, writer_lane) {
+        // A connection whose wait cannot be set is not one to park again.
+        conn.discard();
+        tracing::warn!(error = %error, "Setting the shipper DB writer lane failed");
+    }
+
     // Storage-v2 is the only transcript lane this engine has; `run` refuses
     // to start without it, so capabilities are always present here.
     let capabilities = task_context.storage_v2.as_ref();
@@ -549,8 +560,9 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                     error = %error,
                     "Storage-v2 source preparation failed; retrying locally"
                 );
-                result.local_retry_priority = Some(WorkPriority::Retry);
-                result.local_retry_after = Some(local_retry_delay(WorkPriority::Retry));
+                let retry_priority = preparation_retry_priority(result.job.priority, &error);
+                result.local_retry_priority = Some(retry_priority);
+                result.local_retry_after = Some(local_retry_delay(retry_priority));
                 return finish_path_task(result, task_started);
             }
             let backpressure = error.chain().find_map(|cause| {
@@ -636,6 +648,23 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
         }
     }
     finish_path_task(result, task_started)
+}
+
+/// The lane a failed preparation retries on.
+///
+/// A failed preparation drops to the 5 s retry lane, so a source that cannot
+/// be prepared does not spin on the live lane. Lock contention is not such a
+/// source: it passes, and each attempt already waited out the busy timeout,
+/// so a live job retries it on the live lane at the live retry delay.
+pub(super) fn preparation_retry_priority(
+    priority: WorkPriority,
+    error: &anyhow::Error,
+) -> WorkPriority {
+    if priority == WorkPriority::Live && crate::state::db::is_sqlite_lock_contention(error) {
+        WorkPriority::Live
+    } else {
+        WorkPriority::Retry
+    }
 }
 
 pub(super) fn finish_path_task(mut result: PathTaskResult, started: Instant) -> PathTaskResult {
