@@ -32,9 +32,6 @@ export function useHeldText(text: string, generic: boolean): string {
   return shown;
 }
 
-const lastLine = (text: string) =>
-  text.replace(/^Thinking:\s*/, "").split("\n").map((line) => line.trim()).filter(Boolean).at(-1) ?? "";
-
 /** A saved call still running at the transcript's tail. */
 export interface RunningRow {
   text: string;
@@ -42,7 +39,8 @@ export interface RunningRow {
 }
 
 export interface LiveActivity {
-  thinking: SessionTranscriptPreview | null;
+  /** When the stream last reported model thinking (keeps the NOW line live before session_state catches up; prose lives in WorkWindow). */
+  thinkingAt?: string | null;
   call: SessionTranscriptPreview | null;
 }
 
@@ -69,11 +67,11 @@ function callLine(call: SessionTranscriptPreview): { shown: string; full: string
 const ms = (stamp: string | null | undefined) => (stamp ? Date.parse(stamp) || 0 : 0);
 
 /**
- * What the agent is doing now, on one line of fixed height in the dock. The
- * newest word wins: a call or thought off the live stream, or the served
- * headline. The text swaps in place; the transcript never grows or shrinks for
- * it. Clicking it opens the full thought or the output so far, over the
- * transcript.
+ * Runtime status and active tool on one fixed-height line in the dock. The
+ * newest runtime fact wins: a running call off the live stream or transcript,
+ * or the served loop headline ("Thinking", "3 calls running"). Model reasoning
+ * prose stays in the transcript's WorkWindow and never duplicates here.
+ * Clicking opens a running call's live output tail when it has one.
  */
 export function LiveLine({
   label,
@@ -88,21 +86,13 @@ export function LiveLine({
   running: RunningRow | null;
   activity: LiveActivity | null | undefined;
 }) {
-  const thought = activity?.thinking ?? null;
   const call = activity?.call?.tool_call_state === "running" ? activity.call : null;
-  const newest = Math.max(ms(thought?.timestamp), ms(call?.timestamp), ms(running?.at), ms(labelAt));
+  const newest = Math.max(ms(call?.timestamp), ms(running?.at), ms(labelAt));
   const callText = call && ms(call.timestamp) === newest ? callLine(call) : null;
-  const said =
-    callText
-      ? callText.shown
-      : thought && ms(thought.timestamp) === newest
-        ? lastLine(thought.text)
-        : running && ms(running.at) === newest
-          ? running.text
-          : "";
+  const said = callText ? callText.shown : running && ms(running.at) === newest ? running.text : "";
   const fullTitle = callText ? callText.full : said || label;
   const line = useHeldText(said || label, !said && !labelAt);
-  const body = (call ? call.tool_output_text : thought?.text)?.trim() ?? "";
+  const body = call?.tool_output_text?.trim() ?? "";
   const [open, setOpen] = useState(false);
   const id = useId();
   const rootRef = useRef<HTMLSpanElement | null>(null);

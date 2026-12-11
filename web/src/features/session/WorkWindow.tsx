@@ -64,7 +64,7 @@ export function saidOf(item: TimelineItem): Said | null {
     const all = sentences(text);
     let tail = "";
     for (let i = all.length - 1; i >= 0 && tail.length + all[i].length < TAIL_CHARS; i--) tail = tail ? `${all[i]} ${tail}` : all[i];
-    text = tail || `${text.slice(0, TAIL_CHARS)}…`;
+    text = tail || `…${text.slice(-(TAIL_CHARS - 1)).replace(/^\S*\s+/, "")}`;
   }
   if (!text && !title) return null;
   return { key: timelineItemIdentity(item), kind: "thought", title, text };

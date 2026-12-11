@@ -148,7 +148,7 @@ export function useComposerStatusState({
 
   // The stream shows a call or a thought before the state read says so.
   const streamAheadAt = Math.max(
-    Date.parse(liveActivity?.thinking?.timestamp ?? "") || 0,
+    Date.parse(liveActivity?.thinkingAt ?? "") || 0,
     Date.parse(runningRow?.at ?? "") || 0,
     liveActivity?.call?.tool_call_state === "running" ? Date.parse(liveActivity.call.timestamp ?? "") || 0 : 0,
   );
@@ -175,10 +175,10 @@ export function useComposerStatusState({
       : null;
   // The line leads with what is happening in the transcript's own words: the
   // running call's headline when one is running ("Run the driving unit
-  // tests"), the server's label otherwise, which already reads "3 calls
-  // running" when several run at once. The headline is never repeated as a
-  // second detail beside it.
-  const composerLeadLabel = composerForegroundDetail || composerWorkingLabel;
+  // tests"), "Thinking" if the stream moved ahead of a resting state read, or
+  // the server's label otherwise (which already reads "3 calls running" when
+  // several run at once).
+  const composerLeadLabel = composerForegroundDetail || (streamAhead ? "Thinking" : composerWorkingLabel);
   const leafLive = composerState.tone === "live" && !isDelegatedWork;
   // The time of what the headline describes, which is the activity's only when
   // the headline is about the main loop.

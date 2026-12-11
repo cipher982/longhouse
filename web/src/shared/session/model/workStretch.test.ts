@@ -144,10 +144,11 @@ describe("live items", () => {
     expect(unsavedLive(held, [next, item("system", { interaction_kind: "provider_reasoning", item: { kind: "reasoning" } as never, content_text: "On it.", timestamp: "2026-12-02T10:01:02Z" })])).toHaveLength(0);
   });
 
-  it("draws calls and thoughts only for a provider whose rows are drawn, replies always", () => {
-    const held = holdLive(holdLive(holdLive([], liveThought("Weighing it.")), liveCall("a", "running")), preview("Done."));
+  it("draws calls only for LIVE_ROW_PROVIDERS, thoughts when enabled, and replies always", () => {
+    const held = holdLive(holdLive(holdLive([], liveThought("Weighing it."), { rows: false, thoughts: true }), liveCall("a", "running")), preview("Done."));
     const kinds = (items: AgentSessionProjectionItem[]) => items.map((entry) => entry.event?.role);
     expect(kinds(withLive([], held, "s", { rows: false }))).toEqual(["assistant"]);
+    expect(kinds(withLive([], held, "s", { rows: false, thoughts: true }))).toEqual(["system", "assistant"]);
     expect(kinds(withLive([], held, "s", { rows: true }))).toEqual(["system", "assistant", "assistant"]);
   });
 

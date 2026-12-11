@@ -217,7 +217,7 @@ describe("work window", () => {
   });
 });
 
-describe("LiveLine path shortening", () => {
+describe("LiveLine", () => {
   it("shortens bare absolute file paths while keeping the full path in the tooltip", () => {
     render(
       <LiveLine
@@ -225,7 +225,7 @@ describe("LiveLine path shortening", () => {
         labelAt={null}
         running={null}
         activity={{
-          thinking: null,
+          thinkingAt: null,
           call: {
             kind: "tool",
             role: "assistant",
@@ -244,6 +244,23 @@ describe("LiveLine path shortening", () => {
       "title",
       "Read /Users/davidrose/git/_wt/longhouse-launch-popover-polish/scripts/ui/ui-gallery.ts",
     );
+  });
+
+  it("shows the runtime label while thinking and stays non-interactive without tool output", () => {
+    render(
+      <LiveLine
+        label="Thinking"
+        labelAt={null}
+        running={null}
+        activity={{
+          thinkingAt: "2026-12-11T16:32:24Z",
+          call: null,
+        }}
+      />,
+    );
+    const live = screen.getByTestId("session-live-box");
+    expect(live).toHaveTextContent("Thinking");
+    expect(live).toBeDisabled();
   });
 });
 
@@ -265,5 +282,13 @@ describe("saidOf", () => {
     expect(tail.endsWith("The builder stage is declared mid-file. That is the cycle.")).toBe(true);
     expect(tail.length).toBeLessThanOrEqual(240);
     expect(saidOf(message(4, "assistant", "Found it. The cache filled the disk."))).toBeNull();
+  });
+
+  it("tracks the tail even when a long raw thought ends with a single run-on sentence", () => {
+    const runOn = `${"Earlier context sentence. ".repeat(20)}Let me do: ${"read skill://some-very-long-skill-name-here, ".repeat(8)}and finish up.`;
+    const tail = saidOf(thought(5, runOn))?.text ?? "";
+    expect(tail.startsWith("…")).toBe(true);
+    expect(tail.endsWith("and finish up.")).toBe(true);
+    expect(tail.length).toBeLessThanOrEqual(240);
   });
 });

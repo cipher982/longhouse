@@ -527,7 +527,7 @@ describe("useSessionWorkspace", () => {
   });
 
 
-  it("gives a thinking preview to the dock, not the transcript or the session head", () => {
+  it("routes a thinking preview to the transcript work window, not the composer dock or session head", () => {
     let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
     streamMocks.connectSessionWorkspaceStream.mockImplementation((_sessionId, nextHandlers) => {
       handlers = nextHandlers;
@@ -554,8 +554,10 @@ describe("useSessionWorkspace", () => {
       });
     });
     expect(result.current.session?.transcript_preview ?? null).toBeNull();
-    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
-    expect(result.current.items.filter((item) => item.kind === "reasoning")).toHaveLength(0);
+    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    const reasoning = result.current.items.filter((item) => item.kind === "reasoning");
+    expect(reasoning).toHaveLength(1);
+    expect(reasoning[0].kind === "reasoning" ? reasoning[0].event.content_text : null).toBe("weighing options");
   });
 
   it("keeps the live thought through an ingest of the user's prompt", async () => {
@@ -584,7 +586,8 @@ describe("useSessionWorkspace", () => {
         },
       });
     });
-    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
+    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
     // The durable prompt is ingested after thinking has started (Claude writes it late).
     act(() => {
       handlers?.onWorkspaceChanged?.({
@@ -599,10 +602,11 @@ describe("useSessionWorkspace", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
+    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
   });
 
-  it("keeps the live thought when a tool starts", () => {
+  it("keeps the live thought in the transcript when a tool starts", () => {
     // Cursor via OMP writes no durable row for minutes: the live thought and the
     // running call are all the page has, so a tool frame must not drop the thought.
     let handlers: { onWorkspaceChanged?: (data: Record<string, unknown>) => void } | undefined;
@@ -641,7 +645,8 @@ describe("useSessionWorkspace", () => {
         }),
       );
     });
-    expect(result.current.liveActivity.thinking?.text).toBe("weighing options");
+    expect(result.current.liveActivity.thinkingAt).toBe("2026-03-22T22:00:05Z");
+    expect(result.current.items.some((item) => item.kind === "reasoning" && item.event.content_text === "weighing options")).toBe(true);
     expect(result.current.session?.transcript_preview?.tool_call_id).toBe("call-1");
   });
 

@@ -17,7 +17,7 @@
  */
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { isLivePreviewEvent, transcriptPreviewKind } from "./timelineModel";
-import { isReasoningEvent } from "./thoughtProse";
+import { isReasoningEvent, stripLegacyReasoningPrefix } from "./thoughtProse";
 import type { AgentEvent, AgentSession, AgentSessionProjectionItem } from "@/shared/api/agents";
 
 type Preview = NonNullable<AgentSession["transcript_preview"]>;
@@ -26,8 +26,9 @@ type Preview = NonNullable<AgentSession["transcript_preview"]>;
  * Providers whose live calls carry the same id as their saved call rows, so a
  * live call is replaced by its saved row rather than drawn twice. Pi and OMP
  * name a call once (`toolCallId`) for the stream, the `tool_execution_start`
- * record and the saved message. Others keep calls and thoughts in the dock
- * until their ids are checked.
+ * record and the saved message. Thoughts are retired by text and turn, so all
+ * providers draw live thoughts in the transcript (`WorkWindow`); only live
+ * calls wait for matching ids.
  */
 export const LIVE_ROW_PROVIDERS: ReadonlySet<string> = new Set(["omp", "pi"]);
 
@@ -95,12 +96,13 @@ function grow(held: readonly Preview[], index: number, preview: Preview): readon
 
 /**
  * `held` with this live frame in it. Same array back when nothing changed.
- * Without `rows`, only replies are held: calls and thoughts stay in the dock.
+ * Replies are always held; `thoughts` holds live thinking for the transcript's
+ * work window, and `rows` holds live tool/subagent calls.
  */
 export function holdLive(
   held: readonly Preview[],
   preview: Preview | null | undefined,
-  { rows = true }: { rows?: boolean } = {},
+  { rows = true, thoughts = rows }: { rows?: boolean; thoughts?: boolean } = {},
 ): readonly Preview[] {
   if (!preview || preview.is_stale || !preview.timestamp) return held;
   const kind = transcriptPreviewKind(preview);
@@ -113,14 +115,8 @@ export function holdLive(
     const [was, now] = [squash(held[index].text), squash(preview.text)];
     return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
   }
-  if (!rows) return held;
-  if (isCall(preview)) {
-    const id = preview.tool_call_id;
-    if (!id || !preview.tool_name) return held;
-    const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
-    return index < 0 ? [...held, preview] : grow(held, index, preview);
-  }
   if (kind === "thinking") {
+    if (!thoughts) return held;
     const text = squash(preview.text);
     if (!text) return held;
     // A frame again (a reconnect, a replayed batch): the thought it belongs to is held already.
@@ -132,6 +128,13 @@ export function holdLive(
     return index >= 0 && transcriptPreviewKind(held[index]) === "thinking" && sameThought(held[index], preview)
       ? grow(held, index, preview)
       : [...held, preview];
+  }
+  if (!rows) return held;
+  if (isCall(preview)) {
+    const id = preview.tool_call_id;
+    if (!id || !preview.tool_name) return held;
+    const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
+    return index < 0 ? [...held, preview] : grow(held, index, preview);
   }
   return held;
 }
@@ -167,7 +170,7 @@ function readSaved(items: readonly AgentSessionProjectionItem[]): Saved {
     }
     if (isReasoningEvent(event)) {
       saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
-      saved.thoughts.push({ at: stamp, text: squash(event.content_text) });
+      saved.thoughts.push({ at: stamp, text: squash(stripLegacyReasoningPrefix(event.content_text ?? "")) });
       continue;
     }
     if (event.role !== "assistant") continue;
@@ -204,9 +207,14 @@ function drawn(item: Preview, saved: Saved): boolean {
   if (saved.newestAgentAt > stamp) return true;
   if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
   // A thought: its saved row in this turn, by its words, whatever the saved row's time.
-  const opening = squash(item.text).slice(0, 40);
+  const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
   const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
-  return saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening));
+  if (saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening))) {
+    return true;
+  }
+  // Never saved (an interrupted or withheld thought): the agent has since answered a later message.
+  const nextUser = saved.userAts.find((userAt) => userAt > stamp);
+  return nextUser !== undefined && saved.newestAgentRowAt > nextUser;
 }
 
 export function unsavedLive(held: readonly Preview[], items: readonly AgentSessionProjectionItem[]): readonly Preview[] {
@@ -293,16 +301,19 @@ function liveEvents(item: Preview, runEnded: boolean): AgentEvent[] {
  * a row the page has while an item is live was written first and sorts above
  * it, a steer saved mid-reply included, so live items go last. A provider in
  * SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
- * first saved user row newer than its first frame. Calls and thoughts only
- * with `rows`; replies always.
+ * first saved user row newer than its first frame. Calls only with `rows`;
+ * thoughts with `thoughts` (defaulting to `rows`); replies always.
  */
 export function withLive(
   items: AgentSessionProjectionItem[],
   held: readonly Preview[],
   sessionId: string,
-  { rows, runEnded = false, provider }: { rows: boolean; runEnded?: boolean; provider?: string | null },
+  { rows, thoughts = rows, runEnded = false, provider }: { rows: boolean; thoughts?: boolean; runEnded?: boolean; provider?: string | null },
 ): AgentSessionProjectionItem[] {
-  const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
+  const shown = held.filter((item) => {
+    const kind = transcriptPreviewKind(item);
+    return kind === "reply" || (kind === "thinking" ? thoughts : rows);
+  });
   if (shown.length === 0) return items;
   const users: Array<{ index: number; at: number }> = [];
   if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) {

@@ -210,17 +210,16 @@ export function useSessionWorkspace(
   const onlineEpoch = useOnlineEpoch();
   const queryClient = useQueryClient();
   const [streamConnected, setStreamConnected] = useState(false);
-  // Thinking text is held beside the reply preview, not in it: the reply row
-  // keeps the last reply while the model thinks. Reply text, an empty preview
-  // or a session change clears it; a call or subagent frame does not.
-  const [streamThinking, setStreamThinking] =
-    useState<SessionTranscriptPreview | null>(null);
+  // When the stream last reported thinking (for streamAhead in the NOW bar
+  // before session_state flips to live). The thought prose itself lives in
+  // `live.held` and renders inside the transcript's WorkWindow for every provider.
+  const [streamThinkingAt, setStreamThinkingAt] = useState<string | null>(null);
   const [streamTranscriptPreview, setStreamTranscriptPreview] = useState<
     SessionTranscriptPreview | null | undefined
   >(undefined);
   // Every live item this page saw and the transcript does not show yet:
-  // replies, and calls and thoughts unless the provider keeps those in the
-  // dock. Fed frame by frame, so two frames in one render both count; frames
+  // replies and thoughts for all providers, plus calls for LIVE_ROW_PROVIDERS.
+  // Fed frame by frame, so two frames in one render both count; frames
   // that come before the session has loaded are held too.
   const [live, setLive] = useState<{ sessionId: string | null; held: readonly SessionTranscriptPreview[] }>({
     sessionId: null,
@@ -231,7 +230,7 @@ export function useSessionWorkspace(
     (preview: SessionTranscriptPreview | null | undefined) => {
       setLive((current) => {
         const held = current.sessionId === sessionId ? current.held : [];
-        const next = holdLive(held, preview, { rows: holdRowsRef.current });
+        const next = holdLive(held, preview, { rows: holdRowsRef.current, thoughts: true });
         return next === current.held && current.sessionId === sessionId ? current : { sessionId, held: next };
       });
     },
@@ -256,7 +255,7 @@ export function useSessionWorkspace(
 
   useEffect(() => {
     setStreamTranscriptPreview(undefined);
-    setStreamThinking(null);
+    setStreamThinkingAt(null);
     pendingRenderBeaconRef.current = null;
     pendingStateRenderBeaconRef.current = null;
     activityFeed.reset();
@@ -406,10 +405,9 @@ export function useSessionWorkspace(
       heldPreview = transcriptPreview;
       setStreamTranscriptPreview(transcriptPreview);
       observeLive(transcriptPreview);
-      // Reply text ends the dock's thought; a call or subagent starting does
-      // not, so the dock line keeps the thought beside a running call.
+      // Reply text or an empty preview clears the stream-ahead thinking timestamp.
       const endsThought = !transcriptPreview || transcriptPreviewKind(transcriptPreview) === "reply";
-      if (!keepThinking && endsThought) setStreamThinking(null);
+      if (!keepThinking && endsThought) setStreamThinkingAt(null);
       queryClient.setQueriesData<AgentSessionWorkspaceResponse>(
         { queryKey: ["agent-session-workspace", sessionId] },
         (current) => {
@@ -793,7 +791,7 @@ export function useSessionWorkspace(
             data.transcript_preview?.kind === "thinking" &&
             shouldRenderTranscriptPreview(data.transcript_preview)
           ) {
-            setStreamThinking(data.transcript_preview);
+            setStreamThinkingAt(data.transcript_preview.timestamp ?? null);
             observeLive(data.transcript_preview);
             pendingRenderBeaconRef.current = {
               sessionId,
@@ -1169,25 +1167,31 @@ export function useSessionWorkspace(
         : current,
     );
   }, [liveItems, sessionId, settledProjectionItems]);
-  const liveRows = settleMode === "open" && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
+  const liveThoughts = settleMode === "open";
+  const liveRows = liveThoughts && LIVE_ROW_PROVIDERS.has(session?.provider ?? "");
   const runEnded = session?.session_state?.run?.lifecycle === "ended";
   const visibleProjectionItems = useMemo(
     () =>
       previewSessionId
-        ? withLive(settledProjectionItems, liveItems, previewSessionId, { rows: liveRows, runEnded, provider: session?.provider })
+        ? withLive(settledProjectionItems, liveItems, previewSessionId, {
+            rows: liveRows,
+            thoughts: liveThoughts,
+            runEnded,
+            provider: session?.provider,
+          })
         : settledProjectionItems,
-    [settledProjectionItems, liveItems, previewSessionId, liveRows, runEnded, session?.provider],
+    [settledProjectionItems, liveItems, previewSessionId, liveRows, liveThoughts, runEnded, session?.provider],
   );
   const liveActivity = useMemo(
     () => ({
-      thinking: streamThinking,
+      thinkingAt: streamThinkingAt,
       call:
         previewKey !== null && previewPayload?.tool_name && shouldRenderTranscriptPreview(previewPayload)
           ? previewPayload
           : null,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- previewKey is the payload's identity
-    [streamThinking, previewKey],
+    [streamThinkingAt, previewKey],
   );
   // Workers this session spawned. Hidden from the timeline by design, so the
   // transcript is the only place they surface — attached to the tool call that

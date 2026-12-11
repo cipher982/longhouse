@@ -149,10 +149,12 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
   });
   add("frames naming old work", behind.length, 0, "frames", first(behind));
 
-  // ...and keeps saying what the live stream said: a thought or a running call stays on the line until the next live
-  // item or the turn's end, whatever else lands meanwhile (a provider that saves nothing until the turn ends, such as
-  // OMP over Cursor, has only these to show).
+  // ...and keeps saying what the live stream said: a running call stays on the
+  // dock line until the next live item or the turn's end; model thoughts stay
+  // in the transcript's work window for every provider and never duplicate in
+  // the composer's NOW line.
   const dropped: Array<{ t: number; what: string }> = [];
+  const leakedThought: Array<{ t: number; what: string }> = [];
   const live = truth.filter((x) => x.step.kind === "preview" || (x.step.kind === "activity" && x.step.state === "quiescent"));
   // A frame sent while the stream was down never reached the page, so it is not the page's to show.
   const sentOffline = new Set<Played["truth"][number]>();
@@ -161,28 +163,41 @@ export function judge(tape: Tape, { frames, truth }: Played): Check[] {
     if (x.step.kind === "drop-stream" || x.step.kind === "reconnect") down = x.step.kind === "drop-stream";
     else if (down && x.step.kind === "preview") sentOffline.add(x);
   }
-  // ...and the transcript shows it too, for providers whose live calls and thoughts the page draws as rows
-  // (LIVE_ROW_PROVIDERS): a thought or a running call the stream named is in the work under the last message within
-  // 2.5 s, whether or not its saved row has landed. OMP over Cursor saves the turn only when it ends, and the
-  // transcript otherwise stays empty under the message for minutes.
+  // Live thoughts render in the transcript (WorkWindow) for every provider;
+  // live calls render in the transcript for LIVE_ROW_PROVIDERS (whose live and
+  // saved tool_call_ids match) and in the dock for every provider.
   const unshown: Array<{ t: number; what: string }> = [];
   const liveRows = LIVE_ROW_PROVIDERS.has(tape.provider);
   live.forEach((item, i) => {
     if (item.step.kind !== "preview" || sentOffline.has(item)) return;
     const p = item.step.preview;
-    const name = p.kind === "thinking" ? p.text.trim().split("\n").at(-1) : p.kind === "tool" && p.tool_call_state === "running" ? p.tool_intent || p.text : "";
+    const isThinking = p.kind === "thinking";
+    const isRunningTool = p.kind === "tool" && p.tool_call_state === "running";
+    const name = isThinking ? p.text.trim().split("\n").at(-1) : isRunningTool ? p.tool_intent || p.text : "";
     const want = squash(name ?? "").slice(0, 30);
     if (!want) return;
     const until = live[i + 1]?.t ?? Infinity;
     const since = drawnSince(item.t);
     frames.forEach((f, n) => {
       if (since(n) <= 2_500 || f.t >= until) return;
-      if (!squash(f.live).includes(want)) dropped.push({ t: f.t, what: `"${f.live}" while the stream said "${want}"` });
-      if (liveRows && !f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) unshown.push({ t: f.t, what: `no row says "${want}"` });
+      if (isThinking) {
+        if (!f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) {
+          unshown.push({ t: f.t, what: `no row says "${want}"` });
+        }
+        if (squash(f.live).includes(want)) {
+          leakedThought.push({ t: f.t, what: `composer NOW line repeated thought "${want}"` });
+        }
+      } else if (isRunningTool) {
+        if (!squash(f.live).includes(want)) dropped.push({ t: f.t, what: `"${f.live}" while the stream said "${want}"` });
+        if (liveRows && !f.rows.some((r) => !history.has(r.node) && squash(r.text).includes(want))) {
+          unshown.push({ t: f.t, what: `no row says "${want}"` });
+        }
+      }
     });
   });
   add("frames dropping live work", dropped.length, 0, "frames", first(dropped));
   add("frames with live work missing from the transcript", unshown.length, 0, "frames", first(unshown));
+  add("frames duplicating thoughts in composer dock", leakedThought.length, 0, "frames", first(leakedThought));
 
   // 5b. A message the host served is drawn promptly: within 1.5 s of drawing time after its commit (a wait for a
   // missing revision, a read and a frame), never parked until a later commit or the once-a-minute full read.

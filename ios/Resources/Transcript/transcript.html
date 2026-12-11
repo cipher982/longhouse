@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-hvkV3bJjwkie2eMik+gjQOAyQ042O2PHgCxeaeUMBnA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5GAW/y0o9CHX0Leu/UvUZ4iW3g5TwWhJrlzmrnjeSX4='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6740,9 +6740,10 @@ summary:has(> .run-dot) {
 	}
 	/**
 	* `held` with this live frame in it. Same array back when nothing changed.
-	* Without `rows`, only replies are held: calls and thoughts stay in the dock.
+	* Replies are always held; `thoughts` holds live thinking for the transcript's
+	* work window, and `rows` holds live tool/subagent calls.
 	*/
-	function holdLive(held, preview, { rows = true } = {}) {
+	function holdLive(held, preview, { rows = true, thoughts = rows } = {}) {
 		if (!preview || preview.is_stale || !preview.timestamp) return held;
 		const kind = transcriptPreviewKind(preview);
 		if (kind === "reply") {
@@ -6752,20 +6753,21 @@ summary:has(> .run-dot) {
 			const [was, now] = [squash(held[index].text), squash(preview.text)];
 			return now.length < was.length && was.startsWith(now) ? held : grow(held, index, preview);
 		}
-		if (!rows) return held;
-		if (isCall(preview)) {
-			const id = preview.tool_call_id;
-			if (!id || !preview.tool_name) return held;
-			const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
-			return index < 0 ? [...held, preview] : grow(held, index, preview);
-		}
 		if (kind === "thinking") {
+			if (!thoughts) return held;
 			const text = squash(preview.text);
 			if (!text) return held;
 			const replay = (item) => transcriptPreviewKind(item) === "thinking" && (squash(item.text) === text || text.length >= SAME_WORDS && squash(item.text).startsWith(text));
 			if (held.some(replay)) return held;
 			const index = held.length - 1;
 			return index >= 0 && transcriptPreviewKind(held[index]) === "thinking" && sameThought(held[index], preview) ? grow(held, index, preview) : [...held, preview];
+		}
+		if (!rows) return held;
+		if (isCall(preview)) {
+			const id = preview.tool_call_id;
+			if (!id || !preview.tool_name) return held;
+			const index = held.findIndex((item) => isCall(item) && item.tool_call_id === id);
+			return index < 0 ? [...held, preview] : grow(held, index, preview);
 		}
 		return held;
 	}
@@ -6794,7 +6796,7 @@ summary:has(> .run-dot) {
 				saved.newestAgentAt = Math.max(saved.newestAgentAt, stamp);
 				saved.thoughts.push({
 					at: stamp,
-					text: squash(event.content_text)
+					text: squash(stripLegacyReasoningPrefix(event.content_text ?? ""))
 				});
 				continue;
 			}
@@ -6829,9 +6831,11 @@ summary:has(> .run-dot) {
 		if (kind === "reply") return replyDrawn(item, saved);
 		if (saved.newestAgentAt > stamp) return true;
 		if (isCall(item)) return saved.callIds.has(item.tool_call_id ?? "");
-		const opening = squash(item.text).slice(0, 40);
+		const opening = squash(stripLegacyReasoningPrefix(item.text ?? "")).slice(0, 40);
 		const turnStart = saved.userAts.filter((userAt) => userAt <= stamp).at(-1) ?? 0;
-		return saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening));
+		if (saved.thoughts.some((thought) => thought.at >= turnStart && thought.text.includes(opening))) return true;
+		const nextUser = saved.userAts.find((userAt) => userAt > stamp);
+		return nextUser !== void 0 && saved.newestAgentRowAt > nextUser;
 	}
 	function unsavedLive(held, items) {
 		if (held.length === 0) return held;
@@ -6905,11 +6909,14 @@ summary:has(> .run-dot) {
 	* a row the page has while an item is live was written first and sorts above
 	* it, a steer saved mid-reply included, so live items go last. A provider in
 	* SAVED_AT_START_PROVIDERS stamps the item when it started: it goes before the
-	* first saved user row newer than its first frame. Calls and thoughts only
-	* with `rows`; replies always.
+	* first saved user row newer than its first frame. Calls only with `rows`;
+	* thoughts with `thoughts` (defaulting to `rows`); replies always.
 	*/
-	function withLive(items, held, sessionId, { rows, runEnded = false, provider }) {
-		const shown = rows ? held : held.filter((item) => transcriptPreviewKind(item) === "reply");
+	function withLive(items, held, sessionId, { rows, thoughts = rows, runEnded = false, provider }) {
+		const shown = held.filter((item) => {
+			const kind = transcriptPreviewKind(item);
+			return kind === "reply" || (kind === "thinking" ? thoughts : rows);
+		});
 		if (shown.length === 0) return items;
 		const users = [];
 		if (SAVED_AT_START_PROVIDERS.has(provider ?? "")) items.forEach(({ event }, index) => {

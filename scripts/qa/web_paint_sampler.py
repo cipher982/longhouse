@@ -28,6 +28,7 @@ SNAP = r"""(() => {
     rows: q("[data-row-kind]").map((e) => ({id: e.id, kind: e.dataset.rowKind, live: e.dataset.live || "", text: txt(e).slice(0, 200)})),
     // The state strip: header pill and composer ledger on desktop; at phone width the header only shows a dot, so the composer's own text counts.
     live: txt(document.querySelector('[data-testid="session-live-box"]')),
+    workSaid: txt(document.querySelector('[data-testid="session-work-said"]')),
     ribbon: [...["session-header-state", "session-control-strip", "live-work-ribbon", "session-activity-strip"]
       .map((id) => txt(document.querySelector(`[data-testid="${id}"]`))), txt(document.querySelector('[class*="composer"]')).slice(0, 160)].filter(Boolean).join(" || "),
     body: document.body.innerText,
@@ -210,7 +211,10 @@ while not os.path.exists(C["stop_file"]) and time.monotonic() - ready_t < 120:
             seen("tool_tail")
         # The shot is taken a few seconds into the call, so what is drawn is the settled running row, not its first frame.
         first.setdefault("mid_run_row", r)
-    # The thought in progress shows in the composer's live line (the dock); a design that draws a live row is checked below.
+    # The thought in progress shows in the transcript's WorkWindow (`session-work-said`), not the composer dock.
+    if any(w and w in s.get("workSaid", "") for w in thinking_words):
+        seen("thinking_window")
+        first.setdefault("thinking_window_text", s["workSaid"][:200])
     if any(w and w in s["live"] for w in thinking_words):
         seen("thinking_line")
         first.setdefault("thinking_line_text", s["live"][:200])
@@ -275,8 +279,8 @@ if reply_words and not any(n >= 1 for n in marker_counts.values()):
 if max_run_rows > 1:
     failures.append(f"{max_run_rows} running-call rows at once for a turn with one call (the live preview drew a second row for the durable call)")
 if scenario == "thinking":
-    if "thinking_row" not in first and "thinking_line" not in first:
-        failures.append("the thought in progress never showed: no live Thinking row, and the live line never carried its words")
+    if "thinking_row" not in first and "thinking_window" not in first and "thinking_line" not in first:
+        failures.append("the thought in progress never showed: no live Thinking row, work window thought, or live line carried its words")
     elif "thinking_row" in first and not C.get("no_press"):
         row = thinking_before_press
         if row["expanded"] or row["body"]:
