@@ -108,6 +108,9 @@ pub fn relative_path_for(sha256: &str, extension: &str) -> String {
     )
 }
 
+/// Distinguishes the temporary files of concurrent seals in this process.
+static NEXT_TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// Seal with an extension that names the payload kind.
 pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result<SealedPayload> {
     let sha256 = hash_bytes(bytes);
@@ -131,7 +134,17 @@ pub fn seal_with_extension(root: &Path, bytes: &[u8], extension: &str) -> Result
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700)).ok();
     }
 
-    let temporary = target.with_extension(format!("{extension}.tmp"));
+    // A temporary name of its own: sealing runs outside the writer lock and
+    // many envelopes carry identical bytes, so a shared name let one sealer
+    // rename the other's half-written file away (ENOENT on the second rename).
+    // Two sealers of the same bytes both publish; the later rename replaces the
+    // target with identical content. A crash leaves an unreferenced `.tmp` file,
+    // which the startup sweep removes like any orphan.
+    let temporary = target.with_extension(format!(
+        "{extension}.{}.{}.tmp",
+        std::process::id(),
+        NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -343,6 +356,57 @@ mod tests {
             .flatten()
             .collect();
         assert_eq!(files.len(), 1, "a re-seal must not leave a second copy");
+    }
+
+    /// Path jobs seal outside the writer lock, and many envelopes carry the
+    /// same bytes (every envelope without media seals the 11-byte `[]`). Two
+    /// sealers once shared one temporary name: the second one's rename found
+    /// the file already moved, failed with ENOENT, and its live envelope was
+    /// retried 5 s later on the repair lane (cube-ws, 2026-12-08 to 12-11: about
+    /// a thousand live envelopes a day).
+    #[test]
+    fn concurrent_seals_of_the_same_bytes_all_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let threads = 8;
+        let rounds = 200;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(threads));
+        let handles: Vec<_> = (0..threads)
+            .map(|index| {
+                let root = root.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    for _ in 0..rounds {
+                        barrier.wait();
+                        // One thread reclaims the file between rounds, the way an
+                        // acknowledgement does once no row references it.
+                        if index == 0 {
+                            let _ = remove(&root, &relative_path_for(&hash_bytes(b"[]"), "zst"));
+                        }
+                        barrier.wait();
+                        seal(&root, b"[]").expect("a concurrent seal of the same bytes");
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().expect("sealing thread");
+        }
+        let sealed = seal(&root, b"[]").expect("seal");
+        assert_eq!(
+            read(&root, &sealed.relative_path, &sealed.sha256).unwrap(),
+            b"[]"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(root.join(&sealed.relative_path[..2]))
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary files left behind: {leftovers:?}"
+        );
     }
 
     #[test]
