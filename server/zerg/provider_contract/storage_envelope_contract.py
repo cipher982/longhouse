@@ -127,6 +127,14 @@ class DurableReceipt:
 
 @dataclass(frozen=True)
 class RenderDetailCursor:
+    """A place in one render generation, and which row stood there.
+
+    `event_tag` (version 2) is the first 4 bytes of SHA-256 over the row's
+    event id. A cursor from an older generation is honoured in the current
+    one only where the same row still stands at the same order key; the tag
+    is how the reader checks that without carrying the whole id.
+    """
+
     session_id: UUID
     render_generation: UUID
     order_time_us: int
@@ -136,6 +144,15 @@ class RenderDetailCursor:
     source_epoch: UUID
     source_position: int
     event_subordinal: int
+    event_tag: bytes | None = None
+
+
+RENDER_EVENT_TAG_BYTES = 4
+
+
+def render_event_tag(event_id: str) -> bytes:
+    """The tag a version-2 render cursor carries for the row it names."""
+    return hashlib.sha256(event_id.encode("utf-8")).digest()[:RENDER_EVENT_TAG_BYTES]
 
 
 @dataclass(frozen=True)
@@ -159,9 +176,11 @@ def encode_render_detail_cursor(cursor: RenderDetailCursor) -> bytes:
         raise ValueError("source_position exceeds u64")
     if not 0 <= cursor.event_subordinal < 1 << 32:
         raise ValueError("event_subordinal exceeds u32")
+    if cursor.event_tag is not None and len(cursor.event_tag) != RENDER_EVENT_TAG_BYTES:
+        raise ValueError("event_tag must be 4 bytes")
 
     encoded = bytearray(_CURSOR_MAGIC)
-    encoded.extend(struct.pack(">BBH", 1, 1, 0))
+    encoded.extend(struct.pack(">BBH", 1, 1 if cursor.event_tag is None else 2, 0))
     encoded.extend(cursor.session_id.bytes)
     encoded.extend(cursor.render_generation.bytes)
     encoded.extend(struct.pack(">q", cursor.order_time_us))
@@ -170,6 +189,8 @@ def encode_render_detail_cursor(cursor: RenderDetailCursor) -> bytes:
     encoded.extend(_length_prefixed(_canonical_utf8(cursor.opaque_source_id, field="opaque_source_id"), width=4))
     encoded.extend(cursor.source_epoch.bytes)
     encoded.extend(struct.pack(">QI", cursor.source_position, cursor.event_subordinal))
+    if cursor.event_tag is not None:
+        encoded.extend(cursor.event_tag)
     return bytes(encoded)
 
 
@@ -189,8 +210,9 @@ def decode_render_detail_cursor_token(token: str) -> RenderDetailCursor:
     if len(encoded) < minimum or encoded[:4] != _CURSOR_MAGIC:
         raise ValueError("render cursor has an invalid header")
     kind, version, reserved = struct.unpack_from(">BBH", encoded, 4)
-    if (kind, version, reserved) != (1, 1, 0):
+    if (kind, reserved) != (1, 0) or version not in (1, 2):
         raise ValueError("render cursor version is unsupported")
+    tag_bytes = RENDER_EVENT_TAG_BYTES if version == 2 else 0
     offset = 8
     session_id = UUID(bytes=encoded[offset : offset + 16])
     offset += 16
@@ -221,11 +243,13 @@ def decode_render_detail_cursor_token(token: str) -> RenderDetailCursor:
     if not _PROVIDER_PATTERN.fullmatch(provider):
         raise ValueError("render cursor provider is not canonical")
     opaque_source_id = read_text(4, "opaque_source_id")
-    if offset + 28 != len(encoded):
+    if offset + 28 + tag_bytes != len(encoded):
         raise ValueError("render cursor has trailing or truncated fields")
     source_epoch = UUID(bytes=encoded[offset : offset + 16])
     offset += 16
     source_position, event_subordinal = struct.unpack_from(">QI", encoded, offset)
+    offset += 12
+    event_tag = bytes(encoded[offset : offset + tag_bytes]) if tag_bytes else None
     cursor = RenderDetailCursor(
         session_id=session_id,
         render_generation=render_generation,
@@ -236,6 +260,7 @@ def decode_render_detail_cursor_token(token: str) -> RenderDetailCursor:
         source_epoch=source_epoch,
         source_position=source_position,
         event_subordinal=event_subordinal,
+        event_tag=event_tag,
     )
     if encode_render_detail_cursor(cursor) != encoded:
         raise ValueError("render cursor is not canonical")
