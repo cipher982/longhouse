@@ -126,22 +126,30 @@ class SemanticV2Projector:
         generation_id = session.get("current_render_generation")
         if owner_id is None or not generation_id:
             raise RuntimeError("Claude semantic projection is waiting for its current render generation")
-        repaired = await repair_storage_session_semantic_projection(
-            catalog=self.catalog,
-            render_workers=self.render_workers,
-            raw_workers=self.raw_workers,
-            session_id=session_id,
-            owner_id=str(owner_id),
-            generation_id=str(generation_id),
-        )
-        if repaired.get("complete") is not True:
-            raise RuntimeError("semantic projection repair did not converge")
-        # A completed repair raises transcript_revision (a resealed object
-        # does even when the repair itself reports no updated rows), and no
-        # ingest wake follows it.
         from zerg.services.session_pubsub import publish_session_transcript_rewrite
 
-        publish_session_transcript_rewrite(session_id=session_id, provider="claude", source="semantic_projection")
+        changed: dict[str, int] = {}
+        try:
+            repaired = await repair_storage_session_semantic_projection(
+                catalog=self.catalog,
+                render_workers=self.render_workers,
+                raw_workers=self.raw_workers,
+                session_id=session_id,
+                owner_id=str(owner_id),
+                generation_id=str(generation_id),
+                changed=changed,
+            )
+        finally:
+            # A pass that changed served rows (a re-sealed object, a corrected
+            # abandoned count) raised transcript_revision, even one that then
+            # failed, and no ingest wake follows it. Most passes after a Claude
+            # commit only mark the new objects settled: they leave the revision
+            # alone and send nothing, so the rows the next commit pushes on its
+            # wake still follow what the page holds.
+            if changed.get("resealed") or changed.get("rows_changed"):
+                publish_session_transcript_rewrite(session_id=session_id, provider="claude", source="semantic_projection")
+        if repaired.get("complete") is not True:
+            raise RuntimeError("semantic projection repair did not converge")
         # A Claude session owes an AI title only once its semantic projection
         # is complete, and no ingest event announces that moment.
         from zerg.services.storage_session_titles import request_storage_title_reconcile

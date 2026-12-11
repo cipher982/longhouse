@@ -3118,6 +3118,18 @@ class StorageMixin:
                 and updates_by_id.get(str(row["object_id"]), {}).get("abandoned_events", row["abandoned_events"]) is not None
                 for row in rows
             )
+            # A read serves each object's stored kinds as is, whatever its
+            # semantic_projection_version, so marking objects settled and
+            # correcting their aggregates (header counts, previews, the turn
+            # index) changes no transcript row; a page's abandoned count does.
+            # The usual pass after a Claude commit only marks the new objects
+            # settled. Raising the revision for it made the rows the next commit
+            # pushes on its wake follow a revision no page held, so every open
+            # page read once per batch to catch up.
+            rows_changed = any(
+                "abandoned_events" in values and values["abandoned_events"] != by_id[object_id]["abandoned_events"]
+                for object_id, values in updates
+            )
             commit_time = _as_aware_utc(observed_at) or datetime.now(UTC)
             commit_seq = _current_commit_seq(connection)
             if updates:
@@ -3140,6 +3152,7 @@ class StorageMixin:
                     commit_time=commit_time,
                     reset_derived_title=int(session_row["semantic_projection_version"] or 0) < 1,
                     semantic_projection_version=1,
+                    rows_changed=rows_changed,
                 )
             elif updates and has_semantic_corrections:
                 connection.execute(
@@ -3147,7 +3160,7 @@ class StorageMixin:
                     .where(sessions.c.session_id == session_key)
                     .values(semantic_projection_version=0, commit_seq=commit_seq, updated_at=commit_time)
                 )
-            if updates and not needs_recompute:
+            if rows_changed and not needs_recompute:
                 # Rewritten objects change rows even when the heads stay put.
                 _advance_transcript_revision(connection, session_ids=(session_key,), commit_seq=int(commit_seq))
             reopened_projectors = 0
@@ -3181,6 +3194,8 @@ class StorageMixin:
                 "changed": bool(updates or needs_recompute),
                 "complete": complete_after,
                 "updated_object_count": len(updates),
+                # Whether this call raised transcript_revision (a served row changed).
+                "rows_changed": rows_changed,
                 "reopened_projectors": reopened_projectors,
                 "session": _storage_session_dto(
                     connection.execute(select(sessions).where(sessions.c.session_id == session_key)).mappings().one()

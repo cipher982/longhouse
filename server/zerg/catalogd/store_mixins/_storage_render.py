@@ -414,8 +414,14 @@ def _recompute_render_generation_projection(
     commit_time: datetime,
     reset_derived_title: bool = False,
     semantic_projection_version: int | None = None,
+    rows_changed: bool = True,
 ) -> None:
-    """Rebuild bounded heads after the rare source-epoch replacement path."""
+    """Rebuild bounded heads after the rare source-epoch replacement path.
+
+    `rows_changed=False` (a semantic repair that only marked objects settled
+    or corrected their aggregates) rebuilds the heads without raising
+    transcript_revision: nothing a transcript read serves changed.
+    """
 
     generation = RenderGeneration.__table__
     objects = RenderObject.__table__
@@ -471,7 +477,8 @@ def _recompute_render_generation_projection(
         "updated_at": commit_time,
     }
     connection.execute(update(generation).where(generation.c.generation_id == generation_id).values(**generation_values))
-    _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=commit_seq)
+    if rows_changed:
+        _advance_transcript_revision(connection, session_ids=(session_id,), commit_seq=commit_seq)
     session_row = connection.execute(select(sessions).where(sessions.c.session_id == session_id)).mappings().first()
     projection_values: dict[str, Any] = {
         "current_render_generation": generation_id,

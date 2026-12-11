@@ -661,6 +661,7 @@ async def repair_storage_session_semantic_projection(
     owner_id: str,
     generation_id: str,
     replay_below: int = 1,
+    changed: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Replay render objects from raw and make their classification final.
 
@@ -669,7 +670,16 @@ async def repair_storage_session_semantic_projection(
     is then marked `SEMANTIC_PROJECTION_VERSION`, which readers trust without
     raw. The projector replays pending objects (below 1) and their raw
     neighbors; `db semantic-backfill` passes `replay_below=2` for history.
+
+    Only a re-sealed object or a corrected abandoned count changes what a
+    transcript read serves, and only those raise the session's transcript
+    revision. The result's `rows_changed` says whether this pass did;
+    `changed`, when given, counts them as they happen (`resealed`,
+    `rows_changed`), so a caller still knows after a pass that raised part way.
     """
+    counts = changed if changed is not None else {}
+    counts.setdefault("resealed", 0)
+    counts.setdefault("rows_changed", 0)
 
     session_read = await catalog.call("storage.session.projector.read.v2", {"session_id": session_id})
     if session_read.get("found") is not True:
@@ -803,6 +813,7 @@ async def repair_storage_session_semantic_projection(
                     item=item,
                     spec=recovered_spec,
                 )
+                counts["resealed"] += 1
             corrections.append(
                 {
                     "semantic_projection_version": SEMANTIC_PROJECTION_VERSION,
@@ -832,6 +843,7 @@ async def repair_storage_session_semantic_projection(
             )
             repair_completions.append(repaired.get("complete") is True)
             updated_object_count += int(repaired.get("updated_object_count") or 0)
+            counts["rows_changed"] += 1 if repaired.get("rows_changed") is True else 0
     if snapshot_object_count is None or processed_object_count != snapshot_object_count:
         raise StorageV2SemanticRecoveryError("semantic repair did not cover the immutable render object snapshot")
     if raw_manifest_snapshot is not None:
@@ -853,6 +865,7 @@ async def repair_storage_session_semantic_projection(
         "complete": complete,
         "pages": pages,
         "updated_object_count": updated_object_count,
+        "rows_changed": counts["resealed"] > 0 or counts["rows_changed"] > 0,
     }
 
 

@@ -1757,6 +1757,63 @@ async def test_hatch_execution_contract_hides_console_without_overwriting_proven
 
 
 @pytest.mark.asyncio
+async def test_semantic_settle_pass_moves_the_transcript_revision_only_when_a_served_row_changes(daemon_paths):
+    # After every batch of Claude commits the semantic projector marks the new
+    # objects settled. That changes no row a read serves (reads serve stored
+    # kinds as is), so it must not move transcript_revision: the rows the next
+    # commit pushes on its wake follow the revision the page already holds.
+    database_path, socket_path = daemon_paths
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch, session_id, generation_id = uuid4(), uuid4(), uuid4()
+    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        raw = _raw_params(epoch=epoch, session_id=session_id, start=0, end=6, records=(b"hello\n",), sealed_at=now, provider="claude")
+        manifest = _render_manifest(generation_id, source_epoch=epoch, provider="claude")
+        manifest["semantic_projection_version"] = 0
+        raw.update(render_state="ready", render_manifest=manifest, projectors=["search-v2"])
+        await client.call("storage.raw_object.commit.v2", raw)
+        before = (await client.call("storage.session.read.v2", {"session_id": str(session_id)}))["session"]
+        assert before["semantic_projection_version"] == 0
+        correction = {
+            "object_id": manifest["object_id"],
+            "event_count": 1,
+            "user_messages": 1,
+            "assistant_messages": 0,
+            "tool_calls": 0,
+            "abandoned_events": 0,
+            "first_user_message_preview": "Build it",
+            "last_visible_text_preview": "Build it",
+            "semantic_projection_version": 1,
+        }
+        repair = {"session_id": str(session_id), "owner_id": "42", "generation_id": str(generation_id)}
+
+        settled = await client.call(
+            "storage.session.semantic_projection.repair.v2",
+            {**repair, "objects": [correction], "observed_at": (now + timedelta(seconds=1)).isoformat()},
+        )
+        assert settled["complete"] is True
+        assert settled["updated_object_count"] == 1
+        assert settled["rows_changed"] is False
+        after = (await client.call("storage.session.read.v2", {"session_id": str(session_id)}))["session"]
+        assert after["semantic_projection_version"] == 1
+        assert after["transcript_revision"] == before["transcript_revision"]
+
+        # A corrected abandoned count is served on every page: that moves it.
+        corrected = await client.call(
+            "storage.session.semantic_projection.repair.v2",
+            {**repair, "objects": [{**correction, "abandoned_events": 1}], "observed_at": (now + timedelta(seconds=2)).isoformat()},
+        )
+        assert corrected["rows_changed"] is True
+        moved = (await client.call("storage.session.read.v2", {"session_id": str(session_id)}))["session"]
+        assert int(moved["transcript_revision"]) > int(before["transcript_revision"])
+    finally:
+        await client.close()
+        await daemon.close()
+
+
+@pytest.mark.asyncio
 async def test_semantic_projection_repair_updates_legacy_catalog_aggregates_and_title(daemon_paths):
     database_path, socket_path = daemon_paths
     now = datetime.now(UTC).replace(microsecond=0)
