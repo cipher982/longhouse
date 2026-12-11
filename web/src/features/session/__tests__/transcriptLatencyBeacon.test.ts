@@ -49,7 +49,10 @@ describe("transcriptLatencyBeacon", () => {
       "fetch",
       vi.fn(async (_url: string, init: RequestInit) => {
         posts.push(JSON.parse(String(init.body)));
-        return { ok: true } as Response;
+        return {
+          ok: true,
+          headers: new Headers({ "X-Longhouse-Server-Ms": "2" }),
+        } as Response;
       }),
     );
   });
@@ -80,6 +83,17 @@ describe("transcriptLatencyBeacon", () => {
       via: "delta",
     });
     expect(posts[0].rtt_ms).toBeNull();
+  });
+
+  it("reports the network round trip of its previous post without the server's time", async () => {
+    noteTranscriptWake("s1", wake(2), 1);
+    noteTranscriptCommit("s1", 2); // posts at now=110, settles at now=130
+    now = 130;
+    await Promise.resolve();
+    await Promise.resolve();
+    noteTranscriptWake("s1", wake(3), 2);
+    noteTranscriptCommit("s1", 3);
+    expect(posts[1].rtt_ms).toBe(130 - 110 - 2);
   });
 
   it("ignores replayed, untraced and already held wakes", () => {

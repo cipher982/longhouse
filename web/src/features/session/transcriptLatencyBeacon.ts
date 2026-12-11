@@ -6,8 +6,8 @@
  * announces. This module notes the frame's arrival, the pushed rows' arrival,
  * the React commit that first holds the frame's transcript revision and the
  * paint after that commit, all on this tab's monotonic clock, and posts them
- * with the trace. It also sends the median round trip of its own recent posts,
- * which the server halves to estimate the frame's trip from server to browser.
+ * with the trace. It also sends the median network round trip of its own recent
+ * posts (minus the server's X-Longhouse-Server-Ms), which the server halves to estimate the frame's trip from server to browser.
  *
  * Nothing here blocks rendering: a few timestamps per wake, one post per
  * painted commit, failures ignored.
@@ -137,7 +137,12 @@ function send(
     })
       .then((response) => {
         if (!response.ok) return;
-        roundTrips.push(performance.now() - startedAt);
+        // The server's own time is not network: take it out.
+        const serverMs = Number(response.headers.get("X-Longhouse-Server-Ms"));
+        const elapsed = performance.now() - startedAt;
+        roundTrips.push(
+          Math.max(0, elapsed - (Number.isFinite(serverMs) ? serverMs : 0)),
+        );
         if (roundTrips.length > RTT_SAMPLES) roundTrips.shift();
       })
       .catch(() => undefined);

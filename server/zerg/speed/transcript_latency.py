@@ -14,8 +14,8 @@ trusted against another:
   carries that network round trip; ``upload`` is half of it.
 - Host: receive (``RequestMetricsMiddleware``), the commit stages, publish, and
   the SSE frame write.
-- Host to browser: the browser measures its previous beacon's round trip;
-  ``frame_to_client`` is half of it.
+- Host to browser: the browser measures its recent beacons' round trip minus
+  the server's ``X-Longhouse-Server-Ms``; ``frame_to_client`` is half of it.
 - Browser: wake frame arrival, pushed delta arrival, the React commit that
   holds the rows, and the paint after it.
 
@@ -79,7 +79,13 @@ HOPS: tuple[HopSpec, ...] = (
     HopSpec(
         "publish_to_frame", "Publish to SSE wake frame", "host", "wake published to its workspace frame written (commit lookup)", "paint"
     ),
-    HopSpec("frame_to_client", "SSE frame to browser", "estimate", "half the browser's previous beacon round trip", "paint"),
+    HopSpec(
+        "frame_to_client",
+        "SSE frame to browser",
+        "estimate",
+        "half the browser's recent beacon network round trip (its time minus the server's)",
+        "paint",
+    ),
     HopSpec(
         "client_wake_to_delta",
         "Wake to pushed rows arrive",

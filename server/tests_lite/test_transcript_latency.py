@@ -140,6 +140,7 @@ def test_transcript_latency_beacon_observes_painted_rows():
         },
     )
     assert response.status_code == 200 and response.json() == {"accepted": 1}
+    assert float(response.headers["X-Longhouse-Server-Ms"]) >= 0
     assert _count("client_commit_to_paint") == before + 1
 
 

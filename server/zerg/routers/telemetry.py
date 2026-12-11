@@ -32,6 +32,7 @@ from fastapi import APIRouter
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Request
+from fastapi import Response
 from fastapi import status
 from pydantic import BaseModel
 from pydantic import Field
@@ -476,11 +477,21 @@ class TranscriptPaintBatch(BaseModel):
 
 
 @beacon_router.post("/transcript-latency", include_in_schema=False)
-async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Request) -> dict:
-    """Observe the frame and browser hops of painted transcript rows. Histograms and a log line; nothing is persisted."""
+async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Request, response: Response) -> dict:
+    """Observe the frame and browser hops of painted transcript rows. Histograms and a log line; nothing is persisted.
+
+    Answers with ``X-Longhouse-Server-Ms`` so the browser takes this server's own
+    time (event-loop wait included) out of the round trip it reports next.
+    """
+    from zerg.middleware.request_metrics import RECEIVED_AT_SCOPE_KEY
+    from zerg.speed.transcript_latency import SERVER_MS_HEADER
+    from zerg.speed.transcript_latency import observe_paint
+
+    received_at = request.scope.get(RECEIVED_AT_SCOPE_KEY)
+    if not isinstance(received_at, float):
+        received_at = time.monotonic()
     if not _take_token(request.client.host if request.client else "unknown", time.monotonic()):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many beacons")
-    from zerg.speed.transcript_latency import observe_paint
 
     for sample in batch.samples:
         observe_paint(
@@ -494,6 +505,7 @@ async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Reques
             commit_to_paint_ms=sample.commit_to_paint_ms,
             via=sample.via,
         )
+    response.headers[SERVER_MS_HEADER] = f"{(time.monotonic() - received_at) * 1000.0:.1f}"
     return {"accepted": len(batch.samples)}
 
 
