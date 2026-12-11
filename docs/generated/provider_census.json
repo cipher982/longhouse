@@ -926,6 +926,26 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/lib.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-core/src/state_projector.rs",
       "providers": [
         "antigravity",

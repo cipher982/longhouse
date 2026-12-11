@@ -1,0 +1,89 @@
+#![forbid(unsafe_code)]
+
+//! Pure functional domain core for Longhouse's `catalogd` daemon.
+//!
+//! Zero SQLite, zero Tokio, zero filesystem or network I/O. Every rule here is
+//! deterministic and unit-tested without touching a socket or database.
+
+pub mod health;
+pub mod paging;
+pub mod schema_fence;
+pub mod time;
+pub mod title;
+pub mod validation;
+
+/// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_VERSION`.
+pub const CATALOG_SCHEMA_VERSION: i64 = 5;
+
+/// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_GENERATION`.
+pub const CATALOG_SCHEMA_GENERATION: &str =
+    "d6a25e931b6f0c205a6896646d3194715756f20ea7a08aa1d56e34f3464e8b97";
+
+/// Mirrors `zerg.catalogd.store_mixins._common.ACTIVE_PROJECTORS`.
+pub const ACTIVE_PROJECTORS: &[&str] = &[
+    "render-v2",
+    "semantic-v2",
+    "search-v2",
+    "embeddings-5090578d9565-256d-p3",
+];
+
+/// Mirrors `zerg.services.derived_witness.DERIVED_WITNESS_PROVIDERS`.
+pub const DERIVED_WITNESS_PROVIDERS: &[&str] = &["antigravity", "claude", "codex", "omp", "pi"];
+
+/// Mirrors `zerg.provider_contract.internal_sessions.SYNTHETIC_BENCH_PROJECTS`.
+pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
+
+/// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
+pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
+
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (16 read-only methods).
+pub const READER_METHODS: &[&str] = &[
+    "render.shadow.candidates.v2",
+    "render.shadow.summary.v2",
+    "session.input.queued.list.v2",
+    "storage.churn.health.v2",
+    "storage.render.unserved.health.v2",
+    "storage.session.owned.list.v2",
+    "storage.session.projector.raw_manifest.v2",
+    "storage.session.projector.read.v2",
+    "storage.session.purge_manifest.v2",
+    "storage.session.rebuild_inputs.page.v2",
+    "storage.session.rebuild_inputs.v2",
+    "storage.session.render_objects.ids.v2",
+    "storage.session.render_objects.list.v2",
+    "storage.session.render_objects.read.v2",
+    "storage.session.title.candidates.v2",
+    "storage.telemetry.summary.v2",
+];
+
+/// Returns true if `method` is served by the read-only `catalogd --reader` lane.
+pub fn is_reader_method(method: &str) -> bool {
+    READER_METHODS.binary_search(&method).is_ok()
+}
+
+/// Returns true if `projector` is currently active (not a retired generation).
+pub fn is_active_projector(projector: &str) -> bool {
+    ACTIVE_PROJECTORS.contains(&projector)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reader_methods_are_sorted_and_complete() {
+        assert_eq!(READER_METHODS.len(), 16);
+        for window in READER_METHODS.windows(2) {
+            assert!(
+                window[0] < window[1],
+                "READER_METHODS must stay sorted: {} >= {}",
+                window[0],
+                window[1]
+            );
+        }
+        assert!(is_reader_method("storage.churn.health.v2"));
+        assert!(is_reader_method("storage.session.rebuild_inputs.page.v2"));
+        assert!(!is_reader_method("ping.v2"));
+        assert!(!is_reader_method("storage.session.delete.v2"));
+    }
+}

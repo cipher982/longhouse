@@ -223,24 +223,32 @@ FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5
 WORKDIR /src
 COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
 COPY runtime-host/.cargo/config.toml runtime-host/.cargo/
+COPY runtime-host/crates/longhouse-catalog-core/Cargo.toml runtime-host/crates/longhouse-catalog-core/
+COPY runtime-host/crates/longhouse-catalogd/Cargo.toml runtime-host/crates/longhouse-catalogd/
 COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
 COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
 COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/longhouse-search-core/
 COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
-    mkdir -p runtime-host/crates/longhouse-core/src/bin \
+    mkdir -p runtime-host/crates/longhouse-catalog-core/src \
+             runtime-host/crates/longhouse-catalogd/src \
+             runtime-host/crates/longhouse-core/src/bin \
              runtime-host/crates/longhouse-runtime/src \
              runtime-host/crates/longhouse-search-core/src \
              runtime-host/crates/longhouse-searchd/src \
+    && printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs \
     && printf '' > runtime-host/crates/longhouse-core/src/lib.rs \
     && printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs \
+    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-catalogd/src/main.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs \
     && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
-        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd \
-    && cd /src && rm -rf runtime-host/crates/longhouse-core/src \
+        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd --bin longhouse-catalogd \
+    && cd /src && rm -rf runtime-host/crates/longhouse-catalog-core/src \
+                         runtime-host/crates/longhouse-catalogd/src \
+                         runtime-host/crates/longhouse-core/src \
                          runtime-host/crates/longhouse-runtime/src \
                          runtime-host/crates/longhouse-search-core/src \
                          runtime-host/crates/longhouse-searchd/src
@@ -249,11 +257,13 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
     && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
-        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd \
+        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd --bin longhouse-catalogd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-runtime /out/longhouse-runtime \
     && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
+    && install -D -m 0755 /src/target-rh/ci/longhouse-catalogd /out/longhouse-catalogd \
     && /out/longhouse-runtime --help > /dev/null \
-    && /out/longhouse-searchd --help > /dev/null
+    && /out/longhouse-searchd --help > /dev/null \
+    && /out/longhouse-catalogd --help > /dev/null
 
 # =============================================================================
 # Stage 4: Production Runtime
@@ -303,6 +313,7 @@ COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dis
 COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
 COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
 COPY --link --from=runtime-host-builder /out/longhouse-searchd /usr/local/bin/longhouse-searchd
+COPY --link --from=runtime-host-builder /out/longhouse-catalogd /usr/local/bin/longhouse-catalogd
 # Prove all Rust binaries run on this base image (glibc, loader), not only in the builders.
 RUN echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
     && /usr/local/bin/longhouse-runtime --help > /dev/null \

@@ -1,0 +1,303 @@
+//! Strict parameter and cursor validators matching `zerg/catalogd/handlers/validators.py`.
+
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::paging::REBUILD_INPUT_SECTIONS;
+
+pub const RENDER_OBJECT_ID_PAGE_LIMIT: i64 = 20_000;
+pub const RENDER_OBJECT_READ_LIMIT: usize = 1_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidationError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ValidationError {
+    pub fn invalid_request(message: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_request",
+            message: message.into(),
+        }
+    }
+
+    pub fn invalid_cursor(message: impl Into<String>) -> Self {
+        Self {
+            code: "invalid_cursor",
+            message: message.into(),
+        }
+    }
+}
+
+pub fn as_object<'a>(
+    value: &'a Value,
+    message: &str,
+) -> Result<&'a Map<String, Value>, ValidationError> {
+    value
+        .as_object()
+        .ok_or_else(|| ValidationError::invalid_request(message))
+}
+
+pub fn require_exact_keys<'a>(
+    params: &'a Value,
+    expected: &[&str],
+    message: &str,
+) -> Result<&'a Map<String, Value>, ValidationError> {
+    let map = as_object(params, message)?;
+    if map.len() != expected.len() || !expected.iter().all(|k| map.contains_key(*k)) {
+        return Err(ValidationError::invalid_request(message));
+    }
+    Ok(map)
+}
+
+pub fn require_empty_params(params: &Value, message: &str) -> Result<(), ValidationError> {
+    let map = as_object(params, message)?;
+    if !map.is_empty() {
+        return Err(ValidationError::invalid_request(message));
+    }
+    Ok(())
+}
+
+pub fn is_canonical_uuid(value: &str) -> bool {
+    match Uuid::parse_str(value) {
+        Ok(parsed) => parsed.hyphenated().to_string() == value,
+        Err(_) => false,
+    }
+}
+
+pub fn canonical_uuid(value: &Value, field: &str) -> Result<String, ValidationError> {
+    match value.as_str() {
+        Some(text) if is_canonical_uuid(text) => Ok(text.to_string()),
+        _ => Err(ValidationError::invalid_request(format!(
+            "{field} must be a canonical UUID"
+        ))),
+    }
+}
+
+pub fn optional_canonical_uuid(
+    value: &Value,
+    field: &str,
+    as_cursor: bool,
+) -> Result<Option<String>, ValidationError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    match value.as_str() {
+        Some(text) if is_canonical_uuid(text) => Ok(Some(text.to_string())),
+        _ => {
+            let msg = format!("{field} must be a canonical UUID");
+            if as_cursor {
+                Err(ValidationError::invalid_cursor(msg))
+            } else {
+                Err(ValidationError::invalid_request(msg))
+            }
+        }
+    }
+}
+
+pub fn is_lower_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub fn is_bounded_nonempty_str(value: &Value, maximum: usize) -> Option<&str> {
+    let text = value.as_str()?;
+    let char_len = text.chars().count();
+    if char_len == 0 || char_len > maximum {
+        return None;
+    }
+    Some(text)
+}
+
+pub fn strict_i64(value: &Value) -> Option<i64> {
+    // serde_json distinguishes booleans and floats from integers automatically.
+    value.as_i64()
+}
+
+pub fn bounded_int(
+    value: &Value,
+    min: i64,
+    max: i64,
+    message: &str,
+) -> Result<i64, ValidationError> {
+    match strict_i64(value) {
+        Some(n) if (min..=max).contains(&n) => Ok(n),
+        _ => Err(ValidationError::invalid_request(message)),
+    }
+}
+
+pub fn revision_i64(value: &Value, field: &str) -> Result<i64, ValidationError> {
+    match strict_i64(value) {
+        Some(n) if n >= 0 => Ok(n),
+        _ => Err(ValidationError::invalid_request(format!(
+            "{field} must be a non-negative signed 64-bit integer"
+        ))),
+    }
+}
+
+/// Validates the 6-element canonical JSON cursor for `storage.session.projector.raw_manifest.v2`.
+///
+/// Format: `[machine_id, provider, opaque_source_id, source_epoch_uuid, "00000000000000000000", envelope_sha256]`
+/// Returns the 6 decoded elements (with `range_start` parsed to `i64` for SQL tuple comparison).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawManifestCursor {
+    pub machine_id: String,
+    pub provider: String,
+    pub opaque_source_id: String,
+    pub source_epoch: String,
+    pub range_start: String,
+    pub envelope_id: String,
+}
+
+pub fn validate_raw_manifest_cursor(
+    value: &Value,
+) -> Result<Option<RawManifestCursor>, ValidationError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let raw = value.as_str().ok_or_else(|| {
+        ValidationError::invalid_cursor("after_source_key must be canonical JSON or null")
+    })?;
+    let decoded: Value = serde_json::from_str(raw).map_err(|_| {
+        ValidationError::invalid_cursor("after_source_key must be canonical JSON or null")
+    })?;
+    let arr = decoded
+        .as_array()
+        .ok_or_else(|| ValidationError::invalid_cursor("after_source_key is invalid"))?;
+    if arr.len() != 6 {
+        return Err(ValidationError::invalid_cursor(
+            "after_source_key is invalid",
+        ));
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(6);
+    for item in arr {
+        match item.as_str() {
+            Some(s) if !s.is_empty() => parts.push(s.to_string()),
+            _ => {
+                return Err(ValidationError::invalid_cursor(
+                    "after_source_key is invalid",
+                ));
+            }
+        }
+    }
+    if !is_canonical_uuid(&parts[3])
+        || parts[4].len() != 20
+        || !parts[4].bytes().all(|b| b.is_ascii_digit())
+        || !is_lower_sha256(&parts[5])
+    {
+        return Err(ValidationError::invalid_cursor(
+            "after_source_key is invalid",
+        ));
+    }
+    let canonical = serde_json::to_string(&parts)
+        .map_err(|_| ValidationError::invalid_cursor("after_source_key is not canonical"))?;
+    if canonical != raw {
+        return Err(ValidationError::invalid_cursor(
+            "after_source_key is not canonical",
+        ));
+    }
+    Ok(Some(RawManifestCursor {
+        machine_id: parts[0].clone(),
+        provider: parts[1].clone(),
+        opaque_source_id: parts[2].clone(),
+        source_epoch: parts[3].clone(),
+        range_start: parts[4].clone(),
+        envelope_id: parts[5].clone(),
+    }))
+}
+
+pub fn validate_purge_cursor(
+    after_kind: &Value,
+    after_key: &Value,
+) -> Result<Option<(String, String)>, ValidationError> {
+    let kind_opt = if after_kind.is_null() {
+        None
+    } else {
+        match after_kind.as_str() {
+            Some(k @ ("media" | "raw" | "render")) => Some(k.to_string()),
+            _ => {
+                return Err(ValidationError::invalid_cursor(
+                    "after_kind must be media, raw, render, or null",
+                ));
+            }
+        }
+    };
+    if kind_opt.is_none() != after_key.is_null() {
+        return Err(ValidationError::invalid_cursor(
+            "after_kind and after_key must be given together",
+        ));
+    }
+    match kind_opt {
+        None => Ok(None),
+        Some(kind) => {
+            let key = is_bounded_nonempty_str(after_key, 255).ok_or_else(|| {
+                ValidationError::invalid_cursor("after_key must be a bounded non-empty string")
+            })?;
+            Ok(Some((kind, key.to_string())))
+        }
+    }
+}
+
+pub fn validate_rebuild_section(value: &Value) -> Result<&'static str, ValidationError> {
+    if let Some(text) = value.as_str() {
+        for &sec in REBUILD_INPUT_SECTIONS {
+            if sec == text {
+                return Ok(sec);
+            }
+        }
+    }
+    Err(ValidationError::invalid_request(format!(
+        "section must be one of {}",
+        REBUILD_INPUT_SECTIONS.join(", ")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn raw_manifest_cursor_requires_canonical_json_and_20_digit_range() {
+        let uuid = "12345678-1234-4234-8234-123456789abc";
+        let hash = "a".repeat(64);
+        let good = json!(format!(
+            r#"["m1","claude","src","{uuid}","00000000000000000042","{hash}"]"#
+        ));
+        let parsed = validate_raw_manifest_cursor(&good).unwrap().unwrap();
+        assert_eq!(parsed.range_start, "00000000000000000042");
+        assert_eq!(parsed.machine_id, "m1");
+
+        // Non-canonical whitespace rejected
+        let spaced = json!(format!(
+            r#"["m1", "claude","src","{uuid}","00000000000000000042","{hash}"]"#
+        ));
+        assert_eq!(
+            validate_raw_manifest_cursor(&spaced).unwrap_err().code,
+            "invalid_cursor"
+        );
+    }
+
+    #[test]
+    fn purge_cursor_requires_both_or_neither() {
+        assert_eq!(
+            validate_purge_cursor(&Value::Null, &Value::Null).unwrap(),
+            None
+        );
+        assert_eq!(
+            validate_purge_cursor(&json!("raw"), &Value::Null)
+                .unwrap_err()
+                .code,
+            "invalid_cursor"
+        );
+        assert_eq!(
+            validate_purge_cursor(&json!("media"), &json!("abc"))
+                .unwrap()
+                .unwrap(),
+            ("media".to_string(), "abc".to_string())
+        );
+    }
+}

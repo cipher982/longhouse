@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/longhouse-catalog-core",
+    "crates/longhouse-catalogd",
     "crates/longhouse-core",
     "crates/longhouse-runtime",
     "crates/longhouse-search-core",

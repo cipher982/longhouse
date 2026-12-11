@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -95,6 +96,31 @@ def catalog_reader_socket_path() -> Path:
 
 def _catalogd_inprocess_enabled() -> bool:
     return os.getenv("LONGHOUSE_CATALOGD_MODE", "subprocess").strip().lower() == "inprocess"
+
+
+def _resolve_rust_catalogd_bin() -> str | None:
+    """Resolve the compiled Rust `longhouse-catalogd` binary when available.
+
+    Set ``LONGHOUSE_CATALOG_READER_IMPL=python`` for instant rollback to the
+    Python reader subprocess.
+    """
+    impl = os.getenv("LONGHOUSE_CATALOG_READER_IMPL", "auto").strip().lower()
+    if impl == "python":
+        return None
+    override = os.getenv("LONGHOUSE_CATALOGD_BIN", "").strip()
+    if override and os.access(override, os.X_OK):
+        return override
+    for candidate in (
+        Path("/usr/local/bin/longhouse-catalogd"),
+        Path(__file__).resolve().parents[3] / "runtime-host" / "target" / "release" / "longhouse-catalogd",
+        Path(__file__).resolve().parents[3] / "runtime-host" / "target" / "ci" / "longhouse-catalogd",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    found = shutil.which("longhouse-catalogd")
+    if found:
+        return found
+    return None
 
 
 def _catalog_reader_enabled(*, inprocess: bool) -> bool:
@@ -241,18 +267,32 @@ class CatalogdSupervisor:
                 await asyncio.sleep(0.1)
                 continue
             try:
-                process = await asyncio.create_subprocess_exec(
-                    sys.executable,
-                    "-m",
-                    "zerg.catalogd",
-                    "--reader",
-                    "--database",
-                    str(self.database_path),
-                    "--socket",
-                    str(self.reader_socket_path),
-                    "--runtime-boot-id",
-                    RUNTIME_BOOT_ID,
-                )
+                rust_bin = _resolve_rust_catalogd_bin()
+                if rust_bin is not None:
+                    reader_cmd = [
+                        rust_bin,
+                        "--reader",
+                        "--database",
+                        str(self.database_path),
+                        "--socket",
+                        str(self.reader_socket_path),
+                        "--runtime-boot-id",
+                        RUNTIME_BOOT_ID,
+                    ]
+                else:
+                    reader_cmd = [
+                        sys.executable,
+                        "-m",
+                        "zerg.catalogd",
+                        "--reader",
+                        "--database",
+                        str(self.database_path),
+                        "--socket",
+                        str(self.reader_socket_path),
+                        "--runtime-boot-id",
+                        RUNTIME_BOOT_ID,
+                    ]
+                process = await asyncio.create_subprocess_exec(*reader_cmd)
                 self._reader_process = process
                 self._write_reader_status("starting", ownership="owned", pid=process.pid)
                 loop = asyncio.get_running_loop()
