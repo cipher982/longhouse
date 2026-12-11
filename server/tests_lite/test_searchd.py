@@ -3894,6 +3894,9 @@ def test_publish_maintenance_refreshes_statistics_recorded_on_an_empty_store(tmp
     store.startup_maintenance()
 
     def events_fts_data_rows() -> int:
+        # SQLite before 3.46 does not create sqlite_stat1 from PRAGMA optimize on an empty store.
+        if not connection.execute("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").fetchone():
+            return 0
         row = connection.execute("SELECT stat FROM sqlite_stat1 WHERE tbl = 'events_fts_data'").fetchone()
         return int(str(row[0]).split()[0]) if row else 0
 
