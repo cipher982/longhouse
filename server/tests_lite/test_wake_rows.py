@@ -463,3 +463,31 @@ async def test_a_second_source_is_read_not_pushed_and_its_rows_keep_their_own_id
         )
         more = await parent.ship([_record("antigravity-step-2-content", "assistant", 4, content_text="parent continues")])
         await _assert_push_equals_read(parent, held, more)
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_repeats_a_row_id_is_read_not_pushed(monkeypatch):
+    """A read serves a record one source holds twice at one time once, and a
+    second record under an engine id already used under an id naming its place
+    (zerg.storage_v2.row_identity). Only a read decides that, so a commit that
+    repeats an id pushes no rows; the commit after it pushes again."""
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-wake-repeats-") as stack:
+        codex = _Transcript(stack, monkeypatch, "codex")
+        await codex.ship([_record("u1", "user", 0, content_text="go")])
+        copied = await codex.ship(
+            [_record("a1", "assistant", 1, content_text="Working."), _record("a1", "assistant", 1, content_text="Working.")]
+        )
+        assert copied["rows_skipped"] == "repeated_row_id" and "rows_token" not in copied
+        held = await codex.read()
+        assert [item["event"]["id"] for item in held["items"]] == ["u1", "a1"]
+
+        repeated = await codex.ship(
+            [_record("a2", "assistant", 2, content_text="One."), _record("a2", "assistant", 3, content_text="Two.")]
+        )
+        assert repeated["rows_skipped"] == "repeated_row_id" and "rows_token" not in repeated
+        held = await codex.read()
+        ids = [item["event"]["id"] for item in held["items"]]
+        assert ids[:3] == ["u1", "a1", "a2"] and ids[3].startswith("pos-") and ids[3].endswith(":a2")
+
+        more = await codex.ship([_record("a3", "assistant", 4, content_text="Done.")])
+        await _assert_push_equals_read(codex, held, more)

@@ -43,6 +43,7 @@ from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
 from zerg.services.session_provider_facts import provider_facts_from_rows
 from zerg.services.tool_presentation import manage_task_call
 from zerg.services.transcript_lite import lite_projection
+from zerg.storage_v2.row_identity import served_event_id
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,11 @@ def build_wake_rows(
         return _skip("no_owner")
     if events is None:
         return _skip("unservable_row")
+    served_ids = [served_event_id(event) for event in events]
+    if len(set(served_ids)) != len(served_ids):
+        # A read serves a record held twice at one time once and names a later
+        # repeat by its place (``ReadCopies``, ``name_repeats``).
+        return _skip("repeated_row_id")
     if media_refs:
         return _skip("media")
     for record in records:
