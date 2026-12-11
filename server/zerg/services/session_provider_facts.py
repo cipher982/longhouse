@@ -22,6 +22,7 @@ from uuid import UUID
 from zerg.catalogd.client import CatalogClient
 from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
 from zerg.services.delegation_words import counted_kinds
+from zerg.storage_v2.row_identity import served_event_id
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,9 @@ def turn_ends_by_event(
     """Anchor each turn-ending fact (`turn.duration` / `turn.end`) to its turn's final reply.
 
     A turn is the run of non-user events after the last user event before the
-    fact; the anchor is the newest of those at or before the fact's time.
+    fact; the anchor is the newest of those at or before the fact's time. Turn
+    ends are keyed by the id the row is served under (``served_id``), since two
+    sources of one session can share an engine id.
     Claude writes `turn_duration` and `stop_hook_summary` (`turn.end`) after
     the turn's final assistant message and Codex's `task_complete` behaves the
     same, so the rule is provider-neutral.
@@ -147,7 +150,7 @@ def turn_ends_by_event(
     sealed = _sealed_pending_by_position(facts)
     ordered = sorted(
         (
-            (time, str(event["event_id"]), event.get("role"))
+            (time, served_event_id(event), event.get("role"))
             for event in events
             if (time := _event_time(event)) is not None and event.get("event_id")
         ),

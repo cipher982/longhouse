@@ -1047,7 +1047,7 @@ def _page_items(
             completed_tool_call_ids=completed_tool_call_ids,
             cursor_run_ended=cursor_run_ended,
             input_origin=input_origins.get(str(event["event_id"])),
-            turn_end=turn_ends.get(str(event["event_id"])),
+            turn_end=turn_ends.get(served_event_id(event)),
             media_refs=_media_refs_for_event(event, media_by_owner),
             facts_by_pos=facts_by_pos,
             attached_api_error_positions=attached_api_error_positions,

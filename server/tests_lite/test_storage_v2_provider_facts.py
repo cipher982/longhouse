@@ -2233,3 +2233,20 @@ def test_claudes_own_sleep_error_line_is_one_notice_not_a_reply():
     assert notice["api_error"]["error"] == words
     # The model's real reply stays a reply.
     assert by_id["a-reply"]["role"] == "assistant"
+
+
+def test_a_turn_end_lands_on_the_row_it_ends_when_two_sources_share_an_engine_id():
+    """Rows from two sources of one session can carry one engine id (an
+    Antigravity worker's step 3 and its parent's); clients tell them apart by
+    the served id, so the turn end is keyed by it."""
+    t0 = datetime(2026, 12, 11, 9, 0, 0, tzinfo=UTC)
+    primary = _event("antigravity-step-3-content", "assistant", t0)
+    secondary = {
+        **_event("antigravity-step-3-content", "assistant", t0 + timedelta(seconds=30)),
+        "served_id": "src-0a1b2c3d:antigravity-step-3-content",
+    }
+    events = [_event("u-1", "user", t0 - timedelta(seconds=5)), primary, secondary]
+    end = {"kind": "turn.duration", "at": t0 + timedelta(seconds=31), "payload": {"duration_ms": 36_000}}
+    assert set(turn_ends_by_event([end], events)) == {"src-0a1b2c3d:antigravity-step-3-content"}
+    early = {"kind": "turn.duration", "at": t0 + timedelta(seconds=1), "payload": {"duration_ms": 6_000}}
+    assert set(turn_ends_by_event([early], events)) == {"antigravity-step-3-content"}
