@@ -17,6 +17,7 @@ pub fn pack_event_key(order_time_us: i64, tie: i64) -> i64 {
 }
 
 /// Extract `order_time_us` from a packed key (`key >> 11`).
+#[cfg(test)]
 #[inline]
 pub fn unpack_order_time_us(key: i64) -> i64 {
     key >> FAST_KEY_TIE_BITS

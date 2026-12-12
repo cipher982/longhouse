@@ -1,6 +1,6 @@
 //! Pure SQLite UTC datetime parsing and Python-compatible ISO 8601 formatting.
 
-use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 
 /// Parse a timestamp string stored by SQLAlchemy/SQLite into a UTC `DateTime`.
 ///
@@ -56,10 +56,6 @@ pub fn encode_sqlite_datetime(raw: Option<&str>) -> Option<String> {
 pub fn format_sqlite_naive_utc(dt: DateTime<Utc>) -> String {
     let micros = dt.timestamp_subsec_micros();
     format!("{}.{:06}", dt.format("%Y-%m-%d %H:%M:%S"), micros)
-}
-
-pub fn format_rfc3339_micros(dt: DateTime<Utc>) -> String {
-    dt.to_rfc3339_opts(SecondsFormat::Micros, false)
 }
 
 /// Mirrors `zerg.auth.device_token_policy.device_token_expired`.

@@ -2,9 +2,7 @@
 //! storage.render.retired.reclaim.v2, storage.session.legacy_twin.retire.v2,
 //! and storage.session.relinked_legacy.reconcile.v2.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
-use longhouse_catalog_core::validation::{is_canonical_uuid, require_exact_keys, strict_i64};
+use longhouse_catalog_core::validation::{require_exact_keys, strict_i64};
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
 use serde_json::{json, Value};
@@ -12,25 +10,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::dispatch::{error_response, error_response_with_details, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
+use crate::dispatch_writer::{
+    map_read_err, map_writer_err, parse_dt, require_uuid_val as require_uuid, WriterContext,
+};
 use crate::writer_runtime::WriterExecError;
-
-fn require_uuid(val: &Value, field: &str) -> Result<String, String> {
-    let Some(s) = val.as_str() else {
-        return Err(format!("{field} must be a canonical UUID"));
-    };
-    if !is_canonical_uuid(s) {
-        return Err(format!("{field} must be a canonical UUID"));
-    }
-    Ok(s.to_string())
-}
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
 
 pub async fn try_dispatch_storage_maint_request(
     ctx: Arc<WriterContext>,

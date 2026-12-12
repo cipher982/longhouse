@@ -1,7 +1,5 @@
 //! RPC handlers for accounts, device tokens, refresh sessions, notifications, presence, and sleeps.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
     is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256, require_exact_keys, strict_i64,
 };
@@ -13,16 +11,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::dispatch::{error_response, error_response_with_details, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
+use crate::dispatch_writer::{map_read_err, map_writer_err, parse_dt, WriterContext};
 
 const DEVICE_TOUCH_WAIT_MS: u64 = 200;
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
 
 fn require_pos_i64(val: &Value, field: &str) -> Result<i64, String> {
     match strict_i64(val) {

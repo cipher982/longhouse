@@ -107,22 +107,32 @@ pub(crate) fn map_writer_err(id: String, err: WriterExecError) -> CatalogRpcResp
     }
 }
 
-fn parse_rfc3339_utc(value: &Value, field: &str) -> Result<DateTime<Utc>, String> {
+pub(crate) fn parse_dt(value: &Value, field: &str) -> Result<DateTime<Utc>, String> {
     let s = value
         .as_str()
         .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
     parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
 }
 
-fn require_uuid(params: &Map<String, Value>, field: &str) -> Result<String, String> {
-    let s = params
-        .get(field)
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| format!("{field} must be a canonical UUID"))?;
+fn parse_rfc3339_utc(value: &Value, field: &str) -> Result<DateTime<Utc>, String> {
+    parse_dt(value, field)
+}
+
+pub(crate) fn require_uuid_val(val: &Value, field: &str) -> Result<String, String> {
+    let Some(s) = val.as_str() else {
+        return Err(format!("{field} must be a canonical UUID"));
+    };
     if !is_canonical_uuid(s) {
         return Err(format!("{field} must be a canonical UUID"));
     }
     Ok(s.to_string())
+}
+
+fn require_uuid(params: &Map<String, Value>, field: &str) -> Result<String, String> {
+    let val = params
+        .get(field)
+        .ok_or_else(|| format!("{field} must be a canonical UUID"))?;
+    require_uuid_val(val, field)
 }
 
 fn require_projector(params: &Map<String, Value>) -> Result<String, String> {

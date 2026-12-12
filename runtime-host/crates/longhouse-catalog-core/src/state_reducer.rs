@@ -35,7 +35,7 @@ pub const ACTIVITY_RUNNING_KINDS: &[&str] = &[
 
 pub const SERVED_HEARTBEAT_FACT_FAMILIES: &[&str] = &["activity", "control", "continuation"];
 
-const GRANTED_OPERATIONS: &[&str] = &[
+pub const GRANTED_OPERATIONS: &[&str] = &[
     "interrupt",
     "resume",
     "send_input",

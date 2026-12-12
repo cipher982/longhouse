@@ -18,27 +18,8 @@ const MAX_OBSERVATION_DELAY_SECONDS: i64 = 60;
 const PHASE_SUPERSEDED_SKEW_SECONDS: i64 = 30;
 const CONTINUATION_RETENTION_HOURS: i64 = 12;
 
-const FAILED_RUN_END_REASONS: &[&str] = &[
-    "adapter_unavailable",
-    "failed",
-    "machine_slept",
-    "provider_auth_helper_failed",
-    "provider_auth_invalid",
-    "provider_auth_missing",
-    "provider_auth_required",
-    "provider_crashed",
-    "provider_error",
-    "provider_launch_failed",
-    "provider_model_unavailable",
-    "provider_quota_exceeded",
-    "provider_rate_limited",
-    "provider_unavailable",
-    "provider_unreachable",
-    "run_failed",
-    "turn_start_ambiguous",
-    "turn_start_outcome_unknown",
-    "turn_start_process_gone",
-];
+use longhouse_catalog_core::state_reducer::GRANTED_OPERATIONS;
+use longhouse_catalog_core::timeline::FAILED_RUN_END_REASONS;
 
 fn provider_failure_headline(end_reason: Option<&str>) -> Option<&'static str> {
     Some(match end_reason? {
@@ -56,13 +37,6 @@ fn provider_failure_headline(end_reason: Option<&str>) -> Option<&'static str> {
 
 const RUN_END_TERMINAL_STATES: &[&str] = &["process_gone", "session_ended"];
 const RUN_TERMINAL_STATES: &[&str] = &["run_cancelled", "run_completed", "run_failed"];
-const GRANTED_OPERATIONS: &[&str] = &[
-    "send_input",
-    "interrupt",
-    "terminate",
-    "tail_output",
-    "resume",
-];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct GoldenCorpusRow {

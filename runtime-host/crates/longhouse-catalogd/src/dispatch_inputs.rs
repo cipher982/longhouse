@@ -1,9 +1,8 @@
 //! RPC handlers for session input attachments, receipts list/export, cancel, and refused steer withdrawal.
 
-use chrono::{DateTime, Utc};
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
-    is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256, require_exact_keys, strict_i64,
+    is_bounded_nonempty_str, is_lower_sha256, require_exact_keys, strict_i64,
 };
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
@@ -12,33 +11,18 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 
 use crate::dispatch::{error_response, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
+use crate::dispatch_writer::{
+    map_read_err, map_writer_err, parse_dt, require_uuid_val as require_uuid, WriterContext,
+};
 use crate::store_inputs::{
     InputAttachmentInput, InputLinkCandidateInput, InputReceiptUpsertInput,
 };
-
-fn require_uuid(val: &Value, field: &str) -> Result<String, String> {
-    let Some(s) = val.as_str() else {
-        return Err(format!("{field} must be a canonical UUID"));
-    };
-    if !is_canonical_uuid(s) {
-        return Err(format!("{field} must be a canonical UUID"));
-    }
-    Ok(s.to_string())
-}
 
 fn require_pos_i64(val: &Value, field: &str) -> Result<i64, String> {
     match strict_i64(val) {
         Some(v) if v > 0 => Ok(v),
         _ => Err(format!("{field} must be a positive integer")),
     }
-}
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
 }
 
 pub async fn try_dispatch_inputs_request(

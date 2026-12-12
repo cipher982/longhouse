@@ -1,26 +1,16 @@
 //! RPC handlers for `session.console.create.v2`, `session.console.turn.starting_for_device.v2`,
 //! `session.branch.create.v2`, and `session.continuation.fallback_brief.v2`.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
     is_bounded_nonempty_str, is_canonical_uuid, require_exact_keys, strict_i64,
 };
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
-use serde_json::Value;
 use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::dispatch::{error_response, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
+use crate::dispatch_writer::{map_read_err, map_writer_err, parse_dt, WriterContext};
 
 pub async fn try_dispatch_console_request(
     ctx: Arc<WriterContext>,

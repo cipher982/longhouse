@@ -2,8 +2,6 @@
 //! catalogd.session.reclassify_origin.v2, catalogd.session.reconcile_visibility.v2,
 //! and control.operation.finish.v2.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
     is_canonical_uuid, require_exact_keys, strict_i64,
 };
@@ -15,15 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::dispatch::{error_response, ok_response};
-use crate::dispatch_writer::{map_writer_err, WriterContext};
+use crate::dispatch_writer::{map_writer_err, parse_dt, WriterContext};
 use crate::store_ops_admin::{publish_restore_point, BackupError};
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
 
 pub async fn try_dispatch_ops_admin_request(
     ctx: Arc<WriterContext>,

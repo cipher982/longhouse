@@ -85,20 +85,6 @@ pub fn is_execution_terminal(state: &str) -> bool {
     is_explicit_closed_terminal(state) || is_run_end_terminal(state) || is_run_terminal(state)
 }
 
-pub fn is_known_raw_phase(phase: &str) -> bool {
-    matches!(
-        phase.trim().to_ascii_lowercase().as_str(),
-        "thinking"
-            | "running"
-            | "compacting"
-            | "blocked"
-            | "needs_user"
-            | "stalled"
-            | "idle"
-            | "finished"
-    )
-}
-
 pub fn is_working_raw_phase(phase: &str) -> bool {
     matches!(
         phase.trim().to_ascii_lowercase().as_str(),

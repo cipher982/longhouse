@@ -12,7 +12,7 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::title::sanitize_title;
@@ -420,14 +420,10 @@ pub fn semantic_title_needs_reset(
     old_first_was_control
 }
 
-/// Helper to build a JSON `{"turn_at_us": ..., "open": [...]}` default value for tests/callers.
-pub fn empty_turn_state() -> Value {
-    json!({"turn_at_us": Value::Null, "open": []})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn test_order_key_comparison_and_source_chain_hash() {

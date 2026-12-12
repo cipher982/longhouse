@@ -27,27 +27,7 @@ pub const EXECUTION_TERMINAL_STATES: &[&str] = &[
     "user_closed",
 ];
 
-pub const FAILED_RUN_END_REASONS: &[&str] = &[
-    "failed",
-    "run_failed",
-    "machine_slept",
-    "provider_auth_required",
-    "provider_auth_missing",
-    "provider_auth_invalid",
-    "provider_auth_helper_failed",
-    "provider_launch_failed",
-    "turn_start_process_gone",
-    "turn_start_ambiguous",
-    "turn_start_outcome_unknown",
-    "adapter_unavailable",
-    "provider_quota_exceeded",
-    "provider_rate_limited",
-    "provider_model_unavailable",
-    "provider_unavailable",
-    "provider_unreachable",
-    "provider_crashed",
-    "provider_error",
-];
+pub use crate::timeline::FAILED_RUN_END_REASONS;
 
 const QUESTION_PAYLOAD_KEYS: &[&str] = &[
     "questions",

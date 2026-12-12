@@ -25,6 +25,7 @@ pub struct RecallRef {
 }
 
 /// Encode a recall result reference (`rr1_<base64url>`).
+#[cfg(test)]
 pub fn encode_recall_ref(
     session_id: &str,
     generation_id: &str,
@@ -70,29 +71,6 @@ pub fn decode_recall_ref(value: &str) -> Result<RecallRef, &'static str> {
         search_event_id: if payload[0] == 0 { Some(loc_i64) } else { None },
         start_order_time_us: if payload[0] == 1 { Some(loc_i64) } else { None },
     })
-}
-
-/// Return one printable, byte-bounded card excerpt with an honest cut marker.
-pub fn bounded_recall_snippet(value: &str) -> Option<String> {
-    let printable: String = value
-        .chars()
-        .map(|c| if (c as u32) < 32 || (c as u32) == 127 { ' ' } else { c })
-        .collect();
-    let normalized = printable.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-    if normalized.len() <= RECALL_SEARCH_SNIPPET_BYTES {
-        return Some(normalized);
-    }
-    let marker_len = RECALL_SNIPPET_TRUNCATION_MARKER.len();
-    let budget = RECALL_SEARCH_SNIPPET_BYTES.saturating_sub(marker_len);
-    let mut end = budget.min(normalized.len());
-    while end > 0 && !normalized.is_char_boundary(end) {
-        end -= 1;
-    }
-    let prefix = normalized[..end].trim_end();
-    Some(format!("{prefix}{RECALL_SNIPPET_TRUNCATION_MARKER}"))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -303,15 +281,5 @@ mod tests {
             .unwrap()
             .contains("response_byte_ceiling_applied"));
         assert!(fitted.turns.iter().any(|t| t.is_match && t.content_text.len() == 6000));
-    }
-
-    #[test]
-    fn bounded_snippet_normalizes_and_truncates() {
-        assert_eq!(bounded_recall_snippet("  \n\t  "), None);
-        assert_eq!(bounded_recall_snippet("hello\tworld\n"), Some("hello world".to_string()));
-        let long = "word ".repeat(200);
-        let snip = bounded_recall_snippet(&long).unwrap();
-        assert!(snip.len() <= RECALL_SEARCH_SNIPPET_BYTES);
-        assert!(snip.ends_with(RECALL_SNIPPET_TRUNCATION_MARKER));
     }
 }

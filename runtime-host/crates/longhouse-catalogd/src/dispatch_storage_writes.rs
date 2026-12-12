@@ -1,10 +1,8 @@
 //! RPC handlers for storage-v2 writes: source_epoch.open, media.commit, session.delete, raw.reclaim.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::title::is_path_like_title;
 use longhouse_catalog_core::validation::{
-    canonical_text, is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256,
+    canonical_text, is_bounded_nonempty_str, is_lower_sha256,
     is_storage_provider, require_exact_keys, strict_i64,
 };
 use longhouse_catalog_core::writer_policy::WriterLane;
@@ -16,26 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::dispatch::{error_response, error_response_with_details, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
+use crate::dispatch_writer::{
+    map_read_err, map_writer_err, parse_dt, require_uuid_val as require_uuid, WriterContext,
+};
 use crate::store_storage_writes::MediaSessionRefInput;
 use crate::writer_runtime::WriterExecError;
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
-
-fn require_uuid(val: &Value, field: &str) -> Result<String, String> {
-    let Some(s) = val.as_str() else {
-        return Err(format!("{field} must be a canonical UUID"));
-    };
-    if !is_canonical_uuid(s) {
-        return Err(format!("{field} must be a canonical UUID"));
-    }
-    Ok(s.to_string())
-}
 
 pub async fn try_dispatch_storage_writes_request(
     ctx: Arc<WriterContext>,

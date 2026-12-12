@@ -1,9 +1,8 @@
 //! RPC handlers for session preferences and directed inputs (INTERACTIVE lane writes + reads).
 
 use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
-    is_bounded_nonempty_str, is_canonical_uuid, require_exact_keys, strict_i64,
+    is_bounded_nonempty_str, require_exact_keys, strict_i64,
 };
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
@@ -12,24 +11,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::dispatch::{error_response, error_response_with_details, ok_response};
-use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
-
-fn parse_dt(val: &Value, field: &str) -> Result<DateTime<Utc>, String> {
-    let s = val
-        .as_str()
-        .ok_or_else(|| format!("{field} must be an ISO 8601 timestamp string"))?;
-    parse_sqlite_utc(s).ok_or_else(|| format!("{field} must be a valid ISO 8601 timestamp"))
-}
-
-fn require_uuid(val: &Value, field: &str) -> Result<String, String> {
-    let Some(s) = val.as_str() else {
-        return Err(format!("{field} must be a canonical UUID"));
-    };
-    if !is_canonical_uuid(s) {
-        return Err(format!("{field} must be a canonical UUID"));
-    }
-    Ok(s.to_string())
-}
+use crate::dispatch_writer::{
+    map_read_err, map_writer_err, parse_dt, require_uuid_val as require_uuid, WriterContext,
+};
 
 fn require_pos_i64(val: &Value, field: &str) -> Result<i64, String> {
     match strict_i64(val) {
