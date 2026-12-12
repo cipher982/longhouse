@@ -3994,3 +3994,252 @@ def test_rust_catalog_writer_launch_facts_w8h_parity(tmp_path: Path) -> None:
             rs_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             rs_proc.kill()
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_interactions_w8ia_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8i-a: all 5 interaction RPCs (register, list, resolve, decision.read, expire_due)."""
+    import sqlite3
+
+    base_db = tmp_path / "base_w8ia.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    now_naive = now.replace(tzinfo=None)
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    future_iso = (now + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+    past_iso = (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+
+    sid = "11111111-1111-4111-8111-111111111201"
+    missing_sid = "11111111-1111-4111-8111-111111111299"
+
+    conn = sqlite3.connect(str(base_db))
+    try:
+        conn.execute(
+            """INSERT INTO live_session_catalog (
+                session_id, provider, environment, project, device_id, device_name,
+                cwd, started_at, last_activity_at, user_messages, assistant_messages, tool_calls,
+                origin_kind, created_at, updated_at
+            ) VALUES (?, 'claude', 'development', 'zerg', 'mac-1', 'mac-1',
+                      '/repo/zerg', ?, ?, 1, 1, 0, 'console', ?, ?)""",
+            (
+                sid,
+                now_naive.isoformat(sep=" "),
+                now_naive.isoformat(sep=" "),
+                now_naive.isoformat(sep=" "),
+                now_naive.isoformat(sep=" "),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    py_db = tmp_path / "py_w8ia.db"
+    rs_db = tmp_path / "rs_w8ia.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8ia.sock"
+    rs_sock = tmp_path / "rs_w8ia.sock"
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8ia-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8ia-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_seq(d: dict) -> dict:
+                    return {k: v for k, v in d.items() if k != "commit_seq"}
+
+                # 1. interaction.register.v2 — missing session -> conflict
+                missing_req = {
+                    "interaction": {
+                        "session_id": missing_sid,
+                        "runtime_key": f"claude:{missing_sid}",
+                        "provider": "claude",
+                        "device_id": "mac-1",
+                        "source": "claude_permission_gate",
+                        "reply_transport": "claude_pretooluse_pull",
+                        "provider_request_id": "perm-missing",
+                        "request_key": f"claude:{missing_sid}:perm-missing",
+                        "kind": "permission_prompt",
+                        "tool_name": "Bash",
+                        "title": "Run shell command",
+                        "summary": "ls -la",
+                        "request_payload": {"question": "Allow Bash?"},
+                        "can_respond": True,
+                        "occurred_at": now_iso,
+                        "expires_at": future_iso,
+                        "single_active": True,
+                    }
+                }
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call("interaction.register.v2", missing_req)
+                    assert exc_info.value.code == "conflict"
+
+                # 2. Register active permission_prompt
+                perm_req = {
+                    "interaction": {
+                        "session_id": sid,
+                        "runtime_key": f"claude:{sid}",
+                        "provider": "claude",
+                        "device_id": "mac-1",
+                        "source": "claude_permission_gate",
+                        "reply_transport": "claude_pretooluse_pull",
+                        "provider_request_id": "perm-1",
+                        "request_key": f"claude:{sid}:perm-1",
+                        "kind": "permission_prompt",
+                        "tool_name": "Bash",
+                        "title": "Run Bash",
+                        "summary": "echo hi",
+                        "request_payload": {"question": "Allow Bash?", "options": ["Allow", "Deny"]},
+                        "can_respond": True,
+                        "occurred_at": now_iso,
+                        "expires_at": future_iso,
+                        "single_active": True,
+                    }
+                }
+                py_reg, rs_reg = await call_both("interaction.register.v2", perm_req)
+                assert strip_seq(py_reg) == strip_seq(rs_reg)
+                iid_1 = rs_reg["interaction"]["id"]
+
+                # 3. interaction.list.v2 (pending)
+                py_list, rs_list = await call_both(
+                    "interaction.list.v2",
+                    {"session_id": sid, "status": "pending", "limit": 10},
+                )
+                assert strip_seq(py_list) == strip_seq(rs_list)
+                assert rs_list["total"] == 1
+
+                # 4. interaction.decision.read.v2 (pending)
+                py_dec1, rs_dec1 = await call_both(
+                    "interaction.decision.read.v2",
+                    {"session_id": sid, "interaction_id": iid_1, "request_key": None},
+                )
+                assert (
+                    strip_seq(py_dec1)
+                    == strip_seq(rs_dec1)
+                    == {
+                        "found": True,
+                        "resolved": False,
+                        "decision": None,
+                        "reason": None,
+                    }
+                )
+
+                # 5. interaction.resolve.v2 (allow)
+                resolve_req = {
+                    "session_id": sid,
+                    "interaction_id": iid_1,
+                    "status": "resolved",
+                    "response_payload": {"permissionDecision": "allow", "permissionDecisionReason": "User approved"},
+                    "response_text": "Approved",
+                    "resolved_at": (now + timedelta(seconds=2)).isoformat().replace("+00:00", "Z"),
+                }
+                py_res, rs_res = await call_both("interaction.resolve.v2", resolve_req)
+                assert strip_seq(py_res) == strip_seq(rs_res)
+                assert rs_res["resolved"] is True
+
+                # Double resolve -> not_pending
+                py_res2, rs_res2 = await call_both("interaction.resolve.v2", resolve_req)
+                assert strip_seq(py_res2) == strip_seq(rs_res2)
+                assert rs_res2["resolved"] is False and rs_res2["reason"] == "not_pending"
+
+                # Decision read now returns allow
+                py_dec2, rs_dec2 = await call_both(
+                    "interaction.decision.read.v2",
+                    {"session_id": sid, "interaction_id": None, "request_key": f"claude:{sid}:perm-1"},
+                )
+                assert (
+                    strip_seq(py_dec2)
+                    == strip_seq(rs_dec2)
+                    == {
+                        "found": True,
+                        "resolved": True,
+                        "decision": "allow",
+                        "reason": "User approved",
+                    }
+                )
+
+                # 6. Register already-overdue permission_prompt, test expire_due dry_run then real apply
+                overdue_req = {
+                    "interaction": {
+                        "session_id": sid,
+                        "runtime_key": f"claude:{sid}",
+                        "provider": "claude",
+                        "device_id": "mac-1",
+                        "source": "claude_permission_gate",
+                        "reply_transport": "claude_pretooluse_pull",
+                        "provider_request_id": "perm-2",
+                        "request_key": f"claude:{sid}:perm-2",
+                        "kind": "permission_prompt",
+                        "tool_name": "Write",
+                        "title": "Write file",
+                        "summary": "foo.txt",
+                        "request_payload": {"question": "Allow Write?"},
+                        "can_respond": True,
+                        "occurred_at": (now + timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
+                        "expires_at": past_iso,
+                        "single_active": True,
+                    }
+                }
+                py_reg2, rs_reg2 = await call_both("interaction.register.v2", overdue_req)
+                assert strip_seq(py_reg2) == strip_seq(rs_reg2)
+
+                # dry_run
+                py_dry, rs_dry = await call_both(
+                    "interaction.expire_due.v2",
+                    {"now": (now + timedelta(seconds=10)).isoformat().replace("+00:00", "Z"), "session_id": sid, "dry_run": True},
+                )
+                assert strip_seq(py_dry) == strip_seq(rs_dry)
+                assert rs_dry["dry_run"] is True and rs_dry["candidate_count"] == 1 and rs_dry["expired_count"] == 0
+
+                # apply
+                py_exp, rs_exp = await call_both(
+                    "interaction.expire_due.v2",
+                    {"now": (now + timedelta(seconds=10)).isoformat().replace("+00:00", "Z"), "session_id": sid, "dry_run": False},
+                )
+                assert strip_seq(py_exp) == strip_seq(rs_exp)
+                assert rs_exp["expired_count"] == 1
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()

@@ -960,6 +960,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalogd/src/dispatch_interactions.rs",
+      "providers": [
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalogd/src/store.rs",
       "providers": [
         "antigravity",
@@ -974,6 +981,14 @@
       "providers": [
         "omp",
         "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_interactions.rs",
+      "providers": [
+        "claude",
+        "cursor",
+        "opencode"
       ]
     },
     {
