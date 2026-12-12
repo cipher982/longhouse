@@ -1574,3 +1574,212 @@ def test_rust_catalog_writer_title_complete_fail_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_title_dependency_funnel_models_parity(tmp_path: Path):
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w7a.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    ts_str = t0.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s1 = str(uuid4())
+    s_hidden = str(uuid4())
+    s_other_dev = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (7, 'owner@example.com', 1, 'admin', :ts)"),
+            {"ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) "
+                "VALUES ('tok-1', 7, 'dev-a', 'h1', :ts), ('tok-2', 7, 'dev-b', 'h2', :ts)"
+            ),
+            {"ts": ts_str},
+        )
+        for sid, prov, dev, hidden in [
+            (s1, "claude", "dev-a", 0),
+            (s_hidden, "claude", "dev-a", 1),
+            (s_other_dev, "codex", "dev-b", 0),
+        ]:
+            conn.execute(
+                text(
+                    "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, "
+                    "environment, cwd, user_messages, first_user_message_preview, "
+                    "semantic_projection_version, hidden_from_default_timeline, "
+                    "started_at, ended_at, last_activity_at, commit_seq, created_at, updated_at) "
+                    "VALUES (:sid, 't1', '7', :dev, :prov, 'mac', '/Users/dev/app', 2, 'fix bug', "
+                    "1, :hid, :ts, :ts, :ts, 1, :ts, :ts)"
+                ),
+                {"sid": sid, "prov": prov, "dev": dev, "hid": hidden, "ts": ts_str},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO live_session_catalog (session_id, provider, environment, device_id, "
+                    "started_at, last_activity_at, updated_at) "
+                    "VALUES (:sid, :prov, 'mac', :dev, :ts, :ts, :ts)"
+                ),
+                {"sid": sid, "prov": prov, "dev": dev, "ts": ts_str},
+            )
+        conn.execute(
+            text(
+                "INSERT INTO session_provider_facts (session_id, kind, at, source_epoch, source_position, payload_json, commit_seq, created_at) "
+                "VALUES (:s1, 'step.usage', :ts, 'ep-1', 1, '{\"model\":\"claude-sonnet-4\"}', 1, :ts), "
+                "(:s2, 'step.usage', :ts, 'ep-2', 1, '{\"model\":\"gpt-5.3-codex\"}', 1, :ts)"
+            ),
+            {"s1": s1, "s2": s_other_dev, "ts": ts_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w7a.db"
+    rs_db = tmp_path / "rs_w7a.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w7a.sock"
+    rs_sock = tmp_path / "rs_w7a.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w7a-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w7a-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_dynamic(obj):
+                    if isinstance(obj, dict):
+                        return {
+                            k: strip_dynamic(v)
+                            for k, v in obj.items()
+                            if k not in ("observed_at", "incident_id", "oldest_pending_age_seconds", "oldest_overdue_age_seconds")
+                        }
+                    if isinstance(obj, list):
+                        return [strip_dynamic(x) for x in obj]
+                    return obj
+
+                ident = {
+                    "provider": "openai",
+                    "model": "gpt-4.1-mini",
+                    "credential_binding": "default",
+                    "credential_generation": "gen-1",
+                }
+                t1 = datetime(2026, 6, 1, 13, 0, 0, tzinfo=UTC)
+                t2 = datetime(2026, 6, 1, 13, 0, 10, tzinfo=UTC)
+                t3 = datetime(2026, 6, 1, 13, 2, 0, tzinfo=UTC)
+                t4 = datetime(2026, 6, 1, 13, 2, 5, tzinfo=UTC)
+                p_tok1 = str(uuid4())
+                p_tok2 = str(uuid4())
+
+                # 1. reconcile
+                py_r, rs_r = await call_both(
+                    "storage.session.title.dependency.reconcile.v2",
+                    {**ident, "observed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r and rs_r["changed"] is True
+
+                # 2. acquire while healthy -> allowed, probe=False
+                py_r, rs_r = await call_both(
+                    "storage.session.title.dependency.acquire.v2",
+                    {**ident, "session_id": s1, "probe_token": p_tok1, "observed_at": t1.isoformat(), "lease_seconds": 30},
+                )
+                assert rs_r == py_r and rs_r["allowed"] is True and rs_r["probe"] is False
+
+                # 3. fail -> opens incident
+                py_r, rs_r = await call_both(
+                    "storage.session.title.dependency.fail.v2",
+                    {
+                        **ident,
+                        "session_id": s1,
+                        "probe_token": p_tok1,
+                        "failure_class": "availability",
+                        "reason": "503 upstream",
+                        "failed_at": t1.isoformat(),
+                    },
+                )
+                assert strip_dynamic(rs_r) == strip_dynamic(py_r)
+                assert rs_r["new_incident"] is True
+                py_inc = py_r["incident_id"]
+                rs_inc = rs_r["incident_id"]
+
+                # 4. health check while degraded
+                py_r, rs_r = await call_both("storage.session.title.dependency.health.v2", {})
+                assert strip_dynamic(rs_r) == strip_dynamic(py_r)
+                assert rs_r["status"] == "degraded" and rs_r["open_dependencies"] == 1
+
+                # 5. acquire probe after probe_due -> allowed, probe=True
+                py_r, rs_r = await call_both(
+                    "storage.session.title.dependency.acquire.v2",
+                    {**ident, "session_id": s1, "probe_token": p_tok2, "observed_at": t3.isoformat(), "lease_seconds": 30},
+                )
+                assert strip_dynamic(rs_r) == strip_dynamic(py_r)
+                assert rs_r["allowed"] is True and rs_r["probe"] is True
+
+                # 6. recover with matching incident_id + probe_token
+                py_rec = await py_client.call(
+                    "storage.session.title.dependency.recover.v2",
+                    {**ident, "incident_id": py_inc, "probe_token": p_tok2, "recovered_at": t4.isoformat()},
+                )
+                rs_rec = await rs_client.call(
+                    "storage.session.title.dependency.recover.v2",
+                    {**ident, "incident_id": rs_inc, "probe_token": p_tok2, "recovered_at": t4.isoformat()},
+                )
+                assert strip_dynamic(rs_rec) == strip_dynamic(py_rec)
+                assert rs_rec["changed"] is True and rs_rec["rearmed_sessions"] == 1
+
+                # 7. tenant.funnel.facts.read.v2 (excludes hidden_from_default_timeline)
+                py_r, rs_r = await call_both("tenant.funnel.facts.read.v2", {"owner_id": "7"})
+                assert strip_dynamic(rs_r) == strip_dynamic(py_r)
+                assert len(rs_r["providers"]) == 2
+
+                # 8. machine.models.list.v2
+                py_r, rs_r = await call_both(
+                    "machine.models.list.v2",
+                    {"owner_id": 7, "device_id": "dev-a", "limit": 10},
+                )
+                assert strip_dynamic(rs_r) == strip_dynamic(py_r)
+                assert "claude" in rs_r["providers"] and "codex" in rs_r["providers"]
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

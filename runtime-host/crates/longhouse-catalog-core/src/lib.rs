@@ -6,6 +6,7 @@
 //! deterministic and unit-tested without touching a socket or database.
 
 pub mod health;
+pub mod models;
 pub mod paging;
 pub mod schema_fence;
 pub mod time;

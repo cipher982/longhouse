@@ -6,6 +6,11 @@ use serde_json::{json, Value};
 pub const MAX_TITLE_ATTEMPTS: i64 = 5;
 pub const TITLE_ROW_TRANSIENT_RETRY_DELAY_SECS: i64 = 300;
 pub const RETRYABLE_TITLE_ROW_ERRORS: &[&str] = &["empty_model_response"];
+pub const TITLE_DEPENDENCY_USE_CASE: &str = "session_title";
+pub const TITLE_DEPENDENCY_PROBE_DELAY_SECS: i64 = 60;
+pub const TITLE_DEPENDENCY_AVAILABILITY_PROBE_DELAY_SECS: i64 = 5;
+pub const TITLE_DEPENDENCY_LEGACY_REPAIR_VERSION: i64 = 2;
+pub const TITLE_BACKLOG_DEGRADED_AFTER_SECS: i64 = 300;
 
 pub fn is_resume_seed_marker(text: Option<&str>) -> bool {
     match text {
