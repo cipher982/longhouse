@@ -1,0 +1,732 @@
+//! Phase 3f in-process Runtime Admission, Machine Control Channel WebSocket,
+//! and Live Session SSE Stream for `longhouse-runtime`:
+//! - `RuntimeAdmission` (open from boot, flips to draining on SIGTERM, broadcasts via watch)
+//! - `GET /api/agents/control/ws` (single-binary mode only; origin check, pre-upgrade auth,
+//!   1012 on drain, hello/hello_ack, heartbeat/heartbeat_ack with 35s liveness timeout,
+//!   yield/displace with 4409, owner+device-scoped command_result)
+//! - `GET /api/agents/sessions/stream` (SSE emitting `connected`, `host_lifecycle`,
+//!   machine-safe `session_delta` / `session_remove`, 30s `heartbeat`, clean exit on drain)
+
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Query, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::Utc;
+use futures_util::stream::Stream;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::{mpsc, oneshot, watch, RwLock};
+use uuid::Uuid;
+
+use longhouse_core::state_projector::project_catalog_session_facts;
+
+use crate::agent_auth::verify_agents_caller;
+use crate::{proxy_fallback, AppState};
+
+const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
+const CONTROL_HEARTBEAT_TIMEOUT_SECS: u64 = 35;
+const CLOSE_DEVICE_TAKEN: u16 = 4409;
+const CLOSE_UNAUTHORIZED: u16 = 4401;
+const CLOSE_SERVICE_RESTART: u16 = 1012;
+
+#[derive(Debug)]
+pub struct RuntimeAdmission {
+    pub runtime_epoch: String,
+    open: AtomicBool,
+    drain_tx: watch::Sender<bool>,
+}
+
+impl Default for RuntimeAdmission {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RuntimeAdmission {
+    pub fn new() -> Self {
+        let (drain_tx, _rx) = watch::channel(false);
+        Self {
+            // 32-char hex matching Python uuid4().hex
+            runtime_epoch: Uuid::new_v4().simple().to_string(),
+            open: AtomicBool::new(true),
+            drain_tx,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::Acquire)
+    }
+
+    pub fn admission_str(&self) -> &'static str {
+        if self.is_open() {
+            "open"
+        } else {
+            "draining"
+        }
+    }
+
+    pub fn state_str(&self) -> &'static str {
+        if self.is_open() {
+            "serving"
+        } else {
+            "updating"
+        }
+    }
+
+    pub fn subscribe_drain(&self) -> watch::Receiver<bool> {
+        self.drain_tx.subscribe()
+    }
+
+    pub fn begin_drain(&self) {
+        self.open.store(false, Ordering::Release);
+        let _ = self.drain_tx.send(true);
+    }
+
+    /// Matches Python `RuntimeAdmission.host_lifecycle()` and Engine `HostLifecycle`.
+    pub fn host_lifecycle_frame(&self) -> Value {
+        json!({
+            "type": "host.lifecycle",
+            "state": self.state_str(),
+            "runtime_epoch": self.runtime_epoch,
+            "admission": self.admission_str(),
+        })
+    }
+}
+
+#[derive(Debug)]
+enum ControlOutbound {
+    Text(Value),
+    Displaced,
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)]
+pub struct ConnectedMachine {
+    pub owner_id: i64,
+    pub device_id: String,
+    pub machine_name: String,
+    pub engine_build: Option<String>,
+    pub supports: Vec<String>,
+    pub connected_at: String,
+    pub connection_id: String,
+    tx: mpsc::UnboundedSender<ControlOutbound>,
+}
+
+#[derive(Debug, Default)]
+pub struct ControlRegistry {
+    channels: RwLock<HashMap<(i64, String), ConnectedMachine>>,
+    /// Owner+device-scoped pending command results: `(owner_id, device_id, command_id)`.
+    pending_commands: RwLock<HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>>,
+}
+
+impl ControlRegistry {
+    async fn register(
+        &self,
+        owner_id: i64,
+        device_id: String,
+        machine_name: String,
+        engine_build: Option<String>,
+        supports: Vec<String>,
+        yield_if_connected: bool,
+    ) -> Option<(String, mpsc::UnboundedReceiver<ControlOutbound>)> {
+        let mut guard = self.channels.write().await;
+        let key = (owner_id, device_id.clone());
+        if yield_if_connected && guard.contains_key(&key) {
+            return None;
+        }
+        let displaced = guard.remove(&key);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let conn_id = Uuid::new_v4().simple().to_string();
+        guard.insert(
+            key,
+            ConnectedMachine {
+                owner_id,
+                device_id: device_id.clone(),
+                machine_name,
+                engine_build,
+                supports,
+                connected_at: Utc::now().to_rfc3339(),
+                connection_id: conn_id.clone(),
+                tx,
+            },
+        );
+        drop(guard);
+
+        if let Some(prev) = displaced {
+            let _ = prev.tx.send(ControlOutbound::Displaced);
+            self.fail_pending_for_machine(owner_id, &device_id, "channel_replaced")
+                .await;
+        }
+        Some((conn_id, rx))
+    }
+
+    async fn fail_pending_for_machine(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        reason: &'static str,
+    ) {
+        let mut pending = self.pending_commands.write().await;
+        let keys: Vec<(i64, String, String)> = pending
+            .keys()
+            .filter(|(o, d, _)| *o == owner_id && d == device_id)
+            .cloned()
+            .collect();
+        for k in keys {
+            if let Some(tx) = pending.remove(&k) {
+                let _ = tx.send(Err(reason));
+            }
+        }
+    }
+
+    pub async fn unregister(&self, owner_id: i64, device_id: &str, connection_id: &str) {
+        let mut guard = self.channels.write().await;
+        let key = (owner_id, device_id.to_string());
+        let removed = if let Some(existing) = guard.get(&key) {
+            if existing.connection_id == connection_id {
+                guard.remove(&key);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        drop(guard);
+        if removed {
+            self.fail_pending_for_machine(owner_id, device_id, "machine_disconnected")
+                .await;
+        }
+    }
+
+    pub async fn broadcast_lifecycle(&self, frame: Value) {
+        let guard = self.channels.read().await;
+        for machine in guard.values() {
+            let _ = machine.tx.send(ControlOutbound::Text(frame.clone()));
+        }
+    }
+
+    pub async fn connected_count(&self) -> usize {
+        self.channels.read().await.len()
+    }
+
+    pub async fn resolve_command_result(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_id: &str,
+        payload: Value,
+    ) {
+        let key = (owner_id, device_id.to_string(), command_id.to_string());
+        if let Some(tx) = self.pending_commands.write().await.remove(&key) {
+            let _ = tx.send(Ok(payload));
+        }
+    }
+
+    #[allow(dead_code)]
+    pub async fn send_command(
+        &self,
+        owner_id: i64,
+        device_id: &str,
+        command_type: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Value, &'static str> {
+        let tx = {
+            let guard = self.channels.read().await;
+            guard
+                .get(&(owner_id, device_id.to_string()))
+                .map(|m| m.tx.clone())
+        }
+        .ok_or("machine_offline")?;
+
+        let command_id = Uuid::new_v4().simple().to_string();
+        let key = (owner_id, device_id.to_string(), command_id.clone());
+        let (resp_tx, resp_rx) = oneshot::channel();
+        self.pending_commands
+            .write()
+            .await
+            .insert(key.clone(), resp_tx);
+        let msg = json!({
+            "type": "command",
+            "command_id": command_id,
+            "command_type": command_type,
+            "payload": payload,
+        });
+        if tx.send(ControlOutbound::Text(msg)).is_err() {
+            self.pending_commands.write().await.remove(&key);
+            return Err("machine_disconnected");
+        }
+        match tokio::time::timeout(timeout, resp_rx).await {
+            Ok(Ok(Ok(val))) => Ok(val),
+            Ok(Ok(Err(reason))) => Err(reason),
+            Ok(Err(_)) => Err("command_cancelled"),
+            Err(_) => {
+                self.pending_commands.write().await.remove(&key);
+                Err("command_timeout")
+            }
+        }
+    }
+}
+
+pub async fn control_ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<AppState>,
+    req: Request,
+) -> Response {
+    // Reject browser Origin before upgrade (native Machine Agents send no Origin).
+    if req.headers().contains_key("origin") {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail": "Browser origins may not open the machine control channel"})),
+        )
+            .into_response();
+    }
+    let principal = match verify_agents_caller(req.headers(), &state).await {
+        Ok(p) => p,
+        Err((code, body)) => return (code, Json(body)).into_response(),
+    };
+    if !state.admission.is_open() {
+        // Close with 1012 (Service Restart) so the Machine Agent treats this as a planned update.
+        return ws.on_upgrade(|mut socket| async move {
+            close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
+        });
+    }
+    let token_device_id = principal.device_id.clone();
+    let owner_id = principal.owner_id;
+    let auth_disabled = state.auth.auth_disabled;
+
+    ws.on_upgrade(move |socket| {
+        handle_control_socket(socket, state, owner_id, token_device_id, auth_disabled)
+    })
+}
+
+async fn close_ws(socket: &mut WebSocket, code: u16, reason: &str) {
+    let _ = socket
+        .send(Message::Close(Some(CloseFrame {
+            code,
+            reason: reason.to_string().into(),
+        })))
+        .await;
+}
+
+async fn handle_control_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    owner_id: i64,
+    token_device_id: Option<String>,
+    auth_disabled: bool,
+) {
+    let hello_msg = match tokio::time::timeout(
+        Duration::from_secs(CONTROL_HELLO_TIMEOUT_SECS),
+        socket.recv(),
+    )
+    .await
+    {
+        Ok(Some(Ok(Message::Text(txt)))) => txt,
+        _ => {
+            close_ws(&mut socket, 1008, "Timed out waiting for hello message").await;
+            return;
+        }
+    };
+
+    let hello: Value = match serde_json::from_str::<Value>(&hello_msg) {
+        Ok(v) if v.get("type").and_then(Value::as_str) == Some("hello") => v,
+        _ => {
+            close_ws(&mut socket, 1008, "Expected hello message").await;
+            return;
+        }
+    };
+
+    let hello_device = hello
+        .get("device_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let hello_machine_name = hello
+        .get("machine_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let device_id = match (token_device_id, hello_device, auth_disabled) {
+        (Some(tok_dev), Some(h_dev), _) if tok_dev == h_dev => tok_dev,
+        (Some(tok_dev), None, _) => tok_dev,
+        (None, Some(h_dev), true) => h_dev.to_string(),
+        (None, None, true) => hello_machine_name.unwrap_or("test-machine").to_string(),
+        _ => {
+            close_ws(
+                &mut socket,
+                CLOSE_UNAUTHORIZED,
+                "Device token does not match hello device_id",
+            )
+            .await;
+            return;
+        }
+    };
+
+    let machine_name = hello_machine_name.unwrap_or(&device_id).to_string();
+    let engine_build = hello
+        .get("engine_build")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let supports: Vec<String> = hello
+        .get("supports")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let yield_if_connected = hello.get("yield").and_then(Value::as_bool) == Some(true);
+
+    let Some((conn_id, mut outbound_rx)) = state
+        .control_registry
+        .register(
+            owner_id,
+            device_id.clone(),
+            machine_name,
+            engine_build,
+            supports,
+            yield_if_connected,
+        )
+        .await
+    else {
+        close_ws(
+            &mut socket,
+            CLOSE_DEVICE_TAKEN,
+            "another Machine Agent is connected as this machine",
+        )
+        .await;
+        return;
+    };
+
+    let lifecycle = state.admission.host_lifecycle_frame();
+    let hello_ack = json!({
+        "type": "hello_ack",
+        "runtime_epoch": state.admission.runtime_epoch,
+        "admission": state.admission.admission_str(),
+    });
+    if socket
+        .send(Message::Text(lifecycle.to_string().into()))
+        .await
+        .is_err()
+        || socket
+            .send(Message::Text(hello_ack.to_string().into()))
+            .await
+            .is_err()
+    {
+        state
+            .control_registry
+            .unregister(owner_id, &device_id, &conn_id)
+            .await;
+        return;
+    }
+
+    let heartbeat_timeout = Duration::from_secs(CONTROL_HEARTBEAT_TIMEOUT_SECS);
+    loop {
+        tokio::select! {
+            outbound = outbound_rx.recv() => {
+                match outbound {
+                    Some(ControlOutbound::Text(frame)) => {
+                        if socket.send(Message::Text(frame.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(ControlOutbound::Displaced) => {
+                        close_ws(&mut socket, CLOSE_DEVICE_TAKEN, "replaced by newer Machine Agent connection").await;
+                        break;
+                    }
+                    None => break,
+                }
+            }
+            inbound = tokio::time::timeout(heartbeat_timeout, socket.recv()) => {
+                match inbound {
+                    Ok(Some(Ok(Message::Text(txt)))) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(&txt) {
+                            match val.get("type").and_then(Value::as_str) {
+                                Some("heartbeat") => {
+                                    let ack = json!({
+                                        "type": "heartbeat_ack",
+                                        "ts": val.get("ts").cloned().unwrap_or_else(|| json!(Utc::now().timestamp_millis())),
+                                    });
+                                    if socket.send(Message::Text(ack.to_string().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some("ping") => {
+                                    let pong = json!({
+                                        "type": "pong",
+                                        "ts": val.get("ts").cloned().unwrap_or_else(|| json!(Utc::now().timestamp_millis())),
+                                    });
+                                    if socket.send(Message::Text(pong.to_string().into())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Some("command_result") => {
+                                    if let Some(cid) = val
+                                        .get("command_id")
+                                        .and_then(Value::as_str)
+                                        .map(String::from)
+                                    {
+                                        state
+                                            .control_registry
+                                            .resolve_command_result(owner_id, &device_id, &cid, val)
+                                            .await;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Ok(Some(Ok(Message::Ping(payload)))) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Some(Ok(Message::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => break,
+                    Err(_) => {
+                        // Silent socket timed out after CONTROL_HEARTBEAT_TIMEOUT_SECS; release slot.
+                        close_ws(&mut socket, 1001, "Control channel heartbeat timed out").await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    state
+        .control_registry
+        .unregister(owner_id, &device_id, &conn_id)
+        .await;
+}
+
+/// Machine-safe projection matching `project_machine_session_delta` allowlist
+/// (strictly excludes browser control leases and composer copy).
+fn project_machine_delta_row(row: &Value, commit_seq: i64, observed_at: &str) -> Option<(String, Value)> {
+    let cat = row.pointer("/facts/catalog")?;
+    let sid = cat.get("session_id").and_then(Value::as_str)?.to_string();
+    let card = row.pointer("/facts/card");
+    let proj = project_catalog_session_facts(row, commit_seq, observed_at);
+    let delta = json!({
+        "id": sid,
+        "provider": cat.get("provider"),
+        "project": cat.get("project"),
+        "device_id": cat.get("device_id"),
+        "environment": cat.get("environment"),
+        "cwd": cat.get("cwd"),
+        "git_branch": cat.get("git_branch"),
+        "started_at": cat.get("started_at"),
+        "ended_at": cat.get("ended_at"),
+        "last_activity_at": proj.last_activity_at,
+        "timeline_anchor_at": proj.timeline_anchor_at,
+        "summary_title": card.and_then(|c| c.get("summary_title")).or_else(|| cat.get("summary_title")),
+        "user_messages": card.and_then(|c| c.get("user_messages")).or_else(|| cat.get("user_messages")).unwrap_or(&json!(0)),
+        "assistant_messages": card.and_then(|c| c.get("assistant_messages")).or_else(|| cat.get("assistant_messages")).unwrap_or(&json!(0)),
+        "tool_calls": card.and_then(|c| c.get("tool_calls")).or_else(|| cat.get("tool_calls")).unwrap_or(&json!(0)),
+        "session_state": proj.session_state,
+        "is_sidechain": cat.get("is_sidechain").and_then(Value::as_bool).unwrap_or(false),
+    });
+    Some((sid, delta))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SessionStreamQuery {
+    pub device_id: Option<String>,
+    pub days_back: Option<i64>,
+    pub limit: Option<i64>,
+    pub skip_initial_replay: Option<bool>,
+}
+
+pub async fn agent_sessions_stream_handler(
+    State(state): State<AppState>,
+    Query(query): Query<SessionStreamQuery>,
+    req: Request,
+) -> Response {
+    if state.upstream.is_some() {
+        return proxy_fallback(State(state), req).await;
+    }
+    let principal = match verify_agents_caller(req.headers(), &state).await {
+        Ok(p) => p,
+        Err((code, body)) => return (code, Json(body)).into_response(),
+    };
+    let days_back = query.days_back.unwrap_or(14);
+    if !(1..=90).contains(&days_back) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": "days_back must be between 1 and 90"})),
+        )
+            .into_response();
+    }
+    let limit = query.limit.unwrap_or(40);
+    if !(1..=100).contains(&limit) {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(json!({"detail": "limit must be between 1 and 100"})),
+        )
+            .into_response();
+    }
+    let skip_initial = query.skip_initial_replay.unwrap_or(false);
+    let device_id = query.device_id;
+    let owner_id = principal.owner_id;
+
+    let stream = build_session_sse_stream(state, owner_id, device_id, days_back, limit, skip_initial);
+    let sse = Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(Duration::from_secs(30))
+            .event(Event::default().event("heartbeat").data("{}")),
+    );
+    let mut resp = sse.into_response();
+    resp.headers_mut().insert(
+        header::HeaderName::from_static("x-limit-cap"),
+        HeaderValue::from_static("100"),
+    );
+    resp
+}
+
+fn build_session_sse_stream(
+    state: AppState,
+    owner_id: i64,
+    device_id: Option<String>,
+    days_back: i64,
+    limit: i64,
+    skip_initial: bool,
+) -> impl Stream<Item = Result<Event, Infallible>> {
+    let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
+    tokio::spawn(async move {
+        let stream_epoch = Uuid::new_v4().simple().to_string();
+        let connected = Event::default().event("connected").data(
+            json!({
+                "source": "live_catalog",
+                "stream_epoch": stream_epoch,
+                "runtime_epoch": state.admission.runtime_epoch,
+                "admission": state.admission.admission_str(),
+            })
+            .to_string(),
+        );
+        if tx.send(Ok(connected)).await.is_err() {
+            return;
+        }
+        let lc = Event::default()
+            .event("host_lifecycle")
+            .data(state.admission.host_lifecycle_frame().to_string());
+        if tx.send(Ok(lc)).await.is_err() {
+            return;
+        }
+
+        let mut drain_rx = state.admission.subscribe_drain();
+        let mut last_commit_seq: i64 = -1;
+        let mut seen: HashMap<String, Value> = HashMap::new();
+        let mut first = true;
+        let mut ticker = tokio::time::interval(Duration::from_secs(1));
+
+        loop {
+            if !first {
+                tokio::select! {
+                    _ = drain_rx.changed() => {
+                        if *drain_rx.borrow() {
+                            let _ = tx.send(Ok(
+                                Event::default()
+                                    .event("host_lifecycle")
+                                    .data(state.admission.host_lifecycle_frame().to_string()),
+                            )).await;
+                            break;
+                        }
+                    }
+                    _ = ticker.tick() => {}
+                }
+            }
+            if tx.is_closed() || !state.admission.is_open() {
+                break;
+            }
+            let rpc_params = json!({
+                "project": Value::Null,
+                "provider": Value::Null,
+                "environment": Value::Null,
+                "include_test": false,
+                "hide_autonomous": true,
+                "include_automation": false,
+                "include_hidden": false,
+                "device_id": device_id,
+                "days_back": days_back,
+                "limit": limit,
+                "offset": 0,
+                "owner_id": owner_id,
+                "include_state_heads": true,
+            });
+            if let Ok(snap) = state.catalog.call("session.timeline.list.v2", rpc_params).await {
+                let seq = snap
+                    .get("commit_seq")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+                    })
+                    .unwrap_or(0);
+                let observed_at = snap
+                    .get("observed_at")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+                    .unwrap_or_else(|| Utc::now().to_rfc3339());
+                if !first && seq <= last_commit_seq {
+                    continue;
+                }
+                last_commit_seq = seq;
+
+                let mut next_seen: HashMap<String, Value> = HashMap::new();
+                if let Some(rows) = snap.get("rows").and_then(Value::as_array) {
+                    for row in rows {
+                        if let Some((sid, delta)) = project_machine_delta_row(row, seq, &observed_at) {
+                            next_seen.insert(sid, delta);
+                        }
+                    }
+                }
+
+                let emit = !first || !skip_initial;
+                if emit {
+                    for (sid, delta) in &next_seen {
+                        if seen.get(sid) != Some(delta) {
+                            let ev = Event::default()
+                                .event("session_delta")
+                                .data(delta.to_string());
+                            if tx.send(Ok(ev)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                    for old_sid in seen.keys() {
+                        if !next_seen.contains_key(old_sid) {
+                            let ev = Event::default()
+                                .event("session_remove")
+                                .data(json!({"session_id": old_sid}).to_string());
+                            if tx.send(Ok(ev)).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+                seen = next_seen;
+                first = false;
+            } else if first {
+                first = false;
+            }
+        }
+    });
+    tokio_stream_from_mpsc(rx)
+}
+
+fn tokio_stream_from_mpsc<T>(rx: mpsc::Receiver<T>) -> impl Stream<Item = T> {
+    futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    })
+}

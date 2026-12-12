@@ -12,6 +12,7 @@
 mod agent_auth;
 mod auth;
 mod catalog_backend;
+mod control_channel;
 mod host_guard;
 mod routes_agents;
 mod routes_read;
@@ -107,6 +108,8 @@ pub struct AppState {
     pub auth: AuthConfig,
     pub device_token_cache: DeviceTokenCache,
     pub rate_limiter: TokenRateLimiter,
+    pub admission: Arc<control_channel::RuntimeAdmission>,
+    pub control_registry: Arc<control_channel::ControlRegistry>,
     pub http: reqwest::Client,
     title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
     metrics: Arc<ShadowMetrics>,
@@ -185,6 +188,7 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
     match ping {
         Ok(ping_body) => {
             let title_health = cached_title_health(&state).await;
+            let connected_machines = state.control_registry.connected_count().await;
             (
                 StatusCode::OK,
                 Json(json!({
@@ -192,6 +196,9 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
                     "message": "Longhouse Rust Runtime Host is running",
                     "catalog_mode": state.catalog.mode_label(),
                     "search_mode": state.search.mode_label(),
+                    "admission": state.admission.admission_str(),
+                    "runtime_epoch": state.admission.runtime_epoch,
+                    "connected_machines": connected_machines,
                     "catalog": {
                         "ready": ping_body.get("ready").and_then(Value::as_bool).unwrap_or(true),
                         "schema_version": ping_body.get("schema_version"),
@@ -703,7 +710,8 @@ async fn shutdown_signal() {
 }
 
 fn build_router(state: AppState, enforce_local_host: bool) -> Router {
-    Router::new()
+    let single_binary = state.upstream.is_none();
+    let mut router = Router::new()
         .route("/api/health", get(health_handler))
         .route("/api/readyz", get(readyz_handler))
         .route("/api/timeline/sessions", get(timeline_sessions_handler))
@@ -783,7 +791,21 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             "/api/agents/machine-sleeps",
             post(routes_storage::machine_sleeps_handler),
         )
-        .route("/_rust/metrics", get(metrics_handler))
+        .route(
+            "/api/agents/sessions/stream",
+            get(control_channel::agent_sessions_stream_handler),
+        )
+        .route("/_rust/metrics", get(metrics_handler));
+
+    // Only own the machine control WebSocket in single-binary mode (no Python upstream).
+    if single_binary {
+        router = router.route(
+            "/api/agents/control/ws",
+            get(control_channel::control_ws_handler),
+        );
+    }
+
+    router
         .fallback(proxy_fallback)
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
@@ -844,6 +866,8 @@ async fn main() -> Result<()> {
         },
         device_token_cache: DeviceTokenCache::default(),
         rate_limiter: TokenRateLimiter::default(),
+        admission: Arc::new(control_channel::RuntimeAdmission::new()),
+        control_registry: Arc::new(control_channel::ControlRegistry::default()),
         http: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
@@ -851,12 +875,20 @@ async fn main() -> Result<()> {
         title_health_cache: Arc::new(RwLock::new(None)),
         metrics: Arc::new(ShadowMetrics::default()),
     };
+    let shutdown_state = state.clone();
     let app = build_router(state, enforce_local_host);
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
     tracing::info!(bind = %cli.bind, "longhouse-runtime listening");
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(async move {
+            shutdown_signal().await;
+            shutdown_state.admission.begin_drain();
+            shutdown_state
+                .control_registry
+                .broadcast_lifecycle(shutdown_state.admission.host_lifecycle_frame())
+                .await;
+        })
         .await?;
     Ok(())
 }

@@ -36,6 +36,14 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
         Ok(p) => p,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
+    if !state.admission.is_open() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [("Retry-After", "1")],
+            Json(json!({"detail": {"code": "runtime_restarting", "message": "Runtime host is restarting"}})),
+        )
+            .into_response();
+    }
     let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {

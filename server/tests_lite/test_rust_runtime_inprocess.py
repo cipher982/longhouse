@@ -897,6 +897,71 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             assert slp.status_code == 200, slp.text
             p_slp = MachineSleepsResponse.model_validate(slp.json())
             assert p_slp.recorded == 1
+
+            # Phase 3f: /api/health admission + /api/agents/control/ws + /api/agents/sessions/stream SSE
+            h = client.get("/api/health").json()
+            assert h["admission"] == "open"
+            assert h["connected_machines"] == 0
+            assert isinstance(h["runtime_epoch"], str) and len(h["runtime_epoch"]) == 32
+
+            # SSE initial frames: connected -> host_lifecycle (matching Python/MenuBar contract)
+            with client.stream("GET", "/api/agents/sessions/stream?limit=10") as sse_resp:
+                assert sse_resp.status_code == 200
+                assert sse_resp.headers.get("x-limit-cap") == "100"
+                events_seen = []
+                for line in sse_resp.iter_lines():
+                    if line.startswith("event:"):
+                        events_seen.append(line.split(":", 1)[1].strip())
+                    if len(events_seen) >= 2:
+                        break
+                assert events_seen[:2] == ["connected", "host_lifecycle"]
+
+            # Control WS: reject Origin header, then connect natively and test hello/heartbeat/ping/yield
+            import asyncio as _asyncio
+            import json as _json
+            import websockets as _ws
+
+            async def _exercise_control_ws():
+                ws_url = f"ws://127.0.0.1:{port}/api/agents/control/ws"
+                # Browser Origin must be rejected before upgrade
+                try:
+                    async with _ws.connect(ws_url, origin="https://evil.example"):
+                        raise AssertionError("expected Origin rejection")
+                except Exception:
+                    pass
+
+                async with _ws.connect(ws_url) as sock:
+                    await sock.send(_json.dumps({"type": "hello", "device_id": "cinder", "machine_name": "cinder"}))
+                    f1 = _json.loads(await _asyncio.wait_for(sock.recv(), timeout=3.0))
+                    f2 = _json.loads(await _asyncio.wait_for(sock.recv(), timeout=3.0))
+                    assert f1["type"] == "host.lifecycle"
+                    assert f1["state"] == "serving"
+                    assert f1["admission"] == "open"
+                    assert f2["type"] == "hello_ack" and f2["admission"] == "open"
+
+                    # Health reflects live connected machine
+                    assert client.get("/api/health").json()["connected_machines"] == 1
+
+                    # Heartbeat -> heartbeat_ack & ping -> pong roundtrips
+                    await sock.send(_json.dumps({"type": "heartbeat", "ts": 100}))
+                    hb = _json.loads(await _asyncio.wait_for(sock.recv(), timeout=3.0))
+                    assert hb == {"type": "heartbeat_ack", "ts": 100}
+
+                    await sock.send(_json.dumps({"type": "ping", "ts": 42}))
+                    pong = _json.loads(await _asyncio.wait_for(sock.recv(), timeout=3.0))
+                    assert pong == {"type": "pong", "ts": 42}
+
+                    # Second connection with yield=true closes with 4409
+                    async with _ws.connect(ws_url) as sock2:
+                        await sock2.send(_json.dumps({"type": "hello", "device_id": "cinder", "yield": True}))
+                        try:
+                            await _asyncio.wait_for(sock2.recv(), timeout=3.0)
+                        except _ws.exceptions.ConnectionClosed as exc:
+                            assert exc.rcvd is not None and exc.rcvd.code == 4409
+
+            _asyncio.run(_exercise_control_ws())
+            time.sleep(0.05)
+            assert client.get("/api/health").json()["connected_machines"] == 0
     finally:
         proc.terminate()
         try:
