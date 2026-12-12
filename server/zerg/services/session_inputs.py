@@ -146,7 +146,12 @@ def create_session_input_row(
     return row
 
 
-RECENT_FAILED_WINDOW_SECS = 15 * 60
+# A failed send is the only record of a message no provider read, so it stays
+# discoverable while its images live (BLOB_RETENTION_SECS), not for a quarter
+# of an hour.
+RECENT_FAILED_WINDOW_SECS = 24 * 3600
+# A cancelled turn is a terminal state the user chose, not an unresolved send.
+RECENT_CANCELLED_WINDOW_SECS = 15 * 60
 
 
 def get_session_input(db: Session, input_id: int) -> SessionInput | None:

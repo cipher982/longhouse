@@ -7,7 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 
 pub const DELIVERING_STALE_AFTER_SECS: i64 = 90;
-pub const RECENT_FAILED_WINDOW_SECS: i64 = 15 * 60;
+/// A failed send is the only record of a message no provider read, so it stays
+/// discoverable while its images live (24 h), not for a quarter of an hour.
+pub const RECENT_FAILED_WINDOW_SECS: i64 = 24 * 3600;
+/// A cancelled turn is a terminal state the user chose, not an unresolved send.
+pub const RECENT_CANCELLED_WINDOW_SECS: i64 = 15 * 60;
 pub const RECENT_DELIVERED_WINDOW_SECS: i64 = 5 * 60;
 pub const UNLINKED_DELIVERED_HISTORY_LIMIT: i64 = 50;
 pub const MAX_DELIVERY_AGE_SECS: i64 = 30 * 60;

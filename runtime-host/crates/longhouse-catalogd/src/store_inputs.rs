@@ -5,7 +5,8 @@ use longhouse_catalog_core::inputs::{
     decide_requeue, delivery_was_unknown, input_event_id, resolve_unambiguous_text_links,
     stale_delivering_error_payload, RequeueOutcome, TextLinkCandidate, TextLinkReceipt,
     CONSOLE_TURN_FRESHNESS_SECS, CONTROL_LEASE_TTL_SECS, DELIVERING_STALE_AFTER_SECS,
-    IDENTITY_LINK_LOOKBACK_SECS, RECENT_DELIVERED_WINDOW_SECS, RECENT_FAILED_WINDOW_SECS,
+    IDENTITY_LINK_LOOKBACK_SECS, RECENT_CANCELLED_WINDOW_SECS, RECENT_DELIVERED_WINDOW_SECS,
+    RECENT_FAILED_WINDOW_SECS,
     UNLINKED_DELIVERED_HISTORY_LIMIT,
 };
 use longhouse_catalog_core::time::{
@@ -1880,6 +1881,8 @@ impl CatalogReadStore {
         let observed_at = Utc::now();
         let failed_cutoff =
             format_sqlite_naive_utc(observed_at - Duration::seconds(RECENT_FAILED_WINDOW_SECS));
+        let cancelled_cutoff =
+            format_sqlite_naive_utc(observed_at - Duration::seconds(RECENT_CANCELLED_WINDOW_SECS));
         let delivered_cutoff =
             format_sqlite_naive_utc(observed_at - Duration::seconds(RECENT_DELIVERED_WINDOW_SECS));
         self.with_snapshot(deadline_mono_ns, |conn| {
@@ -1892,7 +1895,7 @@ impl CatalogReadStore {
                        r.status = 'queued' \
                        OR r.status = 'delivering' \
                        OR (r.status = 'failed' AND r.updated_at >= ?2) \
-                       OR (r.status = 'cancelled' AND r.updated_at >= ?2 \
+                       OR (r.status = 'cancelled' AND r.updated_at >= ?4 \
                            AND r.id IN ( \
                                SELECT receipt_id FROM live_console_turns \
                                WHERE session_id = ?1 AND state = 'cancelled' \
@@ -1912,7 +1915,7 @@ impl CatalogReadStore {
             {
                 let mut stmt = conn.prepare(&q1).map_err(StoreError::from)?;
                 let rows = stmt
-                    .query_map(params![session_id, failed_cutoff, delivered_cutoff], |r| {
+                    .query_map(params![session_id, failed_cutoff, delivered_cutoff, cancelled_cutoff], |r| {
                         let rid: String = r.get("id")?;
                         let oid: i64 = r.get("owner_id")?;
                         let origin = r

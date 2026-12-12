@@ -25,6 +25,7 @@ from zerg.services.session_inputs import INPUT_STATUS_DELIVERED
 from zerg.services.session_inputs import INPUT_STATUS_DELIVERING
 from zerg.services.session_inputs import INPUT_STATUS_FAILED
 from zerg.services.session_inputs import INPUT_STATUS_QUEUED
+from zerg.services.session_inputs import RECENT_CANCELLED_WINDOW_SECS
 from zerg.services.session_inputs import RECENT_FAILED_WINDOW_SECS
 from zerg.services.session_turns import SESSION_TURN_STATE_ACTIVE
 from zerg.services.session_turns import SESSION_TURN_STATE_CANCELLED
@@ -195,11 +196,12 @@ def load_live_input_receipt_by_id(
 def list_recent_live_input_receipts(db: Session, *, session_id: UUID | str) -> list[LiveInputReceiptSnapshot]:
     now = datetime.now(timezone.utc)
     failed_cutoff = now - timedelta(seconds=RECENT_FAILED_WINDOW_SECS)
+    cancelled_cutoff = now - timedelta(seconds=RECENT_CANCELLED_WINDOW_SECS)
     delivered_cutoff = now - timedelta(seconds=RECENT_DELIVERED_WINDOW_SECS)
     # Console can mark delivery complete when its turn starts. Keep its receipt
     # discoverable until that turn reaches a terminal state.
     # A cancelled Console turn is terminal, but remains visible to remote
-    # clients for the same short window as other definitive failures.
+    # clients for a short window.
     nonterminal_console_receipt_ids = db.query(LiveConsoleTurn.receipt_id).filter(
         LiveConsoleTurn.session_id == _session_key(session_id),
         LiveConsoleTurn.state.in_(NONTERMINAL_CONSOLE_TURN_STATES),
@@ -218,7 +220,7 @@ def list_recent_live_input_receipts(db: Session, *, session_id: UUID | str) -> l
                 | ((LiveSessionInputReceipt.status == INPUT_STATUS_FAILED) & (LiveSessionInputReceipt.updated_at >= failed_cutoff))
                 | (
                     (LiveSessionInputReceipt.status == INPUT_STATUS_CANCELLED)
-                    & (LiveSessionInputReceipt.updated_at >= failed_cutoff)
+                    & (LiveSessionInputReceipt.updated_at >= cancelled_cutoff)
                     & LiveSessionInputReceipt.id.in_(cancelled_console_receipt_ids)
                 )
                 | ((LiveSessionInputReceipt.status == INPUT_STATUS_DELIVERED) & (LiveSessionInputReceipt.updated_at >= delivered_cutoff))
