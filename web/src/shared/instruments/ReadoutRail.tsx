@@ -11,7 +11,6 @@
  */
 import type { ReactNode } from "react";
 import { formatElapsedClock } from "@/shared/lib/dateUtils";
-import { formatCompactTokens } from "@/shared/session/model";
 import { Nixie } from "./Nixie";
 
 export interface ReadoutRailProps {
@@ -29,6 +28,12 @@ export interface ReadoutRailProps {
   toolCallsLive: boolean;
   /** The currently running tool row; omitted when nothing is running. */
   waitingOn: { toolName: string; label: string } | null;
+}
+
+/** Whole thousands: the readout is a narrow nixie strip, so "25k / 258k", not "25.2k / 258.4k". */
+function formatReadoutTokens(n: number): string {
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(Math.round(n));
 }
 
 export function ReadoutRail({
@@ -66,7 +71,7 @@ export function ReadoutRail({
         <div className="instrument-readout" data-testid="readout-context">
           <span className="instrument-readout__key">Context</span>
           <Nixie
-            value={`${formatCompactTokens(contextTokens as number)} / ${formatCompactTokens(contextWindow as number)}`}
+            value={`${formatReadoutTokens(contextTokens as number)} / ${formatReadoutTokens(contextWindow as number)}`}
             dim
           />
           <div className="instrument-readout__bar">

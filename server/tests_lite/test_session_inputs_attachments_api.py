@@ -216,6 +216,8 @@ async def test_catalog_multipart_uses_live_receipt_without_legacy_db(monkeypatch
         headers=Headers({"content-type": "image/png"}),
     )
     response = await route.create_session_input_with_attachments(
+        model=None,
+        effort=None,
         session_id=str(session_id),
         # A native client sends neither Origin nor Sec-Fetch-Site, so the
         # cross-origin form guard lets it through.
@@ -307,6 +309,8 @@ async def test_catalog_multipart_keeps_group_when_dispatch_outcome_is_unknown(mo
 
     with pytest.raises(HTTPException) as excinfo:
         await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="look",
@@ -383,6 +387,8 @@ async def test_catalog_multipart_replays_delivery_unknown_without_redispatch(mon
     monkeypatch.setattr(session_lock_manager, "acquire", forbidden)
 
     response = await route.create_session_input_with_attachments(
+        model=None,
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="look",
@@ -474,6 +480,8 @@ async def test_catalog_multipart_cleans_group_after_partial_store_failure(monkey
 
     with pytest.raises(HTTPException) as excinfo:
         await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="look",
@@ -554,6 +562,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
 
     upload = UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))
     response = await route.create_session_input_with_attachments(
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
@@ -594,6 +603,7 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
 
     monkeypatch.setattr("zerg.services.session_input_uploads.store_catalog_attachment_blob", store_blob_forbidden)
     replay = await route.create_session_input_with_attachments(
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         model="gpt-5.6-luna",
@@ -652,6 +662,8 @@ async def test_console_multipart_stores_blobs_then_enqueues_turn_with_refs(monke
     monkeypatch.setattr("zerg.services.session_input_uploads.delete_catalog_attachment_blobs", delete_racing)
     monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue_existing)
     await route.create_session_input_with_attachments(
+        model=None,
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="what color",
@@ -721,6 +733,7 @@ async def test_console_multipart_queues_images_behind_a_running_turn(monkeypatch
     monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue)
 
     response = await route.create_session_input_with_attachments(
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="look at this",
@@ -787,6 +800,8 @@ async def test_console_multipart_keeps_group_when_catalog_reply_is_ambiguous(mon
     monkeypatch.setattr("zerg.routers.session_chat.enqueue_catalog_console_turn", enqueue_ambiguous)
     with pytest.raises(HTTPException) as excinfo:
         await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
@@ -864,6 +879,8 @@ async def test_console_multipart_keeps_group_after_definite_dispatch_rejection(m
 
     with pytest.raises(HTTPException) as excinfo:
         await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(session_id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="what color",
@@ -907,6 +924,8 @@ async def test_console_multipart_rejects_unsupported_provider(monkeypatch, tmp_p
     monkeypatch.setattr("zerg.services.session_input_uploads.store_catalog_attachment_blob", store_blob_forbidden)
     with pytest.raises(HTTPException) as excinfo:
         await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(source_session.id),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="x",
@@ -1109,6 +1128,8 @@ async def test_catalog_multipart_runtime_draining_replays_same_receipt_and_bytes
         "text": "look",
         "intent": "auto",
         "client_request_id": "catalog-attachment-drain-1",
+        "model": None,
+        "effort": None,
         "user_agent": "Longhouse-iOS",
         "db": None,
         "current_user": SimpleNamespace(id=7),
@@ -1785,6 +1806,7 @@ async def _send_image(intent: str, session_id, client_request_id: str, text: str
     import zerg.routers.session_inputs_attachments as route
 
     return await route.create_session_input_with_attachments(
+        effort=None,
         session_id=str(session_id),
         request=_fake_request(),
         text=text,
@@ -2287,6 +2309,8 @@ async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None, i
 
     upload = UploadFile(file=io.BytesIO(_PNG_BYTES), filename="a.png", headers=Headers({"content-type": "image/png"}))
     response = await route.create_session_input_with_attachments(
+        model=None,
+        effort=None,
         session_id=str(session_id),
         request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
         text="look at this",

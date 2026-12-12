@@ -193,6 +193,8 @@ async def test_image_send_checks_session_ownership_before_storage(data_dir, monk
 
     async def send():
         return await route.create_session_input_with_attachments(
+            model=None,
+            effort=None,
             session_id=str(uuid4()),
             request=SimpleNamespace(headers={}, url=SimpleNamespace(scheme="http", netloc="testserver")),
             text="look",
