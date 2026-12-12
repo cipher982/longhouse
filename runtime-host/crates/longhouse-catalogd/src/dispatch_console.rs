@@ -424,6 +424,22 @@ async fn handle_enqueue_console_turn(
             }
         }
     }
+    if let Some(effort_val) = obj.get("effort") {
+        if !effort_val.is_null() {
+            match effort_val.as_str() {
+                Some(s) if s.len() <= 32 => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console turn effort must be a string of at most 32 characters or null",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
     let intent = obj
         .get("intent")
         .and_then(|v| v.as_str())

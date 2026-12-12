@@ -1133,7 +1133,9 @@ impl CatalogReadStore {
                 );
                 let mut fact_stmt = conn
                     .prepare(
-                        "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.model') END, at \
+                        "SELECT CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.model') END, \
+                                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.native_provider') END, \
+                                at \
                          FROM session_provider_facts \
                          WHERE session_id = ?1 AND kind = 'step.usage' \
                          ORDER BY at DESC LIMIT ?2",
@@ -1141,6 +1143,10 @@ impl CatalogReadStore {
                     .map_err(StoreError::from)?;
 
                 for prov in &providers {
+                    let multi_upstream = matches!(
+                        prov.trim().to_ascii_lowercase().as_str(),
+                        "omp" | "pi" | "opencode"
+                    );
                     let mut binds: Vec<&dyn rusqlite::ToSql> =
                         Vec::with_capacity(owner_device_ids.len() + 1);
                     binds.push(prov);
@@ -1162,17 +1168,39 @@ impl CatalogReadStore {
                     for (sid, sdev) in sess_rows {
                         let frows = fact_stmt
                             .query_map(params![sid, FACTS_PER_SESSION], |r| {
-                                Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+                                Ok((
+                                    r.get::<_, Option<String>>(0)?,
+                                    r.get::<_, Option<String>>(1)?,
+                                    r.get::<_, Option<String>>(2)?,
+                                ))
                             })
                             .map_err(StoreError::from)?;
                         for fr in frows {
-                            let (m_opt, at_opt) = fr.map_err(StoreError::from)?;
+                            let (m_opt, np_opt, at_opt) = fr.map_err(StoreError::from)?;
                             if let (Some(m), Some(at_dt)) =
                                 (m_opt, at_opt.as_deref().and_then(parse_sqlite_utc))
                             {
+                                let trimmed = m.trim();
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let wire_model = if multi_upstream {
+                                    if let Some(np) = np_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                                        let prefix = format!("{}/", np.to_ascii_lowercase());
+                                        if !trimmed.to_ascii_lowercase().starts_with(&prefix) {
+                                            format!("{np}/{trimmed}")
+                                        } else {
+                                            trimmed.to_string()
+                                        }
+                                    } else {
+                                        trimmed.to_string()
+                                    }
+                                } else {
+                                    trimmed.to_string()
+                                };
                                 used.entry(prov.clone())
                                     .or_default()
-                                    .push((m, at_dt, sdev.clone()));
+                                    .push((wire_model, at_dt, sdev.clone()));
                             }
                         }
                     }

@@ -574,6 +574,29 @@ fn load_cards_map(
     Ok(out)
 }
 
+fn first_non_synthetic_usage(rows: Vec<Value>) -> Option<Value> {
+    let mut fallback: Option<Value> = None;
+    for row in rows {
+        let is_synthetic = row
+            .get("payload")
+            .and_then(|p| match p {
+                Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+                Value::Object(_) => Some(p.clone()),
+                _ => None,
+            })
+            .and_then(|v| v.get("model").and_then(Value::as_str).map(str::to_string))
+            .map(|m| m.trim().starts_with('<'))
+            .unwrap_or(false);
+        if !is_synthetic {
+            return Some(row);
+        }
+        if fallback.is_none() {
+            fallback = Some(row);
+        }
+    }
+    fallback
+}
+
 fn load_latest_provider_facts(
     conn: &Connection,
     session_ids: &[String],
@@ -597,8 +620,9 @@ fn load_latest_provider_facts(
             continue;
         }
         for &(kind, limit) in limits {
+            let query_limit = if kind == "step.usage" && limit == 1 { 4 } else { limit };
             let mapped = stmt
-                .query_map(params![sid, kind, limit], |r| {
+                .query_map(params![sid, kind, query_limit], |r| {
                     let k: String = r.get(0)?;
                     let at_raw: String = r.get(1)?;
                     let epoch: String = r.get(2)?;
@@ -615,11 +639,21 @@ fn load_latest_provider_facts(
                     }))
                 })
                 .map_err(StoreError::from)?;
-            for row in mapped {
-                by_session
-                    .entry(sid.clone())
-                    .or_default()
-                    .push(row.map_err(StoreError::from)?);
+            if kind == "step.usage" && limit == 1 {
+                let mut candidates = Vec::new();
+                for row in mapped {
+                    candidates.push(row.map_err(StoreError::from)?);
+                }
+                if let Some(chosen) = first_non_synthetic_usage(candidates) {
+                    by_session.entry(sid.clone()).or_default().push(chosen);
+                }
+            } else {
+                for row in mapped {
+                    by_session
+                        .entry(sid.clone())
+                        .or_default()
+                        .push(row.map_err(StoreError::from)?);
+                }
             }
         }
     }

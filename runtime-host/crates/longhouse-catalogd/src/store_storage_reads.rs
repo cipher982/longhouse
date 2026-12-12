@@ -175,22 +175,47 @@ fn read_session_provider_facts_tx(
             "SELECT kind, at, source_epoch, source_position, payload_json, commit_seq \
              FROM session_provider_facts \
              WHERE session_id = ?1 AND kind = ?2 \
-             ORDER BY at DESC, source_position DESC, id DESC LIMIT 1",
+             ORDER BY at DESC, source_position DESC, id DESC LIMIT ?3",
         )
         .map_err(StoreError::from)?;
 
     for kind in LATEST_FACT_KINDS {
+        let limit: i64 = if *kind == "step.usage" { 4 } else { 1 };
         let rows = latest_stmt
-            .query_map(params![session_id, kind], provider_fact_row_dto)
+            .query_map(params![session_id, kind, limit], provider_fact_row_dto)
             .map_err(StoreError::from)?;
-        for r in rows {
-            facts.push(r.map_err(StoreError::from)?);
+        if *kind == "step.usage" {
+            let mut fallback: Option<Value> = None;
+            let mut chosen: Option<Value> = None;
+            for r in rows {
+                let row = r.map_err(StoreError::from)?;
+                let is_synthetic = row
+                    .get("payload")
+                    .and_then(|p| p.get("model"))
+                    .and_then(Value::as_str)
+                    .map(|m| m.trim().starts_with('<'))
+                    .unwrap_or(false);
+                if !is_synthetic {
+                    chosen = Some(row);
+                    break;
+                }
+                if fallback.is_none() {
+                    fallback = Some(row);
+                }
+            }
+            if let Some(row) = chosen.or(fallback) {
+                facts.push(row);
+            }
+        } else {
+            for r in rows {
+                facts.push(r.map_err(StoreError::from)?);
+            }
         }
     }
     if !page_facts {
         for kind in HEADER_EXTRA_LATEST_KINDS {
             let rows = latest_stmt
-                .query_map(params![session_id, kind], provider_fact_row_dto)
+                .query_map(params![session_id, kind, 1i64], provider_fact_row_dto)
                 .map_err(StoreError::from)?;
             for r in rows {
                 facts.push(r.map_err(StoreError::from)?);

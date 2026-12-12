@@ -459,6 +459,13 @@
       ]
     },
     {
+      "path": "engine/src/pi_print.rs",
+      "providers": [
+        "cursor",
+        "pi"
+      ]
+    },
+    {
       "path": "engine/src/pipeline/compressor.rs",
       "providers": [
         "claude",
@@ -1024,7 +1031,10 @@
     {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_console_turns.rs",
       "providers": [
+        "claude",
+        "codex",
         "omp",
+        "opencode",
         "pi"
       ]
     },
@@ -1078,6 +1088,15 @@
       "path": "runtime-host/crates/longhouse-catalogd/src/store_state_writer.rs",
       "providers": [
         "omp",
+        "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_title_dep.rs",
+      "providers": [
+        "claude",
+        "omp",
+        "opencode",
         "pi"
       ]
     },
@@ -1936,6 +1955,18 @@
         "claude",
         "codex",
         "opencode"
+      ]
+    },
+    {
+      "path": "server/tests_lite/test_model_identity_controls.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {
@@ -3105,6 +3136,18 @@
       ]
     },
     {
+      "path": "server/zerg/services/model_identity.py",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "server/zerg/services/session_continuation.py",
       "providers": [
         "antigravity",
@@ -3221,6 +3264,14 @@
       "providers": [
         "claude",
         "codex",
+        "cursor",
+        "omp"
+      ]
+    },
+    {
+      "path": "web/src/features/launch/__tests__/ModelPicker.test.tsx",
+      "providers": [
+        "antigravity",
         "cursor",
         "omp"
       ]

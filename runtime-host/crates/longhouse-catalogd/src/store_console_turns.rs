@@ -23,6 +23,35 @@ fn is_terminal_turn_state(state: &str) -> bool {
     matches!(state, "completed" | "failed" | "cancelled")
 }
 
+fn validate_console_effort(provider: &str, raw: Option<&str>) -> Result<Option<String>, String> {
+    let harness = provider.trim().to_ascii_lowercase();
+    let allowed: Option<&[&str]> = match harness.as_str() {
+        "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
+        "codex" => Some(&["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+        "omp" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]),
+        "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
+        "opencode" => Some(&["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+        _ => None,
+    };
+    let effort = raw
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let Some(levels) = allowed else {
+        if effort.is_some() {
+            let label = if harness.is_empty() { provider } else { harness.as_str() };
+            return Err(format!("{label} Console sessions do not take a reasoning effort"));
+        }
+        return Ok(None);
+    };
+    let Some(level) = effort else {
+        return Ok(None);
+    };
+    if !levels.contains(&level.as_str()) {
+        return Err(format!("effort must be one of: {}", levels.join(", ")));
+    }
+    Ok(Some(level))
+}
+
 fn receipt_error_code(error_json: Option<&str>) -> Option<String> {
     let raw = error_json?;
     let val: Value = serde_json::from_str(raw).ok()?;
@@ -772,6 +801,74 @@ impl CatalogWriteStore {
                 }
             }
 
+            // Validate any explicit effort before mutating state or creating turn rows.
+            let has_effort_key = data.contains_key("effort");
+            let requested_effort = if has_effort_key {
+                let raw = data.get("effort").and_then(|v| v.as_str());
+                match validate_console_effort(&provider, raw) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return Ok(Ok(json!({ "found": true, "invalid_effort": msg })));
+                    }
+                }
+            } else {
+                None
+            };
+
+            // Build effective provider_config for this turn. Only Console-origin
+            // threads persist sticky model/effort onto live_session_threads so
+            // Helm-origin sessions retain their original resume posture.
+            let mut effective_pconf: Map<String, Value> = pconf_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            let mut config_changed = false;
+            if has_model_key {
+                match turn_model.as_deref() {
+                    Some(m) => {
+                        if effective_pconf.get("model").and_then(Value::as_str) != Some(m) {
+                            effective_pconf.insert("model".to_string(), Value::String(m.to_string()));
+                            config_changed = true;
+                        }
+                    }
+                    None => {
+                        if effective_pconf.remove("model").is_some() {
+                            config_changed = true;
+                        }
+                    }
+                }
+            }
+            if has_effort_key {
+                match requested_effort.as_deref() {
+                    Some(e) => {
+                        if effective_pconf.get("effort").and_then(Value::as_str) != Some(e) {
+                            effective_pconf.insert("effort".to_string(), Value::String(e.to_string()));
+                            config_changed = true;
+                        }
+                    }
+                    None => {
+                        if effective_pconf.remove("effort").is_some() {
+                            config_changed = true;
+                        }
+                    }
+                }
+            }
+            let effective_pconf_json: Option<String> = if effective_pconf.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&Value::Object(effective_pconf)).unwrap_or_default())
+            };
+            if is_console_origin && config_changed {
+                conn.execute(
+                    "UPDATE live_session_threads \
+                     SET provider_config_json = ?1, updated_at = ?2 \
+                     WHERE id = ?3",
+                    params![effective_pconf_json, now_ts, thread_id],
+                )
+                .map_err(StoreError::from)?;
+            }
+
             let active_owner: Option<String> = conn
                 .query_row(
                     "SELECT id FROM live_console_turns \
@@ -879,7 +976,7 @@ impl CatalogWriteStore {
                     &turn,
                     Some(message),
                     Some(client_request_id),
-                    pconf_raw.as_deref(),
+                    effective_pconf_json.as_deref(),
                     src_path.as_deref(),
                     None,
                     observed_now,

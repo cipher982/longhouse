@@ -4,14 +4,20 @@ from __future__ import annotations
 
 from datetime import UTC
 from datetime import datetime
+from pathlib import Path
 from uuid import uuid4
 
+import pytest
 from sqlalchemy.orm import Session
+from tests_lite.live_catalog_harness import RustCatalogDaemon
 
+from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.store import CatalogStore
+from zerg.models.live_store import LiveSessionCatalog
+from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
+from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveUser
 from zerg.services.machine_control_channel import _normalized_provider_models
 from zerg.services.model_identity import group_variant_model_rows
@@ -131,76 +137,105 @@ def test_normalized_provider_models_preserves_efforts_and_upstream():
     assert entry["models"][0]["default_effort"] == "high"
 
 
-def test_sticky_mid_session_model_and_effort_updates_thread_provider_config(tmp_path):
-    engine = create_catalog_engine(tmp_path / "sticky.db")
+@pytest.mark.asyncio
+async def test_sticky_mid_session_model_and_effort_updates_thread_provider_config():
+    root = Path("/tmp") / f"lhcd-sticky-{uuid4().hex[:12]}"
+    root.mkdir(mode=0o700)
+    database_path = root / "sticky.db"
+    socket_path = root / "catalogd.sock"
+    engine = create_catalog_engine(database_path)
     initialize_catalog_schema(engine)
+    with Session(engine) as db:
+        db.add(LiveUser(id=1, email="owner@example.com", is_active=True))
+        db.commit()
+    engine.dispose()
+
+    daemon = RustCatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
     try:
-        with Session(engine) as db:
-            db.add(LiveUser(id=1, email="owner@example.com", is_active=True))
-            db.commit()
-        store = CatalogStore(engine)
         session_id = str(uuid4())
         thread_id = str(uuid4())
-        store.create_console_session(
-            data={
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "owner_id": 1,
-                "provider": "omp",
-                "device_id": "cinder",
-                "cwd": "/tmp/zeta",
-                "provider_config": {"model": "cursor/gemini-4-neon", "effort": "medium"},
-                "started_at": datetime.now(UTC),
-            }
+        await client.call(
+            "session.console.create.v2",
+            {
+                "session": {
+                    "session_id": session_id,
+                    "thread_id": thread_id,
+                    "owner_id": 1,
+                    "provider": "omp",
+                    "device_id": "cinder",
+                    "cwd": "/tmp/zeta",
+                    "provider_config": {"model": "cursor/gemini-4-neon", "effort": "medium"},
+                    "started_at": datetime.now(UTC).isoformat(),
+                }
+            },
         )
         # Turn 1 overrides both model and effort -> sticky on thread.
-        first = store.enqueue_console_turn(
-            data={
-                "session_id": session_id,
-                "owner_id": 1,
-                "message": "switch model",
-                "client_request_id": "sticky-1",
-                "model": "amazon-bedrock/global.openai.gpt-6.2-sol",
-                "effort": "xhigh",
-                "created_at": datetime.now(UTC),
-            }
+        first = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "switch model",
+                    "client_request_id": "sticky-1",
+                    "model": "amazon-bedrock/global.openai.gpt-6.2-sol",
+                    "effort": "xhigh",
+                    "created_at": datetime.now(UTC).isoformat(),
+                }
+            },
         )
         assert first["turn"]["provider_config"]["model"] == "amazon-bedrock/global.openai.gpt-6.2-sol"
         assert first["turn"]["provider_config"]["effort"] == "xhigh"
 
         # Turn 2 omits model and effort -> inherits the sticky values.
-        second = store.enqueue_console_turn(
-            data={
-                "session_id": session_id,
-                "owner_id": 1,
-                "message": "follow up",
-                "client_request_id": "sticky-2",
-                "created_at": datetime.now(UTC),
-            }
+        second = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "follow up",
+                    "client_request_id": "sticky-2",
+                    "created_at": datetime.now(UTC).isoformat(),
+                }
+            },
         )
         assert second["turn"]["provider_config"]["model"] == "amazon-bedrock/global.openai.gpt-6.2-sol"
         assert second["turn"]["provider_config"]["effort"] == "xhigh"
 
         # Turn 3 explicitly clears model back to Default (None) -> clears sticky model.
-        third = store.enqueue_console_turn(
-            data={
-                "session_id": session_id,
-                "owner_id": 1,
-                "message": "back to default",
-                "client_request_id": "sticky-3",
-                "model": None,
-                "created_at": datetime.now(UTC),
-            }
+        third = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "back to default",
+                    "client_request_id": "sticky-3",
+                    "model": None,
+                    "created_at": datetime.now(UTC).isoformat(),
+                }
+            },
         )
         assert "model" not in third["turn"]["provider_config"]
         assert third["turn"]["provider_config"]["effort"] == "xhigh"
-        with Session(engine) as db:
-            thread = db.get(LiveSessionThread, thread_id)
-            assert thread is not None
-            assert "model" not in (thread.provider_config_json or "")
-            assert '"effort": "xhigh"' in (thread.provider_config_json or "")
     finally:
-        engine.dispose()
+        await client.close()
+        await daemon.close()
+        check_engine = create_catalog_engine(database_path)
+        try:
+            with Session(check_engine) as db:
+                thread = db.get(LiveSessionThread, thread_id)
+                assert thread is not None
+                assert "model" not in (thread.provider_config_json or "")
+                assert '"effort":"xhigh"' in (thread.provider_config_json or "").replace(" ", "")
+        finally:
+            check_engine.dispose()
+            for path in root.iterdir():
+                path.unlink(missing_ok=True)
+            root.rmdir()
 
 
 def test_effort_contract_matches_web_and_accepts_codex_ultra_and_opencode():
@@ -278,45 +313,50 @@ def test_machine_models_preserves_effort_only_default_and_clamps_efforts():
     assert result.models[0].efforts == ["medium", "ultra"]
 
 
-def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_and_rejects_bad_effort(tmp_path):
-    from uuid import uuid4
-
-    from sqlalchemy.orm import Session
-
-    from zerg.catalogd.schema import create_catalog_engine
-    from zerg.catalogd.schema import initialize_catalog_schema
-    from zerg.catalogd.store import CatalogStore
-    from zerg.models.live_store import LiveSessionCatalog
-    from zerg.models.live_store import LiveSessionRun
-    from zerg.models.live_store import LiveSessionThread
-    from zerg.models.live_store import LiveSessionThreadAlias
-    from zerg.models.live_store import LiveUser
-
-    engine = create_catalog_engine(tmp_path / "helm-origin.db")
+@pytest.mark.asyncio
+async def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_and_rejects_bad_effort():
+    root = Path("/tmp") / f"lhcd-helm-{uuid4().hex[:12]}"
+    root.mkdir(mode=0o700)
+    database_path = root / "helm-origin.db"
+    socket_path = root / "catalogd.sock"
+    engine = create_catalog_engine(database_path)
     initialize_catalog_schema(engine)
-    try:
-        session_id = str(uuid4())
-        thread_id = str(uuid4())
-        now = datetime.now(UTC)
-        with Session(engine) as db:
-            db.add(LiveUser(id=1, email="owner@example.com", is_active=True))
-            db.commit()
+    session_id = str(uuid4())
+    thread_id = str(uuid4())
+    now = datetime.now(UTC)
+    with Session(engine) as db:
+        db.add(LiveUser(id=1, email="owner@example.com", is_active=True))
+        db.commit()
+    engine.dispose()
 
-        store = CatalogStore(engine)
-        store.create_console_session(
-            data={
-                "session_id": session_id,
-                "thread_id": thread_id,
-                "owner_id": 1,
-                "provider": "codex",
-                "device_id": "cinder",
-                "cwd": "/tmp/repo",
-                "project": "repo",
-                "provider_config": {},
-                "started_at": now,
-            }
+    daemon = RustCatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        await client.call(
+            "session.console.create.v2",
+            {
+                "session": {
+                    "session_id": session_id,
+                    "thread_id": thread_id,
+                    "owner_id": 1,
+                    "provider": "codex",
+                    "device_id": "cinder",
+                    "cwd": "/tmp/repo",
+                    "project": "repo",
+                    "provider_config": {},
+                    "started_at": now.isoformat(),
+                }
+            },
         )
-        with Session(engine) as db:
+    finally:
+        await client.close()
+        await daemon.close()
+
+    # Flip the session into a Helm-origin ended session before restarting catalogd.
+    seed_engine = create_catalog_engine(database_path)
+    try:
+        with Session(seed_engine) as db:
             cat = db.get(LiveSessionCatalog, session_id)
             assert cat is not None
             cat.origin_kind = "terminal"
@@ -346,38 +386,57 @@ def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_and_rej
                 )
             )
             db.commit()
-        bad = store.enqueue_console_turn(
-            data={
-                "session_id": session_id,
-                "owner_id": 1,
-                "message": "bad effort",
-                "client_request_id": "helm-bad-effort",
-                "effort": "totally-bogus",
-                "created_at": now,
-            }
+    finally:
+        seed_engine.dispose()
+
+    daemon = RustCatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        bad = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "bad effort",
+                    "client_request_id": "helm-bad-effort",
+                    "effort": "totally-bogus",
+                    "created_at": now.isoformat(),
+                }
+            },
         )
         assert bad.get("invalid_effort")
 
-        good = store.enqueue_console_turn(
-            data={
-                "session_id": session_id,
-                "owner_id": 1,
-                "message": "continue in console",
-                "client_request_id": "helm-good-1",
-                "model": "gpt-6.2-sol",
-                "effort": "ultra",
-                "created_at": now,
-            }
+        good = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "continue in console",
+                    "client_request_id": "helm-good-1",
+                    "model": "gpt-6.2-sol",
+                    "effort": "ultra",
+                    "created_at": now.isoformat(),
+                }
+            },
         )
         assert good["created"] is True
         assert good["turn"]["provider_config"]["model"] == "gpt-6.2-sol"
         assert good["turn"]["provider_config"]["effort"] == "ultra"
         assert "permission_mode" not in good["turn"]["provider_config"]
-
-        # Helm thread's stored provider_config_json stays untouched!
-        with Session(engine) as db:
-            thread = db.get(LiveSessionThread, thread_id)
-            assert thread is not None
-            assert thread.provider_config_json == '{"permission_mode": "default"}'
     finally:
-        engine.dispose()
+        await client.close()
+        await daemon.close()
+        check_engine = create_catalog_engine(database_path)
+        try:
+            with Session(check_engine) as db:
+                thread = db.get(LiveSessionThread, thread_id)
+                assert thread is not None
+                assert thread.provider_config_json == '{"permission_mode": "default"}'
+        finally:
+            check_engine.dispose()
+            for path in root.iterdir():
+                path.unlink(missing_ok=True)
+            root.rmdir()
