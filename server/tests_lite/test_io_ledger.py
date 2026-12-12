@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 from pathlib import Path
 
-from zerg.catalogd.writer_stats import CatalogWriterStats
 from zerg.services import io_ledger
 
 
@@ -71,16 +70,6 @@ def test_sample_runs_without_proc_or_catalog(tmp_path: Path, monkeypatch) -> Non
     assert row["files"]["longhouse-live.db"]["bytes"] == 4096
     assert row["ingest"]["source_bytes"] >= 10
     assert row["catalog"] is None
-
-
-def test_writer_stats_report_write_chars_per_operation() -> None:
-    stats = CatalogWriterStats()
-    stats.record_write_chars("commit_raw_object", 4096)
-    stats.record_write_chars("commit_raw_object", 8192)
-    stats.record_write_chars("maintenance:checkpoint_passive", 100)
-    stats.record_write_chars("ignored", None)
-
-    assert stats.snapshot()["write_chars_by_op"] == {"commit_raw_object": 12288, "maintenance:checkpoint_passive": 100}
 
 
 def test_summary_reports_stall_time_and_refaults() -> None:

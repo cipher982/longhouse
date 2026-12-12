@@ -69,13 +69,13 @@ fn delete_bounded_live_session_state(
     let mut stmt = conn
         .prepare("SELECT id FROM live_session_threads WHERE session_id = ?1")
         .map_err(StoreError::from)?;
-    let thread_ids: Vec<i64> = stmt
+    let thread_ids: Vec<String> = stmt
         .query_map([session_key], |r| r.get(0))
         .map_err(StoreError::from)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(StoreError::from)?;
 
-    let mut run_ids: Vec<i64> = Vec::new();
+    let mut run_ids: Vec<String> = Vec::new();
     if !thread_ids.is_empty() {
         let ph = (0..thread_ids.len())
             .map(|i| format!("?{}", i + 1))
@@ -905,44 +905,47 @@ impl CatalogWriteStore {
                 )
                 .map_err(StoreError::from)? as i64;
 
-            conn.execute(
-                "UPDATE sessions \
-                 SET ended_at = COALESCE(ended_at, ?1), updated_at = ?1, commit_seq = ?2 \
-                 WHERE session_id = ?3",
-                params![del_ts, commit_seq, session_id],
-            )
-            .map_err(StoreError::from)?;
+            let updated_sessions = conn
+                .execute(
+                    "UPDATE sessions \
+                     SET ended_at = COALESCE(ended_at, ?1), updated_at = ?1, commit_seq = ?2 \
+                     WHERE session_id = ?3",
+                    params![del_ts, commit_seq, session_id],
+                )
+                .map_err(StoreError::from)?;
 
-            let known_projectors = ["semantic-v2", "search-v2", embedding_id.as_str()];
-            for proj in known_projectors {
-                let exists: Option<i64> = conn
-                    .query_row(
-                        "SELECT 1 FROM projector_state WHERE projector = ?1 AND session_id = ?2",
-                        params![proj, session_id],
-                        |r| r.get(0),
-                    )
-                    .optional()
-                    .map_err(StoreError::from)?;
-                if exists.is_none() {
-                    conn.execute(
-                        "INSERT INTO projector_state (\
-                            projector, session_id, desired_revision, desired_at, \
-                            completed_revision, status, failure_count, commit_seq, \
-                            created_at, updated_at\
-                         ) VALUES (?1, ?2, ?3, ?4, 0, 'idle', 0, ?3, ?4, ?4)",
-                        params![proj, session_id, commit_seq, del_ts],
-                    )
-                    .map_err(StoreError::from)?;
-                } else {
-                    conn.execute(
-                        "UPDATE projector_state \
-                         SET desired_revision = ?1, desired_at = ?2, claimed_revision = NULL, \
-                             claim_token = NULL, worker_id = NULL, claim_expires_at = NULL, \
-                             status = 'idle', retry_at = NULL, commit_seq = ?1, updated_at = ?2 \
-                         WHERE projector = ?3 AND session_id = ?4",
-                        params![commit_seq, del_ts, proj, session_id],
-                    )
-                    .map_err(StoreError::from)?;
+            if updated_sessions > 0 {
+                let known_projectors = ["semantic-v2", "search-v2", embedding_id.as_str()];
+                for proj in known_projectors {
+                    let exists: Option<i64> = conn
+                        .query_row(
+                            "SELECT 1 FROM projector_state WHERE projector = ?1 AND session_id = ?2",
+                            params![proj, session_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(StoreError::from)?;
+                    if exists.is_none() {
+                        conn.execute(
+                            "INSERT INTO projector_state (\
+                                projector, session_id, desired_revision, desired_at, \
+                                completed_revision, status, failure_count, commit_seq, \
+                                created_at, updated_at\
+                             ) VALUES (?1, ?2, ?3, ?4, 0, 'idle', 0, ?3, ?4, ?4)",
+                            params![proj, session_id, commit_seq, del_ts],
+                        )
+                        .map_err(StoreError::from)?;
+                    } else {
+                        conn.execute(
+                            "UPDATE projector_state \
+                             SET desired_revision = ?1, desired_at = ?2, claimed_revision = NULL, \
+                                 claim_token = NULL, worker_id = NULL, claim_expires_at = NULL, \
+                                 status = 'idle', retry_at = NULL, commit_seq = ?1, updated_at = ?2 \
+                             WHERE projector = ?3 AND session_id = ?4",
+                            params![commit_seq, del_ts, proj, session_id],
+                        )
+                        .map_err(StoreError::from)?;
+                    }
                 }
             }
 

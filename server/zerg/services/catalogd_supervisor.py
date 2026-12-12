@@ -117,30 +117,14 @@ def _require_rust_catalogd_binary() -> str:
 def _ensure_catalog_schema_ready(database_path: Path) -> None:
     """Ensure ``database_path`` exists and is at the current catalog schema.
 
-    Fast path: a single SQLite read of ``catalog_meta`` (<1 ms on warm boots).
-    Cold/upgrade path: runs ``initialize_catalog_schema`` and one-time startup
-    data migrations before handing ownership to the Rust writer binary.
+    Runs ``initialize_catalog_schema`` and the idempotent one-shot startup
+    reconciliations before handing ownership to the Rust writer binary.
     """
-    import sqlite3
-
     database_path.parent.mkdir(parents=True, exist_ok=True)
-    if database_path.is_file() and database_path.stat().st_size > 0:
-        conn: sqlite3.Connection | None = None
-        try:
-            conn = sqlite3.connect(str(database_path), timeout=5.0)
-            row = conn.execute("SELECT schema_version FROM catalog_meta WHERE singleton = 1").fetchone()
-            if row is not None and int(row[0]) == CATALOG_SCHEMA_VERSION:
-                return
-        except sqlite3.OperationalError:
-            pass
-        finally:
-            if conn is not None:
-                conn.close()
-
+    from zerg.catalogd.constants import adopt_orphan_subagents_once
+    from zerg.catalogd.constants import release_human_roots_from_worker_flag_once
     from zerg.catalogd.schema import create_catalog_engine
     from zerg.catalogd.schema import initialize_catalog_schema
-    from zerg.catalogd.store_mixins._storage_render import adopt_orphan_subagents_once
-    from zerg.catalogd.store_mixins._storage_render import release_human_roots_from_worker_flag_once
 
     engine = create_catalog_engine(database_path)
     try:

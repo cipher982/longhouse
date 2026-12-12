@@ -387,12 +387,12 @@ def daemon_paths():
 
 @pytest.mark.asyncio
 async def test_the_catalog_reports_machines_and_sessions_per_provider(daemon_paths):
-    from tests_lite.test_catalogd_storage_v2 import _raw_params
+    from tests_lite._storage_v2_helpers import _raw_params
     from zerg.catalogd.client import CatalogClient
     from zerg.catalogd.client import CatalogRemoteError
     from zerg.catalogd.schema import create_catalog_engine
     from zerg.catalogd.schema import initialize_catalog_schema
-    from zerg.catalogd.server import CatalogDaemon
+    from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
     from zerg.models.live_store import LiveDeviceToken
 
     database_path, socket_path = daemon_paths

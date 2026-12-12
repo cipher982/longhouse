@@ -172,7 +172,10 @@ fn session_keeps_published_render(
     };
     let found: Option<i64> = conn
         .query_row(
-            "SELECT 1 FROM render_generations WHERE generation_id = ?1 AND state = 'current' LIMIT 1",
+            "SELECT 1 FROM render_objects ro \
+             JOIN render_generations rg ON rg.generation_id = ro.generation_id \
+             WHERE ro.generation_id = ?1 AND ro.retired_at IS NULL AND rg.state = 'current' \
+             LIMIT 1",
             params![gen_id],
             |r| r.get(0),
         )

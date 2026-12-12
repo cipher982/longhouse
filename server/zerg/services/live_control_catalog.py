@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session
 
-from zerg.catalogd.state_writer import read_typed_control_heads
+from zerg.catalogd.constants import read_typed_control_heads
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun

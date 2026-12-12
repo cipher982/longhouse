@@ -11,8 +11,8 @@ import pytest
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.server import CatalogDaemon
-from zerg.searchd.server import SearchDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
+from tests_lite.live_catalog_harness import RustSearchDaemon as SearchDaemon
 from zerg.services.search_v2_projector import SearchV2Projector
 from zerg.storage_v2.raw_objects import RawObjectCorruptError
 from zerg.storage_v2.raw_objects import RawObjectSpec

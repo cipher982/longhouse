@@ -13,11 +13,11 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from tests_lite.test_catalogd_storage_v2 import _catalog_client
-from tests_lite.test_catalogd_storage_v2 import _raw_params
-from tests_lite.test_catalogd_storage_v2 import daemon_paths  # noqa: F401
+from tests_lite._storage_v2_helpers import _catalog_client
+from tests_lite._storage_v2_helpers import _raw_params
+from tests_lite._storage_v2_helpers import daemon_paths  # noqa: F401
 from zerg.catalogd.schema import create_catalog_engine
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.services.raw_reclaim import reclaim_cutoff
 from zerg.services.raw_reclaim import reclaim_retired_raw
 from zerg.storage_v2.object_store import FilesystemImmutableObjectStore

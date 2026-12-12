@@ -8,6 +8,7 @@ and runtime event writes over HTTP.
 
 from __future__ import annotations
 
+import asyncio
 import socket
 import subprocess
 import time
@@ -638,10 +639,10 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
     import hashlib as _hashlib
     from uuid import UUID as _UUID
 
-    from zerg.searchd.store import SearchStore
-    from zerg.searchd.store import object_set_hash
-    from zerg.searchd.store import open_search_database
+    from zerg.catalogd.client import CatalogClient
+    from zerg.searchd.constants import object_set_hash
     from zerg.services.worklog_day_export import WorklogDayExportResponse
+    from tests_lite.live_catalog_harness import RustSearchDaemon
 
     live_db = tmp_path / "live_3d.db"
     search_db = tmp_path / "search_3d.db"
@@ -666,79 +667,99 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
         )
     eng.dispose()
 
-    # Seed search.db via Python SearchStore so Rust opens the exact real schema & data
-    sconn = open_search_database(search_db)
-    store = SearchStore(sconn)
+    # Seed search.db via Rust longhouse-searchd so the runtime opens the exact real schema & data
     ts_us = int(now.timestamp() * 1_000_000)
     obj_id = _hashlib.sha256(b"phase3d-obj-1").hexdigest()
     source_epoch = str(uuid4())
-    store.index_object(
-        session_id=sid,
-        generation_id=gid,
-        object_id=obj_id,
-        desired_revision="5",
-        provider="claude",
-        machine_id="cinder",
-        project="demo",
-        environment="production",
-        cwd="/work/demo",
-        git_repo="github.com/cipher982/longhouse",
-        opaque_source_id="src-3d",
-        source_epoch=source_epoch,
-        records=[
-            {
-                "event_id": "ev-u1",
-                "record_ordinal": 0,
-                "order_time_us": ts_us,
-                "source_position": 0,
-                "event_subordinal": 0,
-                "role": "user",
-                "interaction_kind": None,
-                "content_text": "Investigate why catalogd WAL checkpoint stalled",
-                "tool_name": None,
-                "tool_input_text": None,
-                "tool_output_text": None,
-                "tool_call_id": None,
-                "thread_id": None,
-                "branch_kind": "primary",
-            },
-            {
-                "event_id": "ev-a1",
-                "record_ordinal": 1,
-                "order_time_us": ts_us + 1_000_000,
-                "source_position": 100,
-                "event_subordinal": 0,
-                "role": "assistant",
-                "interaction_kind": None,
-                "content_text": "Found a long-running reader snapshot holding the WAL frame.",
-                "tool_name": None,
-                "tool_input_text": None,
-                "tool_output_text": None,
-                "tool_call_id": None,
-                "thread_id": None,
-                "branch_kind": "primary",
-            },
-        ],
-    )
-    store.publish_generation(
-        session_id=sid,
-        generation_id=gid,
-        owner_id="1",
-        desired_revision="5",
-        object_count=1,
-        object_set_hash=object_set_hash([obj_id]),
-        event_count=2,
-        device_id="cinder",
-        project="demo",
-        provider="claude",
-        environment="production",
-        cwd="/work/demo",
-        git_repo="github.com/cipher982/longhouse",
-        started_at=now.isoformat(),
-        hidden_from_default_timeline=False,
-        origin_kind=None,
-    )
-    sconn.close()
+
+    async def _seed_search_db() -> None:
+        seed_sock_dir = Path("/tmp") / f"lhsd-3d-{uuid4().hex[:10]}"
+        seed_sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        seed_sock = seed_sock_dir / "searchd.sock"
+        seed_daemon = RustSearchDaemon(database_path=search_db, socket_path=seed_sock)
+        await seed_daemon.start()
+        seed_client = CatalogClient(seed_sock)
+        try:
+            await seed_client.call(
+                "search.index.object.v2",
+                {
+                    "session_id": sid,
+                    "generation_id": gid,
+                    "object_id": obj_id,
+                    "desired_revision": 5,
+                    "provider": "claude",
+                    "machine_id": "cinder",
+                    "project": "demo",
+                    "environment": "production",
+                    "cwd": "/work/demo",
+                    "git_repo": "github.com/cipher982/longhouse",
+                    "opaque_source_id": "src-3d",
+                    "source_epoch": source_epoch,
+                    "records": [
+                        {
+                            "event_id": "ev-u1",
+                            "record_ordinal": 0,
+                            "order_time_us": ts_us,
+                            "source_position": 0,
+                            "event_subordinal": 0,
+                            "role": "user",
+                            "interaction_kind": None,
+                            "content_text": "Investigate why catalogd WAL checkpoint stalled",
+                            "tool_name": None,
+                            "tool_input_text": None,
+                            "tool_output_text": None,
+                            "tool_call_id": None,
+                            "thread_id": None,
+                            "branch_kind": "primary",
+                        },
+                        {
+                            "event_id": "ev-a1",
+                            "record_ordinal": 1,
+                            "order_time_us": ts_us + 1_000_000,
+                            "source_position": 100,
+                            "event_subordinal": 0,
+                            "role": "assistant",
+                            "interaction_kind": None,
+                            "content_text": "Found a long-running reader snapshot holding the WAL frame.",
+                            "tool_name": None,
+                            "tool_input_text": None,
+                            "tool_output_text": None,
+                            "tool_call_id": None,
+                            "thread_id": None,
+                            "branch_kind": "primary",
+                        },
+                    ],
+                },
+            )
+            await seed_client.call(
+                "search.index.publish.v2",
+                {
+                    "session_id": sid,
+                    "generation_id": gid,
+                    "owner_id": "1",
+                    "desired_revision": 5,
+                    "object_count": 1,
+                    "object_set_hash": object_set_hash([obj_id]),
+                    "event_count": 2,
+                    "device_id": "cinder",
+                    "project": "demo",
+                    "provider": "claude",
+                    "environment": "production",
+                    "cwd": "/work/demo",
+                    "git_repo": "github.com/cipher982/longhouse",
+                    "started_at": now.isoformat(),
+                    "hidden_from_default_timeline": False,
+                    "origin_kind": None,
+                },
+            )
+        finally:
+            await seed_client.close()
+            await seed_daemon.close()
+            for child in seed_sock_dir.iterdir():
+                child.unlink(missing_ok=True)
+            seed_sock_dir.rmdir()
+
+    asyncio.run(_seed_search_db())
 
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -1175,3 +1196,136 @@ def test_rust_catalogd_sql_statements_compile_against_live_schema(tmp_path: Path
 
     assert checked >= 500, f"expected >=500 SQL statements audited, saw {checked}"
     assert errors == [], f"Rust catalogd SQL schema mismatches: {errors}"
+
+
+def test_rust_catalog_core_pins_match_python_schema_and_reader_methods():
+    """Rust `longhouse-catalog-core` must stay pinned to Python's schema & method set."""
+    import re
+
+    from zerg.catalogd.routing import READER_METHODS
+    from zerg.catalogd.schema import CATALOG_SCHEMA_GENERATION
+    from zerg.catalogd.schema import CATALOG_SCHEMA_VERSION
+
+    rust_core_lib = REPO_ROOT / "runtime-host" / "crates" / "longhouse-catalog-core" / "src" / "lib.rs"
+    source = rust_core_lib.read_text(encoding="utf-8")
+    ver_match = re.search(r"pub const CATALOG_SCHEMA_VERSION:\s*i64\s*=\s*(\d+);", source)
+    assert ver_match is not None
+    assert int(ver_match.group(1)) == CATALOG_SCHEMA_VERSION
+
+    gen_match = re.search(r'pub const CATALOG_SCHEMA_GENERATION:\s*&str\s*=\s*"([0-9a-f]{64})";', source)
+    assert gen_match is not None
+    assert gen_match.group(1) == CATALOG_SCHEMA_GENERATION
+
+    methods_block = re.search(r"pub const READER_METHODS:\s*&\[&str\]\s*=\s*&\[(.*?)\];", source, re.DOTALL)
+    assert methods_block is not None
+    rust_methods = set(re.findall(r'"([^"]+)"', methods_block.group(1)))
+    assert rust_methods == READER_METHODS
+
+
+@pytest.mark.asyncio
+async def test_rust_reader_fences_and_exits_3_even_with_parked_unread_socket():
+    import shutil
+    import sqlite3
+
+    from tests_lite.live_catalog_harness import RustCatalogDaemon
+    from zerg.catalogd.client import CatalogClient
+    from zerg.catalogd.protocol import CatalogRpcRequest
+    from zerg.catalogd.protocol import encode_frame
+    from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
+    rust_bin = _require_rust_catalogd_binary()
+    root = Path("/tmp") / f"lhrc-{uuid4().hex[:10]}"
+    root.mkdir(mode=0o700)
+    database = root / "live.db"
+    writer_sock = root / "catalogd.sock"
+    reader_sock = root / "reader.sock"
+    daemon = RustCatalogDaemon(database_path=database, socket_path=writer_sock)
+    await daemon.start()
+    reader_client = CatalogClient(reader_sock, reuse_connections=True)
+    proc: asyncio.subprocess.Process | None = None
+    parked = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            str(rust_bin),
+            "--reader",
+            "--database",
+            str(database),
+            "--socket",
+            str(reader_sock),
+            "--runtime-boot-id",
+            "fence-test",
+            "--fence-poll-seconds",
+            "0.2",
+        )
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while True:
+            try:
+                await reader_client.call("ping.v2", timeout_seconds=1.0)
+                break
+            except Exception:
+                if asyncio.get_running_loop().time() >= deadline:
+                    raise
+                await asyncio.sleep(0.02)
+
+        parked.connect(str(reader_sock))
+        parked.setblocking(False)
+        frame = encode_frame(
+            CatalogRpcRequest(
+                id=uuid4().hex,
+                method="ping.v2",
+                params={},
+                deadline_mono_ns=str(10**18),
+            )
+        )
+        blob = frame * (200_000 // len(frame) + 1)
+        try:
+            parked.sendall(blob)
+        except BlockingIOError:
+            pass
+
+        conn = sqlite3.connect(database)
+        conn.execute("UPDATE catalog_meta SET catalog_id = ? WHERE singleton = 1", (str(uuid4()),))
+        conn.commit()
+        conn.close()
+
+        exit_code = await asyncio.wait_for(proc.wait(), timeout=5.0)
+        assert exit_code == 3
+    finally:
+        parked.close()
+        await reader_client.close()
+        if proc is not None and proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+        await daemon.close()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+async def test_supervisor_spawns_rust_reader_and_routes_reads(monkeypatch):
+    import shutil
+
+    from zerg.services.catalogd_supervisor import CatalogdSupervisor
+    from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
+    rust_bin = _require_rust_catalogd_binary()
+    monkeypatch.setenv("LONGHOUSE_CATALOGD_BIN", str(rust_bin))
+    root = Path("/tmp") / f"lhrc-{uuid4().hex[:10]}"
+    root.mkdir(mode=0o700)
+    supervisor = CatalogdSupervisor(
+        database_path=root / "live.db",
+        socket_path=root / "catalogd.sock",
+        reader_enabled=True,
+    )
+    try:
+        await supervisor.start(readiness_timeout_seconds=10.0)
+        assert supervisor.reader_health_client is not None
+        ping = await supervisor.reader_health_client.call("ping.v2", timeout_seconds=5.0)
+        assert ping["role"] == "reader"
+        assert ping["ready"] is True
+        cmdline = Path(f"/proc/{ping['pid']}/cmdline").read_text(encoding="utf-8", errors="ignore")
+        assert "longhouse-catalogd" in cmdline
+        health = await supervisor.client.call("storage.churn.health.v2")
+        assert health["ok"] is True
+    finally:
+        await supervisor.stop()
+        shutil.rmtree(root, ignore_errors=True)

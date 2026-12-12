@@ -18,7 +18,7 @@ from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import catalog_meta
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.store import release_human_roots_from_worker_flag_once
+from zerg.catalogd.constants import release_human_roots_from_worker_flag_once
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
 

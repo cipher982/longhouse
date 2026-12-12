@@ -352,7 +352,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 # The console-script entry point must run in the shipped image (its shebang
 # names the venv interpreter by absolute path; see the dependencies stage).
 # Then the SQLite probe. Its version floor comes from
-# zerg.searchd.store.MIN_SQLITE_VERSION (not a number copied in here) so this
+# zerg.searchd.constants.MIN_SQLITE_VERSION (not a number copied in here) so this
 # smoke test can never drift stale against the schema that actually needs it --
 # which is exactly how the 2026-09-24 contentless_delete change silently outran
 # this assert's old (3, 35, 0) floor until a candidate host crash-looped on it
@@ -361,7 +361,7 @@ ENV PATH="/app/.venv/bin:$PATH" \
 RUN longhouse-server --help > /dev/null \
     && python -c "\
 import pysqlite3, sys; sys.modules['sqlite3'] = pysqlite3; \
-from zerg.searchd.store import MIN_SQLITE_VERSION; \
+from zerg.searchd.constants import MIN_SQLITE_VERSION; \
 v = pysqlite3.sqlite_version; \
 parts = tuple(int(x) for x in v.split('.')); \
 required = '.'.join(str(p) for p in MIN_SQLITE_VERSION); \

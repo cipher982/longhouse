@@ -22,7 +22,7 @@ import pytest
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import CATALOG_SCHEMA_VERSION
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 
 FIXTURES = Path(__file__).parent / "fixtures" / "catalog_upgrade"
 

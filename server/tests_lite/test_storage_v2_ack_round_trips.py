@@ -34,7 +34,7 @@ import zerg.auth.catalog_gateway as catalog_gateway
 import zerg.dependencies.agents_auth as agents_auth
 import zerg.routers.agents_storage_v2 as storage_router
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import get_settings
 from zerg.services.raw_object_workers import RawObjectWorkerPool
 from zerg.services.session_pubsub import reset_pubsub_for_test

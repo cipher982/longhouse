@@ -4,35 +4,59 @@ Demo sessions were once seeded with automation/test launch labels, which the
 timeline hides as QA noise, so longhouse.ai's demo showed an empty timeline.
 """
 
+from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
-from zerg.catalogd.store import CatalogStore
 from zerg.services.demo_database import build_demo_database
+
+
+def _query_demo_catalog(live_path, *, days_back: int) -> tuple[dict, dict]:
+    import asyncio
+    from pathlib import Path
+    from uuid import uuid4
+
+    from tests_lite.live_catalog_harness import RustCatalogDaemon
+
+    async def _run():
+        sock_dir = Path("/tmp") / f"lhdemo-{uuid4().hex[:10]}"
+        sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        sock = sock_dir / "catalogd.sock"
+        daemon = RustCatalogDaemon(database_path=live_path, socket_path=sock)
+        await daemon.start()
+        client = CatalogClient(sock)
+        try:
+            page = await client.call(
+                "session.timeline.list.v2",
+                {
+                    "project": None,
+                    "provider": None,
+                    "environment": None,
+                    "include_test": False,
+                    "hide_autonomous": False,
+                    "include_automation": False,
+                    "device_id": None,
+                    "days_back": days_back,
+                    "limit": 50,
+                    "offset": 0,
+                    "owner_id": 1,
+                    "include_state_heads": True,
+                },
+            )
+            title_health = await client.call("storage.session.title.dependency.health.v2", {})
+            return page, title_health
+        finally:
+            await client.close()
+            await daemon.close()
+            for child in sock_dir.iterdir():
+                child.unlink(missing_ok=True)
+            sock_dir.rmdir()
+
+    return asyncio.run(_run())
 
 
 def test_demo_database_sessions_show_on_default_timeline(tmp_path, monkeypatch):
     monkeypatch.setenv("LONGHOUSE_STORAGE_V2_ROOT", str(tmp_path / "objects"))
     paths = build_demo_database(tmp_path / "longhouse-demo.db")
-
-    engine = create_catalog_engine(paths["live"])
-    try:
-        store = CatalogStore(engine)
-        page = store.list_session_timeline(
-            project=None,
-            provider=None,
-            environment=None,
-            include_test=False,
-            hide_autonomous=False,
-            include_automation=False,
-            device_id=None,
-            days_back=30,
-            limit=50,
-            offset=0,
-            owner_id=1,
-            include_state_heads=True,
-        )
-        title_health = store.read_storage_title_dependency_health()
-    finally:
-        engine.dispose()
+    page, title_health = _query_demo_catalog(paths["live"], days_back=30)
 
     assert page["total"] > 0
     assert title_health["status"] == "healthy"
@@ -85,24 +109,7 @@ def test_demo_corpus_lists_all_of_its_aged_sessions(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LONGHOUSE_STORAGE_V2_ROOT", str(tmp_path / "objects"))
     paths = build_demo_database(tmp_path / "longhouse-demo.db", anchor=datetime(2026, 9, 22, tzinfo=UTC))
-    engine = create_catalog_engine(paths["live"])
-    try:
-        page = CatalogStore(engine).list_session_timeline(
-            project=None,
-            provider=None,
-            environment=None,
-            include_test=False,
-            hide_autonomous=False,
-            include_automation=False,
-            device_id=None,
-            days_back=resolve_search_days_back(None, has_query=False),
-            limit=50,
-            offset=0,
-            owner_id=1,
-            include_state_heads=True,
-        )
-    finally:
-        engine.dispose()
+    page, _ = _query_demo_catalog(paths["live"], days_back=resolve_search_days_back(None, has_query=False))
     assert page["total"] > 0
 
 

@@ -18,8 +18,8 @@ from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogUnavailable
 from zerg.config import get_settings_unchecked
 from zerg.config import sqlite_file_path
-from zerg.searchd.store import SCHEMA_GENERATION
-from zerg.searchd.store import SCHEMA_VERSION
+from zerg.searchd.constants import SCHEMA_GENERATION
+from zerg.searchd.constants import SCHEMA_VERSION
 
 logger = logging.getLogger(__name__)
 SEARCHD_QUERY_RPC_TIMEOUT_SECONDS = 5.0

@@ -17,8 +17,8 @@ from zerg.provider_contract.session_visibility_policy import evaluate_origin_vis
 from zerg.provider_contract.session_visibility_policy import facts_from_row
 from zerg.provider_contract.session_visibility_policy import visible_in_test_scope
 from zerg.runtime_boot import RUNTIME_BOOT_ID
+from zerg.searchd.constants import object_set_hash
 from zerg.searchd.hydration import format_tool_input_text
-from zerg.searchd.store import object_set_hash
 from zerg.services.history_import_gate import DERIVED_MAX_YIELD_SECONDS
 from zerg.services.history_import_gate import HistoryImportGate
 from zerg.services.render_object_workers import RenderObjectWorkerPool

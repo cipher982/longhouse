@@ -59,7 +59,9 @@ WRITER_WINDOW = 256
 WARMUP_HEARTBEATS = 20
 
 
-def _commit_params(object_root: Path, session: dict, position: int, now: datetime) -> dict:
+def _commit_params(
+    object_root: Path, session: dict, position: int, now: datetime
+) -> dict:
     text = f"benchmark envelope {position} " + "lorem ipsum dolor sit amet " * 8
     raw = seal_raw_object(
         object_root,
@@ -217,11 +219,24 @@ def _heartbeat_params(received_at: datetime, lease_sessions: list[str]) -> dict:
 
 
 def _spawn(root: Path, *, reader: bool) -> subprocess.Popen:
+    from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
     socket = root / ("reader.sock" if reader else "catalogd.sock")
-    command = [sys.executable, "-m", "zerg.catalogd", "--database", str(root / "live.db"), "--socket", str(socket)]
+    command = [
+        str(_require_rust_catalogd_binary()),
+        "--database",
+        str(root / "live.db"),
+        "--socket",
+        str(socket),
+    ]
     if reader:
         command.append("--reader")
-    return subprocess.Popen(command, cwd=SERVER, env={**os.environ, "LOG_LEVEL": "WARNING"}, start_new_session=True)
+    return subprocess.Popen(
+        command,
+        cwd=SERVER,
+        env={**os.environ, "LOG_LEVEL": "WARNING"},
+        start_new_session=True,
+    )
 
 
 async def _wait_ready(socket: Path, timeout: float = 60.0) -> None:
@@ -261,7 +276,10 @@ async def _seed(root: Path, *, sessions: int, objects: int) -> list[dict]:
         }
         receipt = None
         for position in range(objects):
-            receipt = await client.call("storage.raw_object.commit.v2", _commit_params(root / "objects", session, position, now))
+            receipt = await client.call(
+                "storage.raw_object.commit.v2",
+                _commit_params(root / "objects", session, position, now),
+            )
         seeded.append(
             {
                 "session_id": str(session["session_id"]),
@@ -272,7 +290,9 @@ async def _seed(root: Path, *, sessions: int, objects: int) -> list[dict]:
     return seeded
 
 
-async def _read_load(socket: str, sessions: list[dict], workers: int, stop_at: float, out) -> None:
+async def _read_load(
+    socket: str, sessions: list[dict], workers: int, stop_at: float, out
+) -> None:
     client = CatalogClient(Path(socket), default_timeout_seconds=RPC_TIMEOUT)
     counts = {"reads": 0, "objects": 0, "errors": 0}
 
@@ -318,7 +338,9 @@ async def _read_load(socket: str, sessions: list[dict], workers: int, stop_at: f
     out.put(counts)
 
 
-def _read_load_process(socket: str, sessions: list[dict], workers: int, stop_at_wall: float, out) -> None:
+def _read_load_process(
+    socket: str, sessions: list[dict], workers: int, stop_at_wall: float, out
+) -> None:
     stop_at = time.monotonic() + (stop_at_wall - time.time())
     asyncio.run(_read_load(socket, sessions, workers, stop_at, out))
 
@@ -331,7 +353,12 @@ def _percentiles(samples: list[float]) -> dict[str, float]:
     def at(q: float) -> float:
         return round(ordered[min(len(ordered) - 1, int(len(ordered) * q))], 2)
 
-    return {"p50": at(0.50), "p95": at(0.95), "p99": at(0.99), "max": round(ordered[-1], 2)}
+    return {
+        "p50": at(0.50),
+        "p95": at(0.95),
+        "p99": at(0.99),
+        "max": round(ordered[-1], 2),
+    }
 
 
 async def _phase(root: Path, name: str, sessions: list[dict], args) -> dict:
@@ -342,13 +369,18 @@ async def _phase(root: Path, name: str, sessions: list[dict], args) -> dict:
         await _wait_ready(root / "catalogd.sock")
         if reader is not None:
             await _wait_ready(root / "reader.sock")
-        client = CatalogClient(root / "catalogd.sock", default_timeout_seconds=RPC_TIMEOUT)
+        client = CatalogClient(
+            root / "catalogd.sock", default_timeout_seconds=RPC_TIMEOUT
+        )
         lease_sessions = [str(uuid4()) for _ in range(args.leases)]
         base = datetime.now(UTC).replace(microsecond=0) + timedelta(days=1)
         # Warm the heartbeat path before measuring; the writer's 256-sample
         # window then holds only measured heartbeats when --heartbeats is 256.
         for index in range(WARMUP_HEARTBEATS):
-            await client.call("machine.heartbeat.apply.v2", _heartbeat_params(base + timedelta(milliseconds=index), lease_sessions))
+            await client.call(
+                "machine.heartbeat.apply.v2",
+                _heartbeat_params(base + timedelta(milliseconds=index), lease_sessions),
+            )
 
         duration = args.heartbeats * args.interval_ms / 1000.0 + 1.0
         queue: multiprocessing.Queue = multiprocessing.Queue()
@@ -356,7 +388,13 @@ async def _phase(root: Path, name: str, sessions: list[dict], args) -> dict:
             target = root / ("reader.sock" if name == "split" else "catalogd.sock")
             load = multiprocessing.Process(
                 target=_read_load_process,
-                args=(str(target), sessions, args.read_workers, time.time() + duration + 0.5, queue),
+                args=(
+                    str(target),
+                    sessions,
+                    args.read_workers,
+                    time.time() + duration + 0.5,
+                    queue,
+                ),
             )
             load.start()
             await asyncio.sleep(0.5)  # let the load reach steady state
@@ -366,7 +404,9 @@ async def _phase(root: Path, name: str, sessions: list[dict], args) -> dict:
             tick = time.perf_counter()
             await client.call(
                 "machine.heartbeat.apply.v2",
-                _heartbeat_params(base + timedelta(seconds=1, milliseconds=index), lease_sessions),
+                _heartbeat_params(
+                    base + timedelta(seconds=1, milliseconds=index), lease_sessions
+                ),
             )
             rtt = (time.perf_counter() - tick) * 1000.0
             rtts.append(rtt)
@@ -404,7 +444,10 @@ async def main_async(args) -> list[dict]:
             await _wait_ready(root / "catalogd.sock")
             started = time.monotonic()
             sessions = await _seed(root, sessions=args.sessions, objects=args.objects)
-            print(f"seeded {args.sessions}x{args.objects} objects in {time.monotonic() - started:.1f}s", file=sys.stderr)
+            print(
+                f"seeded {args.sessions}x{args.objects} objects in {time.monotonic() - started:.1f}s",
+                file=sys.stderr,
+            )
         finally:
             _stop(catalogd)
         results = []
@@ -419,20 +462,38 @@ async def main_async(args) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     parser.add_argument("--sessions", type=int, default=2)
-    parser.add_argument("--objects", type=int, default=2_000, help="render objects per session")
-    parser.add_argument("--heartbeats", type=int, default=WRITER_WINDOW, help="per phase; at most the writer's 256-sample window")
+    parser.add_argument(
+        "--objects", type=int, default=2_000, help="render objects per session"
+    )
+    parser.add_argument(
+        "--heartbeats",
+        type=int,
+        default=WRITER_WINDOW,
+        help="per phase; at most the writer's 256-sample window",
+    )
     parser.add_argument("--interval-ms", type=float, default=25.0)
-    parser.add_argument("--leases", type=int, default=8, help="managed leases per heartbeat")
-    parser.add_argument("--read-workers", type=int, default=4, help="concurrent projector-style readers")
+    parser.add_argument(
+        "--leases", type=int, default=8, help="managed leases per heartbeat"
+    )
+    parser.add_argument(
+        "--read-workers", type=int, default=4, help="concurrent projector-style readers"
+    )
     parser.add_argument("--phases", default="idle,shared,split")
     parser.add_argument("--rounds", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.heartbeats <= WRITER_WINDOW:
-        parser.error(f"--heartbeats must be 1..{WRITER_WINDOW}: catalogd's writer stats keep only the last {WRITER_WINDOW}")
+        parser.error(
+            f"--heartbeats must be 1..{WRITER_WINDOW}: catalogd's writer stats keep only the last {WRITER_WINDOW}"
+        )
     if args.heartbeats < WRITER_WINDOW:
-        print(f"note: writer percentiles include {WRITER_WINDOW - args.heartbeats} warm-up heartbeats", file=sys.stderr)
+        print(
+            f"note: writer percentiles include {WRITER_WINDOW - args.heartbeats} warm-up heartbeats",
+            file=sys.stderr,
+        )
     results = asyncio.run(main_async(args))
     print(json.dumps(results, indent=2))
     return 0

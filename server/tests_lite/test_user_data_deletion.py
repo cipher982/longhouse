@@ -26,7 +26,7 @@ from uuid import uuid4
 import pytest
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.services.data_deletion import SessionNotFound
 from zerg.services.data_deletion import delete_session_data
 from zerg.storage_v2.raw_objects import RawObjectSpec

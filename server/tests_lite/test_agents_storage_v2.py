@@ -30,7 +30,7 @@ import zerg.services.raw_object_workers as raw_object_workers
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import get_settings
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_token
@@ -1832,8 +1832,8 @@ async def test_storage_v2_conflicting_new_epoch_is_rejected_before_parse_seal_or
             accepted = await client.post("/agents/storage/v2/envelopes", json=first, headers={"X-Longhouse-Storage-Lane": "live"})
             assert accepted.status_code == 200, accepted.text
             files_before = sorted(path for path in object_root.rglob("*") if path.is_file())
-            writer_before = daemon._writer_stats.snapshot()["labels"]
-            commits_before = writer_before["commit_raw_object"]["n"]
+            writer_before = ((await catalog.call("ping.v2")).get("writer_stats") or {}).get("labels") or {}
+            commits_before = (writer_before.get("storage.raw_object.commit.v2") or {}).get("n", 0)
             seals: list[object] = []
             real_seal = workers.seal
 
@@ -1854,8 +1854,8 @@ async def test_storage_v2_conflicting_new_epoch_is_rejected_before_parse_seal_or
         }
         assert seals == []
         assert sorted(path for path in object_root.rglob("*") if path.is_file()) == files_before
-        writer_after = daemon._writer_stats.snapshot()["labels"]
-        assert writer_after["commit_raw_object"]["n"] == commits_before
+        writer_after = ((await catalog.call("ping.v2")).get("writer_stats") or {}).get("labels") or {}
+        assert (writer_after.get("storage.raw_object.commit.v2") or {}).get("n", 0) == commits_before
         assert set(writer_after) == set(writer_before)
     finally:
         await workers.close()

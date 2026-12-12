@@ -20,7 +20,33 @@ pub const TASK_FACT_KINDS: &[&str] = &["delegation.background", "delegation.task
 pub const TURN_ENDING_KINDS: &[&str] = &["turn.end", "turn.duration"];
 pub const SEALED_OPEN_TASK_LIMIT: usize = 256;
 pub const PROVIDER_FACT_PAYLOAD_MAX_BYTES: usize = 8 * 1024;
-pub const CAPTURE_FACT_PAYLOAD_MAX_BYTES: usize = 32 * 1024;
+pub const CAPTURE_FACT_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
+pub const PROVIDER_FACT_KINDS: &[&str] = &[
+    "turn.duration",
+    "turn.end",
+    "step.thinking",
+    "session.recap",
+    "session.goal",
+    "session.title",
+    "session.cost",
+    "session.permission_mode",
+    "session.worktree",
+    "step.usage",
+    "step.api_error",
+    "message.phase",
+    "tool.intent",
+    "input.queue",
+    "context.compaction",
+    "delegation.metadata",
+    "delegation.spawn",
+    "delegation.activity",
+    "delegation.background",
+    "delegation.waiting",
+    "delegation.scheduled",
+    "delegation.task_notification",
+    "session.checklist",
+    "capture.witness",
+];
 
 pub const TERMINAL_DELEGATION_STATUSES: &[&str] = &[
     "completed",
@@ -227,8 +253,8 @@ pub fn validate_provider_fact(
     let kind = obj["kind"]
         .as_str()
         .ok_or_else(|| "provider fact kind must be a lowercase dotted identifier".to_string())?;
-    if !is_valid_fact_kind(kind) {
-        return Err("provider fact kind must be a lowercase dotted identifier".to_string());
+    if !is_valid_fact_kind(kind) || !PROVIDER_FACT_KINDS.contains(&kind) {
+        return Err(format!("provider fact kind '{kind}' is not catalogued"));
     }
     let pos_val = &obj["source_position"];
     let position = pos_val

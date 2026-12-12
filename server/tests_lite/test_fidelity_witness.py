@@ -395,20 +395,6 @@ def test_presence_internal_flag_and_subagent_activity_transitions(live_catalog, 
     from datetime import timedelta
     from uuid import uuid4
 
-    from zerg.catalogd.store import _extract_activity_head_state
-
-    assert _extract_activity_head_state({"kind": "executing", "tool_name": "Bash", "summary": "Running"}) == (
-        "running",
-        "Bash",
-        "Running",
-    )
-    assert _extract_activity_head_state({"kind": "blocked", "tool_name": "Bash", "summary": "Needs approval"}) == (
-        "waiting",
-        None,
-        "Needs approval",
-    )
-    assert _extract_activity_head_state({"kind": "idle", "tool_name": "Bash", "summary": "Old step"}) == ("idle", None, None)
-
     now = datetime.now(UTC).replace(microsecond=0)
     owner = live_catalog.create_user("presence-internal@example.test")
     token = live_catalog.create_device_token(owner_id=owner, device_id="witness-bench")

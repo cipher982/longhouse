@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,7 +15,7 @@ from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.models.live_store import LiveArchiveOutbox
 from zerg.models.live_store import LiveLaunchReadiness
 from zerg.models.live_store import LiveRuntimeState
@@ -342,7 +343,7 @@ async def test_catalogd_resumes_ended_managed_thread_with_one_new_run(daemon_pat
         assert receipts[receipt_id].status == "queued"
         assert receipts[receipt_id].error_json is None
         assert receipts[delivering_receipt_id].status == "failed"
-        assert '"code": "delivery_unknown"' in receipts[delivering_receipt_id].error_json
+        assert json.loads(receipts[delivering_receipt_id].error_json)["code"] == "delivery_unknown"
     engine.dispose()
 
 

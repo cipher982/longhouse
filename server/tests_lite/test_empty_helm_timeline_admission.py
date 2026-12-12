@@ -26,7 +26,7 @@ from zerg.catalogd.client import MANAGED_LAUNCH_CATALOG_TIMEOUT_SECONDS
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveUser
@@ -244,8 +244,8 @@ async def test_a_helm_provider_that_crashes_before_its_first_reply_is_one_sessio
     the session, it shows the crash, and the transcript that arrives later lands
     on that same session rather than a second one."""
 
-    from tests_lite.test_catalogd_storage_v2 import _raw_params
-    from tests_lite.test_catalogd_storage_v2 import _render_manifest
+    from tests_lite._storage_v2_helpers import _raw_params
+    from tests_lite._storage_v2_helpers import _render_manifest
     from zerg.services import storage_v2_workspace
     from zerg.utils.server_timing import ServerTimingRecorder
 

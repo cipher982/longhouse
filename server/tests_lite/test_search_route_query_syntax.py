@@ -1,8 +1,4 @@
-"""No user search text can reach FTS5 as syntax or turn into a 503.
-
-The search route maps every searchd error to 503 "The derived search index is
-unavailable", so a query like "NOT NULL" used to look like an outage.
-"""
+"""No user search text can reach FTS5 as syntax or turn into a 503."""
 
 from __future__ import annotations
 
@@ -11,20 +7,47 @@ import os
 os.environ.setdefault("DATABASE_URL", "sqlite://")
 os.environ.setdefault("TESTING", "1")
 
+import hashlib
+import random
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from tests_lite.test_searchd import _fuzz_queries
-from tests_lite.test_searchd import _seal_search_render_objects  # noqa: F401 - autouse fixture
-from tests_lite.test_searchd import _index_text
+from tests_lite.live_catalog_harness import RustSearchDaemon as SearchDaemon
 from zerg.catalogd.client import CatalogClient
 from zerg.routers import agents_search
-from zerg.searchd.server import SearchDaemon
-from zerg.searchd.store import SearchStore
-from zerg.searchd.store import open_search_database
+from zerg.searchd.constants import object_set_hash
+
+
+def _fuzz_queries(count: int) -> list[str]:
+    rng = random.Random(20261212)
+    tokens = [
+        "NOT",
+        "NULL",
+        "AND",
+        "OR",
+        "NEAR",
+        "foo",
+        "bar",
+        "col:val",
+        '"unclosed',
+        "(paren",
+        ")",
+        "*",
+        "^",
+        "-dash",
+        "+plus",
+        "a/b.py",
+        "café",
+        "   ",
+    ]
+    out = ["NOT NULL", 'foo "bar', "AND OR NOT", "(((test", "NEAR/3 x", "*", "^foo"]
+    while len(out) < count:
+        k = rng.randint(1, 5)
+        out.append(" ".join(rng.choice(tokens) for _ in range(k)))
+    return out[:count]
 
 
 @pytest.mark.asyncio
@@ -32,15 +55,68 @@ async def test_search_route_never_returns_503_for_user_query_syntax(tmp_path, mo
     socket_parent = Path("/tmp") / f"lhs-fuzz-{uuid4().hex[:8]}"
     socket_parent.mkdir(mode=0o700)
     socket_path = socket_parent / "s"
-    connection = open_search_database(tmp_path / "search.db")
     session_id = str(uuid4())
-    _index_text(SearchStore(connection), session_id=session_id, text="ALTER TABLE users ADD column email NOT NULL OR fail")
-    connection.close()
+    generation_id = str(uuid4())
+    object_id = hashlib.sha256(b"fuzz-obj").hexdigest()
     daemon = SearchDaemon(database_path=tmp_path / "search.db", socket_path=socket_path)
     await daemon.start()
     client = CatalogClient(socket_path)
     monkeypatch.setattr(agents_search, "get_searchd_client", lambda: client)
     try:
+        await client.call(
+            "search.index.object.v2",
+            {
+                "session_id": session_id,
+                "generation_id": generation_id,
+                "object_id": object_id,
+                "desired_revision": 1,
+                "provider": "codex",
+                "machine_id": "cinder",
+                "project": "longhouse",
+                "environment": "local",
+                "cwd": "/work/longhouse",
+                "git_repo": "cipher982/longhouse",
+                "opaque_source_id": "fuzz.jsonl",
+                "source_epoch": str(uuid4()),
+                "records": [
+                    {
+                        "event_id": "ev-1",
+                        "record_ordinal": 0,
+                        "order_time_us": 1_700_000_000_000_000,
+                        "source_position": 0,
+                        "event_subordinal": 0,
+                        "role": "user",
+                        "interaction_kind": None,
+                        "content_text": "ALTER TABLE users ADD column email NOT NULL OR fail",
+                        "tool_name": None,
+                        "tool_input_text": None,
+                        "tool_output_text": None,
+                        "tool_call_id": None,
+                        "thread_id": None,
+                        "branch_kind": "primary",
+                    }
+                ],
+            },
+        )
+        await client.call(
+            "search.index.publish.v2",
+            {
+                "session_id": session_id,
+                "generation_id": generation_id,
+                "owner_id": "42",
+                "desired_revision": 1,
+                "object_count": 1,
+                "object_set_hash": object_set_hash([object_id]),
+                "event_count": 1,
+                "project": "longhouse",
+                "provider": "codex",
+                "environment": "local",
+                "device_id": "cinder",
+                "cwd": "/work/longhouse",
+                "git_repo": "cipher982/longhouse",
+                "started_at": "2026-06-15T16:00:00+00:00",
+            },
+        )
         for query in _fuzz_queries(300):
             try:
                 await agents_search.search_storage_v2_rows(
@@ -81,4 +157,6 @@ async def test_search_route_never_returns_503_for_user_query_syntax(tmp_path, mo
     finally:
         await client.close()
         await daemon.close()
+        for child in socket_parent.iterdir():
+            child.unlink(missing_ok=True)
         socket_parent.rmdir()

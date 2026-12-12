@@ -14,7 +14,7 @@ from zerg.catalogd.backup import BackupProofError
 from zerg.catalogd.backup import restore_rehearsal
 from zerg.catalogd.backup import verify_restore_point
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import resolve_live_database_url
 from zerg.config import sqlite_file_path
 from zerg.storage_v2.media_objects import MediaObjectSpec

@@ -1832,7 +1832,6 @@ def test_a_user_interrupted_claude_turn_is_servable_as_last_turn():
 
 def test_session_checklist_projection_replace_upsert_and_retirement():
     """session.checklist folds replace/upsert facts, tracks counts, and retires stale plans."""
-    from zerg.catalogd.server import _validate_provider_fact
     from zerg.services.session_provider_facts import checklist as project_checklist
     from zerg.services.session_views import SessionChecklistResponse
 
@@ -1842,26 +1841,6 @@ def test_session_checklist_projection_replace_upsert_and_retirement():
     t3 = t0 + timedelta(seconds=15)
     t4 = t0 + timedelta(seconds=20)
     t5 = t0 + timedelta(seconds=30)
-
-    # Validate catalogd accepts both replace and upsert shapes.
-    _validate_provider_fact(
-        {
-            "kind": "session.checklist",
-            "at": t0.isoformat(),
-            "source_position": 10,
-            "payload": {
-                "op": "replace",
-                "provider_tool": "update_steps",
-                "items": [
-                    {"title": "Kill livelocked git fetch", "status": "completed"},
-                    {"title": "Gate Kopia backup", "status": "in_progress"},
-                    {"title": "Check Low Power Mode", "status": "pending"},
-                ],
-            },
-        },
-        range_start=0,
-        range_end=100,
-    )
 
     # Full-replace projection + incremental TaskCreate / TaskUpdate / delete fold.
     facts = [

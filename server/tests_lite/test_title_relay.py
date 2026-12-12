@@ -220,7 +220,7 @@ async def test_relay_failures_split_outage_from_row(monkeypatch, status, expecte
 
 @pytest.mark.asyncio
 async def test_rejected_relay_title_spends_the_bounded_row_budget(monkeypatch):
-    from zerg.catalogd.store import RETRYABLE_TITLE_ROW_ERRORS
+    from zerg.catalogd.constants import RETRYABLE_TITLE_ROW_ERRORS
 
     async def relay(**_kwargs):
         return "/Users/davidrose/git/zerg/README.md"

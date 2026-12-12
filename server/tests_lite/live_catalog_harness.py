@@ -924,3 +924,146 @@ def apply_heartbeat(live_catalog, *, owner_id: int, device_id: str, received_at:
             "owner_id": owner_id,
         },
     )
+
+
+class RustCatalogDaemon:
+    """Drop-in async test helper wrapping a real Rust ``longhouse-catalogd`` subprocess."""
+
+    def __init__(
+        self,
+        *,
+        database_path: Path,
+        socket_path: Path,
+        runtime_boot_id: str | None = None,
+        checkpoint_interval_seconds: float = 0.0,
+        reader: bool = False,
+        env_overrides: dict[str, str] | None = None,
+        **_ignored: Any,
+    ) -> None:
+        self.database_path = Path(database_path)
+        self.socket_path = Path(socket_path)
+        self.runtime_boot_id = runtime_boot_id
+        self.checkpoint_interval_seconds = checkpoint_interval_seconds
+        self.reader = reader
+        self.env_overrides = env_overrides or {}
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    async def start(self) -> None:
+        from zerg.services.catalogd_supervisor import _ensure_catalog_schema_ready
+        from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
+        if not self.reader:
+            await asyncio.to_thread(_ensure_catalog_schema_ready, self.database_path)
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        binary = _require_rust_catalogd_binary()
+        cmd = [
+            str(binary),
+            "--database",
+            str(self.database_path),
+            "--socket",
+            str(self.socket_path),
+        ]
+        if self.reader:
+            cmd.append("--reader")
+        else:
+            cmd.extend(["--writer", "--checkpoint-interval-seconds", str(self.checkpoint_interval_seconds)])
+        if self.runtime_boot_id:
+            cmd.extend(["--runtime-boot-id", self.runtime_boot_id])
+        env = {**os.environ, **self.env_overrides}
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        deadline = time.monotonic() + 15.0
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                err_out = self._proc.stderr.read().decode("utf-8", errors="replace") if self._proc.stderr else ""
+                raise RuntimeError(f"Rust longhouse-catalogd exited early ({self._proc.returncode}): {err_out}")
+            try:
+                ping = await asyncio.to_thread(call_catalogd_sync, self.socket_path, "ping.v2", timeout_seconds=1.0)
+                from types import SimpleNamespace
+
+                return SimpleNamespace(
+                    schema_version=ping.get("schema_version"),
+                    catalog_id=ping.get("catalog_id"),
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+            await asyncio.sleep(0.02)
+        await self.close()
+        raise RuntimeError(f"Rust longhouse-catalogd did not become ready on {self.socket_path}: {last_err}")
+
+    async def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                await asyncio.to_thread(proc.wait, 5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                await asyncio.to_thread(proc.wait, 2.0)
+        if proc.stderr is not None:
+            proc.stderr.close()
+
+
+class RustSearchDaemon:
+    """Drop-in async test helper wrapping a real Rust ``longhouse-searchd`` subprocess."""
+
+    def __init__(
+        self,
+        *,
+        database_path: Path,
+        socket_path: Path,
+        env_overrides: dict[str, str] | None = None,
+        **_ignored: Any,
+    ) -> None:
+        self.database_path = Path(database_path)
+        self.socket_path = Path(socket_path)
+        self.env_overrides = env_overrides or {}
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    async def start(self) -> None:
+        from zerg.services.searchd_supervisor import _require_rust_searchd_bin
+
+        self.database_path.parent.mkdir(parents=True, exist_ok=True)
+        self.socket_path.parent.mkdir(parents=True, exist_ok=True)
+        binary = _require_rust_searchd_bin()
+        cmd = [
+            str(binary),
+            "--database",
+            str(self.database_path),
+            "--socket",
+            str(self.socket_path),
+        ]
+        env = {**os.environ, **self.env_overrides}
+        self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env)
+        deadline = time.monotonic() + 15.0
+        last_err: Exception | None = None
+        while time.monotonic() < deadline:
+            if self._proc.poll() is not None:
+                err_out = self._proc.stderr.read().decode("utf-8", errors="replace") if self._proc.stderr else ""
+                raise RuntimeError(f"Rust longhouse-searchd exited early ({self._proc.returncode}): {err_out}")
+            try:
+                await asyncio.to_thread(call_catalogd_sync, self.socket_path, "search.ping.v2", timeout_seconds=1.0)
+                return
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+            await asyncio.sleep(0.02)
+        await self.close()
+        raise RuntimeError(f"Rust longhouse-searchd did not become ready on {self.socket_path}: {last_err}")
+
+    async def close(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                await asyncio.to_thread(proc.wait, 5.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                await asyncio.to_thread(proc.wait, 2.0)
+        if proc.stderr is not None:
+            proc.stderr.close()

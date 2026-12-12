@@ -38,8 +38,6 @@ from sqlalchemy.pool import StaticPool
 from sqlalchemy.schema import CreateColumn
 
 from zerg.catalogd.models import CatalogBase
-from zerg.catalogd.read_deadline import PROGRESS_HANDLER_INSTRUCTIONS
-from zerg.catalogd.read_deadline import interrupt_expired_read
 from zerg.models.live_store import LiveBase
 
 # Do not bump this to ship a catalog change. The release labels each image with
@@ -284,95 +282,6 @@ def _enforce_provider_session_alias_routing(connection: Connection) -> None:
 RETIRED_FACT_REDUCER_TABLES = ("fact_parity_deltas", "fact_conflicts", "fact_receipts", "fact_heads")
 
 
-def _backfill_from_legacy_fact_heads(connection: Connection) -> int:
-    """Copy surviving live state from a legacy fact_heads table before dropping it."""
-    from zerg.catalogd.state_writer import ReducerFact
-    from zerg.catalogd.state_writer import _as_aware_utc
-    from zerg.catalogd.state_writer import apply_state_from_facts
-
-    if connection.exec_driver_sql("SELECT 1 FROM live_session_state LIMIT 1").first() is not None:
-        return 0
-    if connection.exec_driver_sql("SELECT 1 FROM live_resume_contracts LIMIT 1").first() is not None:
-        return 0
-
-    cols = {row[1] for row in connection.exec_driver_sql("PRAGMA table_info(fact_heads)")}
-    required = {
-        "family",
-        "subject_key",
-        "source",
-        "source_epoch",
-        "session_id",
-        "source_seq",
-        "evidence_hash",
-        "observed_at",
-        "valid_until",
-        "value_json",
-        "raw_locator",
-        "updated_commit_seq",
-        "received_at",
-    }
-    if not required.issubset(cols):
-        return 0
-
-    rows = list(
-        connection.exec_driver_sql(
-            "SELECT family, subject_key, source, source_epoch, session_id, source_seq, "
-            "evidence_hash, observed_at, valid_until, value_json, raw_locator, updated_commit_seq, received_at "
-            "FROM fact_heads "
-            "WHERE family IN ('activity', 'delegation', 'delegation_lifecycle', 'control', 'continuation', 'runtime_meta') "
-            "ORDER BY updated_commit_seq ASC"
-        ).mappings()
-    )
-    if not rows:
-        return 0
-
-    facts: list[ReducerFact] = []
-    received_by_key: dict[tuple[str, str, str, str], datetime] = {}
-    max_seq = 0
-    now = datetime.now(UTC)
-    for row in rows:
-        try:
-            value = json.loads(row["value_json"])
-        except (TypeError, ValueError):
-            continue
-        if not isinstance(value, dict):
-            continue
-        seq = int(row["updated_commit_seq"] or 0)
-        if seq > max_seq:
-            max_seq = seq
-        key = (str(row["family"]), str(row["subject_key"]), str(row["source"]), str(row["source_epoch"] or ""))
-        row_received = _as_aware_utc(row["received_at"])
-        if row_received is not None:
-            received_by_key[key] = row_received
-        facts.append(
-            ReducerFact(
-                family=key[0],
-                subject_key=key[1],
-                source=key[2],
-                source_epoch=key[3],
-                source_seq=row["source_seq"],
-                dedupe_key=str(row["evidence_hash"]),
-                evidence_hash=str(row["evidence_hash"]),
-                value=value,
-                observed_at=_as_aware_utc(row["observed_at"]),
-                session_id=str(row["session_id"]) if row["session_id"] else None,
-                valid_until=_as_aware_utc(row["valid_until"]),
-                raw_locator=row["raw_locator"],
-                value_json=str(row["value_json"]),
-            )
-        )
-    if not facts:
-        return 0
-    written = apply_state_from_facts(
-        connection,
-        facts,
-        received_at=now,
-        commit_seq=max_seq,
-        received_at_by_fact_key=received_by_key,
-    )
-    return written.changed_heads
-
-
 def _drop_retired_fact_reducer_tables(engine: Engine) -> None:
     """Atomically backfill (if needed) and drop the retired EAV fact reducer tables.
 
@@ -393,8 +302,6 @@ def _drop_retired_fact_reducer_tables(engine: Engine) -> None:
             return
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
-            if "fact_heads" in existing:
-                _backfill_from_legacy_fact_heads(connection)
             for table_name in RETIRED_FACT_REDUCER_TABLES:
                 connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table_name}")
             if has_marker:
@@ -509,9 +416,6 @@ def create_catalog_engine(database: str | Path, *, busy_timeout_ms: int = DEFAUL
             cursor.execute("PRAGMA temp_store=MEMORY")
         finally:
             cursor.close()
-        # Interrupts a statement only on a thread running a read whose callers
-        # have all given up (read_deadline.py); a no-op everywhere else.
-        dbapi_connection.set_progress_handler(interrupt_expired_read, PROGRESS_HANDLER_INSTRUCTIONS)
 
     return engine
 
@@ -556,7 +460,6 @@ def create_catalog_reader_engine(database_path: Path, *, busy_timeout_ms: int = 
             cursor.execute("PRAGMA temp_store=MEMORY")
         finally:
             cursor.close()
-        dbapi_connection.set_progress_handler(interrupt_expired_read, PROGRESS_HANDLER_INSTRUCTIONS)
 
     return engine
 
@@ -1001,8 +904,8 @@ def retire_cursor_transcript_twins(engine: Engine, *, now: datetime | None = Non
     2026-12-04, and any a missed commit leaves. Returns the number retired.
     """
 
-    from zerg.catalogd.store_mixins.storage import cursor_store_session_id
-    from zerg.catalogd.store_mixins.storage import retire_cursor_transcript_twin
+    from zerg.catalogd.constants import cursor_store_session_id
+    from zerg.catalogd.constants import retire_cursor_transcript_twin
 
     observed_at = now or datetime.now(UTC)
     with engine.connect() as connection:

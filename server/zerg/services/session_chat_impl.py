@@ -391,11 +391,11 @@ def _live_store_session_belongs_to_owner(db: Session, *, session_id: str, owner_
     path and the catalogd RPC path agree on what "owned" means, including that
     an unbound session belongs to nobody.
     """
-    from zerg.catalogd.store import CatalogStore
+    from zerg.catalogd.constants import session_explicitly_belongs_to_owner
 
     try:
         return bool(
-            CatalogStore._session_explicitly_belongs_to_owner(
+            session_explicitly_belongs_to_owner(
                 db.connection(),
                 session_id=session_id,
                 owner_id=int(owner_id),

@@ -465,7 +465,6 @@ async def test_search_projector_clips_a_huge_string_tool_input_to_what_searchd_a
     surrogate still fit.
     """
     from zerg.searchd.hydration import TOOL_INPUT_TEXT_MAX_BYTES
-    from zerg.searchd.server import _index_object_params
 
     patch = (
         "*** Begin Patch\n*** Update File: web/src/pages/SwarmMapPage.tsx\n+ \ud800\n"
@@ -498,8 +497,6 @@ async def test_search_projector_clips_a_huge_string_tool_input_to_what_searchd_a
     assert text.startswith("*** Begin Patch\n*** Update File:")
     assert "+ ?\n" in text
     assert len(text.encode()) <= TOOL_INPUT_TEXT_MAX_BYTES
-    # searchd's own wire validation accepts what the projector sends.
-    assert _index_object_params(index_call)["records"][0]["tool_input_text"] == text
 
 
 @pytest.mark.asyncio

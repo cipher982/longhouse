@@ -11,103 +11,11 @@ from uuid import uuid4
 
 from tests_lite.live_catalog_harness import live_catalog as live_catalog
 from tests_lite.live_catalog_harness import live_catalog_client as live_catalog_client
-from zerg.catalogd.store import _delegation_active_summary
-from zerg.catalogd.store import _extract_terminal_task_notifications
-from zerg.catalogd.store import _is_interim_task_notification
-from zerg.catalogd.store import _lookup_terminal_task_notification
 from zerg.routers.agents_storage_v2 import _select_provider_title
 from zerg.services.session_provider_facts import last_turn
 from zerg.services.session_provider_facts import project_session_hud
 from zerg.services.session_provider_facts import turn_ends_by_event
 from zerg.services.storage_v2_workspace import _page_items
-
-
-def test_interim_waiting_task_notifications_are_not_terminal():
-    now = datetime(2026, 12, 6, 21, 37, 0, tzinfo=UTC)
-    facts = [
-        # Structural interim flag from new parser.
-        {
-            "kind": "delegation.task_notification",
-            "at": now.isoformat(),
-            "payload": {
-                "task_id": "a3e27cb37ec3ea27a",
-                "status": "completed",
-                "summary": 'Agent "W2: first import experience" is waiting on its own background work',
-                "interim": True,
-            },
-        },
-        # Legacy pre-fix Claude fact without structural interim flag.
-        {
-            "kind": "delegation.task_notification",
-            "at": now.isoformat(),
-            "payload": {
-                "task_id": "acf86189bcfa6500a",
-                "status": "completed",
-                "summary": 'Agent "W2: account deletion" is waiting on its own background work',
-                "note": "This agent stopped with background work of its own still running. The result below may be interim.",
-            },
-        },
-        # Genuinely finished agent (carries resumable note, NOT interim).
-        {
-            "kind": "delegation.task_notification",
-            "at": now.isoformat(),
-            "payload": {
-                "task_id": "a071b3348cc0dc290",
-                "status": "completed",
-                "summary": 'Agent "Decouple normalizer from shipper" finished',
-                "note": "A task-notification fires each time this agent stops with no live background children of its own.",
-            },
-        },
-    ]
-
-    assert _is_interim_task_notification(facts[0]["payload"]) is True
-    assert _is_interim_task_notification(facts[1]["payload"]) is True
-    assert _is_interim_task_notification(facts[2]["payload"]) is False
-
-    terminal = _extract_terminal_task_notifications(facts, default_at=now)
-    assert [entry[0] for entry in terminal] == ["a071b3348cc0dc290"]
-
-
-def test_stale_terminal_notification_cannot_evict_newer_live_observation():
-    live_at = datetime(2026, 12, 6, 22, 40, 32, tzinfo=UTC)
-    old_notif_at = datetime(2026, 12, 6, 22, 36, 14, tzinfo=UTC)
-    fresh_notif_at = datetime(2026, 12, 6, 22, 40, 40, tzinfo=UTC)
-
-    live_item = {
-        "id": "a2ace0713c6986aaf",
-        "kind": "subagent",
-        "status": "running",
-        "first_observed_at": (live_at - timedelta(minutes=20)).isoformat(),
-        "last_live_observed_at": live_at.isoformat(),
-    }
-
-    # Notification older than last_live_observed_at - 5s is ignored.
-    stale_hit = _lookup_terminal_task_notification(
-        live_item,
-        by_task_id={"a2ace0713c6986aaf": (old_notif_at, "completed", "Earlier turn finished")},
-        by_tool_use_id={},
-    )
-    assert stale_hit is None
-
-    # Newer notification retires the item cleanly.
-    fresh_hit = _lookup_terminal_task_notification(
-        live_item,
-        by_task_id={"a2ace0713c6986aaf": (fresh_notif_at, "completed", "Done")},
-        by_tool_use_id={},
-    )
-    assert fresh_hit is not None
-    assert fresh_hit[1] == "completed"
-
-
-def test_internal_items_excluded_from_active_summary():
-    count, kinds = _delegation_active_summary(
-        [
-            {"id": "agent-1", "kind": "subagent", "status": "running"},
-            {"id": "sskr2vo12", "kind": "monitor", "status": "running", "internal": True},
-        ]
-    )
-    assert count == 1
-    assert kinds == {"subagent": 1}
 
 
 def test_select_provider_title_uses_delegation_metadata_description():
@@ -368,19 +276,10 @@ def test_cross_provider_active_child_sessions_project_into_delegation_when_no_re
     assert kept.source == "claude_hook"
 
 
-def test_terminal_delegation_statuses_parity_and_timed_out():
-    from zerg.catalogd.store import TERMINAL_DELEGATION_STATUSES as store_terminal
+def test_terminal_delegation_statuses_includes_timed_out():
     from zerg.services.session_state_contract import TERMINAL_DELEGATION_STATUSES as contract_terminal
 
-    assert store_terminal == contract_terminal
-    assert "timed_out" in store_terminal
-    now = datetime(2026, 12, 6, 21, 37, 0, tzinfo=UTC)
-    entries = _extract_terminal_task_notifications(
-        [{"kind": "delegation.task_notification", "at": now.isoformat(), "payload": {"task_id": "t-1", "status": "timed_out"}}],
-        default_at=now,
-    )
-    assert [e[0] for e in entries] == ["t-1"]
-    assert entries[0][2] == "failed"
+    assert "timed_out" in contract_terminal
 
 
 def test_sync_agents_reversible_retirement_and_stale_monitor_expiry(live_catalog, live_catalog_client):
@@ -943,21 +842,9 @@ def test_cross_source_hook_preserves_console_monitors_and_picks_newer_progress()
     assert projected.recent_items[0].agent_type == "Explore"
 
 
-def test_delegation_active_summary_excludes_terminal_and_labels_agent_kind():
-    from zerg.catalogd.store import _delegation_active_summary
+def test_delegation_label_counts_agent_kinds():
     from zerg.services.session_state_contract import SessionDelegationFacts
     from zerg.services.session_state_contract import _delegation_label
-
-    count, kinds = _delegation_active_summary(
-        [
-            {"id": "a1", "kind": "subagent", "status": "running"},
-            {"id": "a2", "kind": "subagent", "status": "completed"},
-            {"id": "a3", "kind": "shell", "status": "failed"},
-            {"id": "a4", "kind": "monitor", "status": "running", "internal": True},
-        ]
-    )
-    assert count == 1
-    assert kinds == {"subagent": 1}
 
     label = _delegation_label(
         SessionDelegationFacts(state="pending", count=3, kinds={"subagent": 2, "agent": 1}),

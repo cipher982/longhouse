@@ -31,7 +31,7 @@ os.environ.setdefault("TESTING", "1")
 from zerg.catalogd.client import CatalogClient  # noqa: E402
 from zerg.catalogd.schema import create_catalog_engine  # noqa: E402
 from zerg.catalogd.schema import initialize_catalog_schema  # noqa: E402
-from zerg.catalogd.server import CatalogDaemon  # noqa: E402
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon  # noqa: E402
 from zerg.machine_evidence import canonical_evidence_hash  # noqa: E402
 from zerg.models.live_store import LiveLaunchReadiness  # noqa: E402
 from zerg.models.live_store import LiveRuntimeState  # noqa: E402

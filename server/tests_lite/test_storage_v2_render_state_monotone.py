@@ -36,7 +36,7 @@ import zerg.routers.agents_storage_v2 as storage_router
 import zerg.services.storage_session_titles as storage_titles
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import get_settings
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_token

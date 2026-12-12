@@ -1492,13 +1492,6 @@
       ]
     },
     {
-      "path": "server/scripts/bench_heartbeat_apply.py",
-      "providers": [
-        "antigravity",
-        "claude"
-      ]
-    },
-    {
       "path": "server/tests/integration/test_shipper_e2e.py",
       "providers": [
         "antigravity",
@@ -1565,14 +1558,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_antigravity_background_tasks.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "cursor"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_apns_notifications.py",
       "providers": [
         "antigravity",
@@ -1588,74 +1573,10 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_catalog_mode_console_lifecycle_http.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_console_sessions.py",
-      "providers": [
-        "claude",
-        "codex",
-        "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_control_commands.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_control_identity.py",
-      "providers": [
-        "codex",
-        "omp"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_directed_inputs.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_heartbeat.py",
-      "providers": [
-        "claude",
-        "codex",
-        "pi"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_catalogd_human_root_worker_flag.py",
       "providers": [
         "antigravity",
         "omp"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_input_queue.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_interactions.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -1669,22 +1590,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_catalogd_retired_parent_resolution.py",
-      "providers": [
-        "claude",
-        "omp",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_runtime.py",
-      "providers": [
-        "claude",
-        "codex",
-        "pi"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_catalogd_schema.py",
       "providers": [
         "claude",
@@ -1692,45 +1597,10 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_catalogd_server.py",
-      "providers": [
-        "omp",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_session_reads.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_storage_v2.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_catalogd_upgrade_path.py",
       "providers": [
         "claude",
         "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_catalogd_writer_hoisted_statements.py",
-      "providers": [
-        "codex",
-        "opencode"
       ]
     },
     {
@@ -1745,24 +1615,6 @@
       "providers": [
         "claude",
         "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_console_effort.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_console_model_selection.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "pi"
       ]
     },
     {
@@ -1816,16 +1668,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_cross_device_continuation.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "cursor",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_cursor_role_backfill.py",
       "providers": [
         "claude",
@@ -1837,13 +1679,6 @@
       "providers": [
         "claude",
         "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_dense_index.py",
-      "providers": [
-        "claude",
-        "codex"
       ]
     },
     {
@@ -1965,28 +1800,11 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_live_catalog_control.py",
-      "providers": [
-        "codex",
-        "pi"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_live_catalog_routing.py",
       "providers": [
         "antigravity",
         "claude",
         "codex",
-        "omp",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_live_catalog_timeline.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
         "omp",
         "opencode"
       ]
@@ -2015,34 +1833,11 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_live_store_split.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_local_runtime_installer.py",
       "providers": [
         "antigravity",
         "codex",
         "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_machine_activity_summary.py",
-      "providers": [
-        "claude",
-        "codex",
-        "omp"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_machine_evidence_compaction.py",
-      "providers": [
-        "antigravity",
-        "claude"
       ]
     },
     {
@@ -2055,14 +1850,6 @@
         "omp",
         "opencode",
         "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_machine_sleeps.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -2081,15 +1868,6 @@
         "codex",
         "cursor",
         "omp",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_managed_control_dispatcher.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
         "opencode"
       ]
     },
@@ -2357,22 +2135,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_reclaim_retired_render.py",
-      "providers": [
-        "codex",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_render_shadow.py",
-      "providers": [
-        "claude",
-        "codex",
-        "omp",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_resume_assurance.py",
       "providers": [
         "cursor",
@@ -2392,35 +2154,11 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_run_scoped_mode_continuity.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex",
-        "omp"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_runtime_binding_and_freshness.py",
-      "providers": [
-        "antigravity",
-        "codex"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_runtime_route_guardrails.py",
       "providers": [
         "codex",
         "omp",
         "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_rust_catalog_writer_parity.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -2437,14 +2175,6 @@
       "providers": [
         "claude",
         "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_searchd.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -2475,13 +2205,6 @@
       "providers": [
         "claude",
         "codex",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_session_input_links.py",
-      "providers": [
-        "claude",
         "cursor"
       ]
     },
@@ -2604,21 +2327,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_session_state_facts_projector.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "codex"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_session_state_proptest.py",
-      "providers": [
-        "claude",
-        "codex"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_session_title.py",
       "providers": [
         "claude",
@@ -2681,29 +2389,6 @@
       ]
     },
     {
-      "path": "server/tests_lite/test_stitched_continuation.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_storage_churn_health.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_storage_title_retry_policy.py",
-      "providers": [
-        "claude",
-        "opencode"
-      ]
-    },
-    {
       "path": "server/tests_lite/test_storage_v2_ack_round_trips.py",
       "providers": [
         "claude",
@@ -2742,24 +2427,6 @@
         "cursor",
         "omp",
         "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_storage_v2_turn_index.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_storage_v2_workspace.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor"
       ]
     },
     {
@@ -2825,14 +2492,6 @@
       "path": "server/tests_lite/test_timeline_api_auth_boundary.py",
       "providers": [
         "claude",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/tests_lite/test_timeline_statement_cache.py",
-      "providers": [
-        "claude",
-        "codex",
         "cursor"
       ]
     },
@@ -2964,57 +2623,11 @@
       ]
     },
     {
-      "path": "server/zerg/catalogd/handlers/validators.py",
+      "path": "server/zerg/catalogd/constants.py",
       "providers": [
         "claude",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/state_writer.py",
-      "providers": [
-        "omp",
-        "pi"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/_console_turns.py",
-      "providers": [
-        "claude",
-        "codex",
         "cursor",
-        "omp",
         "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/_runtime_delegation.py",
-      "providers": [
-        "claude",
-        "omp"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/_storage_render.py",
-      "providers": [
-        "claude",
-        "opencode"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/ingest.py",
-      "providers": [
-        "antigravity",
-        "claude",
-        "cursor"
-      ]
-    },
-    {
-      "path": "server/zerg/catalogd/store_mixins/launch.py",
-      "providers": [
-        "codex",
-        "omp",
-        "pi"
       ]
     },
     {

@@ -27,7 +27,7 @@ from zerg.catalogd.models import RenderObject
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.dependencies.browser_auth import get_current_browser_user
 from zerg.main import api_app
 from zerg.storage_v2.render_objects import DecodedRenderObject
@@ -218,6 +218,8 @@ async def test_large_session_workspace_tail_is_bounded_and_independent_of_catalo
     generation_id = uuid4()
     _seed_large_storage_session(database_path, session_id=session_id, generation_id=generation_id)
 
+    import sqlite3
+
     daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
     await daemon.start()
     catalog = CatalogClient(socket_path)
@@ -226,10 +228,16 @@ async def test_large_session_workspace_tail_is_bounded_and_independent_of_catalo
     release_mutation = threading.Event()
 
     def block_mutations() -> None:
-        mutation_started.set()
-        release_mutation.wait(timeout=5)
+        conn = sqlite3.connect(str(database_path), isolation_level=None, timeout=10.0)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            mutation_started.set()
+            release_mutation.wait(timeout=5)
+            conn.execute("ROLLBACK")
+        finally:
+            conn.close()
 
-    blocked = asyncio.create_task(daemon._run_store(block_mutations))
+    blocked = asyncio.create_task(asyncio.to_thread(block_mutations))
     fake_session = SimpleNamespace(
         provider=_PROVIDER,
         origin_kind="imported",

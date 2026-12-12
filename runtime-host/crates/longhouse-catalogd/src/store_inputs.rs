@@ -111,9 +111,9 @@ pub(crate) fn open_run_holds_live_ownership(
     let lease_floor_ts =
         format_sqlite_naive_utc(observed_at - Duration::seconds(CONTROL_LEASE_TTL_SECS));
 
-    let live_conn: Option<String> = conn
+    let live_conn: Option<i64> = conn
         .query_row(
-            "SELECT id FROM live_session_connections \
+            "SELECT 1 FROM live_session_connections \
              WHERE run_id = ?1 AND released_at IS NULL \
                AND state IN ('attached', 'detached', 'degraded') \
                AND last_health_at IS NOT NULL AND last_health_at > ?2 \
@@ -173,9 +173,9 @@ pub(crate) fn open_run_holds_live_ownership(
         return Ok(true);
     }
 
-    let pending_attempt: Option<String> = conn
+    let pending_attempt: Option<i64> = conn
         .query_row(
-            "SELECT id FROM live_session_launch_attempts \
+            "SELECT 1 FROM live_session_launch_attempts \
              WHERE run_id = ?1 AND state = 'pending' \
                AND ( \
                    (expires_at IS NOT NULL AND expires_at > ?2) \

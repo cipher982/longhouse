@@ -24,9 +24,6 @@ from zerg.catalogd.models import RenderObject
 from zerg.catalogd.models import StorageSession
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.server import CatalogDaemon
-from zerg.catalogd.state_writer import ReducerFact
-from zerg.catalogd.state_writer import apply_state_from_facts
 from zerg.crud import get_user_by_email
 from zerg.database import Base
 from zerg.database import _ensure_agents_fts
@@ -39,17 +36,18 @@ from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionConnection
 from zerg.models.live_store import LiveSessionRun
+from zerg.models.live_store import LiveSessionState
 from zerg.models.live_store import LiveSessionThread
 from zerg.models.live_store import LiveSessionThreadAlias
 from zerg.models.live_store import LiveUser
 from zerg.provider_contract.provider_interaction_semantics import seed_provider_interaction_sequence_context
 from zerg.provider_contract.raw_json_compression import decode_raw_json
-from zerg.searchd.store import SearchStore
-from zerg.searchd.store import object_set_hash
-from zerg.searchd.store import open_search_database
+from zerg.searchd.constants import object_set_hash
 from zerg.services.agents import SessionIngest
+from zerg.services.catalogd_supervisor import CatalogdSupervisor
 from zerg.services.demo_seed import DEMO_PRESENTATION
 from zerg.services.demo_sessions import build_demo_agent_sessions
+from zerg.services.searchd_supervisor import SearchdSupervisor
 from zerg.storage_v2.normalized_events import ORDERING_REVISION
 from zerg.storage_v2.normalized_events import PARSER_REVISION
 from zerg.storage_v2.normalized_events import aware
@@ -371,8 +369,8 @@ async def _import_demo_sessions(sessions: list[_DemoSession], live_path: Path, o
     socket_dir = Path("/tmp") / f"lhcd-demo-{os.getpid()}"
     socket_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     socket_path = socket_dir / "catalogd.sock"
-    daemon = CatalogDaemon(database_path=live_path, socket_path=socket_path, checkpoint_interval_seconds=0)
-    await daemon.start()
+    supervisor = CatalogdSupervisor(database_path=live_path, socket_path=socket_path, reader_enabled=False)
+    await supervisor.start()
     catalog = CatalogClient(socket_path)
     try:
         owner = await catalog.call("auth.owner.get.v2", {}, timeout_seconds=5.0)
@@ -443,45 +441,67 @@ async def _import_demo_sessions(sessions: list[_DemoSession], live_path: Path, o
             )
     finally:
         await catalog.close()
-        await daemon.close()
+        await supervisor.stop()
+        for child in socket_dir.iterdir():
+            child.unlink(missing_ok=True)
         socket_dir.rmdir()
 
 
-def _fact_head(
+def _seed_activity_state(
     connection,
     *,
-    family: str,
-    subject_key: str,
-    source: str,
     session_id: str,
-    value: dict[str, object],
+    run_id: str,
+    provider: str,
+    kind: str,
+    raw_kind: str,
+    tool_name: str | None,
     observed_at: datetime,
-    valid_until: datetime | None,
+    valid_until: datetime,
 ) -> None:
-    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    observed_iso = observed_at.isoformat().replace("+00:00", "Z")
+    valid_iso = valid_until.isoformat().replace("+00:00", "Z")
+    value = {
+        "authority_class": "provider_runtime",
+        "provider": provider,
+        "session_id": session_id,
+        "run_id": run_id,
+        "kind": kind,
+        "raw_kind": raw_kind,
+        "tool_name": tool_name,
+        "source": "provider_runtime",
+        "observed_at": observed_iso,
+        "valid_until": valid_iso,
+    }
     evidence_hash = canonical_evidence_hash(value)
-    source_epoch = str(uuid5(NAMESPACE_URL, f"demo-fact:{session_id}:{family}"))
-    apply_state_from_facts(
-        connection,
-        [
-            ReducerFact(
-                family=family,
-                subject_key=subject_key,
-                source=source,
-                source_epoch=source_epoch,
-                source_seq=1,
-                dedupe_key=evidence_hash,
-                evidence_hash=evidence_hash,
-                value=dict(value),
-                observed_at=observed_at,
-                session_id=session_id,
-                valid_until=valid_until,
-                raw_locator=None,
-                value_json=encoded,
-            )
-        ],
-        received_at=observed_at,
-        commit_seq=1,
+    sources_json = json.dumps(
+        {
+            "provider_runtime": {
+                **value,
+                "received_at": observed_iso,
+                "evidence_hash": evidence_hash,
+            }
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    connection.execute(
+        LiveSessionState.__table__.insert().values(
+            session_id=session_id,
+            updated_commit_seq=1,
+            updated_at=observed_at,
+            activity_run_id=run_id,
+            activity_kind=kind,
+            activity_raw_kind=raw_kind,
+            activity_tool=tool_name,
+            activity_source="provider_runtime",
+            activity_observed_at=observed_at,
+            activity_received_at=observed_at,
+            activity_valid_until=valid_until,
+            activity_asserted_at=observed_at,
+            activity_sources_json=sources_json,
+        )
     )
 
 
@@ -623,6 +643,22 @@ def _seed_live_catalog(live_path: Path, sessions: list[_DemoSession], *, anchor:
                     exit_status="0" if is_finished else None,
                 )
             )
+            has_live_control = not is_finished and config["origin_kind"] != "console"
+            granted_ops = ["interrupt", "resume", "send_input", "tail_output", "terminate"]
+            control_valid_until = live_stamp + timedelta(milliseconds=_DEMO_LIVE_LEASE_TTL_MS)
+            control_value = {
+                "authority_class": "provider_control",
+                "provider": storage["provider"],
+                "session_id": session_id,
+                "run_id": run_id,
+                "connection_id": adapter_connection_id,
+                "lease_generation": lease_generation,
+                "granted_operations": granted_ops,
+                "state": "attached",
+                "lease_ttl_ms": _DEMO_LIVE_LEASE_TTL_MS,
+                "source": "provider_control",
+                "observed_at": live_stamp.isoformat().replace("+00:00", "Z"),
+            }
             connection.execute(
                 LiveSessionConnection.__table__.insert().values(
                     run_id=run_id,
@@ -641,6 +677,13 @@ def _seed_live_catalog(live_path: Path, sessions: list[_DemoSession], *, anchor:
                     acquired_at=storage["started_at"],
                     released_at=closed_at,
                     last_health_at=last_health_at,
+                    control_source="provider_control" if has_live_control else None,
+                    control_state="attached" if has_live_control else None,
+                    control_observed_at=live_stamp if has_live_control else None,
+                    control_lease_ttl_ms=_DEMO_LIVE_LEASE_TTL_MS if has_live_control else None,
+                    control_granted_ops_json=json.dumps(granted_ops, separators=(",", ":")) if has_live_control else None,
+                    control_evidence_hash=canonical_evidence_hash(control_value) if has_live_control else None,
+                    control_valid_until=control_valid_until if has_live_control else None,
                 )
             )
             connection.execute(
@@ -685,54 +728,19 @@ def _seed_live_catalog(live_path: Path, sessions: list[_DemoSession], *, anchor:
                         updated_at=live_stamp,
                     )
                 )
-            _fact_head(
+            _seed_activity_state(
                 connection,
-                family="activity",
-                subject_key=f"run:{run_id}",
-                source="provider_runtime",
                 session_id=session_id,
-                value={
-                    "authority_class": "provider_runtime",
-                    "provider": storage["provider"],
-                    "session_id": session_id,
-                    "run_id": run_id,
-                    "kind": config["phase"] if config["phase"] != "finished" else "idle",
-                    "raw_kind": config["phase"],
-                    "tool_name": config["tool"],
-                    "source": "provider_runtime",
-                    "observed_at": last_health_at.isoformat(),
-                    "valid_until": (live_stamp + timedelta(milliseconds=_DEMO_LIVE_LEASE_TTL_MS)).isoformat()
-                    if not is_finished
-                    else (anchor - timedelta(minutes=1)).isoformat(),
-                },
+                run_id=run_id,
+                provider=storage["provider"],
+                kind=config["phase"] if config["phase"] != "finished" else "idle",
+                raw_kind=config["phase"],
+                tool_name=config["tool"],
                 observed_at=last_health_at,
                 valid_until=(
                     live_stamp + timedelta(milliseconds=_DEMO_LIVE_LEASE_TTL_MS) if not is_finished else anchor - timedelta(minutes=1)
                 ),
             )
-            if not is_finished and config["origin_kind"] != "console":
-                _fact_head(
-                    connection,
-                    family="control",
-                    subject_key=f"connection:{adapter_connection_id}:{lease_generation}",
-                    source="provider_control",
-                    session_id=session_id,
-                    value={
-                        "authority_class": "provider_control",
-                        "provider": storage["provider"],
-                        "session_id": session_id,
-                        "run_id": run_id,
-                        "connection_id": adapter_connection_id,
-                        "lease_generation": lease_generation,
-                        "granted_operations": ["interrupt", "resume", "send_input", "tail_output", "terminate"],
-                        "state": "attached",
-                        "lease_ttl_ms": _DEMO_LIVE_LEASE_TTL_MS,
-                        "source": "provider_control",
-                        "observed_at": live_stamp.isoformat(),
-                    },
-                    observed_at=live_stamp,
-                    valid_until=live_stamp + timedelta(milliseconds=_DEMO_LIVE_LEASE_TTL_MS),
-                )
             connection.execute(
                 LiveHeartbeatStamp.__table__.insert().values(
                     device_id=storage["machine_id"],
@@ -749,11 +757,14 @@ def _seed_live_catalog(live_path: Path, sessions: list[_DemoSession], *, anchor:
     engine.dispose()
 
 
-def _build_search_index(live_path: Path, search_path: Path, object_root: Path) -> None:
+async def _build_search_index_async(live_path: Path, search_path: Path, object_root: Path) -> None:
     _remove_database_family(search_path)
-    connection = open_search_database(search_path)
-    store = SearchStore(connection)
-    store.startup_maintenance()
+    socket_dir = Path("/tmp") / f"lhsd-demo-{os.getpid()}"
+    socket_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    socket_path = socket_dir / "searchd.sock"
+    supervisor = SearchdSupervisor(database_path=search_path, socket_path=socket_path)
+    await supervisor.start()
+    search = CatalogClient(socket_path, default_timeout_seconds=30.0)
     catalog_engine = create_catalog_engine(live_path)
     try:
         with catalog_engine.connect() as catalog_connection:
@@ -809,48 +820,62 @@ def _build_search_index(live_path: Path, search_path: Path, object_root: Path) -
                         }
                         for ordinal, record in enumerate(decoded.spec.records)
                     ]
-                    store.index_object(
-                        session_id=str(session["session_id"]),
-                        generation_id=str(generation_id),
-                        object_id=str(manifest["object_id"]),
-                        desired_revision=int(session["commit_seq"]),
-                        provider=str(session["provider"]),
-                        machine_id=str(session["machine_id"]),
-                        project=session["project"],
-                        environment=str(session["environment"]),
-                        cwd=session["cwd"],
-                        git_repo=session["git_repo"],
-                        opaque_source_id=decoded.spec.opaque_source_id,
-                        source_epoch=str(decoded.spec.source_epoch),
-                        records=records,
+                    await search.call(
+                        "search.index.object.v2",
+                        {
+                            "session_id": str(session["session_id"]),
+                            "generation_id": str(generation_id),
+                            "object_id": str(manifest["object_id"]),
+                            "desired_revision": int(session["commit_seq"]),
+                            "provider": str(session["provider"]),
+                            "machine_id": str(session["machine_id"]),
+                            "project": session["project"],
+                            "environment": str(session["environment"]),
+                            "cwd": session["cwd"],
+                            "git_repo": session["git_repo"],
+                            "opaque_source_id": decoded.spec.opaque_source_id,
+                            "source_epoch": str(decoded.spec.source_epoch),
+                            "records": records,
+                        },
                     )
                     object_ids.append(str(manifest["object_id"]))
                     event_count += len(records)
-                published = store.publish_generation(
-                    session_id=str(session["session_id"]),
-                    generation_id=str(generation_id),
-                    owner_id=str(session["owner_id"]),
-                    desired_revision=int(session["commit_seq"]),
-                    object_count=len(object_ids),
-                    object_set_hash=object_set_hash(object_ids),
-                    event_count=event_count,
-                    project=session["project"],
-                    provider=str(session["provider"]),
-                    environment=str(session["environment"]),
-                    device_id=(
-                        str(session["catalog_device_id"])
-                        if session["catalog_device_id"] is not None
-                        else (str(session["machine_id"]) if session["machine_id"] is not None else None)
-                    ),
-                    cwd=session["cwd"],
-                    git_repo=session["git_repo"],
-                    started_at=session["started_at"].isoformat(),
+                published = await search.call(
+                    "search.index.publish.v2",
+                    {
+                        "session_id": str(session["session_id"]),
+                        "generation_id": str(generation_id),
+                        "owner_id": str(session["owner_id"]),
+                        "desired_revision": int(session["commit_seq"]),
+                        "object_count": len(object_ids),
+                        "object_set_hash": object_set_hash(object_ids),
+                        "event_count": event_count,
+                        "project": session["project"],
+                        "provider": str(session["provider"]),
+                        "environment": str(session["environment"]),
+                        "device_id": (
+                            str(session["catalog_device_id"])
+                            if session["catalog_device_id"] is not None
+                            else (str(session["machine_id"]) if session["machine_id"] is not None else None)
+                        ),
+                        "cwd": session["cwd"],
+                        "git_repo": session["git_repo"],
+                        "started_at": session["started_at"].isoformat(),
+                    },
                 )
                 if published.get("published") is not True:
                     raise RuntimeError(f"search index publication failed for {session['session_id']}: {published}")
     finally:
         catalog_engine.dispose()
-        connection.close()
+        await search.close()
+        await supervisor.stop()
+        for child in socket_dir.iterdir():
+            child.unlink(missing_ok=True)
+        socket_dir.rmdir()
+
+
+def _build_search_index(live_path: Path, search_path: Path, object_root: Path) -> None:
+    asyncio.run(_build_search_index_async(live_path, search_path, object_root))
 
 
 def build_demo_database(output_path: Path, *, owner_email: str = "local@zerg", anchor: datetime | None = None) -> dict[str, Path]:

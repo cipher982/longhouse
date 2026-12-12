@@ -13,7 +13,7 @@ import pytest
 import zstandard
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.services.legacy_twins import find_legacy_twins
 from zerg.storage_v2.normalized_events import opaque_source_id
 from zerg.storage_v2.raw_objects import RawObjectSpec

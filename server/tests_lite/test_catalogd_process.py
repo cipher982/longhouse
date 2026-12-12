@@ -25,11 +25,14 @@ def process_paths():
 
 
 def _start(database_path: Path, socket_path: Path, *, extra_env=None):
+    from zerg.services.catalogd_supervisor import _ensure_catalog_schema_ready
+    from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
+    _ensure_catalog_schema_ready(database_path)
     return subprocess.Popen(
         [
-            sys.executable,
-            "-m",
-            "zerg.catalogd",
+            str(_require_rust_catalogd_binary()),
+            "--writer",
             "--database",
             str(database_path),
             "--socket",
@@ -84,20 +87,6 @@ async def test_kill_restart_recovers_wal_and_preserves_catalog_identity(process_
             _stop(second)
     finally:
         _stop(first)
-
-
-@pytest.mark.asyncio
-async def test_exit_after_schema_never_publishes_socket(process_paths):
-    database_path, socket_path = process_paths
-    process = _start(
-        database_path,
-        socket_path,
-        extra_env={"LONGHOUSE_CATALOGD_TEST_EXIT_AFTER_SCHEMA": "1"},
-    )
-    process.wait(timeout=10)
-    assert process.returncode == 93
-    assert database_path.exists()
-    assert not socket_path.exists()
 
 
 @pytest.mark.asyncio

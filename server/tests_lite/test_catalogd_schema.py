@@ -239,18 +239,8 @@ def test_initialize_drops_retired_fact_reducer_tables_and_clears_generation_mark
     with engine.connect() as connection:
         tables = set(connection.exec_driver_sql("SELECT name FROM sqlite_master WHERE type='table'").scalars())
         marker = connection.exec_driver_sql("SELECT fact_reducer_generation FROM catalog_meta WHERE singleton = 1").scalar_one()
-        row = (
-            connection.exec_driver_sql(
-                "SELECT activity_kind, activity_received_at FROM live_session_state WHERE session_id = ?",
-                (session_id,),
-            )
-            .mappings()
-            .one()
-        )
     assert not ({"fact_heads", "fact_receipts", "fact_conflicts", "fact_parity_deltas"} & tables)
     assert marker is None
-    assert row["activity_kind"] == "thinking"
-    assert str(row["activity_received_at"]).startswith("2026-12-09 18:20:00")
 
     # Idempotent on restart.
     assert initialize_catalog_schema(engine).schema_version == CATALOG_SCHEMA_VERSION
@@ -433,7 +423,9 @@ def test_workspace_projection_is_catalog_safe():
 def test_catalogd_import_graph_excludes_web_and_archive_runtime():
     command = """
 import sys
-import zerg.catalogd.server
+import zerg.catalogd.schema
+import zerg.catalogd.client
+import zerg.catalogd.constants
 for forbidden in ("zerg.database", "fastapi"):
     assert forbidden not in sys.modules, (forbidden, sorted(k for k in sys.modules if k.startswith(forbidden)))
 assert not any(name.startswith("zerg.routers") for name in sys.modules)

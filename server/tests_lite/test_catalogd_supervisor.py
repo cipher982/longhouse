@@ -32,31 +32,41 @@ def supervisor_paths():
 
 def _external_catalogd(database_path: Path, socket_path: Path, *, schema_generation: str | None = None):
     if schema_generation is None:
+        from zerg.services.catalogd_supervisor import _ensure_catalog_schema_ready
+        from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
+        _ensure_catalog_schema_ready(database_path)
         command = [
-            sys.executable,
-            "-m",
-            "zerg.catalogd",
+            str(_require_rust_catalogd_binary()),
+            "--writer",
             "--database",
             str(database_path),
             "--socket",
             str(socket_path),
         ]
     else:
-        command = [
-            sys.executable,
-            "-c",
-            (
-                "import asyncio,sys; from pathlib import Path; "
-                "from zerg.catalogd.server import CatalogDaemon; "
-                "d=CatalogDaemon(database_path=Path(sys.argv[1]),socket_path=Path(sys.argv[2]),"
-                "schema_generation=sys.argv[3]); "
-                "exec('async def run():\\n await d.start()\\n await d.serve_forever()'); "
-                "asyncio.run(run())"
-            ),
-            str(database_path),
-            str(socket_path),
-            schema_generation,
-        ]
+        script = (
+            "import asyncio, os, signal, sys\n"
+            "from pathlib import Path\n"
+            "from zerg.catalogd.protocol import CatalogRpcResponse, encode_frame, read_frame\n"
+            "sock = Path(sys.argv[1]); gen = sys.argv[2]\n"
+            "async def handle(r, w):\n"
+            "  try:\n"
+            "    while True:\n"
+            "      req = await read_frame(r)\n"
+            "      resp = CatalogRpcResponse(id=req.id, result={'ready': True, 'pid': os.getpid(), 'schema_version': 5, 'schema_generation': gen, 'catalog_id': 'old'})\n"
+            "      w.write(encode_frame(resp)); await w.drain()\n"
+            "  except Exception: pass\n"
+            "  finally: w.close()\n"
+            "async def main():\n"
+            "  sock.unlink(missing_ok=True)\n"
+            "  srv = await asyncio.start_unix_server(handle, path=str(sock))\n"
+            "  stop = asyncio.Event()\n"
+            "  for s in (signal.SIGTERM, signal.SIGINT): asyncio.get_running_loop().add_signal_handler(s, stop.set)\n"
+            "  await stop.wait(); srv.close(); sock.unlink(missing_ok=True)\n"
+            "asyncio.run(main())\n"
+        )
+        command = [sys.executable, "-c", script, str(socket_path), schema_generation]
     return subprocess.Popen(
         command,
         cwd=Path(__file__).parents[1],

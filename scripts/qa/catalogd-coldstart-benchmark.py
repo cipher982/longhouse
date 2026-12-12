@@ -69,9 +69,15 @@ def _commit_params_builder():
     return module._commit_params
 
 
-def _copy_catalog(source: Path, run_root: Path, *, stale_statistics: bool, evict_cache: bool) -> Path:
+def _copy_catalog(
+    source: Path, run_root: Path, *, stale_statistics: bool, evict_cache: bool
+) -> Path:
     target = run_root / "live.db"
-    result = subprocess.run(["cp", "--reflink=auto", str(source), str(target)], check=False, capture_output=True)
+    result = subprocess.run(
+        ["cp", "--reflink=auto", str(source), str(target)],
+        check=False,
+        capture_output=True,
+    )
     if result.returncode != 0:
         shutil.copyfile(source, target)
     for suffix in ("-wal", "-shm"):
@@ -81,9 +87,13 @@ def _copy_catalog(source: Path, run_root: Path, *, stale_statistics: bool, evict
     if stale_statistics:
         connection = sqlite3.connect(target)
         try:
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(catalog_meta)")}
+            columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(catalog_meta)")
+            }
             if "planner_statistics_json" in columns:
-                connection.execute("UPDATE catalog_meta SET planner_statistics_json = NULL")
+                connection.execute(
+                    "UPDATE catalog_meta SET planner_statistics_json = NULL"
+                )
                 connection.commit()
         finally:
             connection.close()
@@ -98,9 +108,17 @@ def _copy_catalog(source: Path, run_root: Path, *, stale_statistics: bool, evict
 
 
 def _spawn(database: Path, socket: Path, log_path: Path) -> subprocess.Popen:
+    from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
+
     log = log_path.open("w")
     return subprocess.Popen(
-        [sys.executable, "-m", "zerg.catalogd", "--database", str(database), "--socket", str(socket)],
+        [
+            str(_require_rust_catalogd_binary()),
+            "--database",
+            str(database),
+            "--socket",
+            str(socket),
+        ],
         cwd=SERVER,
         env={**os.environ, "LOG_LEVEL": "INFO"},
         stdout=log,
@@ -135,16 +153,22 @@ async def _wait_ready(socket: Path, timeout: float = 600.0) -> None:
         await client.close()
 
 
-def _log_events(log_path: Path) -> tuple[dict[str, float], list[tuple[float, int, str]]]:
+def _log_events(
+    log_path: Path,
+) -> tuple[dict[str, float], list[tuple[float, int, str]]]:
     """Wall-clock end time of each startup stage, and every writer hold over the slow threshold."""
 
     stages: dict[str, float] = {}
     holds: list[tuple[float, int, str]] = []
     for line in log_path.read_text(errors="replace").splitlines():
         if match := _STAGE_LINE.match(line):
-            stages[match.group(2)] = datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp()
+            stages[match.group(2)] = datetime.fromisoformat(
+                match.group(1).replace("Z", "+00:00")
+            ).timestamp()
         elif match := _HELD_LINE.match(line):
-            at = datetime.fromisoformat(match.group(1).replace("Z", "+00:00")).timestamp()
+            at = datetime.fromisoformat(
+                match.group(1).replace("Z", "+00:00")
+            ).timestamp()
             holds.append((at, int(match.group(2)), match.group(3)))
     return stages, holds
 
@@ -170,26 +194,44 @@ def _summary(samples: list[tuple[float, float, bool]]) -> dict:
 
 async def _run(args, run_index: int, commit_params) -> dict:
     run_root = Path(tempfile.mkdtemp(prefix="coldstart-", dir=args.catalog.parent))
-    socket_root = Path(tempfile.mkdtemp(prefix="lhcs-", dir="/tmp"))  # AF_UNIX paths are short
+    socket_root = Path(
+        tempfile.mkdtemp(prefix="lhcs-", dir="/tmp")
+    )  # AF_UNIX paths are short
     os.chmod(socket_root, 0o700)
     socket = socket_root / "c.sock"
     log_path = run_root / "catalogd.log"
     process = None
     try:
-        database = _copy_catalog(args.catalog, run_root, stale_statistics=args.stale_statistics, evict_cache=args.evict_cache)
+        database = _copy_catalog(
+            args.catalog,
+            run_root,
+            stale_statistics=args.stale_statistics,
+            evict_cache=args.evict_cache,
+        )
         now = datetime.now(UTC).replace(microsecond=0)
         sessions = []
         for _ in range(args.sessions):
             epoch = uuid4()
             sessions.append(
-                {"session_id": uuid4(), "epoch": epoch, "generation": uuid4(), "source": f"machine-agent/{epoch}.jsonl", "next": 0}
+                {
+                    "session_id": uuid4(),
+                    "epoch": epoch,
+                    "generation": uuid4(),
+                    "source": f"machine-agent/{epoch}.jsonl",
+                    "next": 0,
+                }
             )
         # Seal every envelope before catalogd starts: sealing is the API
         # process's work, and doing it here would delay the first commit.
         planned = []
         for index in range(int(args.rate * args.duration)):
             session = sessions[index % len(sessions)]
-            planned.append((session, commit_params(run_root / "objects", session, session["next"], now)))
+            planned.append(
+                (
+                    session,
+                    commit_params(run_root / "objects", session, session["next"], now),
+                )
+            )
             session["next"] += 1
         started_wall = time.time()
         process = _spawn(database, socket, log_path)
@@ -206,7 +248,11 @@ async def _run(args, run_index: int, commit_params) -> dict:
                 at = time.time()
                 ok = True
                 try:
-                    await client.call("storage.raw_object.commit.v2", params, timeout_seconds=COMMIT_TIMEOUT_SECONDS)
+                    await client.call(
+                        "storage.raw_object.commit.v2",
+                        params,
+                        timeout_seconds=COMMIT_TIMEOUT_SECONDS,
+                    )
                 except Exception:
                     ok = False
                 samples.append((at, (time.perf_counter() - tick) * 1000.0, ok))
@@ -238,25 +284,48 @@ async def _run(args, run_index: int, commit_params) -> dict:
         stages, holds = _log_events(log_path)
         background_end = stages.get("deferred_projector_repair")
         scan_end = stages.get("ensure_projector_states", background_end)
-        during = [sample for sample in samples if background_end is None or sample[0] < background_end]
-        during_scan = [sample for sample in during if scan_end is None or sample[0] < scan_end]
-        during_statistics = [sample for sample in during if scan_end is not None and sample[0] >= scan_end]
-        after = [sample for sample in samples if background_end is not None and sample[0] >= background_end]
+        during = [
+            sample
+            for sample in samples
+            if background_end is None or sample[0] < background_end
+        ]
+        during_scan = [
+            sample for sample in during if scan_end is None or sample[0] < scan_end
+        ]
+        during_statistics = [
+            sample
+            for sample in during
+            if scan_end is not None and sample[0] >= scan_end
+        ]
+        after = [
+            sample
+            for sample in samples
+            if background_end is not None and sample[0] >= background_end
+        ]
         return {
             "run": run_index,
             "start_to_ready_s": round(ready_wall - started_wall, 2),
-            "background_work_s": round(background_end - ready_wall, 2) if background_end else None,
+            "background_work_s": round(background_end - ready_wall, 2)
+            if background_end
+            else None,
             "stage_ms": {
                 name: round((stamp - ready_wall) * 1000.0)
                 for name, stamp in stages.items()
-                if name in {"ensure_projector_states", "refresh_planner_statistics", "deferred_projector_repair"}
+                if name
+                in {
+                    "ensure_projector_states",
+                    "refresh_planner_statistics",
+                    "deferred_projector_repair",
+                }
             },
             "commits_during_background_work": _summary(during),
             "commits_during_ledger_repair": _summary(during_scan),
             "commits_during_statistics": _summary(during_statistics),
             "commits_after": _summary(after),
             "writer_holds_over_slow_ms": [
-                {"at_s": round(at - ready_wall, 2), "ms": ms, "label": label} for at, ms, label in holds if at >= ready_wall
+                {"at_s": round(at - ready_wall, 2), "ms": ms, "label": label}
+                for at, ms, label in holds
+                if at >= ready_wall
             ],
             # The WAL file shrinks only when a checkpoint resets it; each drop
             # is one, and the size before it is what that checkpoint flushed.
@@ -266,7 +335,9 @@ async def _run(args, run_index: int, commit_params) -> dict:
                 if index == 0 or size != wal_samples[index - 1][1]
             ][: args.wal_points],
             "slow_commits": [
-                {"at_s": round(at - ready_wall, 2), "ms": round(latency)} for at, latency, _ok in samples if latency >= args.slow_ms
+                {"at_s": round(at - ready_wall, 2), "ms": round(latency)}
+                for at, latency, _ok in samples
+                if latency >= args.slow_ms
             ],
             "writer_commit_label": writer.get("labels", {}).get("commit_raw_object"),
         }
@@ -291,17 +362,51 @@ async def main_async(args) -> list[dict]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--catalog", type=Path, required=True, help="copy-shaped catalog; never a live one (it is copied, not opened)")
-    parser.add_argument("--rate", type=float, default=4.0, help="commits per second (dogfood peaked near 250/min)")
-    parser.add_argument("--duration", type=float, default=30.0, help="seconds of load after the socket answers")
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument(
+        "--catalog",
+        type=Path,
+        required=True,
+        help="copy-shaped catalog; never a live one (it is copied, not opened)",
+    )
+    parser.add_argument(
+        "--rate",
+        type=float,
+        default=4.0,
+        help="commits per second (dogfood peaked near 250/min)",
+    )
+    parser.add_argument(
+        "--duration",
+        type=float,
+        default=30.0,
+        help="seconds of load after the socket answers",
+    )
     parser.add_argument("--sessions", type=int, default=8)
     parser.add_argument("--runs", type=int, default=1)
-    parser.add_argument("--stale-statistics", action="store_true", help="make every table due for a statistics refresh")
-    parser.add_argument("--evict-cache", action="store_true", help="drop the copy's pages from the page cache before start")
-    parser.add_argument("--slow-ms", type=float, default=100.0, help="list each commit at least this slow, with its time")
-    parser.add_argument("--wal-points", type=int, default=0, help="report the first N WAL size changes")
-    parser.add_argument("--keep", action="store_true", help="keep each run's copy and catalogd log")
+    parser.add_argument(
+        "--stale-statistics",
+        action="store_true",
+        help="make every table due for a statistics refresh",
+    )
+    parser.add_argument(
+        "--evict-cache",
+        action="store_true",
+        help="drop the copy's pages from the page cache before start",
+    )
+    parser.add_argument(
+        "--slow-ms",
+        type=float,
+        default=100.0,
+        help="list each commit at least this slow, with its time",
+    )
+    parser.add_argument(
+        "--wal-points", type=int, default=0, help="report the first N WAL size changes"
+    )
+    parser.add_argument(
+        "--keep", action="store_true", help="keep each run's copy and catalogd log"
+    )
     args = parser.parse_args()
     args.catalog = args.catalog.expanduser().resolve()
     results = asyncio.run(main_async(args))

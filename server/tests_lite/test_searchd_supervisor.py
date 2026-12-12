@@ -12,8 +12,8 @@ import pytest
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.searchd.store import SCHEMA_GENERATION
-from zerg.searchd.store import SCHEMA_VERSION
+from zerg.searchd.constants import SCHEMA_GENERATION
+from zerg.searchd.constants import SCHEMA_VERSION
 from zerg.services.searchd_supervisor import SearchdSupervisor
 
 

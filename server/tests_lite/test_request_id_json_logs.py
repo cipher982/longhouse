@@ -15,12 +15,10 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.protocol import CatalogRpcRequest
 from zerg.catalogd.protocol import ProtocolError
 from zerg.catalogd.protocol import decode_frame
 from zerg.catalogd.protocol import encode_frame
-from zerg.catalogd.server import CatalogDaemon
 from zerg.logging_config import MAX_FIELD_CHARS
 from zerg.logging_config import JsonFormatter
 from zerg.logging_config import RequestContextFilter
@@ -157,42 +155,6 @@ def test_catalog_envelope_carries_request_id_and_stays_optional():
     assert decode_frame(encode_frame(bare)).request_id is None
     with pytest.raises(ProtocolError):
         encode_frame(CatalogRpcRequest(id="a" * 32, method="ping.v2", deadline_mono_ns="1", params={}, request_id="bad id"))
-
-
-@pytest.fixture
-def daemon_paths():
-    root = Path("/tmp") / f"lhcd-{uuid4().hex[:12]}"
-    root.mkdir(mode=0o700)
-    yield root / "live.db", root / "catalogd.sock"
-    for path in root.iterdir():
-        path.unlink(missing_ok=True)
-    root.rmdir()
-
-
-@pytest.mark.asyncio
-async def test_request_id_reaches_catalogd_writer_hold_warning(daemon_paths, monkeypatch, json_lines):
-    """A real catalogd: the slow-writer warning carries the id of the request that caused it."""
-
-    monkeypatch.setenv("CATALOGD_WRITER_SLOW_MS", "0")
-    database_path, socket_path = daemon_paths
-    daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
-    await daemon.start()
-    client = CatalogClient(socket_path)
-    request_id = new_request_id()
-    token = set_request_id(request_id)
-    try:
-        await client.call(
-            "auth.device.create.v2",
-            {"owner_id": 7, "token_id": "00000000-0000-4000-8000-000000000001", "device_id": "cinder", "token_hash": "a" * 64},
-        )
-    finally:
-        reset_request_id(token)
-        await client.close()
-        await daemon.close()
-    held = [line for line in json_lines() if line.get("event") == "catalogd_writer_held" and line["op"] == "create_device"]
-    assert held, "the writer-hold warning did not fire"
-    assert {line["request_id"] for line in held} == {request_id}
-    assert held[0]["op"] and "queue_wait_ms" in held[0] and "exec_ms" in held[0]
 
 
 def test_head_limit_warning_is_rate_limited_per_session_but_always_counted(caplog):

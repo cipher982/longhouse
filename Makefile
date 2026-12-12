@@ -512,9 +512,9 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
 	fi
 
-runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and Python parity suite
+runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and integration suite
 	cd runtime-host && cargo test --workspace --locked
-	cd server && TESTING=1 uv run --extra dev pytest tests_lite/test_rust_searchd_parity.py tests_lite/test_rust_catalog_reader_parity.py tests_lite/test_rust_runtime_inprocess.py -q
+	cd server && TESTING=1 uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q
 
 test-codex-console-warm-canary: ## @internal Real stock-Codex Console warm-path canary
 	@python3 scripts/build/generate_build_identity.py

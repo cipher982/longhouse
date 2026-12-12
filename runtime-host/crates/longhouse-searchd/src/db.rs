@@ -143,15 +143,32 @@ pub fn open_writer_database(path: &Path) -> Result<Connection> {
     }
 
     let mut corrupt = false;
-    let incompatible = match connect_writer(path) {
-        Ok(conn) => {
-            let inc = existing_store_is_incompatible(&conn);
-            drop(conn);
-            inc
+    let header_corrupt = match fs::File::open(path) {
+        Ok(mut f) => {
+            use std::io::Read;
+            let mut magic = [0u8; 16];
+            match f.read(&mut magic) {
+                Ok(0) => false,
+                Ok(n) => n < 16 || &magic != b"SQLite format 3\0",
+                Err(_) => true,
+            }
         }
-        Err(_) => {
-            corrupt = true;
-            true
+        Err(_) => false,
+    };
+    let incompatible = if header_corrupt {
+        corrupt = true;
+        true
+    } else {
+        match connect_writer(path) {
+            Ok(conn) => {
+                let inc = existing_store_is_incompatible(&conn);
+                drop(conn);
+                inc
+            }
+            Err(_) => {
+                corrupt = true;
+                true
+            }
         }
     };
 

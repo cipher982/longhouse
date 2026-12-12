@@ -34,8 +34,8 @@ from pydantic import Field
 from zerg.auth.caller import caller_principal
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
-from zerg.catalogd.store import SOURCE_RESUME_MAX_SOURCES
-from zerg.catalogd.store import storage_projectors_for_provider
+from zerg.catalogd.constants import SOURCE_RESUME_MAX_SOURCES
+from zerg.catalogd.constants import storage_projectors_for_provider
 from zerg.config import get_settings
 from zerg.dependencies.agents_auth import owner_id_from_caller
 from zerg.dependencies.agents_auth import require_single_tenant

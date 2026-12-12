@@ -1,23 +1,18 @@
-"""An empty search must say what it searched.
-
-A zero-hit answer is ambiguous on its own. An agent that receives only
-"0 results" has to guess why, and the cheap guess -- "this provider must not
-be indexed" -- produced a confident, false claim about a session that had
-simply never been ingested. Reporting the scope alongside the zero makes that
-guess unnecessary: an agent reading `providers: [claude, codex, ...]` cannot
-honestly conclude those providers are missing from the corpus.
-"""
+"""An empty search must say what it searched."""
 
 from __future__ import annotations
 
+import asyncio
+import sqlite3
+from pathlib import Path
 from uuid import uuid4
 
-from zerg.searchd.store import SearchStore
-from zerg.searchd.store import open_search_database
+from tests_lite.live_catalog_harness import RustSearchDaemon
+from zerg.catalogd.client import CatalogClient
 
 
 def _index_session(
-    connection,
+    connection: sqlite3.Connection,
     *,
     owner_id: str,
     provider: str,
@@ -36,88 +31,82 @@ def _index_session(
     )
 
 
+def _query_coverage(db_path: Path, seed_fn, *, owner_id: str) -> dict:
+    async def _run() -> dict:
+        sock_dir = Path("/tmp") / f"lhcov-{uuid4().hex[:10]}"
+        sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        sock = sock_dir / "searchd.sock"
+        daemon = RustSearchDaemon(database_path=db_path, socket_path=sock)
+        await daemon.start()
+        try:
+            conn = sqlite3.connect(str(db_path))
+            try:
+                seed_fn(conn)
+                conn.commit()
+            finally:
+                conn.close()
+            client = CatalogClient(sock)
+            try:
+                return await client.call("search.coverage.v2", {"owner_id": owner_id})
+            finally:
+                await client.close()
+        finally:
+            await daemon.close()
+            for child in sock_dir.iterdir():
+                child.unlink(missing_ok=True)
+            sock_dir.rmdir()
+
+    return asyncio.run(_run())
+
+
 def test_coverage_reports_indexed_scope(tmp_path):
-    connection = open_search_database(tmp_path / "search.db")
-    store = SearchStore(connection)
-    try:
-        _index_session(connection, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
-        _index_session(connection, owner_id="owner-1", provider="codex", started_at="2026-03-09T00:00:00+00:00")
-        _index_session(connection, owner_id="owner-1", provider="opencode", started_at="2026-02-01T00:00:00+00:00")
+    def seed(conn):
+        _index_session(conn, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
+        _index_session(conn, owner_id="owner-1", provider="codex", started_at="2026-03-09T00:00:00+00:00")
+        _index_session(conn, owner_id="owner-1", provider="opencode", started_at="2026-02-01T00:00:00+00:00")
 
-        coverage = store.search_coverage(owner_id="owner-1")
-
-        assert coverage["indexed_sessions"] == 3
-        # The corpus names the providers it holds, so "opencode is not indexed"
-        # is not a conclusion an agent can reach from an empty result.
-        assert coverage["providers"] == ["claude", "codex", "opencode"]
-        assert coverage["oldest_session_at"] == "2026-01-05T00:00:00+00:00"
-        assert coverage["newest_session_at"] == "2026-03-09T00:00:00+00:00"
-    finally:
-        connection.close()
+    coverage = _query_coverage(tmp_path / "search.db", seed, owner_id="owner-1")
+    assert coverage["indexed_sessions"] == 3
+    assert coverage["providers"] == ["claude", "codex", "opencode"]
+    assert coverage["oldest_session_at"] == "2026-01-05T00:00:00+00:00"
+    assert coverage["newest_session_at"] == "2026-03-09T00:00:00+00:00"
 
 
 def test_coverage_is_scoped_to_one_owner(tmp_path):
-    connection = open_search_database(tmp_path / "search.db")
-    store = SearchStore(connection)
-    try:
-        _index_session(connection, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
-        _index_session(connection, owner_id="owner-2", provider="cursor", started_at="2026-01-06T00:00:00+00:00")
+    def seed(conn):
+        _index_session(conn, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
+        _index_session(conn, owner_id="owner-2", provider="cursor", started_at="2026-01-06T00:00:00+00:00")
 
-        coverage = store.search_coverage(owner_id="owner-1")
-
-        assert coverage["indexed_sessions"] == 1
-        assert coverage["providers"] == ["claude"]
-    finally:
-        connection.close()
+    coverage = _query_coverage(tmp_path / "search.db", seed, owner_id="owner-1")
+    assert coverage["indexed_sessions"] == 1
+    assert coverage["providers"] == ["claude"]
 
 
 def test_store_payload_survives_the_response_model(tmp_path):
-    """searchd decorates results with `timing`; the model forbids extras.
-
-    Passing the raw RPC payload straight into MachineSearchCoverage raised
-    ValidationError, and the deliberately soft failure path turned that into
-    `coverage: null` on every empty search -- the exact silent-nothing this
-    feature exists to remove, reproduced one layer down. Pin the projection.
-    """
-
     from zerg.services.session_views import MachineSearchCoverage
 
-    connection = open_search_database(tmp_path / "search.db")
-    store = SearchStore(connection)
-    try:
-        _index_session(connection, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
-        raw = dict(store.search_coverage(owner_id="owner-1"))
-        # Whatever searchd adds around the payload must not reach the model.
-        raw["timing"] = {"admit_ms": 0.0, "sql_ms": 32.5}
+    def seed(conn):
+        _index_session(conn, owner_id="owner-1", provider="claude", started_at="2026-01-05T00:00:00+00:00")
 
-        projected = {
-            "indexed_sessions": raw.get("indexed_sessions", 0),
-            "expected_sessions": raw.get("indexed_sessions", 0),
-            "complete": True,
-            "lagging_sessions": 0,
-            "providers": raw.get("providers", []),
-            "oldest_session_at": raw.get("oldest_session_at"),
-            "newest_session_at": raw.get("newest_session_at"),
-        }
-        model = MachineSearchCoverage.model_validate(projected)
-
-        assert model.indexed_sessions == 1
-        assert model.providers == ["claude"]
-    finally:
-        connection.close()
+    raw = dict(_query_coverage(tmp_path / "search.db", seed, owner_id="owner-1"))
+    raw["timing"] = {"admit_ms": 0.0, "sql_ms": 32.5}
+    projected = {
+        "indexed_sessions": raw.get("indexed_sessions", 0),
+        "expected_sessions": raw.get("indexed_sessions", 0),
+        "complete": True,
+        "lagging_sessions": 0,
+        "providers": raw.get("providers", []),
+        "oldest_session_at": raw.get("oldest_session_at"),
+        "newest_session_at": raw.get("newest_session_at"),
+    }
+    model = MachineSearchCoverage.model_validate(projected)
+    assert model.indexed_sessions == 1
+    assert model.providers == ["claude"]
 
 
 def test_coverage_on_an_empty_corpus_is_honest_not_absent(tmp_path):
-    """Zero indexed sessions is a real answer, and distinct from 'unknown'."""
-
-    connection = open_search_database(tmp_path / "search.db")
-    store = SearchStore(connection)
-    try:
-        coverage = store.search_coverage(owner_id="owner-nobody")
-
-        assert coverage["indexed_sessions"] == 0
-        assert coverage["providers"] == []
-        assert coverage["oldest_session_at"] is None
-        assert coverage["newest_session_at"] is None
-    finally:
-        connection.close()
+    coverage = _query_coverage(tmp_path / "search.db", lambda _conn: None, owner_id="owner-nobody")
+    assert coverage["indexed_sessions"] == 0
+    assert coverage["providers"] == []
+    assert coverage["oldest_session_at"] is None
+    assert coverage["newest_session_at"] is None

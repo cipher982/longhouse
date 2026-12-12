@@ -137,7 +137,7 @@ SEEDED = (
 
 async def seed(database_path: Path, socket_path: Path) -> None:
     from zerg.catalogd.client import CatalogClient
-    from zerg.catalogd.server import CatalogDaemon
+    from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 
     daemon = CatalogDaemon(database_path=database_path, socket_path=socket_path)
     await daemon.start()

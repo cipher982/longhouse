@@ -30,7 +30,7 @@ from tests_lite.test_storage_v2_conversation_reset_alias import _InlineRenderPoo
 from tests_lite.test_storage_v2_conversation_reset_alias import _render_record
 from tests_lite.test_storage_v2_conversation_reset_alias import _seed_helm_session
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import get_settings
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_token

@@ -26,9 +26,10 @@ from uuid import uuid4
 import pytest
 
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
-from zerg.catalogd.store import SEARCH_REPROJECT_SETTLE
-from zerg.searchd.server import SearchDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
+from tests_lite.live_catalog_harness import RustSearchDaemon as SearchDaemon
+
+SEARCH_REPROJECT_SETTLE = timedelta(seconds=60)
 from zerg.services.search_v2_projector import SearchV2Projector
 from zerg.storage_v2.raw_objects import RawObjectSpec
 from zerg.storage_v2.raw_objects import RawRecord
@@ -713,13 +714,16 @@ async def test_an_append_pass_writes_wal_in_proportion_to_the_new_object(tmp_pat
         await daemon.start()
         client = CatalogClient(root / "search.sock", default_timeout_seconds=RPC_TIMEOUT_SECONDS)
         try:
-            writer = daemon._store.connection
-            # Keep every frame of a pass in the log so the file size counts them.
-            writer.execute("PRAGMA wal_autocheckpoint=0")
+            import sqlite3
+
             projector = SearchV2Projector(catalog=catalog, search=client, render_workers=_RenderReader(object_root), worker_id="wal")
 
             async def pass_frames() -> int:
-                writer.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn = sqlite3.connect(str(database))
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                finally:
+                    conn.close()
                 catalog.advance()
                 assert await projector.run_once(limit=1, now=now) == 1
                 return _wal_frames(database)

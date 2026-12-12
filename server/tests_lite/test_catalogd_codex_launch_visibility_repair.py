@@ -14,7 +14,7 @@ from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.machine_evidence import canonical_evidence_hash
 from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog

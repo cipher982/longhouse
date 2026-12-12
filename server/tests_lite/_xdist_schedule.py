@@ -27,9 +27,7 @@ _WEIGHTS = dict(_HEAVY_FILE_WEIGHTS)
 _LONGEST_TEST_SECONDS = {
     "tests_lite/test_pi_family_turn_oracle.py": 19.0,
     "tests_lite/test_pi_family_helm_fake_lifecycle.py": 15.0,
-    "tests_lite/test_catalogd_reader.py": 13.0,
     "tests_lite/test_catalogd_supervisor.py": 12.0,
-    "tests_lite/test_timeline_statement_cache.py": 11.0,
 }
 
 

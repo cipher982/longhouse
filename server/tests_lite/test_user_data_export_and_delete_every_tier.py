@@ -30,11 +30,11 @@ from tests_lite.test_user_data_deletion import _commit_media
 from tests_lite.test_user_data_deletion import _commit_params
 from tests_lite.test_user_data_deletion import _write_media
 from zerg.catalogd.client import CatalogClient
-from zerg.catalogd.server import CatalogDaemon
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.embedding_space import ACTIVE_EMBEDDING_DIMS
 from zerg.embedding_space import ACTIVE_EMBEDDING_MODEL
-from zerg.searchd.server import SearchDaemon
-from zerg.searchd.store import object_set_hash
+from tests_lite.live_catalog_harness import RustSearchDaemon as SearchDaemon
+from zerg.searchd.constants import object_set_hash
 from zerg.services import data_export
 from zerg.services.data_deletion import delete_account_data
 from zerg.services.data_deletion import delete_session_data

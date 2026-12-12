@@ -104,10 +104,10 @@ async def test_apply_repairs_real_catalog_once_without_rewriting_render(tmp_path
     from pathlib import Path
 
     from zerg.catalogd.client import CatalogClient
-    from zerg.catalogd.server import CatalogDaemon
+    from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 
-    from tests_lite.test_catalogd_storage_v2 import _raw_params
-    from tests_lite.test_catalogd_storage_v2 import _render_manifest
+    from tests_lite._storage_v2_helpers import _raw_params
+    from tests_lite._storage_v2_helpers import _render_manifest
 
     with tempfile.TemporaryDirectory(prefix="lh-count-", dir="/tmp") as sockets:
         database, socket = tmp_path / "catalog.db", Path(sockets) / "catalog.sock"

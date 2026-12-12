@@ -33,9 +33,9 @@ from uuid import uuid4
 
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
-from zerg.catalogd.store_mixins.render_shadow import RETRIED_OUTCOMES
-from zerg.catalogd.store_mixins.render_shadow import REVISION_BOUND_OUTCOMES
-from zerg.catalogd.store_mixins.render_shadow import UNWITNESSED_OUTCOMES
+from zerg.catalogd.constants import RETRIED_OUTCOMES
+from zerg.catalogd.constants import REVISION_BOUND_OUTCOMES
+from zerg.catalogd.constants import UNWITNESSED_OUTCOMES
 from zerg.services.claude_channel_text import strip_claude_channel_wrapper
 from zerg.services.derived_witness import DERIVED_WITNESS_PROVIDERS
 from zerg.services.derived_witness import ProbeFailed
