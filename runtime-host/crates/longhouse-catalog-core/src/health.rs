@@ -221,6 +221,69 @@ pub fn project_machine_health_raw_json(raw_json: Option<&str>) -> String {
     encoded
 }
 
+/// Mirrors `zerg.catalogd.store_mixins._common.runtime_failure_facts`:
+/// Converts hook-reported `provider_failures` in `runtime_meta_json` into `step.api_error` facts.
+pub fn runtime_failure_facts(runtime_meta: Option<&str>) -> Vec<Value> {
+    let Some(raw) = runtime_meta else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(failures) = parsed.get("provider_failures").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut facts = Vec::new();
+    for failure in failures {
+        let Some(obj) = failure.as_object() else {
+            continue;
+        };
+        let Some(at_val) = obj.get("at") else {
+            continue;
+        };
+        if at_val.is_null() || at_val.as_str() == Some("") {
+            continue;
+        }
+        let Some(err_val) = obj.get("error") else {
+            continue;
+        };
+        if err_val.is_null() || err_val.as_str() == Some("") {
+            continue;
+        }
+        let mut payload = serde_json::Map::new();
+        for key in ["error", "details", "error_type"] {
+            if let Some(v) = obj.get(key) {
+                let truthy = match v {
+                    Value::Null => false,
+                    Value::Bool(b) => *b,
+                    Value::String(s) => !s.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Object(m) => !m.is_empty(),
+                    Value::Number(n) => n.as_i64() != Some(0) && n.as_f64() != Some(0.0),
+                };
+                if truthy {
+                    payload.insert(key.to_string(), v.clone());
+                }
+            }
+        }
+        payload.insert("terminal".to_string(), Value::Bool(true));
+        payload.insert("source".to_string(), Value::String("hook".to_string()));
+        let at_str = match at_val {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        facts.push(json!({
+            "kind": "step.api_error",
+            "at": at_str,
+            "source_epoch": "hook",
+            "source_position": Value::Null,
+            "payload": Value::Object(payload),
+            "commit_seq": "0",
+        }));
+    }
+    facts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

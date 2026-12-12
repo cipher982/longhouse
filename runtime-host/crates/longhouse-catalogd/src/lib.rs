@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! `longhouse-catalogd` library exports for in-process embedding (Phase 3 `longhouse-runtime`)
 //! and standalone CLI execution (`longhouse-catalogd --reader` / `--writer`).
 
@@ -20,6 +22,7 @@ pub mod store_ops_admin;
 pub mod store_projectors;
 pub mod store_reads_extra;
 pub mod store_storage_maint;
+pub mod store_storage_reads;
 pub mod store_storage_writes;
 pub mod store_title_dep;
 pub mod store_transcript;

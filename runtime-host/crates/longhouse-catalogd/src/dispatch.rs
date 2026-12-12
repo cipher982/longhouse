@@ -1865,6 +1865,264 @@ pub fn dispatch_reader_request(
             )
         }
 
+        "storage.session.read.v2" => {
+            let Some(map) = request.params.as_object() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.session.read.v2 requires session_id",
+                    false,
+                    None,
+                );
+            };
+            let keys_ok = (map.len() == 1 && map.contains_key("session_id"))
+                || (map.len() == 2 && map.contains_key("session_id") && map.contains_key("scope"));
+            if !keys_ok {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.session.read.v2 requires session_id",
+                    false,
+                    None,
+                );
+            }
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let scope = match map.get("scope") {
+                None => "page",
+                Some(v) => match v.as_str() {
+                    Some(s @ ("page" | "header" | "session")) => s,
+                    _ => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "scope must be page, header or session",
+                            false,
+                            None,
+                        );
+                    }
+                },
+            };
+            store.read_storage_session(&session_id, scope, deadline_mono_ns)
+        }
+
+        "storage.session.timeline.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &[
+                    "before_last_activity_at",
+                    "before_session_id",
+                    "include_test",
+                    "limit",
+                    "owner_id",
+                    "project",
+                    "provider",
+                ],
+                "storage.session.timeline.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(owner_id) = is_bounded_nonempty_str(&map["owner_id"], 64) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "owner_id must be a bounded non-empty string",
+                    false,
+                    None,
+                );
+            };
+            let bt_null = map["before_last_activity_at"].is_null();
+            let bsid_null = map["before_session_id"].is_null();
+            if bt_null != bsid_null {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_cursor",
+                    "timeline cursor fields must both be null or both be set",
+                    false,
+                    None,
+                );
+            }
+            let before_time = if bt_null {
+                None
+            } else {
+                match map["before_last_activity_at"]
+                    .as_str()
+                    .and_then(longhouse_catalog_core::time::parse_sqlite_utc)
+                {
+                    Some(dt) => Some(dt),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_cursor",
+                            "before_last_activity_at must be a valid ISO 8601 timestamp",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let before_sid = if bsid_null {
+                None
+            } else {
+                match canonical_uuid(&map["before_session_id"], "before_session_id") {
+                    Ok(v) => Some(v),
+                    Err(e) => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_cursor",
+                            e.message,
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let project = if map["project"].is_null() {
+                None
+            } else {
+                match is_bounded_nonempty_str(&map["project"], 255) {
+                    Some(s) => Some(s),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "project must be null or a bounded non-empty string",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let provider = if map["provider"].is_null() {
+                None
+            } else {
+                match is_bounded_nonempty_str(&map["provider"], 32) {
+                    Some(s) => Some(s),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "provider must be null or a bounded non-empty string",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let Some(include_test) = map["include_test"].as_bool() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "include_test/limit are invalid",
+                    false,
+                    None,
+                );
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                100,
+                "include_test/limit are invalid",
+            ) {
+                Ok(v) => v as usize,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_storage_sessions(
+                owner_id,
+                before_time,
+                before_sid.as_deref(),
+                project,
+                provider,
+                include_test,
+                limit,
+                deadline_mono_ns,
+            )
+        }
+
+        "tenant.funnel.facts.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id"],
+                "tenant.funnel.facts.read.v2 requires a numeric owner_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(owner_s) = map["owner_id"].as_str() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "tenant.funnel.facts.read.v2 requires a numeric owner_id",
+                    false,
+                    None,
+                );
+            };
+            if owner_s.is_empty()
+                || owner_s.len() > 18
+                || !owner_s.bytes().all(|b| b.is_ascii_digit())
+            {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "tenant.funnel.facts.read.v2 requires a numeric owner_id",
+                    false,
+                    None,
+                );
+            }
+            store.read_tenant_funnel_facts(owner_s, deadline_mono_ns)
+        }
+
+        "machine.models.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["device_id", "limit", "owner_id"],
+                "machine.models.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(device_id) = map["device_id"].as_str() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "device_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            };
+            if device_id.is_empty() || device_id.len() > 255 {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "device_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            }
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                50,
+                "limit must be an integer from 1 through 50",
+            ) {
+                Ok(v) => v as usize,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_machine_models(owner_id, device_id, limit, deadline_mono_ns)
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

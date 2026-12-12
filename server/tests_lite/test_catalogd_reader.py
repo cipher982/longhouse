@@ -222,6 +222,18 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         },
         "notification.presence.visible.read.v2": {"owner_id": 42, "threshold": now_iso},
         "storage.health.v2": {"owner_id": "42"},
+        "storage.session.read.v2": {"session_id": session_id, "scope": "page"},
+        "storage.session.timeline.list.v2": {
+            "owner_id": "42",
+            "before_last_activity_at": None,
+            "before_session_id": None,
+            "project": None,
+            "provider": None,
+            "include_test": False,
+            "limit": 10,
+        },
+        "tenant.funnel.facts.read.v2": {"owner_id": "42"},
+        "machine.models.list.v2": {"owner_id": 42, "device_id": "mac", "limit": 10},
     }
 
 

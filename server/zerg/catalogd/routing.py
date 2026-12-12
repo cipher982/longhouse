@@ -69,5 +69,10 @@ READER_METHODS = frozenset(
         "machine.health.list.v2",
         "notification.presence.visible.read.v2",
         "storage.health.v2",
+        # Hot storage session read/timeline, funnel facts & machine models
+        "storage.session.read.v2",
+        "storage.session.timeline.list.v2",
+        "tenant.funnel.facts.read.v2",
+        "machine.models.list.v2",
     }
 )
