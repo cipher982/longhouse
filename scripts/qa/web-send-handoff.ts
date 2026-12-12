@@ -113,6 +113,14 @@ const INIT_SCRIPT = `
   let ingestAt = null;
   let sent = 0;
   let wasEmpty = false;
+  // A send is the composer going from text to empty. Playwright can fill it
+  // and press Enter between two animation frames, so no sampled frame sees the
+  // text and the send goes uncounted (2026-12-12: identical_text_twice's second
+  // send read as a duplicate row). The input event records the text instead.
+  window.addEventListener("input", (event) => {
+    const target = event.target;
+    if (target instanceof HTMLTextAreaElement && target.closest(".session-chat-composer") && target.value.trim() !== "") wasEmpty = false;
+  }, true);
   const label = (el) => (el ? el.textContent.replace(/\\s+/g, " ").trim() : "");
   // The header without its delivery status and actions: the status word is
   // meant to change ("Sending…", "Delivered", then gone); the rest is the row's shape.

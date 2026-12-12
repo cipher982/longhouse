@@ -50,6 +50,11 @@ FILTER_PLANS: dict[str, FilterPlan] = {
     ),
     "frontend": FilterPlan(("ubuntu-24.04-arm",), ("make test-frontend",)),
     "engine": FilterPlan(("ubuntu-24.04-arm",), ("make test-engine",)),
+    "runtime_host": FilterPlan(
+        ("ubuntu-24.04-arm",),
+        ("make runtime-host-test",),
+        "Runtime-host Rust workspace tests plus the Rust/Python parity suite (CI job Runtime Host (Rust) tests & parity).",
+    ),
     "schemas": FilterPlan(
         ("ubuntu-24.04-arm",),
         ("make validate",),
