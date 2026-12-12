@@ -14,6 +14,7 @@ pub mod launch;
 pub mod models;
 pub mod paging;
 pub mod provider_facts;
+pub mod render_projection;
 pub mod schema_fence;
 pub mod session_views;
 pub mod time;

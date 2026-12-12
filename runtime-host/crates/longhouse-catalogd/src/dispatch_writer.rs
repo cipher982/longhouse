@@ -12,7 +12,7 @@ use longhouse_catalog_core::validation::{
 use longhouse_catalog_core::writer_policy::{
     is_valid_revision, is_valid_shadow_outcome, WriterLane,
 };
-use longhouse_catalog_core::{CATALOG_SCHEMA_GENERATION, CATALOG_SCHEMA_VERSION, is_reader_method};
+use longhouse_catalog_core::{is_reader_method, CATALOG_SCHEMA_GENERATION, CATALOG_SCHEMA_VERSION};
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -27,12 +27,13 @@ use crate::dispatch_control_ops::try_dispatch_control_ops_request;
 use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
 use crate::dispatch_inputs::try_dispatch_inputs_request;
 use crate::dispatch_interactions::try_dispatch_interactions_request;
-use crate::dispatch_session_views::try_dispatch_session_views_write;
-use crate::dispatch_timeline::try_dispatch_timeline_writer;
 use crate::dispatch_launch_facts::try_dispatch_launch_facts_request;
 use crate::dispatch_ops_admin::try_dispatch_ops_admin_request;
+use crate::dispatch_render_repair::try_dispatch_render_repair_request;
+use crate::dispatch_session_views::try_dispatch_session_views_write;
 use crate::dispatch_storage_maint::try_dispatch_storage_maint_request;
 use crate::dispatch_storage_writes::try_dispatch_storage_writes_request;
+use crate::dispatch_timeline::try_dispatch_timeline_writer;
 use crate::dispatch_title_dep::try_dispatch_title_dep_request;
 use crate::dispatch_visibility_ws::try_dispatch_visibility_ws_request;
 use crate::store::{CatalogReadStore, StoreError};
@@ -138,12 +139,18 @@ fn require_revision(params: &Map<String, Value>, field: &str) -> Result<i64, Str
         .and_then(|v| if v.is_i64() { v.as_i64() } else { None })
         .ok_or_else(|| format!("{field} must be a non-negative signed 64-bit integer"))?;
     if !is_valid_revision(val) {
-        return Err(format!("{field} must be a non-negative signed 64-bit integer"));
+        return Err(format!(
+            "{field} must be a non-negative signed 64-bit integer"
+        ));
     }
     Ok(val)
 }
 
-fn require_bounded_text(params: &Map<String, Value>, field: &str, max_len: usize) -> Result<String, String> {
+fn require_bounded_text(
+    params: &Map<String, Value>,
+    field: &str,
+    max_len: usize,
+) -> Result<String, String> {
     let val = params
         .get(field)
         .ok_or_else(|| format!("{field} must be a non-empty string"))?;
@@ -291,7 +298,9 @@ pub async fn dispatch_writer_request(
         };
     }
 
-    if let Some(resp) = try_dispatch_accounts_request(Arc::clone(&ctx), &request, deadline_mono_ns).await {
+    if let Some(resp) =
+        try_dispatch_accounts_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
         return resp;
     }
     if let Some(resp) =
@@ -356,6 +365,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_timeline_writer(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_render_repair_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }
@@ -445,7 +459,10 @@ async fn handle_advance_projector_state(
     };
 
     if result.get("session_deleted").and_then(|v| v.as_bool()) == Some(true) {
-        let del_rev = result.get("deletion_revision").cloned().unwrap_or(Value::Null);
+        let del_rev = result
+            .get("deletion_revision")
+            .cloned()
+            .unwrap_or(Value::Null);
         return error_response_with_details(
             id,
             "session_deleted",
@@ -823,13 +840,31 @@ async fn handle_requeue_projector_states(
     let mut seen = HashSet::with_capacity(raw_ids.len());
     for item in raw_ids {
         let Some(s) = item.as_str() else {
-            return error_response(id, "invalid_request", "session_ids must be canonical UUIDs", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "session_ids must be canonical UUIDs",
+                false,
+                None,
+            );
         };
         if !is_canonical_uuid(s) {
-            return error_response(id, "invalid_request", "session_ids must be canonical UUIDs", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "session_ids must be canonical UUIDs",
+                false,
+                None,
+            );
         }
         if !seen.insert(s.to_string()) {
-            return error_response(id, "invalid_request", "session_ids must be unique", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "session_ids must be unique",
+                false,
+                None,
+            );
         }
         session_ids.push(s.to_string());
     }
@@ -964,39 +999,107 @@ async fn handle_record_render_shadow(
             );
         };
         let Some(envelope_id) = obj.get("envelope_id").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         let Some(session_id) = obj.get("session_id").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         let Some(provider) = obj.get("provider").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         let Some(source_epoch) = obj.get("source_epoch").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
-        let Some(range_start) = obj.get("range_start").and_then(|v| if v.is_i64() { v.as_i64() } else { None }) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+        let Some(range_start) =
+            obj.get("range_start")
+                .and_then(|v| if v.is_i64() { v.as_i64() } else { None })
+        else {
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         let Some(outcome) = obj.get("outcome").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         if !is_valid_shadow_outcome(outcome) {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         }
-        let Some(normalizer_revision) = obj.get("normalizer_revision").and_then(|v| v.as_str()) else {
-            return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None);
+        let Some(normalizer_revision) = obj.get("normalizer_revision").and_then(|v| v.as_str())
+        else {
+            return error_response(
+                id,
+                "invalid_request",
+                "render.shadow.record.v2 results are invalid",
+                false,
+                None,
+            );
         };
         let elapsed_us = match obj.get("elapsed_us") {
             None | Some(Value::Null) => None,
             Some(v) if v.is_i64() => v.as_i64(),
-            _ => return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None),
+            _ => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "render.shadow.record.v2 results are invalid",
+                    false,
+                    None,
+                )
+            }
         };
         let detail = match obj.get("detail") {
             None | Some(Value::Null) => None,
             Some(v) => match v.as_str() {
                 Some(s) => Some(s.to_string()),
-                None => return error_response(id, "invalid_request", "render.shadow.record.v2 results are invalid", false, None),
+                None => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "render.shadow.record.v2 results are invalid",
+                        false,
+                        None,
+                    )
+                }
             },
         };
         rows.push(ShadowEnvelopeRow {

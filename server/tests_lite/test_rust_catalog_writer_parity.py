@@ -3637,7 +3637,7 @@ def test_rust_catalog_writer_launch_facts_w8h_parity(tmp_path: Path) -> None:
     initialize_catalog_schema(engine)
     engine.dispose()
 
-    now = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    now = datetime.now(UTC).replace(microsecond=0)
     now_naive = now.replace(tzinfo=None)
     now_iso = now.isoformat().replace("+00:00", "Z")
     exp_iso = (now + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
@@ -5221,3 +5221,310 @@ def test_rust_catalog_writer_timeline_w8jc_parity(tmp_path: Path):
             rs_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             rs_proc.kill()
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_render_repair_w8ka_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8k-a: storage.render.host_commit.v2,
+    storage.session.semantic_projection.repair.v2, and
+    storage.session.render_generation.restore.v2."""
+    import hashlib
+    import sqlite3
+    from tests_lite.test_catalogd_storage_v2 import _epoch_params, _raw_params, _render_manifest
+
+    base_db = tmp_path / "base_w8ka.db"
+    sock_dir = Path("/tmp") / f"lhcd-w8ka-{uuid4().hex[:8]}"
+    sock_dir.mkdir(mode=0o700)
+    seed_sock = sock_dir / "s.sock"
+
+    now = datetime(2026, 12, 12, 4, 30, 0, tzinfo=UTC)
+    epoch_1 = uuid4()
+    sid_1 = uuid4()
+    gen_1 = uuid4()
+    gen_host = uuid4()
+    gen_host_empty = uuid4()
+
+    # Session 2 for restore: legacy generation superseded by native, then native superseded by replacement_session
+    epoch_leg = uuid4()
+    epoch_nat = uuid4()
+    epoch_rep = uuid4()
+    sid_2 = uuid4()
+    sid_2_rep = uuid4()
+    gen_leg = uuid4()
+    gen_nat = uuid4()
+    gen_rep = uuid4()
+
+    async def seed_base() -> tuple[str, dict]:
+        daemon = CatalogDaemon(
+            database_path=base_db,
+            socket_path=seed_sock,
+            checkpoint_interval_seconds=0.0,
+            runtime_boot_id="boot-w8ka-seed",
+        )
+        await daemon.start()
+        client = CatalogClient(seed_sock)
+        try:
+            # Seed session 1 with 1 raw envelope + 1 render object in gen_1
+            await client.call(
+                "storage.source_epoch.open.v2",
+                _epoch_params(epoch=epoch_1, opened_at=now + timedelta(seconds=1), provider="claude"),
+            )
+            raw_1 = _raw_params(
+                epoch=epoch_1,
+                session_id=sid_1,
+                start=0,
+                end=12,
+                records=(b'{"type":"user","text":"hello"}\n',),
+                sealed_at=now + timedelta(seconds=1),
+                provider="claude",
+            )
+            rm_1 = _render_manifest(gen_1, seed=b"s1-render-1", position=0, source_epoch=epoch_1, provider="claude")
+            raw_1.update(render_state="ready", render_manifest=rm_1, projectors=["search-v2"])
+            await client.call("storage.raw_object.commit.v2", raw_1)
+            env_1 = raw_1["envelope_id"]
+
+            # Seed session 2 for render_generation.restore:
+            # First commit a legacy (non-native) envelope + gen_leg, then a native replacement + gen_rep
+            raw_leg = _raw_params(
+                epoch=epoch_leg,
+                session_id=sid_2,
+                start=0,
+                end=10,
+                records=(b'{"type":"user","text":"legacy"}\n',),
+                sealed_at=now + timedelta(seconds=1),
+                opaque_source_id="legacy-source-lines",
+                provider="claude",
+            )
+            rm_leg = _render_manifest(
+                gen_leg,
+                seed=b"s2-legacy-render",
+                position=0,
+                opaque_source_id="legacy-source-lines",
+                source_epoch=epoch_leg,
+                provider="claude",
+            )
+            rm_leg["parser_revision"] = "legacy-normalized-v1"
+            raw_leg.update(provenance_kind="legacy_source_lines", render_state="ready", render_manifest=rm_leg, projectors=["search-v2"])
+            await client.call("storage.raw_object.commit.v2", raw_leg)
+
+            raw_nat = _raw_params(
+                epoch=epoch_nat,
+                session_id=sid_2,
+                start=0,
+                end=10,
+                records=(b'{"type":"user","text":"native"}\n',),
+                sealed_at=now + timedelta(seconds=2),
+                opaque_source_id="history2.jsonl",
+                provider="claude",
+            )
+            rm_nat = _render_manifest(
+                gen_nat,
+                seed=b"s2-native-render",
+                position=0,
+                opaque_source_id="history2.jsonl",
+                source_epoch=epoch_nat,
+                provider="claude",
+            )
+            raw_nat.update(render_state="ready", render_manifest=rm_nat, projectors=["search-v2"])
+            await client.call("storage.raw_object.commit.v2", raw_nat)
+
+            raw_rep = _raw_params(
+                epoch=epoch_rep,
+                predecessor=epoch_nat,
+                session_id=sid_2_rep,
+                start=0,
+                end=10,
+                records=(b'{"type":"user","text":"native"}\n',),
+                sealed_at=now + timedelta(seconds=3),
+                opaque_source_id="history2.jsonl",
+                provider="claude",
+            )
+            rm_rep = _render_manifest(
+                gen_rep,
+                seed=b"s2-replacement-render",
+                position=0,
+                opaque_source_id="history2.jsonl",
+                source_epoch=epoch_rep,
+                provider="claude",
+            )
+            raw_rep.update(render_state="ready", render_manifest=rm_rep, projectors=["search-v2"])
+            await client.call("storage.raw_object.commit.v2", raw_rep)
+
+            return env_1, rm_1
+        finally:
+            await client.close()
+            await daemon.close()
+
+    env_1, rm_1 = asyncio.run(seed_base())
+
+    py_db = tmp_path / "py_w8ka.db"
+    rs_db = tmp_path / "rs_w8ka.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = sock_dir / "p.sock"
+    rs_sock = sock_dir / "r.sock"
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8ka-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8ka-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                # 1a. storage.render.host_commit.v2 with empty objects -> does not promote
+                py_empty, rs_empty = await call_both(
+                    "storage.render.host_commit.v2",
+                    {
+                        "session_id": str(sid_1),
+                        "generation_id": str(gen_host_empty),
+                        "parser_revision": "engine-parser-v9",
+                        "ordering_revision": "semantic-order-v2",
+                        "objects": [],
+                        "promote": True,
+                    },
+                )
+                assert py_empty == rs_empty
+                assert rs_empty["current"] is False
+
+                # 1b. storage.render.host_commit.v2 covering env_1 -> promotes gen_host
+                host_obj_hash = hashlib.sha256(b"host-render-obj-1").hexdigest()
+                host_commit_req = {
+                    "session_id": str(sid_1),
+                    "generation_id": str(gen_host),
+                    "parser_revision": "engine-parser-v10",
+                    "ordering_revision": "semantic-order-v2",
+                    "promote": True,
+                    "objects": [
+                        {
+                            "source_envelope_id": env_1,
+                            "object_id": host_obj_hash,
+                            "object_hash": host_obj_hash,
+                            "payload_hash": hashlib.sha256(b"host-payload-1").hexdigest(),
+                            "object_path": f"render/v2/{host_obj_hash[:2]}/{host_obj_hash}.zst",
+                            "uncompressed_size": 140,
+                            "compressed_size": 95,
+                            "event_count": 2,
+                            "first_order_key": rm_1["first_order_key"],
+                            "last_order_key": rm_1["last_order_key"],
+                            "user_messages": 1,
+                            "assistant_messages": 1,
+                            "tool_calls": 2,
+                            "first_user_message_preview": "Host rendered prompt",
+                            "first_user_message_title_source": "Host rendered prompt",
+                            "last_visible_text_preview": "Host rendered answer",
+                            "semantic_projection_version": 1,
+                            "abandoned_events": 0,
+                            "render_source": "host",
+                        }
+                    ],
+                }
+                py_hc, rs_hc = await call_both("storage.render.host_commit.v2", host_commit_req)
+                assert py_hc == rs_hc
+                assert rs_hc["current"] is True
+
+                # Duplicate replay is idempotent
+                py_hc2, rs_hc2 = await call_both("storage.render.host_commit.v2", host_commit_req)
+                assert py_hc2 == rs_hc2
+
+                # 2. storage.session.semantic_projection.repair.v2
+                repair_req = {
+                    "session_id": str(sid_1),
+                    "owner_id": "42",
+                    "generation_id": str(gen_host),
+                    "objects": [
+                        {
+                            "object_id": host_obj_hash,
+                            "event_count": 2,
+                            "abandoned_events": 1,
+                            "user_messages": 1,
+                            "assistant_messages": 1,
+                            "tool_calls": 3,
+                            "first_user_message_preview": "Repaired prompt preview",
+                            "first_user_message_title_source": "Repaired prompt preview",
+                            "last_visible_text_preview": "Repaired assistant preview",
+                            "semantic_projection_version": 2,
+                        }
+                    ],
+                    "observed_at": (now + timedelta(seconds=10)).isoformat(),
+                }
+                py_rep, rs_rep = await call_both("storage.session.semantic_projection.repair.v2", repair_req)
+                assert py_rep == rs_rep
+                assert rs_rep["complete"] is True
+                assert rs_rep["session"]["tool_calls"] == 3
+
+                # 3a. storage.session.render_generation.restore.v2 -> restore gen_leg
+                restore_req = {
+                    "session_id": str(sid_2),
+                    "generation_id": str(gen_leg),
+                    "observed_at": (now + timedelta(seconds=12)).isoformat(),
+                }
+                py_res, rs_res = await call_both("storage.session.render_generation.restore.v2", restore_req)
+                assert py_res == rs_res
+                assert rs_res["changed"] is True
+
+                # 3b. Replay restore -> already_current
+                py_res2, rs_res2 = await call_both("storage.session.render_generation.restore.v2", restore_req)
+                assert py_res2 == rs_res2
+                assert rs_res2["already_current"] is True
+
+                # 3c. Conflict when restoring another generation while current is durable
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call(
+                            "storage.session.render_generation.restore.v2",
+                            {
+                                "session_id": str(sid_2),
+                                "generation_id": str(gen_nat),
+                                "observed_at": (now + timedelta(seconds=14)).isoformat(),
+                            },
+                        )
+                    assert exc_info.value.code == "conflict"
+                    assert exc_info.value.details == {"reason": "current_generation_still_durable"}
+
+                # Compare final storage.session.read.v2 for both sessions
+                for sid in (str(sid_1), str(sid_2)):
+                    py_s, rs_s = await call_both("storage.session.read.v2", {"session_id": sid})
+                    py_s.pop("observed_at", None)
+                    rs_s.pop("observed_at", None)
+                    assert py_s == rs_s
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
+        shutil.rmtree(sock_dir, ignore_errors=True)
