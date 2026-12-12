@@ -18,6 +18,7 @@ pub mod provider_facts;
 pub mod render_projection;
 pub mod schema_fence;
 pub mod session_views;
+pub mod state_reducer;
 pub mod time;
 pub mod timeline;
 pub mod title;

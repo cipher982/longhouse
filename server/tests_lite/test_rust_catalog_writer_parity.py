@@ -5778,3 +5778,314 @@ def test_rust_catalog_writer_raw_commit_w8kb1_parity(tmp_path: Path) -> None:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_heartbeat_w8kb2a_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8k-b2-a: machine.heartbeat.apply.v2 (stamp insert, managed lease
+    upsert & missing reconciliation, schema-v3 shadow reducer for activity/control/continuation,
+    exact replay, and idempotency conflict)."""
+    import hashlib
+    import json
+    import sqlite3
+    from zerg.machine_evidence import canonical_evidence_hash
+
+    base_db = tmp_path / "base_w8kb2a.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    now_naive = now.replace(tzinfo=None).isoformat(sep=" ")
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    valid_iso = (now + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+
+    sid = str(uuid4())
+    tid = str(uuid4())
+    rid = str(uuid4())
+    conn_uuid = str(uuid4())
+    lease_gen = str(uuid4())
+
+    c = sqlite3.connect(str(base_db))
+    try:
+        c.execute(
+            """INSERT INTO live_session_catalog (
+                session_id, provider, environment, project, device_id, device_name,
+                cwd, started_at, last_activity_at, user_messages, assistant_messages, tool_calls,
+                primary_thread_id, origin_kind, created_at, updated_at
+            ) VALUES (?, 'claude', 'development', 'zerg', 'cinder', 'cinder',
+                      '/repo/zerg', ?, ?, 1, 1, 0, ?, 'helm', ?, ?)""",
+            (sid, now_naive, now_naive, tid, now_naive, now_naive),
+        )
+        c.execute(
+            """INSERT INTO live_session_threads (
+                id, session_id, provider, device_id, cwd, branch_kind, is_primary, created_at, updated_at
+            ) VALUES (?, ?, 'claude', 'cinder', '/repo/zerg', 'root', 1, ?, ?)""",
+            (tid, sid, now_naive, now_naive),
+        )
+        c.execute(
+            """INSERT INTO live_session_runs (
+                id, thread_id, provider, host_id, started_at
+            ) VALUES (?, ?, 'claude', 'cinder', ?)""",
+            (rid, tid, now_naive),
+        )
+        c.execute(
+            """INSERT INTO live_session_connections (
+                run_id, control_plane, acquisition_kind, device_id, state,
+                can_send_input, can_interrupt, can_terminate, can_tail_output, can_resume,
+                acquired_at, last_health_at
+            ) VALUES (?, 'claude_channel_bridge', 'managed_launch', 'cinder', 'attached', 1, 1, 1, 0, 0, ?, ?)""",
+            (rid, now_naive, now_naive),
+        )
+        c.commit()
+    finally:
+        c.close()
+
+    py_db = tmp_path / "py_w8kb2a.db"
+    rs_db = tmp_path / "rs_w8kb2a.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    sock_dir = Path("/tmp") / f"lhcd-w8kb2a-{uuid4().hex[:8]}"
+    sock_dir.mkdir(mode=0o700)
+    py_sock = sock_dir / "p.sock"
+    rs_sock = sock_dir / "r.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8kb2a-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8kb2a-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def make_hb(received_iso: str, digest: str, spool_pending: int = 0) -> dict:
+                    return {
+                        "device_id": "cinder",
+                        "received_at": received_iso,
+                        "version": "0.1.0",
+                        "last_ship_at": now_iso,
+                        "last_ship_attempt_at": now_iso,
+                        "last_ship_result": "ok",
+                        "last_ship_latency_ms": 12,
+                        "last_ship_http_status": 200,
+                        "spool_pending": spool_pending,
+                        "spool_dead": 0,
+                        "parse_errors_1h": 0,
+                        "ship_attempts_1h": 5,
+                        "ship_successes_1h": 5,
+                        "ship_rate_limited_1h": 0,
+                        "ship_server_errors_1h": 0,
+                        "ship_payload_rejections_1h": 0,
+                        "ship_payload_too_large_1h": 0,
+                        "ship_retryable_client_errors_1h": 0,
+                        "ship_connect_errors_1h": 0,
+                        "ship_latency_p50_ms_1h": 10,
+                        "ship_latency_p95_ms_1h": 25,
+                        "disk_free_bytes": 10_000_000_000,
+                        "is_offline": 0,
+                        "raw_json": "{}",
+                        "sessions_digest": digest,
+                        "sessions_sequence": 1,
+                    }
+
+                act_fact = {
+                    "authority_class": "provider_runtime",
+                    "provider": "claude",
+                    "session_id": sid,
+                    "run_id": rid,
+                    "kind": "running",
+                    "raw_kind": "tool_running",
+                    "tool_name": "Bash",
+                    "source": "claude_hook",
+                    "observed_at": now_iso,
+                    "valid_until": valid_iso,
+                }
+                ctrl_fact = {
+                    "authority_class": "provider_control",
+                    "provider": "claude",
+                    "session_id": sid,
+                    "run_id": rid,
+                    "connection_id": conn_uuid,
+                    "lease_generation": lease_gen,
+                    "state": "attached",
+                    "lease_ttl_ms": 600_000,
+                    "terminal_attached": True,
+                    "granted_operations": ["interrupt", "send_input", "terminate"],
+                    "source": "claude_channel_scan",
+                    "observed_at": now_iso,
+                }
+                cont_fact = {
+                    "authority_class": "retained_launch_contract",
+                    "provider": "claude",
+                    "session_id": sid,
+                    "contract_state": "valid",
+                    "provider_session_id": "native-claude-hb-1",
+                    "cwd": "/repo/zerg",
+                    "unavailable_reason": None,
+                    "source": "claude_channel_scan",
+                    "observed_at": now_iso,
+                    "valid_until": valid_iso,
+                }
+                evidence = {
+                    "schema_version": 3,
+                    "activity": [act_fact],
+                    "control": [ctrl_fact],
+                    "continuation": [cont_fact],
+                    "identities": [
+                        {
+                            "fact_family": "activity",
+                            "fact_index": 0,
+                            "subject_key": f"run:{rid}",
+                            "source": "claude_hook",
+                            "source_epoch": rid,
+                            "source_seq": None,
+                            "sequenced": False,
+                            "dedupe_key": hashlib.sha256(b"act-0").hexdigest(),
+                            "evidence_hash": canonical_evidence_hash(act_fact),
+                        },
+                        {
+                            "fact_family": "control",
+                            "fact_index": 0,
+                            "subject_key": f"connection:{conn_uuid}:{lease_gen}",
+                            "source": "claude_channel_scan",
+                            "source_epoch": rid,
+                            "source_seq": None,
+                            "sequenced": False,
+                            "dedupe_key": hashlib.sha256(b"ctrl-0").hexdigest(),
+                            "evidence_hash": canonical_evidence_hash(ctrl_fact),
+                        },
+                        {
+                            "fact_family": "continuation",
+                            "fact_index": 0,
+                            "subject_key": f"resume:{sid}",
+                            "source": "claude_channel_scan",
+                            "source_epoch": rid,
+                            "source_seq": None,
+                            "sequenced": False,
+                            "dedupe_key": hashlib.sha256(b"cont-0").hexdigest(),
+                            "evidence_hash": canonical_evidence_hash(cont_fact),
+                        },
+                    ],
+                }
+
+                hb_req_1 = {
+                    "heartbeat": make_hb(now_iso, "digest-1"),
+                    "managed_leases": [
+                        {
+                            "session_id": sid,
+                            "provider": "claude",
+                            "machine_id": "cinder-mac",
+                            "sequence": 1,
+                            "state": "attached",
+                            "bridge_status": "ready",
+                            "thread_subscription_status": "subscribed",
+                            "observed_at": now_iso,
+                            "lease_ttl_ms": 900_000,
+                        }
+                    ],
+                    "managed_leases_present": True,
+                    "owner_id": 1,
+                    "machine_evidence": evidence,
+                }
+
+                # 1. Initial heartbeat with lease + schema-v3 evidence
+                py_1, rs_1 = await call_both("machine.heartbeat.apply.v2", hb_req_1)
+                assert py_1 == rs_1
+                assert rs_1["exact_replay"] is False
+                assert rs_1["shadow_reducer"]["status"] == "applied"
+                assert rs_1["shadow_reducer"]["identity_binding"]["bound"] == 1
+                assert rs_1["shadow_reducer"]["changed_heads"] == 3
+
+                # 2. Exact replay -> exact_replay=True
+                py_rep, rs_rep = await call_both("machine.heartbeat.apply.v2", hb_req_1)
+                assert py_rep == rs_rep
+                assert rs_rep["exact_replay"] is True
+
+                # 3. Idempotency conflict
+                bad_req = json.loads(json.dumps(hb_req_1))
+                bad_req["heartbeat"]["spool_pending"] = 99
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call("machine.heartbeat.apply.v2", bad_req)
+                    assert exc_info.value.code == "conflict"
+                    assert exc_info.value.details == {"reason": "idempotency_conflict"}
+
+                # 4. Second heartbeat with empty managed_leases -> marks missing + previous_sessions_digest
+                t2_iso = (now + timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+                hb_req_2 = {
+                    "heartbeat": make_hb(t2_iso, "digest-2"),
+                    "managed_leases": [],
+                    "managed_leases_present": True,
+                    "owner_id": 1,
+                    "machine_evidence": None,
+                }
+                py_2, rs_2 = await call_both("machine.heartbeat.apply.v2", hb_req_2)
+                assert py_2 == rs_2
+                assert rs_2["previous_sessions_digest"] == "digest-1"
+                assert rs_2["touched_session_ids"] == [sid]
+
+                # 5. Compare resulting DB state across tables
+                def snap(db_path: Path) -> dict:
+                    conn = sqlite3.connect(str(db_path))
+                    try:
+                        leases = conn.execute(
+                            "SELECT session_id, provider, device_id, state FROM live_control_leases ORDER BY session_id"
+                        ).fetchall()
+                        live_s = conn.execute(
+                            "SELECT session_id, provider, device_id, state FROM live_sessions ORDER BY session_id"
+                        ).fetchall()
+                        st = conn.execute(
+                            "SELECT session_id, activity_run_id, activity_kind, activity_tool FROM live_session_state ORDER BY session_id"
+                        ).fetchall()
+                        rc = conn.execute(
+                            "SELECT session_id, contract_state, provider_session_id, cwd FROM live_resume_contracts ORDER BY session_id"
+                        ).fetchall()
+                        conns = conn.execute(
+                            "SELECT run_id, adapter_connection_id, lease_generation, control_state, state FROM live_session_connections ORDER BY id"
+                        ).fetchall()
+                        return {"leases": leases, "live_s": live_s, "st": st, "rc": rc, "conns": conns}
+                    finally:
+                        conn.close()
+
+                assert snap(py_db) == snap(rs_db)
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
+        shutil.rmtree(sock_dir, ignore_errors=True)

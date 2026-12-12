@@ -25,6 +25,7 @@ use crate::dispatch_accounts::try_dispatch_accounts_request;
 use crate::dispatch_console::try_dispatch_console_request;
 use crate::dispatch_control_ops::try_dispatch_control_ops_request;
 use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
+use crate::dispatch_heartbeat::try_dispatch_heartbeat_request;
 use crate::dispatch_inputs::try_dispatch_inputs_request;
 use crate::dispatch_interactions::try_dispatch_interactions_request;
 use crate::dispatch_launch_facts::try_dispatch_launch_facts_request;
@@ -376,6 +377,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_raw_commit_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_heartbeat_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }

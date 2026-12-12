@@ -97,9 +97,13 @@ fn canonicalize_evidence_value(value: &Value, field: Option<&str>) -> Value {
     }
 }
 
-pub fn canonical_evidence_hash(value: &Value) -> String {
+pub fn canonical_value_json(value: &Value) -> String {
     let normalized = canonicalize_evidence_value(value, None);
-    let encoded = canonical_json_compact(&normalized);
+    canonical_json_compact(&normalized)
+}
+
+pub fn canonical_evidence_hash(value: &Value) -> String {
+    let encoded = canonical_value_json(value);
     let mut hasher = Sha256::new();
     hasher.update(encoded.as_bytes());
     format!("{:x}", hasher.finalize())

@@ -967,6 +967,18 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/state_reducer.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/timeline.rs",
       "providers": [
         "claude",
@@ -1025,6 +1037,13 @@
       "providers": [
         "antigravity",
         "codex"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_state_writer.rs",
+      "providers": [
+        "omp",
+        "pi"
       ]
     },
     {
