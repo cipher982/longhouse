@@ -5528,3 +5528,253 @@ def test_rust_catalog_writer_render_repair_w8ka_parity(tmp_path: Path) -> None:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_raw_commit_w8kb1_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8k-b1: storage.raw_object.commit.v2 (initial commit, exact replay,
+    contiguous append + render_append + provider_facts, range_gap conflict,
+    predecessor replacement, identity mismatch, and subagent orphan adoption)."""
+    from tests_lite.test_catalogd_storage_v2 import _raw_params, _render_manifest
+
+    base_db = tmp_path / "base_w8kb1.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8kb1.db"
+    rs_db = tmp_path / "rs_w8kb1.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    sock_dir = Path("/tmp") / f"lhcd-w8kb1-{uuid4().hex[:8]}"
+    sock_dir.mkdir(mode=0o700)
+    py_sock = sock_dir / "p.sock"
+    rs_sock = sock_dir / "r.sock"
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    epoch_1 = uuid4()
+    epoch_rep = uuid4()
+    sid_1 = uuid4()
+    gen_1 = uuid4()
+    gen_rep = uuid4()
+
+    # Child + parent for orphan subagent adoption
+    epoch_child = uuid4()
+    epoch_parent = uuid4()
+    sid_child = uuid4()
+    sid_parent = uuid4()
+    gen_child = uuid4()
+    gen_parent = uuid4()
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8kb1-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8kb1-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                # 1. Initial raw_object.commit with render_manifest + provider_facts + projectors
+                raw_1 = _raw_params(
+                    epoch=epoch_1,
+                    session_id=sid_1,
+                    start=0,
+                    end=20,
+                    records=(b'{"type":"user","text":"first"}\n',),
+                    sealed_at=now,
+                    provider="codex",
+                    provider_session_id="native-codex-1",
+                    provider_facts=(
+                        {
+                            "kind": "turn.end",
+                            "at": now.isoformat(),
+                            "source_position": 10,
+                            "payload": {"outcome": "completed"},
+                        },
+                    ),
+                )
+                rm_1 = _render_manifest(gen_1, seed=b"w8kb1-r1", position=0, source_epoch=epoch_1, provider="codex")
+                raw_1.update(owner_id="42", render_state="ready", render_manifest=rm_1, projectors=["search-v2"])
+                py_1, rs_1 = await call_both("storage.raw_object.commit.v2", raw_1)
+                assert py_1 == rs_1
+                assert rs_1["created"] is True
+                assert rs_1["render_served"] is True
+                assert rs_1["render_append"] == "new_transcript"
+
+                # 2. Exact replay -> exact_replay=True, identical receipt
+                py_rep, rs_rep = await call_both("storage.raw_object.commit.v2", raw_1)
+                assert py_rep == rs_rep
+                assert rs_rep["created"] is False and rs_rep["exact_replay"] is True
+
+                # 3. Contiguous append to same epoch -> render_append dict with facts
+                raw_2 = _raw_params(
+                    epoch=epoch_1,
+                    session_id=sid_1,
+                    start=20,
+                    end=45,
+                    records=(b'{"type":"assistant","text":"second"}\n',),
+                    sealed_at=now + timedelta(seconds=5),
+                    provider="codex",
+                    provider_session_id="native-codex-1",
+                    provider_facts=(
+                        {
+                            "kind": "turn.end",
+                            "at": (now + timedelta(seconds=5)).isoformat(),
+                            "source_position": 30,
+                            "payload": {"outcome": "completed"},
+                        },
+                    ),
+                )
+                raw_2["epoch_opened_at"] = raw_1["epoch_opened_at"]
+                rm_2 = _render_manifest(gen_1, seed=b"w8kb1-r2", position=20, source_epoch=epoch_1, provider="codex")
+                raw_2.update(owner_id="42", render_state="ready", render_manifest=rm_2, projectors=["search-v2"])
+                py_2, rs_2 = await call_both("storage.raw_object.commit.v2", raw_2)
+                assert py_2 == rs_2
+                assert isinstance(rs_2["render_append"], dict)
+                assert rs_2["render_append"]["generation_id"] == str(gen_1)
+                assert len(rs_2["render_append"]["facts"]) == 1
+
+                # 4. Range gap conflict
+                raw_gap = _raw_params(
+                    epoch=epoch_1,
+                    session_id=sid_1,
+                    start=100,
+                    end=120,
+                    records=(b'{"type":"user","text":"gap"}\n',),
+                    sealed_at=now + timedelta(seconds=8),
+                    provider="codex",
+                )
+                raw_gap["epoch_opened_at"] = raw_1["epoch_opened_at"]
+                raw_gap.update(owner_id="42", render_state="pending", render_manifest=None, projectors=[])
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call("storage.raw_object.commit.v2", raw_gap)
+                    assert exc_info.value.code == "source_epoch_conflict"
+                    assert exc_info.value.details["reason"] == "range_gap"
+
+                # 5. Identity mismatch
+                raw_bad = dict(raw_gap)
+                raw_bad["envelope_id"] = "0" * 64
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call("storage.raw_object.commit.v2", raw_bad)
+                    assert exc_info.value.code == "invalid_request"
+
+                # 6. Predecessor replacement epoch
+                raw_replace = _raw_params(
+                    epoch=epoch_rep,
+                    predecessor=epoch_1,
+                    session_id=sid_1,
+                    start=0,
+                    end=30,
+                    records=(b'{"type":"user","text":"replaced"}\n',),
+                    sealed_at=now + timedelta(seconds=12),
+                    provider="codex",
+                    provider_session_id="native-codex-1",
+                )
+                rm_rep = _render_manifest(gen_rep, seed=b"w8kb1-rep", position=0, source_epoch=epoch_rep, provider="codex")
+                rm_rep["parser_revision"] = "engine-parser-v3"
+                raw_replace.update(owner_id="42", render_state="ready", render_manifest=rm_rep, projectors=["search-v2"])
+                py_rpl, rs_rpl = await call_both("storage.raw_object.commit.v2", raw_replace)
+                assert py_rpl == rs_rpl
+                assert rs_rpl["render_append"] == "new_transcript"
+
+                # 7. Subagent child ships before parent, then parent ships and adopts orphan child
+                raw_ch = _raw_params(
+                    epoch=epoch_child,
+                    session_id=sid_child,
+                    start=0,
+                    end=15,
+                    records=(b'{"type":"user","text":"subtask"}\n',),
+                    sealed_at=now + timedelta(seconds=15),
+                    opaque_source_id="child.jsonl",
+                    provider="codex",
+                    subagent={"is_subagent": True, "parent_provider_session_id": "native-parent-99"},
+                )
+                rm_ch = _render_manifest(
+                    gen_child,
+                    seed=b"w8kb1-ch",
+                    position=0,
+                    opaque_source_id="child.jsonl",
+                    source_epoch=epoch_child,
+                    provider="codex",
+                )
+                raw_ch.update(owner_id="42", render_state="ready", render_manifest=rm_ch, projectors=["search-v2"])
+                py_ch, rs_ch = await call_both("storage.raw_object.commit.v2", raw_ch)
+                assert py_ch == rs_ch
+
+                raw_par = _raw_params(
+                    epoch=epoch_parent,
+                    session_id=sid_parent,
+                    start=0,
+                    end=15,
+                    records=(b'{"type":"user","text":"parent"}\n',),
+                    sealed_at=now + timedelta(seconds=16),
+                    opaque_source_id="parent.jsonl",
+                    provider="codex",
+                    provider_session_id="native-parent-99",
+                )
+                rm_par = _render_manifest(
+                    gen_parent,
+                    seed=b"w8kb1-par",
+                    position=0,
+                    opaque_source_id="parent.jsonl",
+                    source_epoch=epoch_parent,
+                    provider="codex",
+                )
+                raw_par.update(owner_id="42", render_state="ready", render_manifest=rm_par, projectors=["search-v2"])
+                py_par, rs_par = await call_both("storage.raw_object.commit.v2", raw_par)
+                assert py_par == rs_par
+
+                # Compare final storage.session.read.v2 for all 3 sessions
+                for sid in (str(sid_1), str(sid_child), str(sid_parent)):
+                    py_s, rs_s = await call_both("storage.session.read.v2", {"session_id": sid})
+                    for d in (py_s, rs_s):
+                        d.pop("observed_at", None)
+                        if isinstance(d.get("session"), dict):
+                            d["session"].pop("updated_at", None)
+                            d["session"].pop("created_at", None)
+                    assert py_s == rs_s
+                    if sid == str(sid_child):
+                        assert rs_s["session"]["subagent_parent_session_id"] == str(sid_parent)
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
+        shutil.rmtree(sock_dir, ignore_errors=True)

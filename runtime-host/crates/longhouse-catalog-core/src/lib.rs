@@ -6,6 +6,7 @@
 //! deterministic and unit-tested without touching a socket or database.
 
 pub mod control;
+pub mod envelope;
 pub mod heads;
 pub mod health;
 pub mod inputs;

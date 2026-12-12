@@ -49,7 +49,7 @@ const TITLE_AVAILABILITY_FAILURE_SQL: &str = "(\
 
 const RETRYABLE_TITLE_ROW_SQL: &str = "LOWER(COALESCE(title_last_error, '')) IN ('empty_model_response')";
 
-const TITLE_OBLIGATION_SQL: &str = "\
+pub(crate) const TITLE_OBLIGATION_SQL: &str = "\
     s.user_messages > 0 \
     AND (s.provider != 'claude' OR s.semantic_projection_version >= 1) \
     AND (s.anchor_title IS NULL OR s.anchor_title = '' OR s.anchor_title_source = 'provider' \

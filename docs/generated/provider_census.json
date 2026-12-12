@@ -1006,6 +1006,21 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_raw_commit.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_raw_lineage.rs",
+      "providers": [
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_session_views.rs",
       "providers": [
         "antigravity",

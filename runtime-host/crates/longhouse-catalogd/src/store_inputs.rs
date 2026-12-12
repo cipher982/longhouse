@@ -1280,9 +1280,21 @@ impl CatalogWriteStore {
         candidates: &[InputLinkCandidateInput],
         observed_at: DateTime<Utc>,
     ) -> Result<Value, StoreError> {
-        let obs_ts = format_sqlite_naive_utc(observed_at);
         self.with_write_tx(|conn| {
-            let mut linked: Vec<Value> = Vec::new();
+            link_input_receipts_in_tx(conn, session_id, candidates, observed_at)
+        })
+    }
+}
+
+pub(crate) fn link_input_receipts_in_tx(
+    conn: &Connection,
+    session_id: &str,
+    candidates: &[InputLinkCandidateInput],
+    observed_at: DateTime<Utc>,
+) -> Result<Value, StoreError> {
+    let obs_ts = format_sqlite_naive_utc(observed_at);
+    {
+        let mut linked: Vec<Value> = Vec::new();
 
             // 1. Link by identity first (input_event_id or explicit input_id).
             if !candidates.is_empty() {
@@ -1492,17 +1504,16 @@ impl CatalogWriteStore {
             }
 
             let commit_seq = if !linked.is_empty() {
-                let cseq = Self::advance_commit_seq(conn, observed_at)?;
+                let cseq = CatalogWriteStore::advance_commit_seq(conn, observed_at)?;
                 advance_transcript_revision(conn, &[session_id.to_string()], cseq)?;
                 cseq
             } else {
-                Self::current_commit_seq(conn)?
+                CatalogWriteStore::current_commit_seq(conn)?
             };
             Ok(json!({
                 "linked": linked,
                 "commit_seq": commit_seq.to_string(),
             }))
-        })
     }
 }
 

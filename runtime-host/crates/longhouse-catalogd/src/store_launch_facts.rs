@@ -233,6 +233,26 @@ pub(crate) fn insert_provider_facts_tx(
     commit_seq: i64,
     now: DateTime<Utc>,
 ) -> Result<usize, StoreError> {
+    insert_provider_facts_tx_with_written(
+        conn,
+        session_id,
+        source_epoch,
+        provider_facts,
+        commit_seq,
+        now,
+        None,
+    )
+}
+
+pub(crate) fn insert_provider_facts_tx_with_written(
+    conn: &Connection,
+    session_id: &str,
+    source_epoch: &str,
+    provider_facts: &[ValidatedProviderFact],
+    commit_seq: i64,
+    now: DateTime<Utc>,
+    mut written: Option<&mut Vec<Value>>,
+) -> Result<usize, StoreError> {
     if provider_facts.is_empty() {
         return Ok(0);
     }
@@ -262,6 +282,17 @@ pub(crate) fn insert_provider_facts_tx(
                 now_str,
             ])
             .map_err(StoreError::from)?;
+        if n > 0 {
+            if let Some(out) = written.as_deref_mut() {
+                out.push(json!({
+                    "kind": fact.kind,
+                    "at": format_python_utc_iso(fact.at),
+                    "source_epoch": source_epoch,
+                    "source_position": fact.source_position,
+                    "payload": Value::Object(fact.payload.clone()),
+                }));
+            }
+        }
         inserted += n;
     }
     Ok(inserted)
