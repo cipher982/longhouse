@@ -545,16 +545,13 @@ jobs:
   ios-tests:
     needs: changes
     if: ${{ (needs.changes.outputs.ios == 'true' || github.event_name == 'workflow_dispatch') }}
-    # The wisp bench Mac: hosted macOS is metered 10x for a private repository. The runner takes
-    # one job at a time. native-test-bootstrap.py keeps Xcode's derived data between its jobs, and
-    # ios/ios.mk says which schemes run and on how many simulators (one: two clones were slower on
-    # its 8 GB). Earlier layouts (hosted VMs, two and three lanes) and why they went: git log of
-    # this file. The matrix can still split the gate by test class (IOS_TEST_SCHEMES and
-    # IOS_TEST_FILTER, `Scheme:only:Id` or `Scheme:skip:Id`); any command-line filter replaces the
-    # test plan's own skippedTests, so a split lane repeats them, and
-    # scripts/tests/ios-test-lanes.test.py fails if the lanes stop covering IOS_MERGE_TEST_SCHEMES
-    # in ios/ios.mk or drop a skip.
-    runs-on: wisp
+    # GitHub-hosted macOS runner (free on public cipher982/longhouse). native-test-bootstrap.py
+    # accepts both hosted macOS VMs and the wisp bench Mac; ios/ios.mk says which schemes run.
+    # The matrix can still split the gate by test class (IOS_TEST_SCHEMES and IOS_TEST_FILTER,
+    # `Scheme:only:Id` or `Scheme:skip:Id`); any command-line filter replaces the test plan's own
+    # skippedTests, so a split lane repeats them, and scripts/tests/ios-test-lanes.test.py fails
+    # if the lanes stop covering IOS_MERGE_TEST_SCHEMES in ios/ios.mk or drop a skip.
+    runs-on: macos-latest
     # The timeout was 25 and cancelled healthy runs (the v0.1.56 and v0.1.58
     # release gates); 40 leaves headroom over the slowest success.
     timeout-minutes: 40
@@ -563,9 +560,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One lane while one macOS runner serves this job: two lanes ran back to back on it and the
-          # second rebuilt LonghouseSmoke and booted its simulator again (133 s of a 564 s lane,
-          # run 45448869175). With no filter xcodebuild applies the test plan's own skips.
           - lane: all
             schemes: "Longhouse LonghouseSmoke"
             filter: ""
@@ -585,7 +579,7 @@ jobs:
       - name: Check these lanes cover the merge gate
         run: python3 scripts/tests/ios-test-lanes.test.py
 
-      - name: Run iOS fixture on the wisp bench runner
+      - name: Run iOS fixture in the isolated GitHub-hosted macOS VM
         env:
           NATIVE_OPTIONS_JSON: >-
             {"IOS_TEST_SCHEMES": "${{ matrix.schemes }}", "IOS_TEST_FILTER": "${{ matrix.filter }}"}

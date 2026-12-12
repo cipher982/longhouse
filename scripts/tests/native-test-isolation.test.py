@@ -129,6 +129,7 @@ class NoHostedRunnerTests(unittest.TestCase):
         "verify-machine-upgrade.yml": None,
         "pull-request.yml": None,
         "local-runtime-release.yml": {"sign-checksums"},
+        "contract-first-ci.yml": {"ios-tests"},
     }
 
     def test_no_workflow_asks_for_a_hosted_runner(self):
