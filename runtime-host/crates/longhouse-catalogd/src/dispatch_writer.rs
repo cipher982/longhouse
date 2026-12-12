@@ -21,6 +21,7 @@ use std::sync::Arc;
 use crate::dispatch::{
     dispatch_reader_request, error_response, error_response_with_details, ok_response,
 };
+use crate::dispatch_accounts::try_dispatch_accounts_request;
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_projectors::ShadowEnvelopeRow;
 use crate::writer_runtime::{WriterExecError, WriterExecutor};
@@ -32,7 +33,24 @@ pub struct WriterContext {
     pub embedding_projector_id: String,
 }
 
-fn map_writer_err(id: String, err: WriterExecError) -> CatalogRpcResponse {
+pub(crate) fn map_read_err(id: String, err: StoreError) -> CatalogRpcResponse {
+    match err {
+        StoreError::DeadlineExceeded => error_response(
+            id,
+            "deadline_exceeded",
+            "catalog read stopped after its deadline",
+            true,
+            None,
+        ),
+        StoreError::Busy(msg) => error_response(id, "catalog_unavailable", msg, true, None),
+        StoreError::Sqlite(msg) => {
+            tracing::error!("catalogd read sqlite error: {msg}");
+            error_response(id, "internal", "catalog operation failed", false, None)
+        }
+    }
+}
+
+pub(crate) fn map_writer_err(id: String, err: WriterExecError) -> CatalogRpcResponse {
     match err {
         WriterExecError::Busy { retry_after_ms } => error_response(
             id,
@@ -258,6 +276,10 @@ pub async fn dispatch_writer_request(
             Ok(resp) => resp,
             Err(err) => error_response(req_id, "internal", err.to_string(), false, None),
         };
+    }
+
+    if let Some(resp) = try_dispatch_accounts_request(Arc::clone(&ctx), &request, deadline_mono_ns).await {
+        return resp;
     }
 
     match request.method.as_str() {

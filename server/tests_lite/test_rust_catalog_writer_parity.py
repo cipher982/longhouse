@@ -457,3 +457,400 @@ def test_rust_catalog_writer_projector_parity_and_flock(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_accounts_devices_presence_apns_parity(tmp_path: Path):
+    base_db = tmp_path / "base_acct.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    py_db = tmp_path / "py_acct.db"
+    rs_db = tmp_path / "rs_acct.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_acct.sock"
+    rs_sock = tmp_path / "rs_acct.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-acct-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-acct-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                def strip_ts(obj):
+                    if isinstance(obj, dict):
+                        return {
+                            k: strip_ts(v)
+                            for k, v in obj.items()
+                            if k not in ("created_at", "updated_at", "last_login", "last_used_at", "revoked_at")
+                        }
+                    if isinstance(obj, list):
+                        return [strip_ts(x) for x in obj]
+                    return obj
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                async def assert_both_error(method: str, params: dict, expected_code: str):
+                    with pytest.raises(CatalogRemoteError) as py_exc:
+                        await py_client.call(method, params)
+                    with pytest.raises(CatalogRemoteError) as rs_exc:
+                        await rs_client.call(method, params)
+                    assert py_exc.value.code == expected_code
+                    assert rs_exc.value.code == expected_code
+
+                # 1. ensure_single_tenant_owner (create trial owner, then adopt to real email)
+                py_r, rs_r = await call_both(
+                    "auth.single_tenant.ensure.v2",
+                    {"email": "local@zerg", "provider": "local", "provider_user_id": None},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["created"] is True
+                owner_id = rs_r["user"]["id"]
+
+                py_r, rs_r = await call_both(
+                    "auth.single_tenant.ensure.v2",
+                    {"email": "owner@example.com", "provider": "google", "provider_user_id": "g-1"},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["user"]["email"] == "owner@example.com"
+
+                # Mismatching email after adoption -> conflict
+                await assert_both_error(
+                    "auth.single_tenant.ensure.v2",
+                    {"email": "other@example.com", "provider": "google", "provider_user_id": "g-2"},
+                    "conflict",
+                )
+
+                # 2. auth.user.get.v2 (touch_last_login=True stamps once, then no-op)
+                py_r, rs_r = await call_both("auth.user.get.v2", {"user_id": owner_id, "touch_last_login": True})
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is True
+
+                py_r, rs_r = await call_both("auth.user.get.v2", {"user_id": owner_id, "touch_last_login": True})
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is False
+
+                # 3. auth.user.update.v2
+                py_r, rs_r = await call_both(
+                    "auth.user.update.v2",
+                    {
+                        "user_id": owner_id,
+                        "display_name": "David",
+                        "avatar_url": None,
+                        "prefs": {"theme": "dark"},
+                        "update_mask": ["display_name", "prefs"],
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is True
+
+                # 4. auth.user.resolve_cp.v2 (unverified link conflict, then verified link)
+                await assert_both_error(
+                    "auth.user.resolve_cp.v2",
+                    {
+                        "cp_user_id": 42,
+                        "email": "owner@example.com",
+                        "email_verified": False,
+                        "display_name": "David",
+                        "avatar_url": None,
+                    },
+                    "conflict",
+                )
+                py_r, rs_r = await call_both(
+                    "auth.user.resolve_cp.v2",
+                    {
+                        "cp_user_id": 42,
+                        "email": "owner@example.com",
+                        "email_verified": True,
+                        "display_name": "David",
+                        "avatar_url": "https://example.com/a.png",
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is True
+
+                # 5. auth.user.resolve_local.v2 (existing email match + adopt)
+                py_r, rs_r = await call_both(
+                    "auth.user.resolve_local.v2",
+                    {
+                        "email": "owner@example.com",
+                        "provider": "local",
+                        "provider_user_id": None,
+                        "role": "ADMIN",
+                        "adopt_existing": False,
+                        "require_email_match": True,
+                        "max_users": 1,
+                        "promote_role": True,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+
+                # 6. Device tokens: create, exact replay, validate, resolve, revoke
+                tid = str(uuid4())
+                thash = "1" * 64
+                py_r, rs_r = await call_both(
+                    "auth.device.create.v2",
+                    {"owner_id": owner_id, "token_id": tid, "device_id": "cinder", "token_hash": thash},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["created"] is True
+
+                # Exact replay
+                py_r, rs_r = await call_both(
+                    "auth.device.create.v2",
+                    {"owner_id": owner_id, "token_id": tid, "device_id": "cinder", "token_hash": thash},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["exact_replay"] is True
+
+                # Validate & resolve
+                py_r, rs_r = await call_both("auth.device.validate.v2", {"token_hash": thash})
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["valid"] is True
+
+                py_r, rs_r = await call_both(
+                    "auth.device.resolve.v2",
+                    {"token_hash": thash, "touch_last_used": True, "touch_interval_seconds": 60},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["valid"] is True
+
+                # Revoke & re-validate
+                py_r, rs_r = await call_both("auth.device.revoke.v2", {"owner_id": owner_id, "token_id": tid})
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is True
+
+                py_r, rs_r = await call_both("auth.device.validate.v2", {"token_hash": thash})
+                assert rs_r == py_r
+                assert rs_r["valid"] is False
+
+                # 7. Refresh sessions: create, rotate, exact_replay, rotate again, stale_replay, revoke_family
+                t0 = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+                h1 = "a" * 64
+                h2 = "b" * 64
+                h3 = "c" * 64
+                py_r, rs_r = await call_both(
+                    "auth.refresh.create.v2",
+                    {
+                        "user_id": owner_id,
+                        "token_hash": h1,
+                        "family_id": "fam-1",
+                        "parent_id": None,
+                        "created_at": t0.isoformat(),
+                        "idle_expires_at": (t0 + timedelta(days=7)).isoformat(),
+                        "absolute_expires_at": (t0 + timedelta(days=30)).isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["created"] is True
+
+                t1 = t0 + timedelta(seconds=10)
+                py_r, rs_r = await call_both(
+                    "auth.refresh.rotate.v2",
+                    {
+                        "token_hash": h1,
+                        "next_token_hash": h2,
+                        "now": t1.isoformat(),
+                        "idle_expires_at": (t1 + timedelta(days=7)).isoformat(),
+                        "reuse_grace_seconds": 30,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["status"] == "rotated"
+
+                # Exact replay within grace
+                py_r, rs_r = await call_both(
+                    "auth.refresh.rotate.v2",
+                    {
+                        "token_hash": h1,
+                        "next_token_hash": h2,
+                        "now": (t1 + timedelta(seconds=2)).isoformat(),
+                        "idle_expires_at": (t1 + timedelta(days=7)).isoformat(),
+                        "reuse_grace_seconds": 30,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["status"] == "exact_replay"
+
+                # Rotate h2 -> h3, then replay h1 -> stale_replay
+                t2 = t1 + timedelta(seconds=5)
+                py_r, rs_r = await call_both(
+                    "auth.refresh.rotate.v2",
+                    {
+                        "token_hash": h2,
+                        "next_token_hash": h3,
+                        "now": t2.isoformat(),
+                        "idle_expires_at": (t2 + timedelta(days=7)).isoformat(),
+                        "reuse_grace_seconds": 30,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["status"] == "rotated"
+
+                py_r, rs_r = await call_both(
+                    "auth.refresh.rotate.v2",
+                    {
+                        "token_hash": h1,
+                        "next_token_hash": h2,
+                        "now": (t2 + timedelta(seconds=1)).isoformat(),
+                        "idle_expires_at": (t2 + timedelta(days=7)).isoformat(),
+                        "reuse_grace_seconds": 30,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["status"] == "stale_replay"
+                assert rs_r["current_token_hash"] == h3
+
+                py_r, rs_r = await call_both(
+                    "auth.refresh.revoke_family.v2",
+                    {"token_hash": h3, "now": (t2 + timedelta(seconds=2)).isoformat()},
+                )
+                assert rs_r == py_r
+                assert rs_r["revoked_count"] == 3
+
+                # 8. Notification presence upsert + conflict + visible read
+                py_r, rs_r = await call_both(
+                    "notification.presence.upsert.v2",
+                    {
+                        "owner_id": owner_id,
+                        "client_id": "web-client-1234",
+                        "client_type": "web",
+                        "visible": True,
+                        "route": "/timeline",
+                        "session_id": None,
+                        "observed_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+
+                await assert_both_error(
+                    "notification.presence.upsert.v2",
+                    {
+                        "owner_id": owner_id,
+                        "client_id": "web-client-1234",
+                        "client_type": "web",
+                        "visible": False,
+                        "route": "/timeline",
+                        "session_id": None,
+                        "observed_at": t1.isoformat(),
+                    },
+                    "conflict",
+                )
+
+                py_r, rs_r = await call_both(
+                    "notification.presence.visible.read.v2",
+                    {"owner_id": owner_id, "threshold": t0.isoformat()},
+                )
+                assert rs_r == py_r
+                assert rs_r["visible"] is True
+
+                # 9. Machine presence + sleeps
+                py_r, rs_r = await call_both(
+                    "machine.presence.upsert.v2",
+                    {
+                        "owner_id": owner_id,
+                        "device_id": "cinder",
+                        "state": "active",
+                        "source": "iokit",
+                        "idle_seconds": 12,
+                        "measured_at": t1.isoformat(),
+                        "received_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+
+                py_r, rs_r = await call_both(
+                    "machine.sleeps.record.v2",
+                    {
+                        "owner_id": owner_id,
+                        "device_id": "cinder",
+                        "received_at": t2.isoformat(),
+                        "sleeps": [
+                            {"slept_at": t0.isoformat(), "woke_at": t1.isoformat()},
+                        ],
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["recorded"] == 1
+
+                # 10. APNs device + live activity upsert/end
+                reg1 = str(uuid4())
+                py_r, rs_r = await call_both(
+                    "notification.apns.device.upsert.v2",
+                    {
+                        "registration_id": reg1,
+                        "owner_id": owner_id,
+                        "platform": "ios",
+                        "device_token": "apns-tok-1",
+                        "push_environment": "production",
+                        "app_build_id": "100",
+                        "observed_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+
+                reg2 = str(uuid4())
+                act_sid = str(uuid4())
+                py_r, rs_r = await call_both(
+                    "notification.apns.live_activity.upsert.v2",
+                    {
+                        "registration_id": reg2,
+                        "owner_id": owner_id,
+                        "session_id": act_sid,
+                        "activity_id": "act-1",
+                        "push_token": "la-tok-1",
+                        "push_environment": "production",
+                        "app_build_id": "100",
+                        "observed_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+
+                py_r, rs_r = await call_both(
+                    "notification.apns.live_activity.end.v2",
+                    {"owner_id": owner_id, "activity_id": "act-1", "ended_at": t2.isoformat()},
+                )
+                assert rs_r == py_r
+                assert rs_r["found"] is True
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

@@ -1,9 +1,11 @@
 //! `longhouse-catalogd` — Rust catalog daemon (`--reader` read-only lane and `--writer` single-writer lane).
 
 mod dispatch;
+mod dispatch_accounts;
 mod dispatch_writer;
 mod dto;
 mod store;
+mod store_accounts;
 mod store_control;
 mod store_projectors;
 mod store_reads_extra;
