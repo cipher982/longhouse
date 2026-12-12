@@ -2123,6 +2123,73 @@ pub fn dispatch_reader_request(
             store.list_machine_models(owner_id, device_id, limit, deadline_mono_ns)
         }
 
+        "session.input.receipt.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["client_request_id", "owner_id", "session_id"],
+                "session.input.receipt.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(crid) = map["client_request_id"].as_str() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "client_request_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            };
+            if crid.is_empty() || crid.len() > 255 {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "client_request_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            }
+            store.read_input_receipt(owner_id, &session_id, crid, deadline_mono_ns)
+        }
+
+        "session.input.recent.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["session_id"],
+                "session.input.recent.list.v2 requires a canonical session_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(_) => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "session.input.recent.list.v2 requires a canonical session_id",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.list_recent_input_receipts(&session_id, deadline_mono_ns)
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

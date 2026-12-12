@@ -234,6 +234,12 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         },
         "tenant.funnel.facts.read.v2": {"owner_id": "42"},
         "machine.models.list.v2": {"owner_id": 42, "device_id": "mac", "limit": 10},
+        "session.input.receipt.read.v2": {
+            "owner_id": 42,
+            "session_id": str(session.session_id),
+            "client_request_id": "nonexistent-client-req",
+        },
+        "session.input.recent.list.v2": {"session_id": str(session.session_id)},
     }
 
 

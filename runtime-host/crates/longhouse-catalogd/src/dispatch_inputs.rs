@@ -13,7 +13,9 @@ use std::sync::Arc;
 
 use crate::dispatch::{error_response, ok_response};
 use crate::dispatch_writer::{map_read_err, map_writer_err, WriterContext};
-use crate::store_inputs::InputAttachmentInput;
+use crate::store_inputs::{
+    InputAttachmentInput, InputLinkCandidateInput, InputReceiptUpsertInput,
+};
 
 fn require_uuid(val: &Value, field: &str) -> Result<String, String> {
     let Some(s) = val.as_str() else {
@@ -68,6 +70,24 @@ pub async fn try_dispatch_inputs_request(
         }
         "session.input.steer.withdraw.v2" => {
             handle_withdraw_refused_steer(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.sweep_stale.v2" => {
+            handle_sweep_stale_delivering(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.finish.v2" => {
+            handle_finish_queued_input(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.receipt.upsert.v2" => {
+            handle_upsert_input_receipt(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.receipt.read.v2" => {
+            handle_read_input_receipt(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.recent.list.v2" => {
+            handle_list_recent_input_receipts(ctx, request, deadline_mono_ns).await
+        }
+        "session.input.link_events.v2" => {
+            handle_link_input_receipts(ctx, request, deadline_mono_ns).await
         }
         _ => return None,
     };
@@ -579,6 +599,644 @@ async fn handle_withdraw_refused_steer(
             move |store| {
                 store.withdraw_refused_steer_receipt(&session_id, &receipt_id, &delivery_request_id)
             },
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_sweep_stale_delivering(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["limit"],
+        "session.input.sweep_stale.v2 requires limit",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let limit = match strict_i64(&params["limit"]) {
+        Some(v) if (1..=500).contains(&v) => v,
+        _ => {
+            return error_response(
+                id,
+                "invalid_request",
+                "limit must be an integer from 1 through 500",
+                false,
+                None,
+            );
+        }
+    };
+    match ctx
+        .writer
+        .submit(
+            "sweep_stale_delivering_inputs",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.sweep_stale_delivering_inputs(limit),
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_finish_queued_input(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &[
+            "delivery_request_id",
+            "durable_event_id",
+            "error",
+            "receipt_id",
+            "status",
+        ],
+        "session.input.finish.v2 has invalid parameters",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let receipt_id = match require_uuid(&params["receipt_id"], "receipt_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(dr_s) = is_bounded_nonempty_str(&params["delivery_request_id"], 64) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "delivery_request_id must contain 1 to 64 characters",
+            false,
+            None,
+        );
+    };
+    let delivery_request_id = dr_s.to_string();
+    let Some(status_s) = params["status"].as_str() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "status must be delivered, failed, or queued",
+            false,
+            None,
+        );
+    };
+    if !matches!(status_s, "delivered" | "failed" | "queued") {
+        return error_response(
+            id,
+            "invalid_request",
+            "status must be delivered, failed, or queued",
+            false,
+            None,
+        );
+    }
+    let status = status_s.to_string();
+    let error = match &params["error"] {
+        Value::Null => None,
+        v => match is_bounded_nonempty_str(v, 500) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "error must be null or contain 1 to 500 characters",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let durable_event_id = match &params["durable_event_id"] {
+        Value::Null => None,
+        v => {
+            if status != "delivered" {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "durable_event_id must be null or, for a delivered send, contain 1 to 128 characters",
+                    false,
+                    None,
+                );
+            }
+            match is_bounded_nonempty_str(v, 128) {
+                Some(s) => Some(s.to_string()),
+                None => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "durable_event_id must be null or, for a delivered send, contain 1 to 128 characters",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    };
+
+    match ctx
+        .writer
+        .submit(
+            "finish_queued_input",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| {
+                store.finish_queued_input(
+                    &receipt_id,
+                    &delivery_request_id,
+                    &status,
+                    error.as_deref(),
+                    durable_event_id.as_deref(),
+                )
+            },
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_upsert_input_receipt(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["receipt"],
+        "session.input.receipt.upsert.v2 requires receipt",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let Some(raw_obj) = params["receipt"].as_object() else {
+        return error_response(id, "invalid_request", "receipt has invalid fields", false, None);
+    };
+    // Allow payload_digest to be omitted (defaults to null), mirroring _validate_input_receipt.
+    let mut rec_map = raw_obj.clone();
+    rec_map.entry("payload_digest".to_string()).or_insert(Value::Null);
+    let rec_val = Value::Object(rec_map);
+    let rec = match require_exact_keys(
+        &rec_val,
+        &[
+            "archive_session_input_id",
+            "client_request_id",
+            "control_command_id",
+            "delivery_request_id",
+            "device_id",
+            "enqueue_archive_projection",
+            "error",
+            "expires_at",
+            "intent",
+            "owner_id",
+            "payload_digest",
+            "provider",
+            "session_id",
+            "status",
+            "text",
+            "thread_id",
+        ],
+        "receipt has invalid fields",
+    ) {
+        Ok(o) => o,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+
+    let owner_id = match require_pos_i64(&rec["owner_id"], "receipt.owner_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let session_id = match require_uuid(&rec["session_id"], "receipt.session_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(provider_s) = is_bounded_nonempty_str(&rec["provider"], 64) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "receipt.provider must contain 1 to 64 characters",
+            false,
+            None,
+        );
+    };
+    let Some(text_s) = rec["text"].as_str() else {
+        return error_response(id, "invalid_request", "receipt.text must be at most 512 KiB", false, None);
+    };
+    if text_s.len() > 512 * 1024 {
+        return error_response(id, "invalid_request", "receipt.text must be at most 512 KiB", false, None);
+    }
+    let Some(intent_s) = is_bounded_nonempty_str(&rec["intent"], 32) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "receipt.intent must contain 1 to 32 characters",
+            false,
+            None,
+        );
+    };
+    let Some(status_s) = is_bounded_nonempty_str(&rec["status"], 32) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "receipt.status must contain 1 to 32 characters",
+            false,
+            None,
+        );
+    };
+    let client_request_id = match &rec["client_request_id"] {
+        Value::Null => None,
+        v => match is_bounded_nonempty_str(v, 255) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.client_request_id must be null or contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let device_id = match &rec["device_id"] {
+        Value::Null => None,
+        v => match is_bounded_nonempty_str(v, 255) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.device_id must be null or contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let control_command_id = match &rec["control_command_id"] {
+        Value::Null => None,
+        v => match is_bounded_nonempty_str(v, 96) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.control_command_id must be null or contain 1 to 96 characters",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let delivery_request_id = match &rec["delivery_request_id"] {
+        Value::Null => None,
+        v => match is_bounded_nonempty_str(v, 64) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.delivery_request_id must be null or contain 1 to 64 characters",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let payload_digest = match &rec["payload_digest"] {
+        Value::Null => None,
+        v => match v.as_str() {
+            Some(s) if is_lower_sha256(s) => Some(s.to_string()),
+            _ => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.payload_digest must be null or lowercase sha256",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let thread_id = match &rec["thread_id"] {
+        Value::Null => None,
+        v => match require_uuid(v, "receipt.thread_id") {
+            Ok(s) => Some(s),
+            Err(_) => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.thread_id must be a canonical UUID or null",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    let archive_session_input_id = match &rec["archive_session_input_id"] {
+        Value::Null => None,
+        v => match strict_i64(v) {
+            Some(n) if n > 0 => Some(n),
+            _ => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "receipt.archive_session_input_id must be a positive integer or null",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+    if !rec["enqueue_archive_projection"].is_boolean() {
+        return error_response(
+            id,
+            "invalid_request",
+            "receipt.enqueue_archive_projection must be a boolean",
+            false,
+            None,
+        );
+    }
+    let error = match &rec["error"] {
+        Value::Null => None,
+        Value::Object(_) => Some(rec["error"].clone()),
+        _ => {
+            return error_response(
+                id,
+                "invalid_request",
+                "receipt.error must be an object or null",
+                false,
+                None,
+            );
+        }
+    };
+    let expires_at = match &rec["expires_at"] {
+        Value::Null => None,
+        v => match parse_dt(v, "receipt.expires_at") {
+            Ok(dt) => Some(dt),
+            Err(m) => return error_response(id, "invalid_request", m, false, None),
+        },
+    };
+
+    let input = InputReceiptUpsertInput {
+        owner_id,
+        session_id,
+        provider: provider_s.to_string(),
+        text: text_s.to_string(),
+        intent: intent_s.to_string(),
+        status: status_s.to_string(),
+        client_request_id,
+        payload_digest,
+        device_id,
+        thread_id,
+        archive_session_input_id,
+        control_command_id,
+        delivery_request_id,
+        error,
+        expires_at,
+    };
+
+    match ctx
+        .writer
+        .submit(
+            "upsert_input_receipt",
+            WriterLane::Interactive,
+            deadline_mono_ns,
+            move |store| store.upsert_input_receipt(&input),
+        )
+        .await
+    {
+        Ok(Ok(r)) => ok_response(id, r),
+        Ok(Err((code, msg))) => error_response(id, code, msg, false, None),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_read_input_receipt(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["client_request_id", "owner_id", "session_id"],
+        "session.input.receipt.read.v2 has invalid parameters",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let owner_id = match require_pos_i64(&params["owner_id"], "owner_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let session_id = match require_uuid(&params["session_id"], "session_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(crid_s) = is_bounded_nonempty_str(&params["client_request_id"], 255) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "client_request_id must contain 1 to 255 characters",
+            false,
+            None,
+        );
+    };
+    let client_request_id = crid_s.to_string();
+
+    let ctx_c = Arc::clone(&ctx);
+    match tokio::task::spawn_blocking(move || {
+        ctx_c
+            .read_store
+            .read_input_receipt(owner_id, &session_id, &client_request_id, deadline_mono_ns)
+    })
+    .await
+    {
+        Ok(Ok(val)) => ok_response(id, val),
+        Ok(Err(err)) => map_read_err(id, err),
+        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
+    }
+}
+
+async fn handle_list_recent_input_receipts(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["session_id"],
+        "session.input.recent.list.v2 requires a canonical session_id",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let session_id = match require_uuid(&params["session_id"], "session_id") {
+        Ok(v) => v,
+        Err(_) => {
+            return error_response(
+                id,
+                "invalid_request",
+                "session.input.recent.list.v2 requires a canonical session_id",
+                false,
+                None,
+            );
+        }
+    };
+
+    let ctx_c = Arc::clone(&ctx);
+    match tokio::task::spawn_blocking(move || {
+        ctx_c
+            .read_store
+            .list_recent_input_receipts(&session_id, deadline_mono_ns)
+    })
+    .await
+    {
+        Ok(Ok(val)) => ok_response(id, val),
+        Ok(Err(err)) => map_read_err(id, err),
+        Err(join_err) => error_response(id, "internal", join_err.to_string(), false, None),
+    }
+}
+
+async fn handle_link_input_receipts(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["candidates", "observed_at", "session_id"],
+        "session.input.link_events.v2 has invalid parameters",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let session_id = match require_uuid(&params["session_id"], "session_id") {
+        Ok(v) => v,
+        Err(_) => {
+            return error_response(
+                id,
+                "invalid_request",
+                "session.input.link_events.v2 has invalid parameters",
+                false,
+                None,
+            );
+        }
+    };
+    let observed_at = match parse_dt(&params["observed_at"], "observed_at") {
+        Ok(dt) => dt,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(raw_list) = params["candidates"].as_array() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "candidates must be a bounded list",
+            false,
+            None,
+        );
+    };
+    if raw_list.len() > 1_000 {
+        return error_response(
+            id,
+            "invalid_request",
+            "candidates must be a bounded list",
+            false,
+            None,
+        );
+    }
+    let mut candidates = Vec::with_capacity(raw_list.len());
+    for item in raw_list {
+        let Some(obj) = item.as_object() else {
+            return error_response(
+                id,
+                "invalid_request",
+                "each candidate needs event_id, timestamp, and text, and may name its input_id",
+                false,
+                None,
+            );
+        };
+        let has_req = obj.contains_key("event_id")
+            && obj.contains_key("timestamp")
+            && obj.contains_key("text");
+        let only_allowed = obj
+            .keys()
+            .all(|k| matches!(k.as_str(), "event_id" | "timestamp" | "text" | "input_id"));
+        if !has_req || !only_allowed {
+            return error_response(
+                id,
+                "invalid_request",
+                "each candidate needs event_id, timestamp, and text, and may name its input_id",
+                false,
+                None,
+            );
+        }
+        let Some(eid) = obj["event_id"].as_str().filter(|s| !s.is_empty()) else {
+            return error_response(
+                id,
+                "invalid_request",
+                "candidate event_id must be a non-empty string",
+                false,
+                None,
+            );
+        };
+        let Some(text) = obj["text"].as_str() else {
+            return error_response(
+                id,
+                "invalid_request",
+                "candidate text must be a string",
+                false,
+                None,
+            );
+        };
+        let ts = match parse_dt(&obj["timestamp"], "timestamp") {
+            Ok(dt) => dt,
+            Err(m) => return error_response(id, "invalid_request", m, false, None),
+        };
+        let input_id = match obj.get("input_id") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str().filter(|s| !s.is_empty()) {
+                Some(s) => Some(s.to_string()),
+                None => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "candidate input_id must be a non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            },
+        };
+        candidates.push(InputLinkCandidateInput {
+            event_id: eid.to_string(),
+            timestamp: ts,
+            text: text.to_string(),
+            input_id,
+        });
+    }
+
+    match ctx
+        .writer
+        .submit(
+            "link_input_receipts_to_events",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.link_input_receipts_to_events(&session_id, &candidates, observed_at),
         )
         .await
     {

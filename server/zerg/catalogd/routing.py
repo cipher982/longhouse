@@ -74,5 +74,8 @@ READER_METHODS = frozenset(
         "storage.session.timeline.list.v2",
         "tenant.funnel.facts.read.v2",
         "machine.models.list.v2",
+        # Hot session input receipt reads
+        "session.input.receipt.read.v2",
+        "session.input.recent.list.v2",
     }
 )

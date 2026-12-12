@@ -2366,3 +2366,286 @@ def test_rust_catalog_writer_storage_maint_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_inputs_lifecycle_parity(tmp_path: Path):
+    import json as _json
+    from datetime import timedelta
+    from sqlalchemy import text
+    from zerg.services.session_input_links import input_event_id
+
+    base_db = tmp_path / "base_w8c.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC)
+    t_old = (now - timedelta(minutes=10)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    t_now_str = (now - timedelta(seconds=5)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    t_future_str = (now + timedelta(hours=1)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s1 = str(uuid4())
+    th1 = str(uuid4())
+    th2 = str(uuid4())
+    r_stale = str(uuid4())
+    r_starting = str(uuid4())
+    r_deliv = str(uuid4())
+    r_requeue = str(uuid4())
+    r_id_link = str(uuid4())
+    r_text_link = str(uuid4())
+    r_tie1 = str(uuid4())
+    r_tie2 = str(uuid4())
+    turn_starting = str(uuid4())
+    turn_id_link = str(uuid4())
+    att_id = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, "
+                "environment, cwd, started_at, ended_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sid, 't1', '5', 'dev-1', 'claude', 'mac', '/app', :ts, :ts, :ts, 1, :ts, :ts)"
+            ),
+            {"sid": s1, "ts": t_now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, provider, text, intent, status, client_request_id, origin, "
+                "delivery_request_id, delivery_attempts, error_json, created_at, updated_at) VALUES "
+                "(:r_stale, 5, :sid, 'claude', 'stale msg', 'send', 'delivering', 'cr-stale', 'user', 'dr-stale', 0, NULL, :old, :old), "
+                "(:r_start, 5, :sid, 'claude', 'starting msg', 'send', 'delivering', 'cr-start', 'user', 'dr-start', 0, NULL, :old, :old), "
+                "(:r_deliv, 5, :sid, 'claude', 'deliver me', 'send', 'delivering', 'cr-deliv', 'user', 'dr-deliv', 0, NULL, :now, :now), "
+                "(:r_req, 5, :sid, 'claude', 'requeue me', 'send', 'delivering', 'cr-req', 'user', 'dr-req', 0, NULL, :now, :now), "
+                "(:r_idl, 5, :sid, 'claude', 'identity msg', 'send', 'delivered', 'cr-idl', 'user', 'dr-idl', 0, NULL, :now, :now), "
+                "(:r_txt, 5, :sid, 'claude', 'unique text prompt', 'send', 'delivered', 'cr-txt', 'user', 'dr-txt', 0, NULL, :now, :now), "
+                "(:r_tie1, 5, :sid, 'claude', 'dup text', 'send', 'delivered', 'cr-tie1', 'user', 'dr-t1', 0, NULL, :now, :now), "
+                "(:r_tie2, 5, :sid, 'claude', 'dup text', 'send', 'delivered', 'cr-tie2', 'user', 'dr-t2', 0, NULL, :now, :now)"
+            ),
+            {
+                "r_stale": r_stale,
+                "r_start": r_starting,
+                "r_deliv": r_deliv,
+                "r_req": r_requeue,
+                "r_idl": r_id_link,
+                "r_txt": r_text_link,
+                "r_tie1": r_tie1,
+                "r_tie2": r_tie2,
+                "sid": s1,
+                "old": t_old,
+                "now": t_now_str,
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_console_turns "
+                "(id, session_id, thread_id, receipt_id, state, provider, device_id, cwd, created_at, updated_at) VALUES "
+                "(:t1, :sid, :th1, :r_start, 'starting', 'claude', 'dev-1', '/app', :now, :now), "
+                "(:t2, :sid, :th2, :r_idl, 'active', 'claude', 'dev-1', '/app', :now, :now)"
+            ),
+            {
+                "t1": turn_starting,
+                "t2": turn_id_link,
+                "sid": s1,
+                "th1": th1,
+                "th2": th2,
+                "r_start": r_starting,
+                "r_idl": r_id_link,
+                "now": t_now_str,
+            },
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_attachments "
+                "(id, input_receipt_id, owner_id, session_id, mime_type, byte_size, sha256, blob_path, "
+                "original_filename, original_byte_size, created_at, expires_at) "
+                "VALUES (:aid, :r_idl, 5, :sid, 'image/png', 123, :sha, 'a/b.png', 'shot.png', 123, :now, :fut)"
+            ),
+            {"aid": att_id, "r_idl": r_id_link, "sid": s1, "sha": "a" * 64, "now": t_now_str, "fut": t_future_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8c.db"
+    rs_db = tmp_path / "rs_w8c.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8c.sock"
+    rs_sock = tmp_path / "rs_w8c.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8c-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8c-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def norm_receipt(r: dict | None) -> dict | None:
+                    if r is None:
+                        return None
+                    out = dict(r)
+                    out.pop("id", None)
+                    out.pop("created_at", None)
+                    out.pop("updated_at", None)
+                    if out.get("error_json"):
+                        out["error_json"] = _json.loads(out["error_json"])
+                    return out
+
+                # 1. session.input.sweep_stale.v2 (sweeps r_stale, skips r_starting)
+                py_r, rs_r = await call_both("session.input.sweep_stale.v2", {"limit": 50})
+                assert rs_r == py_r and rs_r["swept"] == 1
+
+                # Second sweep is a no-op
+                py_r, rs_r = await call_both("session.input.sweep_stale.v2", {"limit": 50})
+                assert rs_r == py_r and rs_r["swept"] == 0
+
+                # 2. session.input.finish.v2 — requeue transient, then deliver with durable_event_id
+                py_r, rs_r = await call_both(
+                    "session.input.finish.v2",
+                    {
+                        "receipt_id": r_requeue,
+                        "delivery_request_id": "dr-req",
+                        "status": "queued",
+                        "error": "machine offline",
+                        "durable_event_id": None,
+                    },
+                )
+                assert rs_r["found"] == py_r["found"] is True
+                assert rs_r["changed"] == py_r["changed"] is True
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert norm_receipt(rs_r["receipt"]) == norm_receipt(py_r["receipt"])
+                assert rs_r["receipt"]["status"] == "queued"
+
+                py_r, rs_r = await call_both(
+                    "session.input.finish.v2",
+                    {
+                        "receipt_id": r_deliv,
+                        "delivery_request_id": "dr-deliv",
+                        "status": "delivered",
+                        "error": None,
+                        "durable_event_id": "evt-delivered-1",
+                    },
+                )
+                assert rs_r["found"] == py_r["found"] is True
+                assert rs_r["changed"] == py_r["changed"] is True
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert norm_receipt(rs_r["receipt"]) == norm_receipt(py_r["receipt"])
+                assert rs_r["receipt"]["durable_event_id"] == "evt-delivered-1"
+
+                # 3. session.input.receipt.upsert.v2 (create + idempotent update + conflict)
+                rec_payload = {
+                    "owner_id": 5,
+                    "session_id": s1,
+                    "provider": "claude",
+                    "text": "upserted prompt",
+                    "intent": "send",
+                    "status": "queued",
+                    "client_request_id": "cr-upsert-1",
+                    "payload_digest": "b" * 64,
+                    "device_id": "dev-1",
+                    "thread_id": th1,
+                    "archive_session_input_id": None,
+                    "control_command_id": None,
+                    "delivery_request_id": None,
+                    "enqueue_archive_projection": False,
+                    "error": None,
+                    "expires_at": None,
+                }
+                py_r, rs_r = await call_both("session.input.receipt.upsert.v2", {"receipt": rec_payload})
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert norm_receipt(rs_r["receipt"]) == norm_receipt(py_r["receipt"])
+
+                # Conflict when reusing client_request_id with different text
+                bad_payload = {**rec_payload, "text": "different text"}
+                with pytest.raises(CatalogRemoteError):
+                    await py_client.call("session.input.receipt.upsert.v2", {"receipt": bad_payload})
+                with pytest.raises(CatalogRemoteError):
+                    await rs_client.call("session.input.receipt.upsert.v2", {"receipt": bad_payload})
+
+                # 4. session.input.receipt.read.v2 (with turn + attachment summary, and miss)
+                py_r, rs_r = await call_both(
+                    "session.input.receipt.read.v2",
+                    {"owner_id": 5, "session_id": s1, "client_request_id": "cr-idl"},
+                )
+                assert rs_r["found"] == py_r["found"] is True
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert norm_receipt(rs_r["receipt"]) == norm_receipt(py_r["receipt"])
+                assert rs_r["receipt"]["turn"]["turn_id"] == turn_id_link
+                assert rs_r["receipt"]["attachments"] == [{"filename": "shot.png", "mime_type": "image/png", "byte_size": 123}]
+
+                py_r, rs_r = await call_both(
+                    "session.input.receipt.read.v2",
+                    {"owner_id": 5, "session_id": s1, "client_request_id": "missing-cr"},
+                )
+                assert rs_r == py_r and rs_r["found"] is False
+
+                # 5. session.input.recent.list.v2
+                py_r, rs_r = await call_both("session.input.recent.list.v2", {"session_id": s1})
+                assert rs_r["queued_count"] == py_r["queued_count"] == 2
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert [norm_receipt(x) for x in rs_r["receipts"]] == [norm_receipt(x) for x in py_r["receipts"]]
+
+                # 6. session.input.link_events.v2 (identity by input_event_id, unique text, ambiguous ties)
+                expected_id_evt = input_event_id(s1, "cr-idl")
+                obs = (now + timedelta(seconds=10)).isoformat()
+                cand_ts = (now + timedelta(seconds=5)).isoformat()
+                py_r, rs_r = await call_both(
+                    "session.input.link_events.v2",
+                    {
+                        "session_id": s1,
+                        "observed_at": obs,
+                        "candidates": [
+                            {"event_id": expected_id_evt, "timestamp": cand_ts, "text": "whatever"},
+                            {
+                                "event_id": "evt-text-1",
+                                "timestamp": cand_ts,
+                                "text": "unique   text prompt [image attached]",
+                            },
+                            {"event_id": "evt-tie-1", "timestamp": cand_ts, "text": "dup text"},
+                            {"event_id": "evt-tie-2", "timestamp": cand_ts, "text": "dup text"},
+                        ],
+                    },
+                )
+                assert rs_r == py_r
+                assert len(rs_r["linked"]) == 2
+                linked_by_eid = {item["durable_event_id"]: item["receipt_id"] for item in rs_r["linked"]}
+                assert linked_by_eid == {expected_id_evt: r_id_link, "evt-text-1": r_text_link}
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
