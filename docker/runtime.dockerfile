@@ -238,8 +238,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
              runtime-host/crates/longhouse-search-core/src \
              runtime-host/crates/longhouse-searchd/src \
     && printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs \
+    && printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs \
     && printf '' > runtime-host/crates/longhouse-core/src/lib.rs \
     && printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs \
+    && printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-catalogd/src/main.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs \
     && printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs \

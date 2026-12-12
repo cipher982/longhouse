@@ -10,7 +10,9 @@
 //! - Transparent fallback reverse proxy for all unmigrated routes
 
 mod auth;
+mod catalog_backend;
 mod host_guard;
+mod search_backend;
 
 use anyhow::Result;
 use auth::{authenticate_headers, AuthConfig, AuthOutcome};
@@ -18,13 +20,14 @@ use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use catalog_backend::CatalogBackend;
 use chrono::Utc;
 use clap::Parser;
 use futures_util::TryStreamExt;
-use longhouse_core::catalog_rpc::CatalogClient;
 use longhouse_core::state_projector::project_catalog_session_facts;
+use search_backend::SearchBackend;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -40,10 +43,25 @@ use tokio::sync::RwLock;
 struct Cli {
     #[arg(long, env = "LONGHOUSE_SERVER_BIND", default_value = "127.0.0.1:8088")]
     bind: SocketAddr,
+    /// Open longhouse-catalogd directly in-process against this SQLite DB (0 UDS hops)
+    #[arg(long, env = "LONGHOUSE_CATALOG_DATABASE")]
+    database: Option<PathBuf>,
+    /// External catalogd LHR2 Unix socket (strangler mode when --database is unset)
     #[arg(long, env = "LONGHOUSE_CATALOGD_SOCKET")]
-    catalog_socket: PathBuf,
+    catalog_socket: Option<PathBuf>,
     #[arg(long, env = "LONGHOUSE_CATALOG_READER_SOCKET")]
     reader_socket: Option<PathBuf>,
+    /// Open longhouse-searchd directly in-process against this SQLite DB (0 UDS hops)
+    #[arg(long, env = "LONGHOUSE_SEARCH_DATABASE")]
+    search_database: Option<PathBuf>,
+    /// External searchd LHR2 Unix socket (when --search-database is unset)
+    #[arg(long, env = "LONGHOUSE_SEARCHD_SOCKET")]
+    search_socket: Option<PathBuf>,
+    /// Root directory for v2 storage objects (used by in-process searchd hydration)
+    #[arg(long, env = "LONGHOUSE_OBJECTS_ROOT")]
+    objects_root: Option<PathBuf>,
+    #[arg(long, env = "LONGHOUSE_RUNTIME_BOOT_ID")]
+    runtime_boot_id: Option<String>,
     #[arg(long, env = "LONGHOUSE_UPSTREAM_URL")]
     upstream: Option<String>,
     #[arg(long, env = "LONGHOUSE_SHADOW_COMPARE", default_value_t = false)]
@@ -76,7 +94,8 @@ struct ShadowMetrics {
 
 #[derive(Clone)]
 struct AppState {
-    catalog: CatalogClient,
+    catalog: CatalogBackend,
+    search: SearchBackend,
     upstream: Option<String>,
     shadow_compare: bool,
     auth: AuthConfig,
@@ -108,6 +127,8 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
         .upstream_timeline_total_us
         .load(Ordering::Relaxed);
     Json(json!({
+        "catalog_mode": state.catalog.mode_label(),
+        "search_mode": state.search.mode_label(),
         "compared_sessions": state.metrics.compared_sessions.load(Ordering::Relaxed),
         "exact_session_matches": state.metrics.exact_session_matches.load(Ordering::Relaxed),
         "session_mismatches": state.metrics.session_mismatches.load(Ordering::Relaxed),
@@ -161,6 +182,8 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
                 Json(json!({
                     "status": "healthy",
                     "message": "Longhouse Rust Runtime Host is running",
+                    "catalog_mode": state.catalog.mode_label(),
+                    "search_mode": state.search.mode_label(),
                     "catalog": {
                         "ready": ping_body.get("ready").and_then(Value::as_bool).unwrap_or(true),
                         "schema_version": ping_body.get("schema_version"),
@@ -671,6 +694,100 @@ async fn shutdown_signal() {
     }
 }
 
+async fn search_coverage_handler(State(state): State<AppState>, req: Request) -> Response {
+    if !state.search.is_enabled() {
+        return proxy_fallback(State(state), req).await;
+    }
+    let owner_id = match authenticate_headers(req.headers(), &state.auth) {
+        AuthOutcome::Authenticated { owner_id } => owner_id,
+        AuthOutcome::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        AuthOutcome::Unauthorized(reason) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"detail": format!("Not authenticated ({reason})")})),
+            )
+                .into_response();
+        }
+    };
+    match state
+        .search
+        .call("search.coverage.v2", json!({"owner_id": owner_id.to_string()}))
+        .await
+    {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": err})),
+        )
+            .into_response(),
+    }
+}
+
+async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
+    // Until Phase 3c ports full X-Agents-Token device-token verification into
+    // longhouse-runtime, only --auth-disabled (dev/test single-binary mode) executes
+    // writes directly in-process; all authenticated/production traffic delegates cleanly
+    // to upstream so browser JWTs can never widen the agent write lane.
+    if !state.auth.auth_disabled || (state.shadow_compare && state.upstream.is_some()) {
+        return proxy_fallback(State(state), req).await;
+    }
+    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
+        Ok(b) => b,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"detail": format!("failed to read body: {err}")})),
+            )
+                .into_response();
+        }
+    };
+    let payload: Value = match serde_json::from_slice(&body_bytes) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"detail": format!("invalid JSON: {err}")})),
+            )
+                .into_response();
+        }
+    };
+    match state.catalog.call("session.runtime.apply.v2", payload).await {
+        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
+        Err(err) => {
+            let status = match err.code.as_str() {
+                "invalid_request" => StatusCode::BAD_REQUEST,
+                "conflict" => StatusCode::CONFLICT,
+                "not_found" => StatusCode::NOT_FOUND,
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            (status, Json(json!({"detail": err.message, "code": err.code}))).into_response()
+        }
+    }
+}
+
+fn build_router(state: AppState, enforce_local_host: bool) -> Router {
+    Router::new()
+        .route("/api/health", get(health_handler))
+        .route("/api/readyz", get(readyz_handler))
+        .route("/api/timeline/sessions", get(timeline_sessions_handler))
+        .route(
+            "/api/timeline/sessions/{session_id}",
+            get(timeline_session_detail_handler),
+        )
+        .route("/api/agents/search/coverage", get(search_coverage_handler))
+        .route(
+            "/api/agents/runtime/events/batch",
+            post(runtime_events_batch_handler),
+        )
+        .route("/_rust/metrics", get(metrics_handler))
+        .fallback(proxy_fallback)
+        .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            enforce_local_host,
+            host_guard::host_guard,
+        ))
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
@@ -681,16 +798,39 @@ async fn main() -> Result<()> {
             cli.bind
         );
     }
+    if cli.database.is_some() && cli.shadow_compare {
+        anyhow::bail!(
+            "cannot combine --database (in-process exclusive flock) with --shadow-compare; use --catalog-socket for shadow-compare"
+        );
+    }
     // With auth disabled, answer only localhost and IP-literal Host names
     // unless the operator opted into public no-auth serving.
     let enforce_local_host = cli.auth_disabled && !cli.allow_public_no_auth;
-    let catalog = CatalogClient::new(
-        &cli.catalog_socket,
-        cli.reader_socket.as_deref(),
-        Duration::from_secs(5),
-    );
+    let catalog = if let Some(db_path) = cli.database {
+        CatalogBackend::open_inprocess(db_path, cli.runtime_boot_id.clone(), None)?
+    } else if let Some(sock) = cli.catalog_socket {
+        CatalogBackend::connect_uds(&sock, cli.reader_socket.as_deref())
+    } else {
+        anyhow::bail!("specify either --database (in-process) or --catalog-socket (UDS)");
+    };
+
+    let search = if let Some(search_db) = cli.search_database {
+        let objects_root = cli.objects_root.unwrap_or_else(|| {
+            search_db
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join("objects-v2")
+        });
+        SearchBackend::open_inprocess(search_db, objects_root)?
+    } else if let Some(search_sock) = cli.search_socket {
+        SearchBackend::connect_uds(&search_sock)
+    } else {
+        SearchBackend::Disabled
+    };
+
     let state = AppState {
         catalog,
+        search,
         upstream: cli.upstream,
         shadow_compare: cli.shadow_compare,
         auth: AuthConfig {
@@ -705,21 +845,7 @@ async fn main() -> Result<()> {
         title_health_cache: Arc::new(RwLock::new(None)),
         metrics: Arc::new(ShadowMetrics::default()),
     };
-    let app = Router::new()
-        .route("/api/health", get(health_handler))
-        .route("/api/readyz", get(readyz_handler))
-        .route("/api/timeline/sessions", get(timeline_sessions_handler))
-        .route(
-            "/api/timeline/sessions/{session_id}",
-            get(timeline_session_detail_handler),
-        )
-        .route("/_rust/metrics", get(metrics_handler))
-        .fallback(proxy_fallback)
-        .with_state(state)
-        .layer(axum::middleware::from_fn_with_state(
-            enforce_local_host,
-            host_guard::host_guard,
-        ));
+    let app = build_router(state, enforce_local_host);
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
     tracing::info!(bind = %cli.bind, "longhouse-runtime listening");
