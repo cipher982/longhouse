@@ -2280,6 +2280,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_rust_catalog_writer_parity.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_search_coverage_scope.py",
       "providers": [
         "claude",

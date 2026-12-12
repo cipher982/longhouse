@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 use longhouse_catalog_core::time::parse_sqlite_utc;
+use longhouse_catalog_core::title::is_path_like_title;
 use longhouse_catalog_core::validation::{
     canonical_text, is_bounded_nonempty_str, is_canonical_uuid, is_lower_sha256,
     is_storage_provider, require_exact_keys, strict_i64,
@@ -56,6 +57,12 @@ pub async fn try_dispatch_storage_writes_request(
         }
         "storage.raw.reclaim.mark.v2" => {
             handle_mark_raw_objects_reclaimed(ctx, request, deadline_mono_ns).await
+        }
+        "storage.session.title.complete.v2" => {
+            handle_complete_storage_title(ctx, request, deadline_mono_ns).await
+        }
+        "storage.session.title.fail.v2" => {
+            handle_fail_storage_title(ctx, request, deadline_mono_ns).await
         }
         _ => return None,
     };
@@ -766,4 +773,137 @@ async fn handle_mark_raw_objects_reclaimed(
         }
     }
     unreachable!()
+}
+
+async fn handle_complete_storage_title(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let Some(params) = request.params.as_object() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "title completion has invalid parameters",
+            false,
+            None,
+        );
+    };
+    let required: HashSet<&str> = ["session_id", "title", "completed_at"]
+        .into_iter()
+        .collect();
+    let non_optional: HashSet<&str> = params
+        .keys()
+        .map(|k| k.as_str())
+        .filter(|k| *k != "source")
+        .collect();
+    if non_optional != required {
+        return error_response(
+            id,
+            "invalid_request",
+            "title completion has invalid parameters",
+            false,
+            None,
+        );
+    }
+
+    let session_id = match require_uuid(&params["session_id"], "session_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(title_s) = is_bounded_nonempty_str(&params["title"], 255) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "title must be a non-empty string of at most 255 characters",
+            false,
+            None,
+        );
+    };
+    let title = title_s.to_string();
+    if is_path_like_title(&title) {
+        return error_response(id, "invalid_request", "path_like_title", false, None);
+    }
+    let completed_at = match parse_dt(&params["completed_at"], "completed_at") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let source = match params.get("source") {
+        None => "ai".to_string(),
+        Some(v) => match v.as_str() {
+            Some(s @ ("ai" | "provider" | "user")) => s.to_string(),
+            _ => {
+                return error_response(
+                    id,
+                    "invalid_request",
+                    "title source must be ai, provider, or user",
+                    false,
+                    None,
+                );
+            }
+        },
+    };
+
+    match ctx
+        .writer
+        .submit(
+            "complete_storage_title",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.complete_storage_title(&session_id, &title, completed_at, &source),
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_fail_storage_title(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["failed_at", "reason", "session_id"],
+        "title failure has invalid parameters",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let session_id = match require_uuid(&params["session_id"], "session_id") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    let Some(reason_s) = is_bounded_nonempty_str(&params["reason"], 128) else {
+        return error_response(
+            id,
+            "invalid_request",
+            "reason must be a non-empty string of at most 128 characters",
+            false,
+            None,
+        );
+    };
+    let reason = reason_s.to_string();
+    let failed_at = match parse_dt(&params["failed_at"], "failed_at") {
+        Ok(v) => v,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+
+    match ctx
+        .writer
+        .submit(
+            "fail_storage_title",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.fail_storage_title(&session_id, &reason, failed_at),
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
 }

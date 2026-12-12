@@ -1371,3 +1371,206 @@ def test_rust_catalog_writer_directed_and_prefs_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_title_complete_fail_parity(tmp_path: Path):
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_title.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    s_norm = str(uuid4())
+    s_inelig = str(uuid4())
+    s_fail = str(uuid4())
+    s_prov_fail = str(uuid4())
+    s_missing = str(uuid4())
+
+    ts_str = t0.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    with engine.begin() as conn:
+        for sid, cwd, prov in [
+            (s_norm, "/Users/dev/app", "claude"),
+            (s_inelig, "/tmp/demo/evidence/raw/x", "claude"),
+            (s_fail, "/Users/dev/app", "codex"),
+            (s_prov_fail, "/Users/dev/app", "codex"),
+        ]:
+            conn.execute(
+                text(
+                    "INSERT INTO sessions (session_id, tenant_id, machine_id, provider, cwd, "
+                    "started_at, ended_at, last_activity_at, "
+                    "commit_seq, created_at, updated_at) "
+                    "VALUES (:sid, 't1', 'm1', :prov, :cwd, :ts, :ts, :ts, 1, :ts, :ts)"
+                ),
+                {"sid": sid, "prov": prov, "cwd": cwd, "ts": ts_str},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, updated_at) "
+                    "VALUES (:sid, :prov, 'mac', :ts, :ts)"
+                ),
+                {"sid": sid, "prov": prov, "ts": ts_str},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO live_timeline_cards (session_id, provider, environment, started_at, "
+                    "last_activity_at, parser_revision, updated_at) "
+                    "VALUES (:sid, :prov, 'mac', :ts, :ts, 'v1', :ts)"
+                ),
+                {"sid": sid, "prov": prov, "ts": ts_str},
+            )
+    engine.dispose()
+
+    py_db = tmp_path / "py_title.db"
+    rs_db = tmp_path / "rs_title.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_title.sock"
+    rs_sock = tmp_path / "rs_title.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-title-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-title-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                async def assert_both_error(method: str, params: dict, expected_code: str):
+                    with pytest.raises(CatalogRemoteError) as py_exc:
+                        await py_client.call(method, params)
+                    with pytest.raises(CatalogRemoteError) as rs_exc:
+                        await rs_client.call(method, params)
+                    assert py_exc.value.code == expected_code
+                    assert rs_exc.value.code == expected_code
+
+                t1 = datetime(2026, 6, 1, 13, 0, 0, tzinfo=UTC)
+
+                # Path-like title rejected (Python raises unhandled ValueError -> internal; Rust rejects cleanly as invalid_request)
+                with pytest.raises(CatalogRemoteError):
+                    await py_client.call(
+                        "storage.session.title.complete.v2",
+                        {"session_id": s_norm, "title": "/Users/david/project", "completed_at": t1.isoformat()},
+                    )
+                with pytest.raises(CatalogRemoteError) as rs_exc:
+                    await rs_client.call(
+                        "storage.session.title.complete.v2",
+                        {"session_id": s_norm, "title": "/Users/david/project", "completed_at": t1.isoformat()},
+                    )
+                assert rs_exc.value.code == "invalid_request"
+
+                # Missing session
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_missing, "title": "Fix bug", "completed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r
+                assert rs_r["missing"] is True
+
+                # Provider anchor -> AI promotion -> AI no-op -> user override
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_norm, "title": "Initial provider title", "completed_at": t1.isoformat(), "source": "provider"},
+                )
+                assert rs_r == py_r and rs_r["changed"] is True
+
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_norm, "title": "Refined AI title", "completed_at": t1.isoformat(), "source": "ai"},
+                )
+                assert rs_r == py_r and rs_r["changed"] is True
+
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_norm, "title": "Second AI attempt", "completed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r and rs_r["changed"] is False and rs_r["title"] == "Refined AI title"
+
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_norm, "title": "User custom title", "completed_at": t1.isoformat(), "source": "user"},
+                )
+                assert rs_r == py_r and rs_r["changed"] is True and rs_r["title"] == "User custom title"
+
+                # Ineligible session: AI rejected, user allowed
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_inelig, "title": "AI title", "completed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r and rs_r["ineligible"] is True
+
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_inelig, "title": "Manual title", "completed_at": t1.isoformat(), "source": "user"},
+                )
+                assert rs_r == py_r and rs_r["changed"] is True
+
+                # Fail title: missing session, retryable failure, terminal failure (unanchored + provider-anchored)
+                py_r, rs_r = await call_both(
+                    "storage.session.title.fail.v2",
+                    {"session_id": s_missing, "reason": "llm_error", "failed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r and rs_r["changed"] is False
+
+                for _ in range(5):
+                    py_r, rs_r = await call_both(
+                        "storage.session.title.fail.v2",
+                        {"session_id": s_fail, "reason": "empty_title", "failed_at": t1.isoformat()},
+                    )
+                    assert rs_r == py_r
+                assert rs_r["terminal"] is True
+
+                # Provider-anchored terminal failure keeps anchor
+                py_r, rs_r = await call_both(
+                    "storage.session.title.complete.v2",
+                    {"session_id": s_prov_fail, "title": "Provider fallback", "completed_at": t1.isoformat(), "source": "provider"},
+                )
+                assert rs_r == py_r
+                for _ in range(5):
+                    py_r, rs_r = await call_both(
+                        "storage.session.title.fail.v2",
+                        {"session_id": s_prov_fail, "reason": "empty_title", "failed_at": t1.isoformat()},
+                    )
+                    assert rs_r == py_r
+                assert rs_r["terminal"] is True
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

@@ -1,21 +1,5 @@
 //! `longhouse-catalogd` — Rust catalog daemon (`--reader` read-only lane and `--writer` single-writer lane).
 
-mod dispatch;
-mod dispatch_accounts;
-mod dispatch_directed_prefs;
-mod dispatch_storage_writes;
-mod dispatch_writer;
-mod dto;
-mod store;
-mod store_accounts;
-mod store_control;
-mod store_directed_prefs;
-mod store_projectors;
-mod store_reads_extra;
-mod store_storage_writes;
-mod store_transcript;
-mod writer_runtime;
-
 use clap::Parser;
 use longhouse_catalog_core::is_projector_reader_method;
 use longhouse_catalog_core::schema_fence::{FenceVerdict, SchemaFenceState};
@@ -23,6 +7,10 @@ use longhouse_catalog_core::writer_policy::{
     CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT, CATALOG_WRITER_MAX_DEPTH_DEFAULT,
     EMBEDDING_PROJECTOR_ID,
 };
+use longhouse_catalogd::dispatch::{dispatch_reader_request, error_response, handle_ping};
+use longhouse_catalogd::dispatch_writer::{dispatch_writer_request, WriterContext};
+use longhouse_catalogd::store::CatalogReadStore;
+use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, read_request_frame, write_response_frame, CatalogRpcClientError,
 };
@@ -34,11 +22,6 @@ use std::time::Duration;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
-
-use crate::dispatch::{dispatch_reader_request, error_response, handle_ping};
-use crate::dispatch_writer::{dispatch_writer_request, WriterContext};
-use crate::store::CatalogReadStore;
-use crate::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 
 #[derive(Debug, Parser)]
 #[command(name = "longhouse-catalogd", about = "Longhouse Rust catalog daemon")]

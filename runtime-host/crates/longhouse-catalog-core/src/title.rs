@@ -3,11 +3,68 @@
 use crate::RESUME_SEED_TOKEN;
 use serde_json::{json, Value};
 
+pub const MAX_TITLE_ATTEMPTS: i64 = 5;
+pub const TITLE_ROW_TRANSIENT_RETRY_DELAY_SECS: i64 = 300;
+pub const RETRYABLE_TITLE_ROW_ERRORS: &[&str] = &["empty_model_response"];
+
 pub fn is_resume_seed_marker(text: Option<&str>) -> bool {
     match text {
         Some(t) if !t.is_empty() => t.contains(RESUME_SEED_TOKEN),
         _ => false,
     }
+}
+
+/// Mirrors `zerg.provider_contract.session_title.is_path_like_title`:
+/// `^(?:/(?:Users|home|private|tmp|var)/[^\s]+|[A-Za-z]:[\\/][^\s]+)$`
+pub fn is_path_like_title(text: &str) -> bool {
+    let stripped = text.trim();
+    if stripped.is_empty() || stripped.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let unix_prefixes = ["/Users/", "/home/", "/private/", "/tmp/", "/var/"];
+    if unix_prefixes
+        .iter()
+        .any(|p| stripped.starts_with(p) && stripped.len() > p.len())
+    {
+        return true;
+    }
+    let bytes = stripped.as_bytes();
+    bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'/' || bytes[2] == b'\\')
+}
+
+/// Mirrors `_title_anchor_replaceable` in `store_mixins/_storage_render.py`.
+pub fn is_title_anchor_replaceable(
+    anchor_title: Option<&str>,
+    anchor_title_source: Option<&str>,
+) -> bool {
+    let anchor = anchor_title.unwrap_or("");
+    anchor.is_empty()
+        || anchor_title_source == Some("provider")
+        || anchor.starts_with("<｜")
+        || anchor.starts_with("<|")
+}
+
+pub fn is_retryable_title_row_error(reason: &str) -> bool {
+    let lower = reason.to_ascii_lowercase();
+    RETRYABLE_TITLE_ROW_ERRORS.contains(&lower.as_str())
+}
+
+/// Compute retry delay in seconds for a non-terminal title failure.
+/// Returns `None` when `reason == "no_meaningful_user_text"` (no retry scheduled).
+pub fn compute_title_retry_delay_secs(reason: &str, attempts: i64) -> Option<i64> {
+    if reason == "no_meaningful_user_text" {
+        return None;
+    }
+    if is_retryable_title_row_error(reason) {
+        if attempts >= MAX_TITLE_ATTEMPTS {
+            return Some(TITLE_ROW_TRANSIENT_RETRY_DELAY_SECS);
+        }
+        return Some(1_i64 << attempts.clamp(0, 10));
+    }
+    Some((1_i64 << attempts.clamp(0, 5)).min(30))
 }
 
 #[derive(Debug, Clone)]
@@ -83,5 +140,26 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["session_id"], "s2");
         assert_eq!(out[0]["first_user_message"], "full prompt");
+    }
+
+    #[test]
+    fn path_like_title_and_replaceable_rules_match_python() {
+        assert!(is_path_like_title("/Users/davidrose/git/zerg"));
+        assert!(is_path_like_title("/tmp/run-123"));
+        assert!(is_path_like_title(r"C:\Users\dev\app"));
+        assert!(!is_path_like_title("Fix /Users/david/app bug"));
+        assert!(!is_path_like_title("Refactor catalogd writer"));
+
+        assert!(is_title_anchor_replaceable(None, None));
+        assert!(is_title_anchor_replaceable(Some(""), None));
+        assert!(is_title_anchor_replaceable(Some("Native"), Some("provider")));
+        assert!(is_title_anchor_replaceable(Some("<|im_end|>"), Some("ai")));
+        assert!(!is_title_anchor_replaceable(Some("Real AI Title"), Some("ai")));
+
+        assert_eq!(compute_title_retry_delay_secs("no_meaningful_user_text", 1), None);
+        assert_eq!(compute_title_retry_delay_secs("empty_model_response", 2), Some(4));
+        assert_eq!(compute_title_retry_delay_secs("empty_model_response", 5), Some(300));
+        assert_eq!(compute_title_retry_delay_secs("bad_json", 4), Some(16));
+        assert_eq!(compute_title_retry_delay_secs("bad_json", 5), Some(30));
     }
 }

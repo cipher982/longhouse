@@ -1,25 +1,19 @@
 //! `longhouse-searchd`: isolated Rust derived-index daemon speaking LHR2 over UDS.
 
-mod db;
-mod dense;
-mod hydrate;
-mod rpc;
-mod store;
-
 use anyhow::{anyhow, Context, Result};
 use clap::Parser;
-use db::{open_reader_database, open_writer_database};
-use dense::ResidentDenseIndex;
 use longhouse_core::catalog_rpc::{read_request_frame, write_response_frame};
 use longhouse_search_core::episodes::{ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL};
 use longhouse_search_core::fts_structure::fts_full_merge_due;
-use rpc::SearchDaemonState;
+use longhouse_searchd::db::{open_reader_database, open_writer_database};
+use longhouse_searchd::dense::ResidentDenseIndex;
+use longhouse_searchd::rpc::SearchDaemonState;
+use longhouse_searchd::store::SearchStore;
 use std::fs::{self, OpenOptions};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use store::SearchStore;
 use tokio::net::UnixListener;
 use tokio::sync::mpsc;
 

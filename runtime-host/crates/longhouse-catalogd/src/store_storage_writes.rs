@@ -1,7 +1,13 @@
 //! Storage-v2 write lane methods: source epochs, media commits, session deletion, and raw reclaim.
 
-use chrono::{DateTime, Utc};
-use longhouse_catalog_core::time::{format_sqlite_naive_utc, parse_sqlite_utc};
+use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use longhouse_catalog_core::time::{
+    format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
+};
+use longhouse_catalog_core::title::{
+    compute_title_retry_delay_secs, is_path_like_title, is_retryable_title_row_error,
+    is_title_anchor_replaceable, MAX_TITLE_ATTEMPTS,
+};
 use longhouse_catalog_core::validation::u64_key;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -1051,6 +1057,288 @@ impl CatalogWriteStore {
             }
 
             Ok(json!({ "marked": marked, "stale_proof": false }))
+        })
+    }
+
+    pub fn complete_storage_title(
+        &mut self,
+        session_id: &str,
+        title: &str,
+        completed_at: DateTime<Utc>,
+        source: &str,
+    ) -> Result<Value, StoreError> {
+        if is_path_like_title(title) {
+            return Err(StoreError::Sqlite("path_like_title".to_string()));
+        }
+        let ts = format_sqlite_naive_utc(completed_at);
+        self.with_write_tx(|conn| {
+            let existing = conn
+                .query_row(
+                    "SELECT s.anchor_title, s.anchor_title_source, \
+                            NOT (\
+                                COALESCE(s.is_subagent, 0) = 1 \
+                                OR LOWER(COALESCE(s.origin_kind, '')) IN ('hatch_automation', 'test_or_canary') \
+                                OR LOWER(COALESCE(s.environment, '')) IN ('test', 'e2e') \
+                                OR LOWER(COALESCE(s.launch_actor, '')) = 'automation' \
+                                OR LOWER(COALESCE(s.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance') \
+                                OR LOWER(COALESCE(s.provider, '')) IN ('canary', 'cnary') \
+                                OR LOWER(COALESCE(s.project, '')) IN ('canary', 'cnary') \
+                                OR LOWER(COALESCE(s.project, '')) LIKE 'canary-%' \
+                                OR LOWER(COALESCE(s.project, '')) LIKE 'cnary-%' \
+                                OR LOWER(COALESCE(s.machine_id, '')) IN ('canary', 'cnary') \
+                                OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-canary' \
+                                OR LOWER(COALESCE(s.machine_id, '')) LIKE '%-cnary' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%/canaries/provider-live/%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%longhouse-provider-live-proof%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '%/provider-factory/artifacts/%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/provider-factory-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/provider-factory-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/live-cell-run-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/live-cell-run-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/lhx-claude-coord-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/lhx-claude-coord-%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/tmp/%/evidence/raw/%' \
+                                OR LOWER(COALESCE(s.cwd, '')) LIKE '/private/tmp/%/evidence/raw/%' \
+                                OR LOWER(COALESCE(s.machine_id, '')) = 'provider-factory-resume' \
+                            ) AS origin_eligible, \
+                            EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'subagent') AS worker_only, \
+                            EXISTS (SELECT 1 FROM live_session_threads t WHERE t.session_id = s.session_id AND t.is_primary = 1 AND t.branch_kind = 'continuation') AS is_continuation \
+                     FROM sessions s WHERE s.session_id = ?1 LIMIT 1",
+                    [session_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                            r.get::<_, i64>(2)? != 0,
+                            r.get::<_, i64>(3)? != 0,
+                            r.get::<_, i64>(4)? != 0,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let Some((anchor_title, anchor_source, origin_eligible, worker_only, is_continuation)) =
+                existing
+            else {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({
+                    "changed": false,
+                    "title": title,
+                    "missing": true,
+                    "commit_seq": cseq.to_string(),
+                }));
+            };
+
+            if is_continuation && source != "user" {
+                let cseq = Self::current_commit_seq(conn)?;
+                let cur_title = anchor_title
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(title);
+                return Ok(json!({
+                    "changed": false,
+                    "title": cur_title,
+                    "ineligible": true,
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
+
+            let anchored = anchor_title.as_deref().map(|s| !s.is_empty()).unwrap_or(false);
+            let user_override = source == "user";
+            let promotion = anchored
+                && source == "ai"
+                && is_title_anchor_replaceable(anchor_title.as_deref(), anchor_source.as_deref());
+            if anchored && !promotion && !user_override {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({
+                    "changed": false,
+                    "title": anchor_title.unwrap_or_default(),
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
+
+            let bypass_ai_eligibility = matches!(source, "provider" | "user");
+            if !bypass_ai_eligibility && (!origin_eligible || worker_only) {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({
+                    "changed": false,
+                    "title": title,
+                    "ineligible": true,
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
+
+            let commit_seq = Self::advance_commit_seq(conn, completed_at)?;
+            let changed = conn
+                .execute(
+                    "UPDATE sessions \
+                     SET anchor_title = ?1, anchor_title_source = ?2, summary_title = ?1, \
+                         title_last_attempt_at = ?3, title_retry_at = NULL, title_last_error = NULL, \
+                         title_dependency_incident_id = NULL, commit_seq = ?4, updated_at = ?3 \
+                     WHERE session_id = ?5",
+                    params![title, source, ts, commit_seq, session_id],
+                )
+                .map_err(StoreError::from)?;
+
+            if changed > 0 {
+                conn.execute(
+                    "UPDATE live_session_catalog \
+                     SET anchor_title = ?1, anchor_title_source = ?2, summary_title = ?1, \
+                         title_retry_at = NULL, title_last_error = NULL, updated_at = ?3 \
+                     WHERE session_id = ?4",
+                    params![title, source, ts, session_id],
+                )
+                .map_err(StoreError::from)?;
+                conn.execute(
+                    "UPDATE live_timeline_cards SET summary_title = ?1 WHERE session_id = ?2",
+                    params![title, session_id],
+                )
+                .map_err(StoreError::from)?;
+            }
+
+            Ok(json!({
+                "changed": changed > 0,
+                "title": title,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+
+    pub fn fail_storage_title(
+        &mut self,
+        session_id: &str,
+        reason: &str,
+        failed_at: DateTime<Utc>,
+    ) -> Result<Value, StoreError> {
+        let failed_ts = format_sqlite_naive_utc(failed_at);
+        let reason_trunc: String = reason.chars().take(128).collect();
+        self.with_write_tx(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT anchor_title, title_attempt_count, title_last_error, anchor_title_source \
+                     FROM sessions WHERE session_id = ?1 LIMIT 1",
+                    [session_id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, Option<String>>(3)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let Some((anchor_title, cur_attempts, last_err, anchor_source)) = row else {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+            };
+
+            let replaceable =
+                is_title_anchor_replaceable(anchor_title.as_deref(), anchor_source.as_deref());
+            let existing_retryable = last_err
+                .as_deref()
+                .map(is_retryable_title_row_error)
+                .unwrap_or(false);
+
+            if !replaceable || (cur_attempts >= MAX_TITLE_ATTEMPTS && !existing_retryable) {
+                let cseq = Self::current_commit_seq(conn)?;
+                return Ok(json!({ "changed": false, "commit_seq": cseq.to_string() }));
+            }
+
+            let attempts = (cur_attempts + 1).min(MAX_TITLE_ATTEMPTS);
+            let retryable = is_retryable_title_row_error(reason);
+            let commit_seq = Self::advance_commit_seq(conn, failed_at)?;
+
+            if attempts >= MAX_TITLE_ATTEMPTS && !retryable {
+                let keep_provider_anchor = anchor_title
+                    .as_deref()
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
+                    && anchor_source.as_deref() == Some("provider");
+                if keep_provider_anchor {
+                    conn.execute(
+                        "UPDATE sessions \
+                         SET title_attempt_count = ?1, title_last_attempt_at = ?2, \
+                             title_retry_at = ?2, title_last_error = ?3, \
+                             commit_seq = ?4, updated_at = ?2 \
+                         WHERE session_id = ?5",
+                        params![attempts, failed_ts, reason_trunc, commit_seq, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                    conn.execute(
+                        "UPDATE live_session_catalog \
+                         SET title_retry_at = ?1, title_last_error = ?2, updated_at = ?1 \
+                         WHERE session_id = ?3",
+                        params![failed_ts, reason_trunc, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                } else {
+                    conn.execute(
+                        "UPDATE sessions \
+                         SET anchor_title = NULL, summary_title = NULL, \
+                             title_attempt_count = ?1, title_last_attempt_at = ?2, \
+                             title_retry_at = ?2, title_last_error = ?3, \
+                             commit_seq = ?4, updated_at = ?2 \
+                         WHERE session_id = ?5",
+                        params![attempts, failed_ts, reason_trunc, commit_seq, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                    conn.execute(
+                        "UPDATE live_session_catalog \
+                         SET anchor_title = NULL, summary_title = NULL, \
+                             title_retry_at = ?1, title_last_error = ?2, updated_at = ?1 \
+                         WHERE session_id = ?3",
+                        params![failed_ts, reason_trunc, session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                    conn.execute(
+                        "UPDATE live_timeline_cards SET summary_title = NULL WHERE session_id = ?1",
+                        [session_id],
+                    )
+                    .map_err(StoreError::from)?;
+                }
+                return Ok(json!({
+                    "changed": true,
+                    "terminal": true,
+                    "title": Value::Null,
+                    "attempt_count": attempts,
+                    "retry_at": format_python_utc_iso(failed_at),
+                    "commit_seq": commit_seq.to_string(),
+                }));
+            }
+
+            let retry_dt = compute_title_retry_delay_secs(reason, attempts)
+                .map(|secs| failed_at + ChronoDuration::seconds(secs));
+            let retry_ts = retry_dt.map(format_sqlite_naive_utc);
+
+            conn.execute(
+                "UPDATE sessions \
+                 SET title_attempt_count = ?1, title_last_attempt_at = ?2, \
+                     title_retry_at = ?3, title_last_error = ?4, \
+                     commit_seq = ?5, updated_at = ?2 \
+                 WHERE session_id = ?6",
+                params![attempts, failed_ts, retry_ts, reason_trunc, commit_seq, session_id],
+            )
+            .map_err(StoreError::from)?;
+            conn.execute(
+                "UPDATE live_session_catalog \
+                 SET title_retry_at = ?1, title_last_error = ?2, updated_at = ?3 \
+                 WHERE session_id = ?4",
+                params![retry_ts, reason_trunc, failed_ts, session_id],
+            )
+            .map_err(StoreError::from)?;
+
+            Ok(json!({
+                "changed": true,
+                "terminal": false,
+                "title": Value::Null,
+                "attempt_count": attempts,
+                "retry_at": retry_dt.map(format_python_utc_iso),
+                "commit_seq": commit_seq.to_string(),
+            }))
         })
     }
 }

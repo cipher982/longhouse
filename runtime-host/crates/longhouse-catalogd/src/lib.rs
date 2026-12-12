@@ -1,0 +1,18 @@
+//! `longhouse-catalogd` library exports for in-process embedding (Phase 3 `longhouse-runtime`)
+//! and standalone CLI execution (`longhouse-catalogd --reader` / `--writer`).
+
+pub mod dispatch;
+pub mod dispatch_accounts;
+pub mod dispatch_directed_prefs;
+pub mod dispatch_storage_writes;
+pub mod dispatch_writer;
+pub mod dto;
+pub mod store;
+pub mod store_accounts;
+pub mod store_control;
+pub mod store_directed_prefs;
+pub mod store_projectors;
+pub mod store_reads_extra;
+pub mod store_storage_writes;
+pub mod store_transcript;
+pub mod writer_runtime;
