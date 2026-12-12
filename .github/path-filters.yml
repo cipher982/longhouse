@@ -15,6 +15,9 @@ engine:
   # The engine include_str!s engine/src/managed_provider_contracts.generated.json
   # (covered above), not the server manifest, whose source digests churn.
 
+runtime_host:
+  - 'runtime-host/**'
+
 schemas:
   - 'schemas/**'
   - 'scripts/generate/**'
