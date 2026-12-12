@@ -9,11 +9,14 @@
 //!   exposes live parity + latency telemetry at `GET /_rust/metrics`
 //! - Transparent fallback reverse proxy for all unmigrated routes
 
+mod agent_auth;
 mod auth;
 mod catalog_backend;
 mod host_guard;
+mod routes_agents;
 mod search_backend;
 
+use agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use anyhow::Result;
 use auth::{authenticate_headers, AuthConfig, AuthOutcome};
 use axum::body::Body;
@@ -93,13 +96,15 @@ struct ShadowMetrics {
 }
 
 #[derive(Clone)]
-struct AppState {
-    catalog: CatalogBackend,
-    search: SearchBackend,
-    upstream: Option<String>,
-    shadow_compare: bool,
-    auth: AuthConfig,
-    http: reqwest::Client,
+pub struct AppState {
+    pub catalog: CatalogBackend,
+    pub search: SearchBackend,
+    pub upstream: Option<String>,
+    pub shadow_compare: bool,
+    pub auth: AuthConfig,
+    pub device_token_cache: DeviceTokenCache,
+    pub rate_limiter: TokenRateLimiter,
+    pub http: reqwest::Client,
     title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
     metrics: Arc<ShadowMetrics>,
 }
@@ -643,7 +648,7 @@ async fn forward_to_upstream_buffered(
     Ok((status, resp_headers, bytes))
 }
 
-async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Response {
+pub async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Response {
     if state.upstream.is_none() {
         return (
             StatusCode::NOT_FOUND,
@@ -694,77 +699,6 @@ async fn shutdown_signal() {
     }
 }
 
-async fn search_coverage_handler(State(state): State<AppState>, req: Request) -> Response {
-    if !state.search.is_enabled() {
-        return proxy_fallback(State(state), req).await;
-    }
-    let owner_id = match authenticate_headers(req.headers(), &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => owner_id,
-        AuthOutcome::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        AuthOutcome::Unauthorized(reason) => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"detail": format!("Not authenticated ({reason})")})),
-            )
-                .into_response();
-        }
-    };
-    match state
-        .search
-        .call("search.coverage.v2", json!({"owner_id": owner_id.to_string()}))
-        .await
-    {
-        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
-        Err(err) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": err})),
-        )
-            .into_response(),
-    }
-}
-
-async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
-    // Until Phase 3c ports full X-Agents-Token device-token verification into
-    // longhouse-runtime, only --auth-disabled (dev/test single-binary mode) executes
-    // writes directly in-process; all authenticated/production traffic delegates cleanly
-    // to upstream so browser JWTs can never widen the agent write lane.
-    if !state.auth.auth_disabled || (state.shadow_compare && state.upstream.is_some()) {
-        return proxy_fallback(State(state), req).await;
-    }
-    let body_bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"detail": format!("failed to read body: {err}")})),
-            )
-                .into_response();
-        }
-    };
-    let payload: Value = match serde_json::from_slice(&body_bytes) {
-        Ok(v) => v,
-        Err(err) => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"detail": format!("invalid JSON: {err}")})),
-            )
-                .into_response();
-        }
-    };
-    match state.catalog.call("session.runtime.apply.v2", payload).await {
-        Ok(val) => (StatusCode::OK, Json(val)).into_response(),
-        Err(err) => {
-            let status = match err.code.as_str() {
-                "invalid_request" => StatusCode::BAD_REQUEST,
-                "conflict" => StatusCode::CONFLICT,
-                "not_found" => StatusCode::NOT_FOUND,
-                _ => StatusCode::SERVICE_UNAVAILABLE,
-            };
-            (status, Json(json!({"detail": err.message, "code": err.code}))).into_response()
-        }
-    }
-}
-
 fn build_router(state: AppState, enforce_local_host: bool) -> Router {
     Router::new()
         .route("/api/health", get(health_handler))
@@ -774,10 +708,17 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             "/api/timeline/sessions/{session_id}",
             get(timeline_session_detail_handler),
         )
-        .route("/api/agents/search/coverage", get(search_coverage_handler))
+        .route(
+            "/api/agents/sessions/{session_id}/subagents",
+            get(routes_agents::session_subagents_handler),
+        )
+        .route(
+            "/api/agents/search/coverage",
+            get(routes_agents::search_coverage_handler),
+        )
         .route(
             "/api/agents/runtime/events/batch",
-            post(runtime_events_batch_handler),
+            post(routes_agents::runtime_events_batch_handler),
         )
         .route("/_rust/metrics", get(metrics_handler))
         .fallback(proxy_fallback)
@@ -838,6 +779,8 @@ async fn main() -> Result<()> {
             jwt_secret: cli.jwt_secret,
             default_owner_id: cli.owner_id,
         },
+        device_token_cache: DeviceTokenCache::default(),
+        rate_limiter: TokenRateLimiter::default(),
         http: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
