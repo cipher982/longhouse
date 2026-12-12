@@ -960,6 +960,18 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/runtime_events.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalog-core/src/session_views.rs",
       "providers": [
         "claude",
@@ -1028,6 +1040,22 @@
     {
       "path": "runtime-host/crates/longhouse-catalogd/src/store_raw_lineage.rs",
       "providers": [
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_runtime.rs",
+      "providers": [
+        "claude",
+        "codex",
+        "omp"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_runtime_interactions.rs",
+      "providers": [
+        "claude",
         "cursor",
         "opencode"
       ]

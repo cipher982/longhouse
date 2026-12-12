@@ -16,6 +16,7 @@ pub mod models;
 pub mod paging;
 pub mod provider_facts;
 pub mod render_projection;
+pub mod runtime_events;
 pub mod schema_fence;
 pub mod session_views;
 pub mod state_reducer;

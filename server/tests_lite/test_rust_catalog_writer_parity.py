@@ -6089,3 +6089,368 @@ def test_rust_catalog_writer_heartbeat_w8kb2a_parity(tmp_path: Path) -> None:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_rust_catalog_writer_runtime_w8kb2b_parity(tmp_path: Path):
+    """Golden parity for Slice 2b-W8k-b2-b (the 158th and final catalogd RPC):
+    `session.runtime.apply.v2` covering phase_signal, status_assertion,
+    binding_signal, progress_signal + live preview + CWD/branch, pause_request /
+    pause_resolution, delegation_signal + runtime_meta, and terminal_signal
+    settling a Console turn.
+    """
+    if not RUST_CATALOGD_BIN.exists():
+        pytest.skip(f"longhouse-catalogd binary missing at {RUST_CATALOGD_BIN}")
+
+    import asyncio
+    import json
+    import shutil
+    import sqlite3
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from zerg.catalogd.client import CatalogClient
+    from zerg.catalogd.schema import create_catalog_engine, initialize_catalog_schema
+    from zerg.catalogd.server import CatalogDaemon
+
+    base_db = tmp_path / "base_w8kb2b.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S.000000")
+    sid = str(uuid4())
+    tid = str(uuid4())
+    rid = str(uuid4())
+    turn_id = str(uuid4())
+    receipt_id = str(uuid4())
+    rk = f"claude:{sid}"
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, device_id, cwd, primary_thread_id, origin_kind, "
+                "started_at, updated_at, last_activity_at, user_hidden_from_timeline) "
+                "VALUES (:sid, 'claude', 'dev', 'dev-rt', '/old/cwd', :tid, 'console', :now, :now, :now, 0)"
+            ),
+            {"sid": sid, "tid": tid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_timeline_cards "
+                "(session_id, provider, environment, device_id, cwd, parser_revision, "
+                "started_at, last_activity_at, updated_at) "
+                "VALUES (:sid, 'claude', 'dev', 'dev-rt', '/old/cwd', 'v1', :now, :now, :now)"
+            ),
+            {"sid": sid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads "
+                "(id, session_id, provider, device_id, cwd, is_primary, created_at, updated_at) "
+                "VALUES (:tid, :sid, 'claude', 'dev-rt', '/old/cwd', 1, :now, :now)"
+            ),
+            {"tid": tid, "sid": sid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_runs "
+                "(id, thread_id, provider, host_id, cwd, launch_origin, started_at) "
+                "VALUES (:rid, :tid, 'claude', 'dev-rt', '/old/cwd', 'console_turn', :now)"
+            ),
+            {"rid": rid, "tid": tid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, thread_id, provider, device_id, origin, "
+                "client_request_id, intent, status, text, created_at, updated_at) "
+                "VALUES (:rec_id, 1, :sid, :tid, 'claude', 'dev-rt', 'user', "
+                "'cr-rt-1', 'send', 'delivering', 'hello', :now, :now)"
+            ),
+            {"rec_id": receipt_id, "sid": sid, "tid": tid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_console_turns "
+                "(id, session_id, thread_id, run_id, receipt_id, provider, device_id, cwd, "
+                "state, created_at, updated_at) "
+                "VALUES (:turn_id, :sid, :tid, :rid, :rec_id, 'claude', 'dev-rt', '/old/cwd', "
+                "'active', :now, :now)"
+            ),
+            {"turn_id": turn_id, "sid": sid, "tid": tid, "rid": rid, "rec_id": receipt_id, "now": now_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8kb2b.db"
+    rs_db = tmp_path / "rs_w8kb2b.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    sock_dir = Path("/tmp") / f"lhcd-w8kb2b-{uuid4().hex[:8]}"
+    sock_dir.mkdir(mode=0o700, exist_ok=True)
+    py_sock = sock_dir / "py.sock"
+    rs_sock = sock_dir / "rs.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8kb2b-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8kb2b-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(events: list[dict]):
+                    py_r = await py_client.call("session.runtime.apply.v2", {"events": events})
+                    rs_r = await rs_client.call("session.runtime.apply.v2", {"events": events})
+                    return py_r, rs_r
+
+                t1 = (now + timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+                t2 = (now + timedelta(seconds=10)).isoformat().replace("+00:00", "Z")
+                t3 = (now + timedelta(seconds=15)).isoformat().replace("+00:00", "Z")
+                t4 = (now + timedelta(seconds=20)).isoformat().replace("+00:00", "Z")
+                t5 = (now + timedelta(seconds=25)).isoformat().replace("+00:00", "Z")
+                t6 = (now + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
+
+                # Batch 1: phase_signal + status_assertion + binding_signal + progress_signal (live preview + cwd/branch)
+                batch_1 = [
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "phase_signal",
+                        "phase": "running",
+                        "tool_name": "Bash",
+                        "occurred_at": t1,
+                        "dedupe_key": "dk-phase-1",
+                        "payload": {
+                            "cwd": "/new/cwd",
+                            "git_branch": "feat/rust",
+                            "permission_mode": "acceptEdits",
+                            "session_usage": {"context": {"tokens": 4200, "window": 200000, "percent": 2.1}, "cost_usd": 0.05},
+                        },
+                    },
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "status_assertion",
+                        "occurred_at": t2,
+                        "dedupe_key": "dk-assert-1",
+                        "payload": {},
+                    },
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "binding_signal",
+                        "occurred_at": t2,
+                        "dedupe_key": "dk-bind-1",
+                        "payload": {
+                            "provider_session_id": "prov-native-99",
+                            "source_path": "/tmp/claude-99.jsonl",
+                        },
+                    },
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "codex_bridge_live",
+                        "kind": "progress_signal",
+                        "occurred_at": t3,
+                        "dedupe_key": "dk-prog-1",
+                        "payload": {
+                            "progress_kind": "bridge_live_transcript_delta",
+                            "live_text": "Working on it...",
+                            "turn_id": "turn-1",
+                            "seq": 1,
+                        },
+                    },
+                ]
+                py_1, rs_1 = await call_both(batch_1)
+                assert py_1 == rs_1
+
+                # Batch 2: pause_request + delegation_signal
+                batch_2 = [
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "pause_request",
+                        "occurred_at": t4,
+                        "dedupe_key": "dk-pause-1",
+                        "payload": {
+                            "provider_request_id": "req-q1",
+                            "kind": "structured_question",
+                            "title": "Confirm",
+                            "question": "Ship it?",
+                            "options": ["Yes", "No"],
+                            "can_respond": True,
+                        },
+                    },
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "delegation_signal",
+                        "occurred_at": t4,
+                        "dedupe_key": "dk-del-1",
+                        "payload": {
+                            "delegation": {
+                                "observed_at": t4,
+                                "items": [{"id": "sub-1", "kind": "subagent", "status": "running", "description": "Audit"}],
+                            }
+                        },
+                    },
+                ]
+                py_2, rs_2 = await call_both(batch_2)
+                assert py_2 == rs_2
+                assert rs_2["delegation_facts"]["promoted"] == 1
+
+                # Batch 3: pause_resolution + terminal_signal (run_completed settling Console turn)
+                batch_3 = [
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_hook",
+                        "kind": "pause_resolution",
+                        "occurred_at": t5,
+                        "dedupe_key": "dk-pause-res-1",
+                        "payload": {
+                            "provider_request_id": "req-q1",
+                            "status": "answered",
+                            "response_text": "Yes",
+                        },
+                    },
+                    {
+                        "runtime_key": rk,
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "run_id": rid,
+                        "provider": "claude",
+                        "device_id": "dev-rt",
+                        "source": "claude_print",
+                        "kind": "terminal_signal",
+                        "occurred_at": t6,
+                        "dedupe_key": "dk-term-1",
+                        "payload": {
+                            "terminal_state": "run_completed",
+                            "exit_code": 0,
+                        },
+                    },
+                ]
+                py_3, rs_3 = await call_both(batch_3)
+                assert py_3 == rs_3
+
+                # Compare resulting DB state across all touched tables
+                def snap(db_path: Path) -> dict:
+                    conn = sqlite3.connect(str(db_path))
+                    try:
+                        rt = conn.execute(
+                            "SELECT runtime_key, phase, phase_source, active_tool, terminal_state, "
+                            "runtime_version, pending_interaction_id, last_asserted_at "
+                            "FROM live_runtime_state ORDER BY runtime_key"
+                        ).fetchall()
+                        st = conn.execute(
+                            "SELECT session_id, activity_run_id, activity_kind, activity_tool, "
+                            "delegation_count, runtime_meta_json "
+                            "FROM live_session_state ORDER BY session_id"
+                        ).fetchall()
+                        # Normalize JSON key ordering in runtime_meta_json
+                        st_norm = [(r[0], r[1], r[2], r[3], r[4], json.loads(r[5]) if r[5] else None) for r in st]
+                        aliases = conn.execute(
+                            "SELECT thread_id, provider, alias_kind, alias_value "
+                            "FROM live_session_thread_aliases ORDER BY alias_kind, alias_value"
+                        ).fetchall()
+                        previews = conn.execute(
+                            "SELECT session_id, turn_key, seq, preview_text, source FROM live_session_live_previews ORDER BY session_id"
+                        ).fetchall()
+                        inter = conn.execute(
+                            "SELECT request_key, kind, status, can_respond, response_text "
+                            "FROM live_interaction_requests ORDER BY request_key"
+                        ).fetchall()
+                        runs = conn.execute("SELECT id, exit_status, ended_at IS NOT NULL FROM live_session_runs ORDER BY id").fetchall()
+                        turns = conn.execute("SELECT id, state, error FROM live_console_turns ORDER BY id").fetchall()
+                        cat = conn.execute(
+                            "SELECT session_id, cwd, git_branch, last_console_result_outcome FROM live_session_catalog ORDER BY session_id"
+                        ).fetchall()
+                        live_s = conn.execute(
+                            "SELECT session_id, provider, device_id, state FROM live_sessions ORDER BY session_id"
+                        ).fetchall()
+                        return {
+                            "rt": rt,
+                            "st": st_norm,
+                            "aliases": aliases,
+                            "previews": previews,
+                            "inter": inter,
+                            "runs": runs,
+                            "turns": turns,
+                            "cat": cat,
+                            "live_s": live_s,
+                        }
+                    finally:
+                        conn.close()
+
+                assert snap(py_db) == snap(rs_db)
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
+        shutil.rmtree(sock_dir, ignore_errors=True)
