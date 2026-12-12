@@ -3625,6 +3625,7 @@ def test_rust_catalog_writer_console_turns_parity(tmp_path: Path):
             rs_proc.wait(timeout=2.0)
 
 
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
 def test_rust_catalog_writer_launch_facts_w8h_parity(tmp_path: Path) -> None:
     """Phase 2b-W8h: continuation create, provider facts insert (with turn sealing &
     delegation reconciliation), and managed-local launch create/finish."""
