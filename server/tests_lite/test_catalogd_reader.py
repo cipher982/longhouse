@@ -246,6 +246,21 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
             "provider": "claude",
             "capability": "send",
         },
+        "machine.workspace.list.v2": {
+            "owner_id": 42,
+            "device_id": "mac",
+            "limit": 10,
+            "days_back": 30,
+        },
+        "session.continuation.lookup.v2": {
+            "lookup": {
+                "parent_session_id": str(session.session_id),
+                "owner_id": 42,
+                "client_request_id": "nonexistent-cont",
+                "target_device_id": "mac",
+                "message": "hello",
+            }
+        },
     }
 
 

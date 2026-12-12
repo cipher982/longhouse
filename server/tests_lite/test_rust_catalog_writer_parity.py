@@ -2929,3 +2929,204 @@ def test_rust_catalog_writer_control_ops_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_visibility_workspaces_parity(tmp_path: Path):
+    from datetime import timedelta
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w8e.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    t_recent = (now - timedelta(hours=2)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    t_older = (now - timedelta(hours=5)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s_human = str(uuid4())
+    s_remote = str(uuid4())
+    s_test = str(uuid4())
+    s_auto = str(uuid4())
+    s_child = str(uuid4())
+    th_child = str(uuid4())
+    r_child = str(uuid4())
+    turn_child = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (5, 'u5@example.com', 1, 'user', :ts)"),
+            {"ts": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES "
+                "('tok-1', 5, 'cinder', 'h1', :ts), ('tok-2', 5, 'cube-ws', 'h2', :ts)"
+            ),
+            {"ts": t_older},
+        )
+        # Human local session + remote session + test session (mismatched hidden=0) + automation session (mismatched hidden=0)
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, git_repo, git_branch, "
+                "launch_actor, origin_kind, hidden_from_default_timeline, user_hidden_from_timeline, "
+                "started_at, last_activity_at, updated_at) VALUES "
+                "(:s_h, 'claude', 'mac', 'zerg', 'cinder', '/Users/david/git/zerg', 'git@github.com:cipher982/longhouse.git', 'main', 'user', NULL, 0, 0, :t1, :t1, :t1), "
+                "(:s_r, 'claude', 'linux', 'other', 'cube-ws', '/home/david/git/other', 'https://github.com/cipher982/other.git', 'main', 'user', NULL, 0, 0, :t2, :t2, :t2), "
+                "(:s_t, 'claude', 'test', 'zerg', 'cinder', '/Users/david/git/zerg', NULL, NULL, 'user', NULL, 0, 0, :t2, :t2, :t2), "
+                "(:s_a, 'claude', 'mac', 'zerg', 'cinder', '/Users/david/git/zerg', NULL, NULL, 'automation', 'hatch_automation', 0, 0, :t2, :t2, :t2)"
+            ),
+            {"s_h": s_human, "s_r": s_remote, "s_t": s_test, "s_a": s_auto, "t1": t_recent, "t2": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions "
+                "(session_id, tenant_id, owner_id, machine_id, provider, environment, project, cwd, "
+                "origin_kind, launch_actor, hidden_from_default_timeline, started_at, ended_at, last_activity_at, "
+                "commit_seq, created_at, updated_at) VALUES "
+                "(:s_t, 't1', '5', 'cinder', 'claude', 'test', 'zerg', '/Users/david/git/zerg', NULL, 'user', 0, :t2, :t2, :t2, 1, :t2, :t2), "
+                "(:s_a, 't1', '5', 'cinder', 'claude', 'mac', 'zerg', '/Users/david/git/zerg', 'hatch_automation', 'automation', 0, :t2, :t2, :t2, 1, :t2, :t2)"
+            ),
+            {"s_t": s_test, "s_a": s_auto, "t2": t_older},
+        )
+        # Continuation child thread + receipt + turn
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads "
+                "(id, session_id, parent_session_id, provider, is_primary, device_id, cwd, branch_kind, "
+                "provider_config_json, created_at, updated_at) VALUES "
+                "(:th, :sc, :sh, 'claude', 1, 'cinder', '/Users/david/git/zerg', 'continuation', '{\"effort\":\"high\"}', :t1, :t1)"
+            ),
+            {"th": th_child, "sc": s_child, "sh": s_human, "t1": t_recent},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, provider, device_id, text, intent, status, client_request_id, origin, created_at, updated_at) VALUES "
+                "(:rid, 5, :sc, 'claude', 'cinder', 'continue here', 'auto', 'queued', 'cr-cont-1', 'user', :t1, :t1)"
+            ),
+            {"rid": r_child, "sc": s_child, "t1": t_recent},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_console_turns "
+                "(id, session_id, thread_id, receipt_id, state, provider, device_id, cwd, model, "
+                "fork_from_session_id, created_at, updated_at) VALUES "
+                "(:tid, :sc, :th, :rid, 'queued', 'claude', 'cinder', '/Users/david/git/zerg', 'claude-sonnet', :sh, :t1, :t1)"
+            ),
+            {"tid": turn_child, "sc": s_child, "th": th_child, "rid": r_child, "sh": s_human, "t1": t_recent},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8e.db"
+    rs_db = tmp_path / "rs_w8e.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8e.sock"
+    rs_sock = tmp_path / "rs_w8e.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8e-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8e-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                # 1. machine.workspace.list.v2 (local + remote home-prefix rewrite)
+                py_r, rs_r = await call_both(
+                    "machine.workspace.list.v2",
+                    {"owner_id": 5, "device_id": "cinder", "limit": 5, "days_back": 30},
+                )
+                py_r.pop("observed_at", None)
+                rs_r.pop("observed_at", None)
+                assert rs_r == py_r
+                assert [w["path"] for w in rs_r["workspaces"]] == [
+                    "/Users/david/git/zerg",
+                    "/Users/david/git/other",
+                ]
+
+                # 2. session.continuation.lookup.v2 (exact match, conflict, miss)
+                py_r, rs_r = await call_both(
+                    "session.continuation.lookup.v2",
+                    {
+                        "lookup": {
+                            "parent_session_id": s_human,
+                            "owner_id": 5,
+                            "client_request_id": "cr-cont-1",
+                            "target_device_id": "cinder",
+                            "target_cwd": "/Users/david/git/zerg",
+                            "message": "continue here",
+                        }
+                    },
+                )
+                assert rs_r == py_r and rs_r["found"] is True and rs_r["idempotency_conflict"] is False
+                assert rs_r["mechanism"] == "native_fork"
+
+                py_r, rs_r = await call_both(
+                    "session.continuation.lookup.v2",
+                    {
+                        "lookup": {
+                            "parent_session_id": s_human,
+                            "owner_id": 5,
+                            "client_request_id": "cr-cont-1",
+                            "target_device_id": "cinder",
+                            "message": "different msg",
+                        }
+                    },
+                )
+                assert rs_r == py_r and rs_r["found"] is True and rs_r["idempotency_conflict"] is True
+
+                # 3. catalogd.session.reconcile_visibility_all.v2 (dry_run + apply)
+                obs = now.isoformat()
+                py_r, rs_r = await call_both(
+                    "catalogd.session.reconcile_visibility_all.v2",
+                    {"apply": False, "observed_at": obs},
+                )
+                assert rs_r == py_r and rs_r["mode"] == "dry_run" and rs_r["actionable_count"] == 2
+
+                py_r, rs_r = await call_both(
+                    "catalogd.session.reconcile_visibility_all.v2",
+                    {"apply": True, "observed_at": obs},
+                )
+                assert rs_r == py_r and rs_r["mode"] == "apply" and rs_r["changed_rows"] == 4
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

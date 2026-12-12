@@ -29,6 +29,7 @@ use crate::dispatch_ops_admin::try_dispatch_ops_admin_request;
 use crate::dispatch_storage_maint::try_dispatch_storage_maint_request;
 use crate::dispatch_storage_writes::try_dispatch_storage_writes_request;
 use crate::dispatch_title_dep::try_dispatch_title_dep_request;
+use crate::dispatch_visibility_ws::try_dispatch_visibility_ws_request;
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_projectors::ShadowEnvelopeRow;
 use crate::writer_runtime::{WriterExecError, WriterExecutor};
@@ -320,6 +321,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_control_ops_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_visibility_ws_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }

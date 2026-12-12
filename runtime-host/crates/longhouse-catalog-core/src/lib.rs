@@ -14,6 +14,7 @@ pub mod schema_fence;
 pub mod time;
 pub mod title;
 pub mod validation;
+pub mod visibility;
 pub mod writer_policy;
 
 /// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_VERSION`.
@@ -40,7 +41,7 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (54 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (56 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.device.validate.v2",
@@ -53,6 +54,7 @@ pub const READER_METHODS: &[&str] = &[
     "machine.models.list.v2",
     "machine.presence.policy.v2",
     "machine.sleeps.read.v2",
+    "machine.workspace.list.v2",
     "notification.presence.visible.read.v2",
     "projector.coverage.read.v2",
     "projector.state.list_lag.v2",
@@ -60,6 +62,7 @@ pub const READER_METHODS: &[&str] = &[
     "render.shadow.summary.v2",
     "session.active.list.v2",
     "session.alias.resolve.v2",
+    "session.continuation.lookup.v2",
     "session.input.queued.list.v2",
     "session.input.receipt.read.v2",
     "session.input.recent.list.v2",
@@ -140,7 +143,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 54);
+        assert_eq!(READER_METHODS.len(), 56);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

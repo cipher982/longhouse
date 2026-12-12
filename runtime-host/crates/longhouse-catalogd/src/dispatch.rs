@@ -2242,6 +2242,121 @@ pub fn dispatch_reader_request(
             store.read_control_grant(&session_id, device_id, provider, capability, deadline_mono_ns)
         }
 
+        "machine.workspace.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["days_back", "device_id", "limit", "owner_id"],
+                "machine.workspace.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "device_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                50,
+                "limit must be an integer from 1 through 50",
+            ) {
+                Ok(v) => v as usize,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let days_back = match bounded_int(
+                &map["days_back"],
+                1,
+                180,
+                "days_back must be an integer from 1 through 180",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_machine_workspaces(owner_id, device_id, limit, days_back, deadline_mono_ns)
+        }
+
+        "session.continuation.lookup.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["lookup"],
+                "session.continuation.lookup.v2 requires lookup",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(obj) = map["lookup"].as_object() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "session.continuation.lookup.v2 requires lookup",
+                    false,
+                    None,
+                );
+            };
+            for req_key in [
+                "parent_session_id",
+                "owner_id",
+                "client_request_id",
+                "target_device_id",
+                "message",
+            ] {
+                if !obj.contains_key(req_key) {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "lookup is missing required fields",
+                        false,
+                        None,
+                    );
+                }
+            }
+            let owner_id = match bounded_int(
+                &obj["owner_id"],
+                i64::MIN,
+                i64::MAX,
+                "lookup.owner_id must be an integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let parent_session_id =
+                match canonical_uuid(&obj["parent_session_id"], "lookup.parent_session_id") {
+                    Ok(v) => v,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            let client_request_id = obj["client_request_id"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| obj["client_request_id"].to_string());
+            let target_device_id = obj["target_device_id"].as_str().unwrap_or("");
+            let explicit_cwd = obj.get("target_cwd").and_then(|v| v.as_str());
+            let message = obj["message"].as_str().unwrap_or("");
+            store.lookup_continuation_by_request_id(
+                &parent_session_id,
+                owner_id,
+                &client_request_id,
+                target_device_id,
+                explicit_cwd,
+                message,
+                deadline_mono_ns,
+            )
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 
