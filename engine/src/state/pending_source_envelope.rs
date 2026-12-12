@@ -827,6 +827,78 @@ pub fn relabel_block(
     Ok(())
 }
 
+/// Bounded backoff for an unblocked pending envelope that keeps failing on the wire
+/// (e.g. an unhandled HTTP 5xx server bug or prolonged outage).
+///
+/// The first retry stays fast (5s) for brief hiccups, then steps up to a 5-minute
+/// ceiling so a wedged envelope does not hammer the Runtime Host thousands of times
+/// an hour while still healing quickly after a deploy (`wake_deferred_unblocked`
+/// wakes these rows immediately when the host's serving generation changes).
+pub fn transient_retry_backoff(attempt_count: u64) -> chrono::Duration {
+    match attempt_count {
+        0 | 1 => chrono::Duration::seconds(5),
+        2 => chrono::Duration::seconds(15),
+        3 => chrono::Duration::seconds(30),
+        4 => chrono::Duration::seconds(60),
+        _ => chrono::Duration::seconds(300),
+    }
+}
+
+/// Postpone the next retry of an unblocked pending envelope by `delay`.
+pub fn defer_transient_retry(
+    conn: &Connection,
+    source_epoch: Uuid,
+    delay: chrono::Duration,
+) -> Result<()> {
+    let wake_at = Utc::now() + delay;
+    conn.execute(
+        "UPDATE pending_source_envelope
+         SET wake_at = ?2
+         WHERE source_epoch = ?1 AND blocked_at IS NULL",
+        params![source_epoch.to_string(), sortable_wake_at(&wake_at)],
+    )?;
+    Ok(())
+}
+
+/// Remaining wait until the soonest deferred unblocked envelope for `source_path` is due.
+pub fn next_unblocked_wake_delay_for_path(
+    conn: &Connection,
+    source_path: &Path,
+) -> Result<Option<std::time::Duration>> {
+    let path_str = source_path.to_string_lossy();
+    let wake_at: Option<String> = conn
+        .query_row(
+            "SELECT MIN(wake_at)
+             FROM pending_source_envelope
+             WHERE source_path = ?1 AND blocked_at IS NULL",
+            [path_str.as_ref()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(wake_at) = wake_at else {
+        return Ok(None);
+    };
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(&wake_at) else {
+        return Ok(None);
+    };
+    let remaining = parsed.with_timezone(&Utc).signed_duration_since(Utc::now());
+    Ok(remaining.to_std().ok())
+}
+
+/// Make every deferred unblocked row due now. Called when the Runtime Host's build
+/// changes (new serving generation after a deploy), so backed-off 5xx rows heal
+/// immediately instead of waiting out their backoff window.
+pub fn wake_deferred_unblocked(conn: &Connection) -> Result<usize> {
+    let changed = conn.execute(
+        "UPDATE pending_source_envelope
+         SET wake_at = '1970-01-01T00:00:00.000000000Z'
+         WHERE blocked_at IS NULL AND wake_at > ?1",
+        [sortable_wake_at(&Utc::now())],
+    )?;
+    Ok(changed)
+}
+
 /// Make every server-older block due now. Called when the Runtime Host's build
 /// changes (a new epoch after a deploy), the one event that can clear them.
 pub fn wake_server_older_blocks(conn: &Connection) -> Result<usize> {
@@ -2670,6 +2742,61 @@ mod tests {
             .any(|p| p.source_path == "/tmp/blocked.jsonl"));
         // Only blocked rows are touched.
         assert_eq!(super::wake_blocked_for_new_engine(&conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn transient_retry_backoff_defers_unblocked_rows_and_wakes_on_host_change() {
+        assert_eq!(
+            super::transient_retry_backoff(1),
+            chrono::Duration::seconds(5)
+        );
+        assert_eq!(
+            super::transient_retry_backoff(2),
+            chrono::Duration::seconds(15)
+        );
+        assert_eq!(
+            super::transient_retry_backoff(3),
+            chrono::Duration::seconds(30)
+        );
+        assert_eq!(
+            super::transient_retry_backoff(4),
+            chrono::Duration::seconds(60)
+        );
+        assert_eq!(
+            super::transient_retry_backoff(5),
+            chrono::Duration::seconds(300)
+        );
+        assert_eq!(
+            super::transient_retry_backoff(99),
+            chrono::Duration::seconds(300)
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let epoch = Uuid::new_v4();
+        register_epoch(&conn, epoch, "antigravity");
+        persist_or_load(&mut conn, &candidate(epoch, "/tmp/stalled.jsonl")).unwrap();
+        assert_eq!(retry_paths(&conn).unwrap().len(), 1);
+
+        super::defer_transient_retry(&conn, epoch, chrono::Duration::seconds(60)).unwrap();
+        assert!(
+            retry_paths(&conn).unwrap().is_empty(),
+            "deferred unblocked row waits until wake_at"
+        );
+        let remaining = super::next_unblocked_wake_delay_for_path(
+            &conn,
+            std::path::Path::new("/tmp/stalled.jsonl"),
+        )
+        .unwrap()
+        .expect("future wake delay");
+        assert!(remaining > std::time::Duration::from_secs(30));
+
+        assert_eq!(super::wake_deferred_unblocked(&conn).unwrap(), 1);
+        assert_eq!(
+            retry_paths(&conn).unwrap().len(),
+            1,
+            "host serving-generation change wakes deferred unblocked rows immediately"
+        );
     }
 
     #[test]

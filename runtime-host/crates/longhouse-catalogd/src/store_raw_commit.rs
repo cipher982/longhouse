@@ -256,12 +256,12 @@ fn compute_render_append(
             if fu - pu > SLEEP_ROW_MIN_GAP_US {
                 if let Some(oid) = owner_id.and_then(|s| s.parse::<i64>().ok()) {
                     let first_dt = DateTime::<Utc>::from_timestamp_micros(fu);
-                    let prev_dt =
-                        DateTime::<Utc>::from_timestamp_micros(pu).map(|d| d - Duration::minutes(2));
+                    let prev_dt = DateTime::<Utc>::from_timestamp_micros(pu)
+                        .map(|d| d - Duration::minutes(2));
                     if let (Some(fdt), Some(pdt)) = (first_dt, prev_dt) {
                         let slept: Option<i64> = conn
                             .query_row(
-                                "SELECT id FROM live_machine_sleeps \
+                                "SELECT id FROM machine_sleeps \
                                  WHERE owner_id = ?1 AND slept_at <= ?2 AND woke_at >= ?3 LIMIT 1",
                                 params![
                                     oid,

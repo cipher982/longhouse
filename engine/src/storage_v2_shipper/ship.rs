@@ -299,6 +299,20 @@ pub(crate) async fn ship_prepared_envelope(
                     &conflict.response_body,
                 );
             }
+            if error.chain().all(|cause| {
+                cause
+                    .downcast_ref::<crate::shipping::client::StorageV2Backpressure>()
+                    .is_none()
+            }) {
+                let delay = pending_source_envelope::transient_retry_backoff(
+                    pending.attempt_count.saturating_add(1),
+                );
+                let _ = pending_source_envelope::defer_transient_retry(
+                    conn,
+                    prepared.source_epoch,
+                    delay,
+                );
+            }
             return Err(error);
         }
     };

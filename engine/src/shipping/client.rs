@@ -185,6 +185,25 @@ impl std::fmt::Display for StorageV2SessionDeleted {
 impl std::error::Error for StorageV2SessionDeleted {}
 
 #[derive(Debug, Clone)]
+pub struct StorageV2HttpError {
+    pub status: u16,
+    pub status_text: String,
+    pub body: String,
+}
+
+impl std::fmt::Display for StorageV2HttpError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "storage-v2 envelope POST returned {}: {}",
+            self.status_text, self.body
+        )
+    }
+}
+
+impl std::error::Error for StorageV2HttpError {}
+
+#[derive(Debug, Clone)]
 pub struct StorageV2SourceNotFound {
     pub source_epoch: String,
     pub response_body: String,
@@ -1234,7 +1253,12 @@ impl ShipperClient {
             if let Some(deleted) = parse_storage_v2_session_deleted(status.as_u16(), &body) {
                 return Err(deleted.into());
             }
-            anyhow::bail!("storage-v2 envelope POST returned {status}: {body}");
+            return Err(StorageV2HttpError {
+                status: status.as_u16(),
+                status_text: status.to_string(),
+                body,
+            }
+            .into());
         }
         self.host_link.observe_serving_evidence(runtime_epoch);
         let receipt = response

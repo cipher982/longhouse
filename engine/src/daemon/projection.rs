@@ -709,6 +709,21 @@ impl DaemonState {
                     "Could not wake server-older blocked sources"
                 ),
             }
+            match crate::state::pending_source_envelope::wake_deferred_unblocked(&self.conn) {
+                Ok(woken) if woken > 0 => {
+                    self.deferred_retries
+                        .retain(|_, entry| entry.priority != WorkPriority::Retry);
+                    tracing::info!(
+                        woken,
+                        "Runtime Host changed; waking backed-off pending sources for immediate retry"
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(
+                    error = %format!("{error:#}"),
+                    "Could not wake backed-off pending sources"
+                ),
+            }
         }
         let host_link_status = self.host_link.snapshot();
         if matches!(host_link_status.state.as_str(), "updating" | "slow_update")

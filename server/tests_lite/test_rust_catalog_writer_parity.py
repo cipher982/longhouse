@@ -5535,7 +5535,10 @@ def test_rust_catalog_writer_raw_commit_w8kb1_parity(tmp_path: Path) -> None:
     """Phase 2b-W8k-b1: storage.raw_object.commit.v2 (initial commit, exact replay,
     contiguous append + render_append + provider_facts, range_gap conflict,
     predecessor replacement, identity mismatch, and subagent orphan adoption)."""
-    from tests_lite.test_catalogd_storage_v2 import _raw_params, _render_manifest
+    import json
+
+    from tests_lite.test_catalogd_storage_v2 import _raw_params
+    from tests_lite.test_catalogd_storage_v2 import _render_manifest
 
     base_db = tmp_path / "base_w8kb1.db"
     engine = create_catalog_engine(base_db)
@@ -5662,6 +5665,68 @@ def test_rust_catalog_writer_raw_commit_w8kb1_parity(tmp_path: Path) -> None:
                 assert isinstance(rs_2["render_append"], dict)
                 assert rs_2["render_append"]["generation_id"] == str(gen_1)
                 assert len(rs_2["render_append"]["facts"]) == 1
+
+                # 3b. Contiguous append after a >60s idle gap exercises the machine_sleeps lookup
+                # (regression test: Rust catalogd previously queried nonexistent `live_machine_sleeps`).
+                gap_ts_us = 1_700_000_120_000_000
+                gap_key = json.dumps(
+                    [gap_ts_us, "cinder", "codex", "history.jsonl", str(epoch_1), 45, 0],
+                    separators=(",", ":"),
+                )
+                raw_3 = _raw_params(
+                    epoch=epoch_1,
+                    session_id=sid_1,
+                    start=45,
+                    end=70,
+                    records=(b'{"type":"assistant","text":"after-gap"}\n',),
+                    sealed_at=now + timedelta(seconds=120),
+                    provider="codex",
+                    provider_session_id="native-codex-1",
+                )
+                raw_3["epoch_opened_at"] = raw_1["epoch_opened_at"]
+                rm_3 = _render_manifest(gen_1, seed=b"w8kb1-r3", position=45, source_epoch=epoch_1, provider="codex")
+                rm_3["first_order_key"] = gap_key
+                rm_3["last_order_key"] = gap_key
+                raw_3.update(owner_id="42", render_state="ready", render_manifest=rm_3, projectors=["search-v2"])
+                py_3, rs_3 = await call_both("storage.raw_object.commit.v2", raw_3)
+                assert py_3 == rs_3
+                assert isinstance(rs_3["render_append"], dict)
+
+                # 3c. Same >60s gap with an overlapping machine_sleeps row -> render_append="machine_slept"
+                sleep_start = datetime.fromtimestamp(1_700_000_150, tz=UTC)
+                sleep_end = datetime.fromtimestamp(1_700_000_210, tz=UTC)
+                py_slp, rs_slp = await call_both(
+                    "machine.sleeps.record.v2",
+                    {
+                        "owner_id": 42,
+                        "device_id": "cinder",
+                        "received_at": now.isoformat(),
+                        "sleeps": [{"slept_at": sleep_start.isoformat(), "woke_at": sleep_end.isoformat()}],
+                    },
+                )
+                assert py_slp == rs_slp
+                after_sleep_key = json.dumps(
+                    [1_700_000_240_000_000, "cinder", "codex", "history.jsonl", str(epoch_1), 70, 0],
+                    separators=(",", ":"),
+                )
+                raw_4 = _raw_params(
+                    epoch=epoch_1,
+                    session_id=sid_1,
+                    start=70,
+                    end=95,
+                    records=(b'{"type":"assistant","text":"after-sleep"}\n',),
+                    sealed_at=now + timedelta(seconds=240),
+                    provider="codex",
+                    provider_session_id="native-codex-1",
+                )
+                raw_4["epoch_opened_at"] = raw_1["epoch_opened_at"]
+                rm_4 = _render_manifest(gen_1, seed=b"w8kb1-r4", position=70, source_epoch=epoch_1, provider="codex")
+                rm_4["first_order_key"] = after_sleep_key
+                rm_4["last_order_key"] = after_sleep_key
+                raw_4.update(owner_id="42", render_state="ready", render_manifest=rm_4, projectors=["search-v2"])
+                py_4, rs_4 = await call_both("storage.raw_object.commit.v2", raw_4)
+                assert py_4 == rs_4
+                assert rs_4["render_append"] == "machine_slept"
 
                 # 4. Range gap conflict
                 raw_gap = _raw_params(
@@ -6454,3 +6519,57 @@ def test_rust_catalog_writer_runtime_w8kb2b_parity(tmp_path: Path):
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
         shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+def test_rust_catalogd_sql_table_names_exist_in_live_store_schema(tmp_path: Path):
+    """Static guard: every SQL table name referenced in Rust catalogd exists in the live schema.
+
+    Prevents ORM-class-to-table typos like `live_machine_sleeps` vs `machine_sleeps`
+    in rarely taken SQL branches.
+    """
+    import re
+    import sqlite3
+
+    db_path = tmp_path / "schema_audit.db"
+    engine = create_catalog_engine(db_path)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    conn = sqlite3.connect(str(db_path))
+    try:
+        valid_tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()}
+    finally:
+        conn.close()
+    valid_tables |= {"sqlite_master", "sqlite_schema", "sqlite_sequence", "sqlite_stat1", "json_each"}
+
+    # Extract SQL string literals (concatenated Rust string fragments) from catalogd sources.
+    src_dir = REPO_ROOT / "runtime-host" / "crates" / "longhouse-catalogd" / "src"
+    assert src_dir.is_dir(), f"missing Rust catalogd source dir: {src_dir}"
+
+    cte_pattern = re.compile(r"\bWITH\s+(?:RECURSIVE\s+)?([a-z_][a-z0-9_]*)\s+AS\s*\(", re.IGNORECASE)
+    table_pattern = re.compile(r"\b(?:FROM|INTO|UPDATE|JOIN)\s+([a-z_][a-z0-9_]*)\b")
+    # Rust prose in comments/error strings uses common English words after FROM/INTO/UPDATE/JOIN;
+    # every real catalog SQL table has either an underscore or is one of the single-word tables.
+    single_word_tables = {t for t in valid_tables if "_" not in t}
+    string_lit_pattern = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+    unknown: list[tuple[str, int, str]] = []
+    for rs_file in sorted(src_dir.glob("*.rs")):
+        text = rs_file.read_text()
+        # Drop #[cfg(test)] mod tests sections if present, though checking everything is fine;
+        # gather file-local CTE names declared in SQL literals.
+        local_ctes = set(cte_pattern.findall(text))
+        for match in string_lit_pattern.finditer(text):
+            lit = match.group(1)
+            # Only inspect literals that look like SQL statements.
+            if not any(kw in lit for kw in ("SELECT ", "INSERT ", "UPDATE ", "DELETE ", "FROM ", "JOIN ")):
+                continue
+            for tbl_match in table_pattern.finditer(lit):
+                tbl = tbl_match.group(1)
+                if "_" not in tbl and tbl not in single_word_tables:
+                    continue
+                if tbl not in valid_tables and tbl not in local_ctes:
+                    line_no = text[: match.start()].count("\n") + 1
+                    unknown.append((rs_file.name, line_no, tbl))
+
+    assert not unknown, f"Rust catalogd references unknown SQLite tables: {unknown}"

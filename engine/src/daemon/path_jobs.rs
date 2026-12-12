@@ -569,18 +569,13 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                 cause.downcast_ref::<crate::shipping::client::StorageV2Backpressure>()
             });
             let is_import_budget = backpressure.is_some_and(|bp| bp.import_budget_reached);
+            let (outcome, http_status, error_kind) = classify_storage_v2_ship_error(&error);
             task_context.ship_stats.record_with_lane_detail_and_stages(
                 stats_lane,
-                ShipAttemptOutcome::RetryableClientError,
+                outcome,
                 ship_started.elapsed().as_millis() as u64,
-                backpressure.map(|_| 503),
-                Some(if is_import_budget {
-                    crate::import_history::BUDGET_REACHED_CODE
-                } else if backpressure.is_some() {
-                    "storage_lane_busy"
-                } else {
-                    "storage_v2_ship_failed"
-                }),
+                http_status,
+                Some(error_kind),
                 Some(&error.to_string()),
                 0,
                 0,
@@ -630,24 +625,96 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                     "Storage-v2 ship failed; durable cursor remains unchanged"
                 );
             }
-            result.local_retry_after = Some(
-                backpressure
-                    .map(|value| {
-                        if value.import_budget_reached {
-                            value.retry_after
-                        } else {
-                            storage_v2_backpressure_retry_delay(
-                                result.job.priority,
-                                value.retry_after,
-                                task_context.client.host_link().is_updating(),
-                            )
-                        }
-                    })
-                    .unwrap_or_else(|| local_retry_delay(result.job.priority)),
-            );
+            let retry_after = backpressure
+                .map(|value| {
+                    if value.import_budget_reached {
+                        value.retry_after
+                    } else {
+                        storage_v2_backpressure_retry_delay(
+                            result.job.priority,
+                            value.retry_after,
+                            task_context.client.host_link().is_updating(),
+                        )
+                    }
+                })
+                .unwrap_or_else(|| {
+                    let base = local_retry_delay(result.job.priority);
+                    crate::state::pending_source_envelope::next_unblocked_wake_delay_for_path(
+                        &conn,
+                        &result.job.path,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|persisted| persisted.max(base))
+                    .unwrap_or(base)
+                });
+            result.local_retry_after = Some(retry_after);
+            if backpressure.is_none() && result.job.priority == WorkPriority::Live {
+                result.local_retry_priority = Some(WorkPriority::Retry);
+            }
         }
     }
     finish_path_task(result, task_started)
+}
+
+pub(super) fn classify_storage_v2_ship_error(
+    error: &anyhow::Error,
+) -> (ShipAttemptOutcome, Option<u16>, &'static str) {
+    if let Some(backpressure) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::shipping::client::StorageV2Backpressure>())
+    {
+        if backpressure.import_budget_reached {
+            return (
+                ShipAttemptOutcome::RetryableClientError,
+                Some(503),
+                crate::import_history::BUDGET_REACHED_CODE,
+            );
+        }
+        if backpressure.reason == "rate_limited" {
+            return (ShipAttemptOutcome::RateLimited, Some(429), "rate_limited");
+        }
+        return (
+            ShipAttemptOutcome::RetryableClientError,
+            Some(503),
+            "storage_lane_busy",
+        );
+    }
+    if crate::shipping::client::is_connect_error(error) {
+        return (
+            ShipAttemptOutcome::ConnectError,
+            None,
+            "storage_v2_connect_failed",
+        );
+    }
+    if let Some(http_error) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<crate::shipping::client::StorageV2HttpError>())
+    {
+        return match http_error.status {
+            500..=599 => (
+                ShipAttemptOutcome::ServerError,
+                Some(http_error.status),
+                "storage_v2_server_error",
+            ),
+            429 => (ShipAttemptOutcome::RateLimited, Some(429), "rate_limited"),
+            413 => (
+                ShipAttemptOutcome::PayloadTooLarge,
+                Some(413),
+                "payload_too_large",
+            ),
+            status => (
+                ShipAttemptOutcome::RetryableClientError,
+                Some(status),
+                "storage_v2_ship_failed",
+            ),
+        };
+    }
+    (
+        ShipAttemptOutcome::RetryableClientError,
+        None,
+        "storage_v2_ship_failed",
+    )
 }
 
 /// The lane a failed preparation retries on.
@@ -761,17 +828,18 @@ impl DaemonState {
                         if self.offline.record_connect_error() {
                             self.shipping_progress.reset_after_sleep(Instant::now());
                             tracing::warn!(
-                                    threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
-                                    "Connection error threshold reached while processing {} — entering offline mode",
-                                    result.job.path.display()
-                                );
+                                threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
+                                "Connection error threshold reached while processing {} — entering offline mode",
+                                result.job.path.display()
+                            );
                         } else {
                             tracing::warn!(
-                                    consecutive_connect_errors = self.offline.consecutive_connect_failures,
-                                    threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
-                                    "Connection error while processing {}; keeping local shipping active",
-                                    result.job.path.display()
-                                );
+                                consecutive_connect_errors =
+                                    self.offline.consecutive_connect_failures,
+                                threshold = OFFLINE_CONNECT_FAILURE_THRESHOLD,
+                                "Connection error while processing {}; keeping local shipping active",
+                                result.job.path.display()
+                            );
                         }
                     } else if result.events_shipped > 0 || result.bytes_shipped > 0 {
                         self.last_ship_at = Some(chrono::Utc::now().to_rfc3339());
@@ -948,5 +1016,71 @@ impl DaemonState {
                 "Queued durable retry paths on periodic refill"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shipping::client::{StorageV2Backpressure, StorageV2HttpError};
+
+    #[test]
+    fn classify_storage_v2_ship_error_distinguishes_5xx_429_413_and_backpressure() {
+        let internal_503 = anyhow::Error::new(StorageV2HttpError {
+            status: 503,
+            status_text: "503 Service Unavailable".to_string(),
+            body: r#"{"detail":{"code":"internal","message":"catalog operation failed"}}"#
+                .to_string(),
+        });
+        assert_eq!(
+            classify_storage_v2_ship_error(&internal_503),
+            (
+                ShipAttemptOutcome::ServerError,
+                Some(503),
+                "storage_v2_server_error"
+            )
+        );
+
+        let rate_limited = anyhow::Error::new(StorageV2Backpressure {
+            lane: "live".to_string(),
+            retry_after: Duration::from_secs(5),
+            restart_code: None,
+            import_budget_reached: false,
+            reason: "rate_limited".to_string(),
+        });
+        assert_eq!(
+            classify_storage_v2_ship_error(&rate_limited),
+            (ShipAttemptOutcome::RateLimited, Some(429), "rate_limited")
+        );
+
+        let lane_busy = anyhow::Error::new(StorageV2Backpressure {
+            lane: "live".to_string(),
+            retry_after: Duration::from_secs(5),
+            restart_code: None,
+            import_budget_reached: false,
+            reason: "storage_lane_busy".to_string(),
+        });
+        assert_eq!(
+            classify_storage_v2_ship_error(&lane_busy),
+            (
+                ShipAttemptOutcome::RetryableClientError,
+                Some(503),
+                "storage_lane_busy"
+            )
+        );
+
+        let too_large = anyhow::Error::new(StorageV2HttpError {
+            status: 413,
+            status_text: "413 Payload Too Large".to_string(),
+            body: "too large".to_string(),
+        });
+        assert_eq!(
+            classify_storage_v2_ship_error(&too_large),
+            (
+                ShipAttemptOutcome::PayloadTooLarge,
+                Some(413),
+                "payload_too_large"
+            )
+        );
     }
 }

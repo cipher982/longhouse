@@ -116,10 +116,20 @@ export function useTimelineOutboxPlacement({
     // A live thought sorts below every saved row, the send's echo included
     // (withLive), so a send stands above it from the start and never moves.
     if (item.kind === "reasoning") return false;
-    if (preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item))) return true;
     const sentAt = entry.sentAt ?? entry.at;
     const sendMs = sentAt ? parseUTC(sentAt).getTime() : Number.NaN;
-    return timelineItemTimeMs(item) < sendMs - PREVIEW_CLOCK_SKEW_MS;
+    const itemMs = timelineItemTimeMs(item);
+    // A live preview already on screen when the user clicked Send belongs above
+    // that send even under minor clock skew. On reload, however, SSE live
+    // replays can commit before GET /inputs returns historical receipts, so
+    // first-sight order must not override a preview strictly newer than the send.
+    if (
+      preExistingPreviewsBySendRef.current.get(outboxEntryIdentity(entry))?.has(livePreviewSignature(item)) &&
+      !(Number.isFinite(sendMs) && Number.isFinite(itemMs) && itemMs > sendMs + PREVIEW_CLOCK_SKEW_MS)
+    ) {
+      return true;
+    }
+    return itemMs < sendMs - PREVIEW_CLOCK_SKEW_MS;
   };
   // ...and so does its place above a send: the live reply was on screen before the send, though the provider
   // stamps the saved reply when it finished, after the send. Placed by that stamp, a steer sent mid-reply

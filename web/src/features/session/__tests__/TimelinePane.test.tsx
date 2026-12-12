@@ -2328,6 +2328,52 @@ describe("TimelinePane outbox", () => {
       expect(rows.indexOf("session-outbox-row")).toBeGreaterThan(rows.indexOf("session-work-row"));
       expect(rows.lastIndexOf("session-work-row")).toBeGreaterThan(rows.indexOf("session-outbox-row"));
     });
+
+    it("keeps a reloaded delivered receipt above a newer live reply that committed before inputs loaded", () => {
+      const olderReply: TimelineItem = {
+        kind: "message",
+        event: {
+          ...messageItem.event,
+          id: "synthetic:live-reply:2026-03-19T16:45:00Z:10",
+          role: "assistant",
+          event_origin: "live_provisional",
+          timestamp: "2026-03-19T16:45:00Z",
+          content_text: "Earlier status update",
+        },
+      };
+      const answerReply: TimelineItem = {
+        kind: "message",
+        event: {
+          ...messageItem.event,
+          id: "synthetic:live-reply:2026-03-19T16:51:00Z:11",
+          role: "assistant",
+          event_origin: "live_provisional",
+          timestamp: "2026-03-19T16:51:00Z",
+          content_text: "Here is the recap answering your question",
+        },
+      };
+      const hydratedReceipt = {
+        key: "receipt:req-reload-1",
+        clientRequestId: "req-reload-1",
+        sentAt: "2026-03-19T16:50:00Z",
+        text: "Review and recap honestly",
+        state: "delivered" as const,
+      };
+      // Simulate reload: SSE live previews commit BEFORE GET /inputs resolves with the receipt.
+      const { rerender } = render(
+        <TimelinePane {...paneProps} items={[earlier, olderReply, answerReply]} outbox={[]} />,
+      );
+      rerender(
+        <TimelinePane {...paneProps} items={[earlier, olderReply, answerReply]} outbox={[hydratedReceipt]} />,
+      );
+      const texts = [...document.querySelectorAll(".timeline-pane__rows > *")].map((node) => node.textContent ?? "");
+      const olderIdx = texts.findIndex((t) => t.includes("Earlier status update"));
+      const sendIdx = texts.findIndex((t) => t.includes("Review and recap honestly"));
+      const answerIdx = texts.findIndex((t) => t.includes("Here is the recap answering your question"));
+      expect(olderIdx).toBeGreaterThan(-1);
+      expect(sendIdx).toBeGreaterThan(olderIdx);
+      expect(answerIdx).toBeGreaterThan(sendIdx);
+    });
   });
 
   it("places a settled receipt the transcript lacks at the time it was sent", () => {
