@@ -14,9 +14,10 @@ clap = { version = "4", features = ["derive"] }
 libc = "0.2"
 longhouse-catalog-core = { path = "../longhouse-catalog-core" }
 longhouse-core = { path = "../longhouse-core" }
-rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.40", features = ["bundled", "hooks", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -1783,3 +1783,195 @@ def test_rust_catalog_writer_title_dependency_funnel_models_parity(tmp_path: Pat
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_ops_admin_backup_parity(tmp_path: Path):
+    from sqlalchemy import text
+    from zerg.catalogd.backup import verify_restore_point
+
+    base_db = tmp_path / "base_w7b.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    ts_str = t0.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s1 = str(uuid4())
+    s_parent = str(uuid4())
+    op_id = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (9, 'ops@example.com', 1, 'admin', :ts)"),
+            {"ts": ts_str},
+        )
+        conn.execute(
+            text("INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-9', 9, 'dev-auto', 'h9', :ts)"),
+            {"ts": ts_str},
+        )
+        for sid in (s1, s_parent):
+            conn.execute(
+                text(
+                    "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, "
+                    "environment, cwd, started_at, ended_at, last_activity_at, commit_seq, created_at, updated_at) "
+                    "VALUES (:sid, 't1', '9', 'dev-auto', 'claude', 'mac', '/Users/dev/app', :ts, :ts, :ts, 1, :ts, :ts)"
+                ),
+                {"sid": sid, "ts": ts_str},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO live_session_catalog (session_id, provider, environment, device_id, started_at, updated_at) "
+                    "VALUES (:sid, 'claude', 'mac', 'dev-auto', :ts, :ts)"
+                ),
+                {"sid": sid, "ts": ts_str},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO live_timeline_cards (session_id, provider, environment, started_at, "
+                    "last_activity_at, parser_revision, updated_at) "
+                    "VALUES (:sid, 'claude', 'mac', :ts, :ts, 'v1', :ts)"
+                ),
+                {"sid": sid, "ts": ts_str},
+            )
+        conn.execute(
+            text(
+                "INSERT INTO live_machine_control_operations (id, owner_id, session_id, device_id, provider, "
+                "command_type, command_id, status, request_json, timeout_secs, started_at, created_at, updated_at) "
+                "VALUES (:oid, 9, :sid, 'dev-auto', 'claude', 'interrupt', 'cmd-1', 'running', '{}', 30, :ts, :ts, :ts)"
+            ),
+            {"oid": op_id, "sid": s1, "ts": ts_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w7b.db"
+    rs_db = tmp_path / "rs_w7b.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w7b.sock"
+    rs_sock = tmp_path / "rs_w7b.sock"
+    data_root = tmp_path / "data_root"
+    data_root.mkdir()
+    py_backup_dir = tmp_path / "py_backup"
+    rs_backup_dir = tmp_path / "rs_backup"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w7b-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w7b-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                t1 = datetime(2026, 6, 1, 13, 0, 0, tzinfo=UTC)
+
+                # 1. catalogd.device.automation.set.v2
+                py_r, rs_r = await call_both(
+                    "catalogd.device.automation.set.v2",
+                    {"owner_id": 9, "device_id": "dev-auto", "automation": True, "observed_at": t1.isoformat()},
+                )
+                assert set(rs_r["reclassified"]) == set(py_r["reclassified"])
+                assert rs_r["found"] == py_r["found"] is True
+                assert rs_r["tokens_updated"] == py_r["tokens_updated"] == 1
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+
+                # 2. catalogd.session.reclassify_origin.v2 (with parent lineage)
+                py_r, rs_r = await call_both(
+                    "catalogd.session.reclassify_origin.v2",
+                    {
+                        "session_id": s1,
+                        "origin_kind": "hatch_automation",
+                        "observed_at": t1.isoformat(),
+                        "subagent_parent_session_id": s_parent,
+                        "subagent_run_id": "hatch-run-1",
+                    },
+                )
+                assert rs_r == py_r and rs_r["reclassified"] is True and rs_r["changed"] is True
+
+                # Idempotent replay -> changed=False
+                py_r, rs_r = await call_both(
+                    "catalogd.session.reclassify_origin.v2",
+                    {
+                        "session_id": s1,
+                        "origin_kind": "hatch_automation",
+                        "observed_at": t1.isoformat(),
+                        "subagent_parent_session_id": s_parent,
+                        "subagent_run_id": "hatch-run-1",
+                    },
+                )
+                assert rs_r == py_r and rs_r["changed"] is False
+
+                # 3. catalogd.session.reconcile_visibility.v2
+                py_r, rs_r = await call_both(
+                    "catalogd.session.reconcile_visibility.v2",
+                    {"session_id": s1, "system_hidden": False, "observed_at": t1.isoformat()},
+                )
+                assert rs_r == py_r and rs_r["found"] is True and rs_r["rows_changed"] > 0
+
+                # 4. control.operation.finish.v2 (finish, then idempotent replay)
+                py_r, rs_r = await call_both(
+                    "control.operation.finish.v2",
+                    {"operation_id": op_id, "status": "succeeded", "result": {"ok": True}, "error": None},
+                )
+                assert rs_r == py_r and rs_r["found"] is True and rs_r["changed"] is True
+
+                py_r, rs_r = await call_both(
+                    "control.operation.finish.v2",
+                    {"operation_id": op_id, "status": "failed", "result": None, "error": {"code": "late"}},
+                )
+                assert rs_r == py_r and rs_r["found"] is True and rs_r["changed"] is False
+
+                # 5. backup.snapshot.create.v2 (cross-verified by Python verify_restore_point!)
+                py_b = await py_client.call(
+                    "backup.snapshot.create.v2",
+                    {"output_dir": str(py_backup_dir), "data_root": str(data_root)},
+                )
+                rs_b = await rs_client.call(
+                    "backup.snapshot.create.v2",
+                    {"output_dir": str(rs_backup_dir), "data_root": str(data_root)},
+                )
+                assert rs_b["schema_version"] == py_b["schema_version"]
+                assert rs_b["commit_seq"] == py_b["commit_seq"]
+                assert rs_b["object_count"] == py_b["object_count"] == 0
+                assert rs_b["object_set_sha256"] == py_b["object_set_sha256"]
+                verified = verify_restore_point(manifest_path=Path(rs_b["manifest_path"]), data_root=data_root)
+                assert verified["catalog_sha256"] == rs_b["catalog_sha256"]
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

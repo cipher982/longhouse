@@ -57,7 +57,7 @@ impl CatalogFileLock {
 
 /// Owned exclusively by the single `catalogd-sqlite` writer thread.
 pub struct CatalogWriteStore {
-    conn: Connection,
+    pub(crate) conn: Connection,
     pub embedding_projector_id: String,
     pub search_claim_turn: u64,
     pub search_walk_floor: Option<String>,
