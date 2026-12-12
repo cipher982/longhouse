@@ -48,6 +48,19 @@ pub struct WriterContext {
     pub writer: WriterExecutor,
     pub runtime_boot_id: Option<String>,
     pub embedding_projector_id: String,
+    pub e2e_reset_enabled: bool,
+}
+
+pub fn env_e2e_reset_enabled() -> bool {
+    std::env::var("ENVIRONMENT").unwrap_or_default().trim() == "test:e2e"
+        && matches!(
+            std::env::var("TESTING")
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_lowercase()
+                .as_str(),
+            "1" | "true" | "yes" | "on"
+        )
 }
 
 pub(crate) fn map_read_err(id: String, err: StoreError) -> CatalogRpcResponse {
@@ -424,6 +437,9 @@ pub async fn dispatch_writer_request(
         "render.shadow.record.v2" => {
             handle_record_render_shadow(ctx, request, deadline_mono_ns).await
         }
+        "test.user_data.reset.v2" if ctx.e2e_reset_enabled => {
+            handle_reset_e2e_user_data(ctx, request, deadline_mono_ns).await
+        }
         _ => error_response(
             id,
             "unknown_method",
@@ -431,6 +447,34 @@ pub async fn dispatch_writer_request(
             false,
             None,
         ),
+    }
+}
+
+async fn handle_reset_e2e_user_data(
+    ctx: Arc<WriterContext>,
+    request: CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id;
+    if let Err(err) = require_exact_keys(
+        &request.params,
+        &[],
+        "test.user_data.reset.v2 accepts no parameters",
+    ) {
+        return error_response(id, "invalid_request", err.message, false, None);
+    }
+    match ctx
+        .writer
+        .submit(
+            "reset_e2e_user_data",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.reset_e2e_user_data(),
+        )
+        .await
+    {
+        Ok(val) => ok_response(id, val),
+        Err(err) => map_writer_err(id, err),
     }
 }
 

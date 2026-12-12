@@ -241,3 +241,29 @@ def test_degraded_transition_logs_the_child_error_line(supervisor_paths, caplog)
 
     (record,) = [record for record in caplog.records if getattr(record, "event", None) == "supervisor_state_changed"]
     assert record.getMessage().endswith(": child said RuntimeError: searchd database is already owned")
+
+
+@pytest.mark.asyncio
+async def test_searchd_supervisor_passes_storage_v2_objects_root(supervisor_paths, tmp_path, monkeypatch):
+    database_path, socket_path = supervisor_paths
+    expected_objects_root = tmp_path / "custom-objects-v2"
+    monkeypatch.setenv("LONGHOUSE_STORAGE_V2_ROOT", str(expected_objects_root))
+
+    captured: dict[str, tuple[object, ...]] = {}
+
+    async def fake_exec(*args, **kwargs):
+        captured["args"] = args
+
+        class _DummyProc:
+            returncode = 0
+            stdout = None
+
+        return _DummyProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    supervisor = SearchdSupervisor(database_path=database_path, socket_path=socket_path)
+    await supervisor._spawn_process()
+    args = list(captured["args"])
+    assert "--objects-root" in args
+    assert args[args.index("--objects-root") + 1] == str(expected_objects_root)

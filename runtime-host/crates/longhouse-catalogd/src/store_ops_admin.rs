@@ -840,4 +840,73 @@ impl CatalogWriteStore {
             }))
         })
     }
+
+    /// Clear browser-test product state while retaining catalog authority,
+    /// dev users, and device tokens. Only exposed when `test:e2e` + `TESTING`
+    /// is active.
+    pub fn reset_e2e_user_data(&mut self) -> Result<Value, StoreError> {
+        if !self.conn.is_autocommit() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master \
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+                 ORDER BY name",
+            )
+            .map_err(StoreError::from)?;
+        let table_names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(StoreError::from)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::from)?;
+        drop(stmt);
+
+        self.conn
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(StoreError::from)?;
+
+        let result: Result<Vec<String>, StoreError> = (|| {
+            self.conn
+                .execute_batch("BEGIN IMMEDIATE")
+                .map_err(StoreError::from)?;
+            let mut cleared = Vec::new();
+            for name in &table_names {
+                if matches!(name.as_str(), "catalog_meta" | "users" | "device_tokens") {
+                    continue;
+                }
+                let escaped = name.replace('"', "\"\"");
+                let sql = format!("DELETE FROM \"{escaped}\"");
+                if let Err(err) = self.conn.execute(&sql, []) {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    return Err(StoreError::from(err));
+                }
+                cleared.push(name.clone());
+            }
+            if let Err(err) = self.conn.execute_batch("COMMIT") {
+                if !self.conn.is_autocommit() {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                }
+                return Err(StoreError::from(err));
+            }
+            Ok(cleared)
+        })();
+
+        let fk_res = self
+            .conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(StoreError::from);
+        let cleared = result?;
+        fk_res?;
+
+        self.search_claim_turn = 0;
+        self.search_walk_floor = None;
+        self.search_walk_started = None;
+
+        Ok(json!({
+            "reset": true,
+            "tables_cleared": cleared,
+        }))
+    }
 }

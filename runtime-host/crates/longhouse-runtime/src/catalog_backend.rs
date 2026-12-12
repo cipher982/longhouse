@@ -13,7 +13,9 @@ use longhouse_catalog_core::writer_policy::{
     CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT, CATALOG_WRITER_MAX_DEPTH_DEFAULT,
     EMBEDDING_PROJECTOR_ID,
 };
-use longhouse_catalogd::dispatch_writer::{dispatch_writer_request, WriterContext};
+use longhouse_catalogd::dispatch_writer::{
+    dispatch_writer_request, env_e2e_reset_enabled, WriterContext,
+};
 use longhouse_catalogd::store::CatalogReadStore;
 use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 use longhouse_core::catalog_rpc::{
@@ -101,6 +103,7 @@ impl CatalogBackend {
             writer,
             runtime_boot_id,
             embedding_projector_id: emb_id,
+            e2e_reset_enabled: env_e2e_reset_enabled(),
         });
 
         // Spawn shared periodic WAL checkpoint/reclaim + catalog maintenance loop.

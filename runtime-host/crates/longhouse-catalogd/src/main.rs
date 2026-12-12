@@ -8,7 +8,9 @@ use longhouse_catalog_core::writer_policy::{
     EMBEDDING_PROJECTOR_ID,
 };
 use longhouse_catalogd::dispatch::{dispatch_reader_request, error_response, handle_ping};
-use longhouse_catalogd::dispatch_writer::{dispatch_writer_request, WriterContext};
+use longhouse_catalogd::dispatch_writer::{
+    dispatch_writer_request, env_e2e_reset_enabled, WriterContext,
+};
 use longhouse_catalogd::store::CatalogReadStore;
 use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 use longhouse_core::catalog_rpc::{
@@ -217,6 +219,7 @@ async fn run_writer(args: Args) {
         writer,
         runtime_boot_id,
         embedding_projector_id: embedding_id,
+        e2e_reset_enabled: env_e2e_reset_enabled(),
     });
 
     info!(

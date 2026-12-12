@@ -762,7 +762,7 @@ async def _build_search_index_async(live_path: Path, search_path: Path, object_r
     socket_dir = Path("/tmp") / f"lhsd-demo-{os.getpid()}"
     socket_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     socket_path = socket_dir / "searchd.sock"
-    supervisor = SearchdSupervisor(database_path=search_path, socket_path=socket_path)
+    supervisor = SearchdSupervisor(database_path=search_path, socket_path=socket_path, objects_root=object_root)
     await supervisor.start()
     search = CatalogClient(socket_path, default_timeout_seconds=30.0)
     catalog_engine = create_catalog_engine(live_path)

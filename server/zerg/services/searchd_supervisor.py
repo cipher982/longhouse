@@ -89,9 +89,16 @@ def _require_rust_searchd_bin() -> Path:
 class SearchdSupervisor:
     """Keep searchd available without making it part of hot readiness."""
 
-    def __init__(self, *, database_path: Path, socket_path: Path) -> None:
+    def __init__(
+        self,
+        *,
+        database_path: Path,
+        socket_path: Path,
+        objects_root: Path | None = None,
+    ) -> None:
         self.database_path = database_path
         self.socket_path = socket_path
+        self.objects_root = objects_root
         self.status_path = socket_path.with_name("searchd-status.json")
         # Search and worklog are user-facing all-history reads with a five-second
         # hard budget. Keep supervisor health probes on the generic one-second
@@ -230,6 +237,13 @@ class SearchdSupervisor:
             await asyncio.sleep(backoff)
             backoff = min(5.0, backoff * 2)
 
+    def _resolve_objects_root(self) -> Path:
+        if self.objects_root is not None:
+            return self.objects_root
+        from zerg.services.raw_object_workers import storage_v2_root
+
+        return storage_v2_root()
+
     async def _spawn_process(self) -> asyncio.subprocess.Process:
         rust_bin = _require_rust_searchd_bin()
         return await asyncio.create_subprocess_exec(
@@ -238,6 +252,8 @@ class SearchdSupervisor:
             str(self.database_path),
             "--socket",
             str(self.socket_path),
+            "--objects-root",
+            str(self._resolve_objects_root()),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
