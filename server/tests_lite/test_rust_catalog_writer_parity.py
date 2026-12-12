@@ -3623,3 +3623,373 @@ def test_rust_catalog_writer_console_turns_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+def test_rust_catalog_writer_launch_facts_w8h_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8h: continuation create, provider facts insert (with turn sealing &
+    delegation reconciliation), and managed-local launch create/finish."""
+    import json
+    import sqlite3
+
+    base_db = tmp_path / "base_w8h.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    now = datetime(2026, 12, 12, 3, 0, 0, tzinfo=UTC)
+    now_naive = now.replace(tzinfo=None)
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    exp_iso = (now + timedelta(minutes=5)).isoformat().replace("+00:00", "Z")
+
+    parent_sid = "11111111-1111-4111-8111-111111111101"
+    parent_tid = "11111111-1111-4111-8111-111111111102"
+    child_sid_brief = "22222222-2222-4222-8222-222222222201"
+    child_tid_brief = "22222222-2222-4222-8222-222222222202"
+    child_sid_fork = "33333333-3333-4333-8333-333333333301"
+    child_tid_fork = "33333333-3333-4333-8333-333333333302"
+    facts_sid = "44444444-4444-4444-8444-444444444401"
+    facts_epoch = "44444444-4444-4444-8444-444444444402"
+    facts_run = "44444444-4444-4444-8444-444444444403"
+    launch_sid_ok = "55555555-5555-4555-8555-555555555501"
+    launch_sid_fail = "66666666-6666-4666-8666-666666666601"
+    launch_sid_conflict = "77777777-7777-4777-8777-777777777701"
+
+    conn = sqlite3.connect(str(base_db))
+    try:
+        conn.execute(
+            "INSERT INTO users (id, email, is_active, role, created_at) VALUES (1, 'owner@example.com', 1, 'user', ?)",
+            (now_naive.isoformat(sep=" "),),
+        )
+        conn.execute(
+            "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-w8h', 1, 'mac-1', 'hw8h', ?)",
+            (now_naive.isoformat(sep=" "),),
+        )
+        conn.execute(
+            """INSERT INTO live_session_catalog (
+                session_id, provider, environment, project, device_id, device_name,
+                cwd, started_at, last_activity_at, user_messages, assistant_messages, tool_calls,
+                anchor_title, anchor_title_source, summary_title, first_user_message_preview,
+                primary_thread_id, origin_kind, created_at, updated_at
+            ) VALUES (?, 'claude', 'development', 'zerg', 'mac-1', 'mac-1',
+                      '/repo/zerg', ?, ?, 2, 2, 1,
+                      'Root Anchor', 'user', 'Root Summary', 'First msg',
+                      ?, 'console', ?, ?)""",
+            (
+                parent_sid,
+                now_naive.isoformat(sep=" "),
+                now_naive.isoformat(sep=" "),
+                parent_tid,
+                now_naive.isoformat(sep=" "),
+                now_naive.isoformat(sep=" "),
+            ),
+        )
+        conn.execute(
+            """INSERT INTO live_session_threads (
+                id, session_id, provider, device_id, cwd, provider_config_json,
+                branch_kind, is_primary, created_at, updated_at
+            ) VALUES (?, ?, 'claude', 'mac-1', '/repo/zerg', '{"effort":"high","model":"old-model"}',
+                      'root', 1, ?, ?)""",
+            (parent_tid, parent_sid, now_naive.isoformat(sep=" "), now_naive.isoformat(sep=" ")),
+        )
+        conn.execute(
+            """INSERT INTO live_session_thread_aliases (
+                thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at
+            ) VALUES (?, 'claude', 'provider_session_id', 'native-parent-123', ?, ?)""",
+            (parent_tid, now_naive.isoformat(sep=" "), now_naive.isoformat(sep=" ")),
+        )
+        conn.execute(
+            """INSERT INTO live_session_launch_attempts (
+                session_id, thread_id, provider, host_id, owner_id,
+                execution_lifetime, command_id, state, created_at, updated_at
+            ) VALUES (?, ?, 'claude', 'mac-1', 1, 'live_control', 'cmd-parent-1', 'adopted', ?, ?)""",
+            (parent_sid, parent_tid, now_naive.isoformat(sep=" "), now_naive.isoformat(sep=" ")),
+        )
+        delegation_sources = json.dumps(
+            {
+                "claude_hook": {
+                    "count": 1,
+                    "kinds": {"subagent": 1},
+                    "items": [
+                        {
+                            "id": "task-bg-1",
+                            "kind": "subagent",
+                            "status": "running",
+                            "description": "background agent",
+                            "first_observed_at": now_iso,
+                        }
+                    ],
+                    "observed_at": now_iso,
+                    "valid_until": exp_iso,
+                }
+            }
+        )
+        conn.execute(
+            """INSERT INTO live_session_state (
+                session_id, updated_commit_seq, updated_at,
+                delegation_run_id, delegation_count, delegation_valid_until, delegation_sources_json
+            ) VALUES (?, 1, ?, ?, 1, ?, ?)""",
+            (
+                facts_sid,
+                now_naive.isoformat(sep=" "),
+                facts_run,
+                (now + timedelta(minutes=5)).replace(tzinfo=None).isoformat(sep=" "),
+                delegation_sources,
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    py_db = tmp_path / "py_w8h.db"
+    rs_db = tmp_path / "rs_w8h.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8h.sock"
+    rs_sock = tmp_path / "rs_w8h.sock"
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8h-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8h-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def scrub_turn(res: dict) -> dict:
+                    out = json.loads(json.dumps(res))
+                    if isinstance(out.get("turn"), dict):
+                        for k in ("turn_id", "receipt_id", "run_id"):
+                            if out["turn"].get(k):
+                                out["turn"][k] = "<uuid>"
+                    return out
+
+                # 1. session.continuation.create.v2 — handoff_brief + exact replay + conflict + native_fork
+                brief_req = {
+                    "continuation": {
+                        "parent_session_id": parent_sid,
+                        "session_id": child_sid_brief,
+                        "thread_id": child_tid_brief,
+                        "owner_id": 1,
+                        "target_device_id": "mac-2",
+                        "target_cwd": "/repo/zerg-2",
+                        "message": "Continue on mac-2",
+                        "client_request_id": "cont-req-1",
+                        "mechanism": "handoff_brief",
+                        "provider_prompt_prefix": "Summary: prior work",
+                        "created_at": now_iso,
+                    }
+                }
+                py_r, rs_r = await call_both("session.continuation.create.v2", brief_req)
+                assert scrub_turn(py_r) == scrub_turn(rs_r)
+
+                py_rep, rs_rep = await call_both("session.continuation.create.v2", brief_req)
+                assert scrub_turn(py_rep) == scrub_turn(rs_rep)
+                assert rs_rep["created"] is False and rs_rep["idempotency_conflict"] is False
+
+                conflict_req = json.loads(json.dumps(brief_req))
+                conflict_req["continuation"]["message"] = "Different message"
+                py_conf, rs_conf = await call_both("session.continuation.create.v2", conflict_req)
+                assert py_conf == rs_conf
+                assert rs_conf["idempotency_conflict"] is True
+
+                fork_req = {
+                    "continuation": {
+                        "parent_session_id": parent_sid,
+                        "session_id": child_sid_fork,
+                        "thread_id": child_tid_fork,
+                        "owner_id": 1,
+                        "target_device_id": "mac-2",
+                        "target_cwd": "/repo/zerg-2",
+                        "message": "Fork natively",
+                        "client_request_id": "cont-req-2",
+                        "mechanism": "native_fork",
+                        "model": "claude-opus-4-6",
+                        "created_at": now_iso,
+                    }
+                }
+                py_fk, rs_fk = await call_both("session.continuation.create.v2", fork_req)
+                assert scrub_turn(py_fk) == scrub_turn(rs_fk)
+                assert rs_fk["mechanism"] == "native_fork"
+                assert rs_fk["turn"]["fork_from_provider_thread_id"] == "native-parent-123"
+
+                # 2. session.provider_facts.insert.v2 — turn sealing + delegation reconciliation + duplicate no-op
+                facts_req = {
+                    "session_id": facts_sid,
+                    "source_epoch": facts_epoch,
+                    "provider_facts": [
+                        {
+                            "kind": "delegation.background",
+                            "at": now_iso,
+                            "source_position": 10,
+                            "payload": {"task_id": "task-bg-1", "tool_name": "Agent"},
+                        },
+                        {
+                            "kind": "turn.end",
+                            "at": now_iso,
+                            "source_position": 20,
+                            "payload": {"outcome": "completed"},
+                        },
+                        {
+                            "kind": "delegation.task_notification",
+                            "at": (now + timedelta(seconds=10)).isoformat().replace("+00:00", "Z"),
+                            "source_position": 30,
+                            "payload": {"task_id": "task-bg-1", "status": "completed", "summary": "done"},
+                        },
+                        {
+                            "kind": "turn.end",
+                            "at": (now + timedelta(seconds=12)).isoformat().replace("+00:00", "Z"),
+                            "source_position": 40,
+                            "payload": {"outcome": "completed"},
+                        },
+                    ],
+                }
+                py_pf, rs_pf = await call_both("session.provider_facts.insert.v2", facts_req)
+                assert py_pf["inserted"] == rs_pf["inserted"] == 6
+                assert py_pf["delegation_reconciled"] == rs_pf["delegation_reconciled"] == 1
+
+                py_pf2, rs_pf2 = await call_both("session.provider_facts.insert.v2", facts_req)
+                assert py_pf2["inserted"] == rs_pf2["inserted"] == 0
+
+                for db_path in (py_db, rs_db):
+                    c = sqlite3.connect(str(db_path))
+                    try:
+                        sealed_rows = c.execute(
+                            "SELECT source_position, payload_json FROM session_provider_facts "
+                            "WHERE session_id = ? AND kind = 'turn.pending_background' ORDER BY source_position ASC",
+                            (facts_sid,),
+                        ).fetchall()
+                        assert len(sealed_rows) == 2
+                        assert json.loads(sealed_rows[0][1])["count"] == 1
+                        assert json.loads(sealed_rows[1][1])["count"] == 0
+                        del_count = c.execute(
+                            "SELECT delegation_count FROM live_session_state WHERE session_id = ?",
+                            (facts_sid,),
+                        ).fetchone()[0]
+                        assert del_count == 0
+                    finally:
+                        c.close()
+
+                # 3. session.launch.local.create.v2 — create, exact replay, conflict
+                def make_launch(sid: str, psid: str | None) -> dict:
+                    return {
+                        "launch": {
+                            "owner_id": 1,
+                            "git_repo": "cipher982/longhouse",
+                            "git_branch": "main",
+                            "started_at": now_iso,
+                            "expires_at": exp_iso,
+                            "plan": {
+                                "session_id": sid,
+                                "provider": "claude",
+                                "provider_session_id": psid,
+                                "device_id": "mac-1",
+                                "cwd": "/repo/zerg",
+                                "project": "zerg",
+                                "display_name": "Local Launch",
+                                "managed_session_name": "lh-claude-1",
+                                "permission_mode": "provider_local",
+                                "launch_actor": "user",
+                                "launch_surface": "cli",
+                                "managed_transport": "claude_channel_bridge",
+                                "attach_command": "claude --resume",
+                                "provider_config": {"model": "claude-opus-4-6"},
+                            },
+                        }
+                    }
+
+                launch_ok = make_launch(launch_sid_ok, "psid-launch-1")
+                py_l1, rs_l1 = await call_both("session.launch.local.create.v2", launch_ok)
+                assert {k: v for k, v in py_l1.items() if k != "commit_seq"} == {k: v for k, v in rs_l1.items() if k != "commit_seq"}
+                assert rs_l1["created"] is True
+
+                py_l1_rep, rs_l1_rep = await call_both("session.launch.local.create.v2", launch_ok)
+                assert {k: v for k, v in py_l1_rep.items() if k != "commit_seq"} == {
+                    k: v for k, v in rs_l1_rep.items() if k != "commit_seq"
+                }
+                assert rs_l1_rep["created"] is False and rs_l1_rep["exact_replay"] is True
+
+                launch_conf = make_launch(launch_sid_conflict, "psid-launch-1")
+                for client in (py_client, rs_client):
+                    with pytest.raises(CatalogRemoteError) as exc_info:
+                        await client.call("session.launch.local.create.v2", launch_conf)
+                    assert exc_info.value.code == "conflict"
+
+                # 4. session.launch.local.finish.v2 — adopted + exact replay + failed with error formatting
+                finish_ok = {
+                    "outcome": {
+                        "session_id": launch_sid_ok,
+                        "run_id": rs_l1["run_id"],
+                        "owner_id": 1,
+                        "device_id": "mac-1",
+                        "state": "adopted",
+                        "error_code": None,
+                        "error_message": None,
+                        "observed_at": (now + timedelta(seconds=5)).isoformat().replace("+00:00", "Z"),
+                    }
+                }
+                py_f1, rs_f1 = await call_both("session.launch.local.finish.v2", finish_ok)
+                assert {k: v for k, v in py_f1.items() if k != "commit_seq"} == {k: v for k, v in rs_f1.items() if k != "commit_seq"}
+                assert rs_f1["launch"]["launch_state"] == "live"
+
+                py_f1_rep, rs_f1_rep = await call_both("session.launch.local.finish.v2", finish_ok)
+                assert {k: v for k, v in py_f1_rep.items() if k != "commit_seq"} == {
+                    k: v for k, v in rs_f1_rep.items() if k != "commit_seq"
+                }
+                assert rs_f1_rep["exact_replay"] is True
+
+                launch_fail = make_launch(launch_sid_fail, "psid-launch-2")
+                py_l2, rs_l2 = await call_both("session.launch.local.create.v2", launch_fail)
+                finish_fail = {
+                    "outcome": {
+                        "session_id": launch_sid_fail,
+                        "run_id": rs_l2["run_id"],
+                        "owner_id": 1,
+                        "device_id": "mac-1",
+                        "state": "failed",
+                        "error_code": "launch_timeout",
+                        "error_message": "provider did not start",
+                        "observed_at": (now + timedelta(seconds=15)).isoformat().replace("+00:00", "Z"),
+                    }
+                }
+                py_f2, rs_f2 = await call_both("session.launch.local.finish.v2", finish_fail)
+                assert {k: v for k, v in py_f2.items() if k != "commit_seq"} == {k: v for k, v in rs_f2.items() if k != "commit_seq"}
+                assert rs_f2["launch"]["launch_state"] == "launch_failed"
+                assert rs_f2["launch"]["launch_error_message"] == "Launch timed out: provider did not start"
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()

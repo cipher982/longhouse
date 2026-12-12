@@ -8,8 +8,10 @@
 pub mod control;
 pub mod health;
 pub mod inputs;
+pub mod launch;
 pub mod models;
 pub mod paging;
+pub mod provider_facts;
 pub mod schema_fence;
 pub mod time;
 pub mod title;
