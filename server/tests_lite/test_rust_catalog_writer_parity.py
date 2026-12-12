@@ -1105,3 +1105,269 @@ def test_rust_catalog_writer_storage_writes_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_directed_and_prefs_parity(tmp_path: Path):
+    from zerg.models.live_store import LiveSession
+    from zerg.models.live_store import LiveSessionCatalog
+    from zerg.models.live_store import LiveSessionInputReceipt
+
+    base_db = tmp_path / "base_dp.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+    s1 = str(uuid4())
+    s2 = str(uuid4())
+    rec1 = str(uuid4())
+    rec2 = str(uuid4())
+
+    with engine.begin() as conn:
+        for sid in (s1, s2):
+            conn.execute(
+                insert(LiveSession.__table__).values(
+                    session_id=sid,
+                    owner_id=1,
+                    provider="claude",
+                    started_at=t0,
+                    updated_at=t0,
+                )
+            )
+            conn.execute(
+                insert(LiveSessionCatalog.__table__).values(
+                    session_id=sid,
+                    provider="claude",
+                    environment="production",
+                    started_at=t0,
+                    last_console_result_at=t0 + timedelta(seconds=30),
+                    updated_at=t0,
+                )
+            )
+        for rid, crid in ((rec1, "req-r1"), (rec2, "req-r2")):
+            conn.execute(
+                insert(LiveSessionInputReceipt.__table__).values(
+                    id=rid,
+                    owner_id=1,
+                    session_id=s2,
+                    provider="claude",
+                    text="hello",
+                    intent="send",
+                    status="queued",
+                    client_request_id=crid,
+                    origin="user",
+                    created_at=t0,
+                    updated_at=t0,
+                )
+            )
+    engine.dispose()
+
+    py_db = tmp_path / "py_dp.db"
+    rs_db = tmp_path / "rs_dp.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_dp.sock"
+    rs_sock = tmp_path / "rs_dp.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-dp-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-dp-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                async def assert_both_error(method: str, params: dict, expected_code: str):
+                    with pytest.raises(CatalogRemoteError) as py_exc:
+                        await py_client.call(method, params)
+                    with pytest.raises(CatalogRemoteError) as rs_exc:
+                        await rs_client.call(method, params)
+                    assert py_exc.value.code == expected_code
+                    assert rs_exc.value.code == expected_code
+
+                # Create active owner user_id=1 on both
+                py_o, rs_o = await call_both(
+                    "auth.single_tenant.ensure.v2",
+                    {"email": "dp@example.com", "provider": "local", "provider_user_id": None},
+                )
+                owner_id = rs_o["user"]["id"]
+                assert owner_id == py_o["user"]["id"] == 1
+
+                t1 = t0 + timedelta(seconds=10)
+                t2 = t0 + timedelta(seconds=60)
+
+                # 1. session.preferences.update.v2
+                py_r, rs_r = await call_both(
+                    "session.preferences.update.v2",
+                    {
+                        "session_id": s1,
+                        "owner_id": owner_id,
+                        "observed_at": t1.isoformat(),
+                        "notification_muted": True,
+                        "user_hidden_from_timeline": True,
+                        "done": True,
+                        "last_read_at": t1.isoformat(),
+                        "last_user_input_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["updated"] is True
+
+                # read_through_rejected when last_read_at > last_console_result_at
+                py_r, rs_r = await call_both(
+                    "session.preferences.update.v2",
+                    {
+                        "session_id": s1,
+                        "owner_id": owner_id,
+                        "observed_at": t2.isoformat(),
+                        "last_read_at": t2.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r.get("read_through_rejected") is True
+
+                # 2. directed_input.create.v2 (same-session invalid, create, replay, conflict, reply)
+                await assert_both_error(
+                    "directed_input.create.v2",
+                    {
+                        "owner_id": owner_id,
+                        "source_session_id": s1,
+                        "target_session_id": s1,
+                        "text": "self",
+                        "reply_to_id": None,
+                        "client_request_id": "cr-self",
+                        "created_at": t1.isoformat(),
+                    },
+                    "invalid_request",
+                )
+
+                py_r, rs_r = await call_both(
+                    "directed_input.create.v2",
+                    {
+                        "owner_id": owner_id,
+                        "source_session_id": s1,
+                        "target_session_id": s2,
+                        "text": "please check",
+                        "reply_to_id": None,
+                        "client_request_id": "cr-1",
+                        "created_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["created"] is True
+                di_id = rs_r["directed_input"]["id"]
+
+                # Exact replay
+                py_r, rs_r = await call_both(
+                    "directed_input.create.v2",
+                    {
+                        "owner_id": owner_id,
+                        "source_session_id": s1,
+                        "target_session_id": s2,
+                        "text": "please check",
+                        "reply_to_id": None,
+                        "client_request_id": "cr-1",
+                        "created_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["created"] is False
+
+                # Idempotency conflict
+                await assert_both_error(
+                    "directed_input.create.v2",
+                    {
+                        "owner_id": owner_id,
+                        "source_session_id": s1,
+                        "target_session_id": s2,
+                        "text": "different text",
+                        "reply_to_id": None,
+                        "client_request_id": "cr-1",
+                        "created_at": t1.isoformat(),
+                    },
+                    "conflict",
+                )
+
+                # 3. directed_input.link_receipt.v2 (link, replay, conflict)
+                py_r, rs_r = await call_both(
+                    "directed_input.link_receipt.v2",
+                    {
+                        "owner_id": owner_id,
+                        "directed_input_id": di_id,
+                        "input_receipt_id": rec1,
+                        "observed_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+
+                await assert_both_error(
+                    "directed_input.link_receipt.v2",
+                    {
+                        "owner_id": owner_id,
+                        "directed_input_id": di_id,
+                        "input_receipt_id": rec2,
+                        "observed_at": t1.isoformat(),
+                    },
+                    "conflict",
+                )
+
+                # 4. directed_input.list.v2 & directed_input.read.v2
+                py_r, rs_r = await call_both(
+                    "directed_input.list.v2",
+                    {
+                        "owner_id": owner_id,
+                        "session_id": s2,
+                        "direction": "inbound",
+                        "after_id": 0,
+                        "limit": 10,
+                    },
+                )
+                assert rs_r == py_r
+                assert len(rs_r["directed_inputs"]) == 1
+
+                py_r, rs_r = await call_both(
+                    "directed_input.read.v2",
+                    {"owner_id": owner_id, "directed_input_id": di_id},
+                )
+                assert rs_r == py_r
+                assert rs_r["directed_input"]["input_receipt"]["id"] == rec1
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

@@ -22,6 +22,7 @@ use crate::dispatch::{
     dispatch_reader_request, error_response, error_response_with_details, ok_response,
 };
 use crate::dispatch_accounts::try_dispatch_accounts_request;
+use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
 use crate::dispatch_storage_writes::try_dispatch_storage_writes_request;
 use crate::store::{CatalogReadStore, StoreError};
 use crate::store_projectors::ShadowEnvelopeRow;
@@ -284,6 +285,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_storage_writes_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_directed_prefs_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }
