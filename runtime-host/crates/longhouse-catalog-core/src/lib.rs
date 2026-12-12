@@ -36,8 +36,40 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (16 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (27 read-only methods).
 pub const READER_METHODS: &[&str] = &[
+    "auth.owner.get.v2",
+    "auth.user.get_cp.v2",
+    "deployment.read_consistency.v2",
+    "render.shadow.candidates.v2",
+    "render.shadow.summary.v2",
+    "session.input.queued.list.v2",
+    "storage.churn.health.v2",
+    "storage.media.exists.batch.v2",
+    "storage.media.read.v2",
+    "storage.raw_object.exists.batch.v2",
+    "storage.render.objects.known.batch.v2",
+    "storage.render.unserved.health.v2",
+    "storage.session.owned.list.v2",
+    "storage.session.projector.raw_manifest.v2",
+    "storage.session.projector.read.v2",
+    "storage.session.purge_manifest.v2",
+    "storage.session.raw_manifest.v2",
+    "storage.session.rebuild_inputs.page.v2",
+    "storage.session.rebuild_inputs.v2",
+    "storage.session.render_objects.ids.v2",
+    "storage.session.render_objects.list.v2",
+    "storage.session.render_objects.read.v2",
+    "storage.session.title.candidates.v2",
+    "storage.source_epoch.manifest.v2",
+    "storage.source_epoch.precheck.v2",
+    "storage.source_resume.read.v2",
+    "storage.telemetry.summary.v2",
+];
+
+/// Background projector/maintenance methods that share the bounded 2-worker
+/// projector permit pool so they never starve interactive/control reads.
+pub const PROJECTOR_READER_METHODS: &[&str] = &[
     "render.shadow.candidates.v2",
     "render.shadow.summary.v2",
     "session.input.queued.list.v2",
@@ -61,6 +93,11 @@ pub fn is_reader_method(method: &str) -> bool {
     READER_METHODS.binary_search(&method).is_ok()
 }
 
+/// Returns true if `method` is a background projector read (bounded to 2 permits).
+pub fn is_projector_reader_method(method: &str) -> bool {
+    PROJECTOR_READER_METHODS.binary_search(&method).is_ok()
+}
+
 /// Returns true if `projector` is currently active (not a retired generation).
 pub fn is_active_projector(projector: &str) -> bool {
     ACTIVE_PROJECTORS.contains(&projector)
@@ -72,7 +109,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 16);
+        assert_eq!(READER_METHODS.len(), 27);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],
@@ -81,8 +118,21 @@ mod tests {
                 window[1]
             );
         }
-        assert!(is_reader_method("storage.churn.health.v2"));
-        assert!(is_reader_method("storage.session.rebuild_inputs.page.v2"));
+        assert_eq!(PROJECTOR_READER_METHODS.len(), 16);
+        for window in PROJECTOR_READER_METHODS.windows(2) {
+            assert!(
+                window[0] < window[1],
+                "PROJECTOR_READER_METHODS must stay sorted: {} >= {}",
+                window[0],
+                window[1]
+            );
+        }
+        for &m in PROJECTOR_READER_METHODS {
+            assert!(is_reader_method(m));
+            assert!(is_projector_reader_method(m));
+        }
+        assert!(is_reader_method("auth.owner.get.v2"));
+        assert!(!is_projector_reader_method("auth.owner.get.v2"));
         assert!(!is_reader_method("ping.v2"));
         assert!(!is_reader_method("storage.session.delete.v2"));
     }

@@ -370,3 +370,143 @@ pub fn raw_object_manifest_dto(row: &Row<'_>) -> SqlResult<Value> {
         "retirement_revision": retirement_revision.map(|r| r.to_string()),
     }))
 }
+
+pub const LIVE_USER_SELECT_COLS: &str = "\
+    id, email, provider, provider_user_id, cp_user_id, email_verified, is_active, \
+    role, display_name, avatar_url, prefs, context, last_login, created_at, updated_at";
+
+fn parse_optional_json_col(raw: Option<String>) -> Value {
+    match raw {
+        Some(ref s) if !s.is_empty() => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+        _ => Value::Null,
+    }
+}
+
+pub fn user_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let prefs_raw: Option<String> = row.get("prefs")?;
+    let context_raw: Option<String> = row.get("context")?;
+    let last_login: Option<String> = row.get("last_login")?;
+    let created_at: Option<String> = row.get("created_at")?;
+    let updated_at: Option<String> = row.get("updated_at")?;
+    let context_val = match parse_optional_json_col(context_raw) {
+        Value::Null => json!({}),
+        other => other,
+    };
+    Ok(json!({
+        "id": row.get::<_, i64>("id")?,
+        "email": row.get::<_, String>("email")?,
+        "provider": row.get::<_, Option<String>>("provider")?,
+        "provider_user_id": row.get::<_, Option<String>>("provider_user_id")?,
+        "cp_user_id": row.get::<_, Option<i64>>("cp_user_id")?,
+        "email_verified": row.get::<_, Option<i64>>("email_verified")?.unwrap_or(0) != 0,
+        "is_active": row.get::<_, Option<i64>>("is_active")?.unwrap_or(0) != 0,
+        "role": row.get::<_, String>("role")?,
+        "display_name": row.get::<_, Option<String>>("display_name")?,
+        "avatar_url": row.get::<_, Option<String>>("avatar_url")?,
+        "prefs": parse_optional_json_col(prefs_raw),
+        "context": context_val,
+        "last_login": encode_sqlite_datetime(last_login.as_deref()),
+        "created_at": encode_sqlite_datetime(created_at.as_deref()),
+        "updated_at": encode_sqlite_datetime(updated_at.as_deref()),
+    }))
+}
+
+pub const SOURCE_EPOCH_SELECT_COLS: &str = "\
+    source_epoch, tenant_id, machine_id, provider, opaque_source_id, range_kind, \
+    state, predecessor_source_epoch, replaced_by_source_epoch, accepted_through, \
+    object_count, commit_seq, closed_commit_seq, opened_at, closed_at, close_reason";
+
+pub fn source_epoch_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let accepted_through = read_int_or_decimal_text(row, "accepted_through")?;
+    let commit_seq: i64 = row.get("commit_seq")?;
+    let closed_commit_seq: Option<i64> = row.get("closed_commit_seq")?;
+    let opened_at: Option<String> = row.get("opened_at")?;
+    let closed_at: Option<String> = row.get("closed_at")?;
+    Ok(json!({
+        "source_epoch": row.get::<_, String>("source_epoch")?,
+        "tenant_id": row.get::<_, String>("tenant_id")?,
+        "machine_id": row.get::<_, String>("machine_id")?,
+        "provider": row.get::<_, String>("provider")?,
+        "opaque_source_id": row.get::<_, String>("opaque_source_id")?,
+        "range_kind": row.get::<_, String>("range_kind")?,
+        "state": row.get::<_, String>("state")?,
+        "predecessor_source_epoch": row.get::<_, Option<String>>("predecessor_source_epoch")?,
+        "replaced_by_source_epoch": row.get::<_, Option<String>>("replaced_by_source_epoch")?,
+        "accepted_through": accepted_through.to_string(),
+        "object_count": row.get::<_, i64>("object_count")?,
+        "commit_seq": commit_seq.to_string(),
+        "closed_commit_seq": closed_commit_seq.map(|c| c.to_string()),
+        "opened_at": encode_sqlite_datetime(opened_at.as_deref()),
+        "closed_at": encode_sqlite_datetime(closed_at.as_deref()),
+        "close_reason": row.get::<_, Option<String>>("close_reason")?,
+    }))
+}
+
+pub const MEDIA_OBJECT_SELECT_COLS: &str = "\
+    media_hash, state, mime_type, byte_size, object_path, thumb_hash, \
+    derived_from, width, height, commit_seq, observed_at, verified_at, deleted_at";
+
+pub fn media_object_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let commit_seq: i64 = row.get("commit_seq")?;
+    let observed_at: Option<String> = row.get("observed_at")?;
+    let verified_at: Option<String> = row.get("verified_at")?;
+    let deleted_at: Option<String> = row.get("deleted_at")?;
+    Ok(json!({
+        "media_hash": row.get::<_, String>("media_hash")?,
+        "state": row.get::<_, String>("state")?,
+        "mime_type": row.get::<_, Option<String>>("mime_type")?,
+        "byte_size": row.get::<_, Option<i64>>("byte_size")?,
+        "object_path": row.get::<_, Option<String>>("object_path")?,
+        "thumb_hash": row.get::<_, Option<String>>("thumb_hash")?,
+        "derived_from": row.get::<_, Option<String>>("derived_from")?,
+        "width": row.get::<_, Option<i64>>("width")?,
+        "height": row.get::<_, Option<i64>>("height")?,
+        "commit_seq": commit_seq.to_string(),
+        "observed_at": encode_sqlite_datetime(observed_at.as_deref()),
+        "verified_at": encode_sqlite_datetime(verified_at.as_deref()),
+        "deleted_at": encode_sqlite_datetime(deleted_at.as_deref()),
+    }))
+}
+
+pub const MEDIA_REF_SELECT_COLS: &str = "\
+    id, session_id, media_hash, envelope_id, ref_key, state, \
+    commit_seq, created_at, retired_at, deletion_revision";
+
+pub fn media_ref_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let commit_seq: i64 = row.get("commit_seq")?;
+    let created_at: Option<String> = row.get("created_at")?;
+    let retired_at: Option<String> = row.get("retired_at")?;
+    let deletion_revision: Option<i64> = row.get("deletion_revision")?;
+    Ok(json!({
+        "id": row.get::<_, i64>("id")?,
+        "session_id": row.get::<_, String>("session_id")?,
+        "media_hash": row.get::<_, String>("media_hash")?,
+        "envelope_id": row.get::<_, Option<String>>("envelope_id")?,
+        "ref_key": row.get::<_, String>("ref_key")?,
+        "state": row.get::<_, String>("state")?,
+        "commit_seq": commit_seq.to_string(),
+        "created_at": encode_sqlite_datetime(created_at.as_deref()),
+        "retired_at": encode_sqlite_datetime(retired_at.as_deref()),
+        "deletion_revision": deletion_revision.map(|d| d.to_string()),
+    }))
+}
+
+pub fn raw_object_receipt_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let missing_raw: Option<String> = row.get("missing_media_hashes_json")?;
+    let missing: Value = missing_raw
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .unwrap_or_else(|| json!([]));
+    let commit_seq: i64 = row.get("commit_seq")?;
+    Ok(json!({
+        "v": 2,
+        "envelope_id": row.get::<_, String>("envelope_id")?,
+        "object_hash": row.get::<_, String>("object_hash")?,
+        "commit_seq": commit_seq.to_string(),
+        "raw_state": "durable",
+        "render_state": row.get::<_, String>("render_state")?,
+        "media_state": row.get::<_, String>("media_state")?,
+        "missing_media_hashes": missing,
+    }))
+}

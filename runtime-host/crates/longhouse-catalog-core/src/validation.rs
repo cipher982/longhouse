@@ -255,6 +255,71 @@ pub fn validate_rebuild_section(value: &Value) -> Result<&'static str, Validatio
     )))
 }
 
+/// Validates a non-empty bounded list of lowercase SHA-256 hex strings (1..=1000).
+pub fn validate_hash_batch(value: &Value, field: &str) -> Result<Vec<String>, ValidationError> {
+    let Some(arr) = value.as_array() else {
+        return Err(ValidationError::invalid_request(format!(
+            "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+        )));
+    };
+    if arr.is_empty() || arr.len() > 1_000 {
+        return Err(ValidationError::invalid_request(format!(
+            "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+        )));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        match item.as_str() {
+            Some(s) if is_lower_sha256(s) => out.push(s.to_string()),
+            _ => {
+                return Err(ValidationError::invalid_request(format!(
+                    "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+                )));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Canonical lowercase ASCII provider identifier (`^[a-z0-9][a-z0-9._-]{0,63}$`).
+pub fn is_storage_provider(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..].iter().all(|&b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'-'
+    })
+}
+
+/// Format a non-negative integer as a 20-digit zero-padded decimal string (`_u64_key`).
+pub fn u64_key(value: u64) -> String {
+    format!("{value:020}")
+}
+
+/// Validates canonical non-empty UTF-8 text bounded by `max_bytes` (no NUL or control chars).
+pub fn canonical_text<'a>(
+    value: &'a Value,
+    field: &str,
+    max_bytes: usize,
+) -> Result<&'a str, ValidationError> {
+    let Some(text) = value.as_str() else {
+        return Err(ValidationError::invalid_request(format!(
+            "{field} must be a non-empty string"
+        )));
+    };
+    if text.is_empty() || text.len() > max_bytes || text.contains('\0') {
+        return Err(ValidationError::invalid_request(format!(
+            "{field} must be a bounded non-empty string"
+        )));
+    }
+    Ok(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -65,12 +65,14 @@ def _handler_source(route) -> str:
     return inspect.getsource(getattr(CatalogDaemon, route.handler))
 
 
-def test_reader_methods_are_exactly_catalogd_projector_lane_reads():
-    """A method is routed iff its catalogd handler reads on the projector lane and never writes."""
+def test_reader_methods_are_pure_reads_including_all_projector_lane_reads():
+    """Every routed method must be a pure read (never calls _run_store) and cover the projector lane."""
 
     projector_lane: set[str] = set()
     for method, route in CatalogDaemon._METHODS.items():
         source = _handler_source(route)
+        if method in READER_METHODS:
+            assert "_run_store(" not in source, f"{method} writes; it cannot be served read-only"
         if "_run_projector_read_store" not in source:
             continue
         # The raw-manifest handler serves the session page too; only its
@@ -79,8 +81,9 @@ def test_reader_methods_are_exactly_catalogd_projector_lane_reads():
             continue
         assert "_run_store(" not in source, f"{method} writes; it cannot be served read-only"
         projector_lane.add(method)
-    assert READER_METHODS == projector_lane - _PROJECTOR_LANE_NOT_ROUTED
+    assert (projector_lane - _PROJECTOR_LANE_NOT_ROUTED) <= READER_METHODS
     assert _PROJECTOR_LANE_NOT_ROUTED <= projector_lane
+    assert not (_PROJECTOR_LANE_NOT_ROUTED & READER_METHODS)
 
 
 def test_client_routes_only_reader_methods_and_only_when_configured(root):
@@ -89,7 +92,7 @@ def test_client_routes_only_reader_methods_and_only_when_configured(root):
     for method in READER_METHODS:
         assert plain.socket_path_for(method) == root / "catalogd.sock"
         assert routed.socket_path_for(method) == root / "reader.sock"
-    for method in ("ping.v2", "machine.heartbeat.apply.v2", "session.timeline.list.v2", "storage.session.raw_manifest.v2"):
+    for method in ("ping.v2", "machine.heartbeat.apply.v2", "session.timeline.list.v2", "storage.session.delete.v2"):
         assert routed.socket_path_for(method) == root / "catalogd.sock"
 
 
@@ -119,11 +122,19 @@ async def _seed(catalog: CatalogClient, object_root: Path, *, objects: int) -> _
 
 def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> dict[str, dict]:
     session_id = str(session.session_id)
+    now_iso = datetime.now(UTC).isoformat()
+    dummy_hash = "0" * 64
     page = {
         "session_id": session_id,
         "generation_id": str(session.generation_id),
         "snapshot_revision": revision,
         "after_object_id": None,
+        "limit": 100,
+    }
+    raw_manifest_params = {
+        "session_id": session_id,
+        "owner_id": "42",
+        "after_source_key": None,
         "limit": 100,
     }
     return {
@@ -135,12 +146,8 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "storage.session.projector.read.v2": {"session_id": session_id},
         "storage.session.title.candidates.v2": {"limit": 10},
         "storage.telemetry.summary.v2": {},
-        "storage.session.projector.raw_manifest.v2": {
-            "session_id": session_id,
-            "owner_id": "42",
-            "after_source_key": None,
-            "limit": 100,
-        },
+        "storage.session.projector.raw_manifest.v2": raw_manifest_params,
+        "storage.session.raw_manifest.v2": raw_manifest_params,
         "storage.session.render_objects.list.v2": page,
         "storage.session.render_objects.ids.v2": page,
         "storage.session.render_objects.read.v2": {
@@ -153,6 +160,34 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "storage.session.owned.list.v2": {"owner_id": "42", "after_session_id": None, "limit": 100},
         "storage.render.unserved.health.v2": {},
         "storage.churn.health.v2": {},
+        "auth.owner.get.v2": {},
+        "auth.user.get_cp.v2": {
+            "cp_user_id": 1,
+            "email": "test@example.com",
+            "email_verified": True,
+            "display_name": "Test",
+            "avatar_url": None,
+        },
+        "deployment.read_consistency.v2": {"observed_at": now_iso},
+        "storage.source_epoch.manifest.v2": {"source_epoch": str(session.source_epoch), "after_position": None, "limit": 100},
+        "storage.source_resume.read.v2": {
+            "tenant_id": "tenant-1",
+            "machine_id": "machine-1",
+            "sources": [{"provider": "claude", "opaque_source_id": "src-1", "range_kind": "byte_offset"}],
+        },
+        "storage.source_epoch.precheck.v2": {
+            "tenant_id": "tenant-1",
+            "machine_id": "machine-1",
+            "provider": "claude",
+            "opaque_source_id": "src-1",
+            "session_id": session_id,
+            "source_epoch": str(session.source_epoch),
+            "predecessor_source_epoch": None,
+        },
+        "storage.raw_object.exists.batch.v2": {"envelope_ids": [dummy_hash]},
+        "storage.render.objects.known.batch.v2": {"object_hashes": [dummy_hash]},
+        "storage.media.exists.batch.v2": {"media_hashes": [dummy_hash], "owner_id": "42"},
+        "storage.media.read.v2": {"media_hash": dummy_hash, "session_id": session_id, "owner_id": "42", "limit": 10},
     }
 
 

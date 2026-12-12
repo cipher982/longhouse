@@ -120,7 +120,7 @@ impl CatalogReadStore {
 
     fn checkin(&self, conn: Connection) {
         if let Ok(mut guard) = self.pool.lock() {
-            if guard.len() < 8 {
+            if guard.len() < 16 {
                 guard.push(conn);
             }
         }
@@ -185,7 +185,7 @@ impl CatalogReadStore {
         })
     }
 
-    fn current_commit_seq(conn: &Connection) -> Result<i64, StoreError> {
+    pub(crate) fn current_commit_seq(conn: &Connection) -> Result<i64, StoreError> {
         let seq: i64 = conn.query_row(
             "SELECT commit_seq FROM catalog_meta WHERE singleton = 1",
             [],

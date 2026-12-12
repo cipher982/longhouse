@@ -92,6 +92,14 @@ class CatalogReaderDaemon(CatalogDaemon):
                 max_workers=CATALOG_READER_WORKERS,
                 thread_name_prefix="catalog-reader",
             )
+            self._read_executor = ThreadPoolExecutor(
+                max_workers=CATALOG_READER_WORKERS,
+                thread_name_prefix="catalog-reader-interactive",
+            )
+            self._control_read_executor = ThreadPoolExecutor(
+                max_workers=CATALOG_READER_WORKERS,
+                thread_name_prefix="catalog-reader-control",
+            )
             self._store = CatalogStore(self._engine)
             await self._publish_socket()
             self._fence_task = asyncio.create_task(self._fence_loop(), name="catalog-reader-fence")

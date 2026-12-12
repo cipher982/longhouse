@@ -23,21 +23,32 @@ pub const HEADER_BYTES: usize = 8;
 /// Background/read-only methods routed to `reader.sock` when configured
 /// (mirrors `server/zerg/catalogd/routing.py::READER_METHODS`).
 pub const READER_METHODS: &[&str] = &[
+    "auth.owner.get.v2",
+    "auth.user.get_cp.v2",
+    "deployment.read_consistency.v2",
     "render.shadow.candidates.v2",
     "render.shadow.summary.v2",
     "session.input.queued.list.v2",
     "storage.churn.health.v2",
+    "storage.media.exists.batch.v2",
+    "storage.media.read.v2",
+    "storage.raw_object.exists.batch.v2",
+    "storage.render.objects.known.batch.v2",
     "storage.render.unserved.health.v2",
     "storage.session.owned.list.v2",
     "storage.session.projector.raw_manifest.v2",
     "storage.session.projector.read.v2",
     "storage.session.purge_manifest.v2",
+    "storage.session.raw_manifest.v2",
     "storage.session.rebuild_inputs.page.v2",
     "storage.session.rebuild_inputs.v2",
     "storage.session.render_objects.ids.v2",
     "storage.session.render_objects.list.v2",
     "storage.session.render_objects.read.v2",
     "storage.session.title.candidates.v2",
+    "storage.source_epoch.manifest.v2",
+    "storage.source_epoch.precheck.v2",
+    "storage.source_resume.read.v2",
     "storage.telemetry.summary.v2",
 ];
 

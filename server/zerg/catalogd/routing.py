@@ -17,6 +17,7 @@ from __future__ import annotations
 # the synchronous health gateway, which talks to catalogd directly anyway.
 READER_METHODS = frozenset(
     {
+        # Background projector & maintenance reads (bounded 2-worker lane in Rust reader)
         "session.input.queued.list.v2",
         "storage.session.rebuild_inputs.v2",
         "storage.session.rebuild_inputs.page.v2",
@@ -33,5 +34,17 @@ READER_METHODS = frozenset(
         "storage.session.owned.list.v2",
         "storage.render.unserved.health.v2",
         "storage.churn.health.v2",
+        # Control-lane & storage batch/media pure reads (16-worker lane in Rust reader)
+        "auth.owner.get.v2",
+        "auth.user.get_cp.v2",
+        "deployment.read_consistency.v2",
+        "storage.source_epoch.manifest.v2",
+        "storage.source_resume.read.v2",
+        "storage.source_epoch.precheck.v2",
+        "storage.raw_object.exists.batch.v2",
+        "storage.render.objects.known.batch.v2",
+        "storage.media.exists.batch.v2",
+        "storage.media.read.v2",
+        "storage.session.raw_manifest.v2",
     }
 )

@@ -1,10 +1,12 @@
 //! LHR2 request validation and dispatch for `longhouse-catalogd --reader`.
 
+use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
-    bounded_int, canonical_uuid, is_bounded_nonempty_str, is_lower_sha256, optional_canonical_uuid,
-    require_empty_params, require_exact_keys, revision_i64, validate_purge_cursor,
-    validate_raw_manifest_cursor, validate_rebuild_section, ValidationError,
-    RENDER_OBJECT_ID_PAGE_LIMIT, RENDER_OBJECT_READ_LIMIT,
+    bounded_int, canonical_text, canonical_uuid, is_bounded_nonempty_str, is_lower_sha256,
+    is_storage_provider, optional_canonical_uuid, require_empty_params, require_exact_keys,
+    revision_i64, validate_hash_batch, validate_purge_cursor, validate_raw_manifest_cursor,
+    validate_rebuild_section, ValidationError, RENDER_OBJECT_ID_PAGE_LIMIT,
+    RENDER_OBJECT_READ_LIMIT,
 };
 use longhouse_catalog_core::{is_reader_method, CATALOG_SCHEMA_GENERATION, CATALOG_SCHEMA_VERSION};
 use longhouse_core::catalog_rpc::{
@@ -13,6 +15,7 @@ use longhouse_core::catalog_rpc::{
 use serde_json::{json, Value};
 
 use crate::store::{CatalogReadStore, StoreError};
+use crate::store_control::SourceResumeTarget;
 
 pub fn ok_response(id: String, result: Value) -> CatalogRpcResponse {
     CatalogRpcResponse {
@@ -23,12 +26,13 @@ pub fn ok_response(id: String, result: Value) -> CatalogRpcResponse {
     }
 }
 
-pub fn error_response(
+pub fn error_response_with_details(
     id: String,
     code: &str,
     message: impl Into<String>,
     retryable: bool,
     retry_after_ms: Option<u64>,
+    details: Value,
 ) -> CatalogRpcResponse {
     CatalogRpcResponse {
         v: PROTOCOL_VERSION,
@@ -39,9 +43,19 @@ pub fn error_response(
             message: message.into(),
             retryable,
             retry_after_ms,
-            details: json!({}),
+            details,
         }),
     }
+}
+
+pub fn error_response(
+    id: String,
+    code: &str,
+    message: impl Into<String>,
+    retryable: bool,
+    retry_after_ms: Option<u64>,
+) -> CatalogRpcResponse {
+    error_response_with_details(id, code, message, retryable, retry_after_ms, json!({}))
 }
 
 fn map_validation_err(id: String, err: ValidationError) -> CatalogRpcResponse {
@@ -272,11 +286,12 @@ pub fn dispatch_reader_request(
             store.read_storage_telemetry_summary(deadline_mono_ns)
         }
 
-        "storage.session.projector.raw_manifest.v2" => {
+        "storage.session.projector.raw_manifest.v2" | "storage.session.raw_manifest.v2" => {
+            let err_msg = format!("{method} has invalid parameters");
             let map = match require_exact_keys(
                 &request.params,
                 &["after_source_key", "limit", "owner_id", "session_id"],
-                "storage.session.projector.raw_manifest.v2 has invalid parameters",
+                &err_msg,
             ) {
                 Ok(m) => m,
                 Err(e) => return map_validation_err(request.id.clone(), e),
@@ -610,6 +625,458 @@ pub fn dispatch_reader_request(
                 return map_validation_err(request.id.clone(), e);
             }
             store.read_storage_churn_health(deadline_mono_ns)
+        }
+
+        "auth.owner.get.v2" => {
+            if let Err(e) =
+                require_empty_params(&request.params, "auth.owner.get.v2 accepts no parameters")
+            {
+                return map_validation_err(request.id.clone(), e);
+            }
+            store.get_active_owner(deadline_mono_ns)
+        }
+
+        "auth.user.get_cp.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &[
+                    "avatar_url",
+                    "cp_user_id",
+                    "display_name",
+                    "email",
+                    "email_verified",
+                ],
+                "auth.user.get_cp.v2 requires cp_user_id, email, email_verified, display_name, and avatar_url",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let cp_user_id = match bounded_int(
+                &map["cp_user_id"],
+                1,
+                i64::MAX,
+                "cp_user_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let email = match is_bounded_nonempty_str(&map["email"], 320) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "email must contain 1 to 320 characters",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let Some(email_verified) = map["email_verified"].as_bool() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "email_verified must be a boolean",
+                    false,
+                    None,
+                );
+            };
+            let display_name = if map["display_name"].is_null() {
+                None
+            } else {
+                match map["display_name"].as_str() {
+                    Some(s) => Some(s),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "display_name must be a string or null",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let avatar_url = if map["avatar_url"].is_null() {
+                None
+            } else {
+                match map["avatar_url"].as_str() {
+                    Some(s) => Some(s),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "avatar_url must be a string or null",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            store.get_cp_user(
+                cp_user_id,
+                email,
+                email_verified,
+                display_name,
+                avatar_url,
+                deadline_mono_ns,
+            )
+        }
+
+        "storage.source_epoch.manifest.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["after_position", "limit", "source_epoch"],
+                "storage.source_epoch.manifest.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let source_epoch = match canonical_uuid(&map["source_epoch"], "source_epoch") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let after_position = if map["after_position"].is_null() {
+                None
+            } else {
+                match map["after_position"].as_u64() {
+                    Some(n) => Some(n),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "after_position must be a non-negative integer or null",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.read_source_epoch_manifest(&source_epoch, after_position, limit, deadline_mono_ns)
+        }
+
+        "storage.source_resume.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["machine_id", "sources", "tenant_id"],
+                "storage.source_resume.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let tenant_id = match canonical_text(&map["tenant_id"], "tenant_id", 255) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let machine_id = match canonical_text(&map["machine_id"], "machine_id", 255) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(arr) = map["sources"].as_array() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "sources must be a list of 1 through 64 source specs",
+                    false,
+                    None,
+                );
+            };
+            if arr.is_empty() || arr.len() > 64 {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "sources must be a list of 1 through 64 source specs",
+                    false,
+                    None,
+                );
+            }
+            let mut targets = Vec::with_capacity(arr.len());
+            for item in arr {
+                let item_map = match require_exact_keys(
+                    item,
+                    &["opaque_source_id", "provider", "range_kind"],
+                    "source spec has invalid fields",
+                ) {
+                    Ok(m) => m,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+                let provider = match item_map["provider"].as_str() {
+                    Some(p) if is_storage_provider(p) => p.to_string(),
+                    _ => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "provider must be canonical lowercase ASCII",
+                            false,
+                            None,
+                        );
+                    }
+                };
+                let opaque_source_id = match canonical_text(
+                    &item_map["opaque_source_id"],
+                    "opaque_source_id",
+                    4_096,
+                ) {
+                    Ok(s) => s.to_string(),
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+                let range_kind = match item_map["range_kind"].as_str() {
+                    Some(rk @ ("byte_offset" | "record_ordinal")) => rk.to_string(),
+                    _ => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "range_kind must be byte_offset or record_ordinal",
+                            false,
+                            None,
+                        );
+                    }
+                };
+                targets.push(SourceResumeTarget {
+                    provider,
+                    opaque_source_id,
+                    range_kind,
+                });
+            }
+            store.read_source_resume(tenant_id, machine_id, &targets, deadline_mono_ns)
+        }
+
+        "storage.source_epoch.precheck.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &[
+                    "machine_id",
+                    "opaque_source_id",
+                    "predecessor_source_epoch",
+                    "provider",
+                    "session_id",
+                    "source_epoch",
+                    "tenant_id",
+                ],
+                "storage.source_epoch.precheck.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let tenant_id = match canonical_text(&map["tenant_id"], "tenant_id", 255) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let machine_id = match canonical_text(&map["machine_id"], "machine_id", 255) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let opaque_source_id =
+                match canonical_text(&map["opaque_source_id"], "opaque_source_id", 4_096) {
+                    Ok(v) => v,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            let provider = match map["provider"].as_str() {
+                Some(p) if is_storage_provider(p) => p,
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "provider must be canonical lowercase ASCII",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let source_epoch = match canonical_uuid(&map["source_epoch"], "source_epoch") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let predecessor_source_epoch = match optional_canonical_uuid(
+                &map["predecessor_source_epoch"],
+                "predecessor_source_epoch",
+                false,
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            match store.precheck_source_epoch_admission(
+                tenant_id,
+                machine_id,
+                provider,
+                opaque_source_id,
+                &session_id,
+                &source_epoch,
+                predecessor_source_epoch.as_deref(),
+                deadline_mono_ns,
+            ) {
+                Ok(val) => {
+                    if val.get("source_epoch_conflict").and_then(Value::as_bool) == Some(true) {
+                        let details = val
+                            .get("conflict_details")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
+                        return error_response_with_details(
+                            request.id.clone(),
+                            "source_epoch_conflict",
+                            "source range overlaps or conflicts with the registered epoch",
+                            false,
+                            None,
+                            details,
+                        );
+                    }
+                    return ok_response(request.id.clone(), val);
+                }
+                Err(err) => return map_store_err(request.id.clone(), err),
+            }
+        }
+
+        "deployment.read_consistency.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["observed_at"],
+                "deployment.read_consistency.v2 requires observed_at",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let observed_at = match map["observed_at"].as_str().and_then(parse_sqlite_utc) {
+                Some(dt) => dt,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "observed_at must be an ISO 8601 timestamp",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.read_cutover_consistency(observed_at, deadline_mono_ns)
+        }
+
+        "storage.raw_object.exists.batch.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["envelope_ids"],
+                "storage.raw_object.exists.batch.v2 requires envelope_ids",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let envelope_ids = match validate_hash_batch(&map["envelope_ids"], "envelope_ids") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.raw_objects_exist_batch(&envelope_ids, deadline_mono_ns)
+        }
+
+        "storage.render.objects.known.batch.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["object_hashes"],
+                "storage.render.objects.known.batch.v2 requires object_hashes",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let object_hashes = match validate_hash_batch(&map["object_hashes"], "object_hashes") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.render_objects_known_batch(&object_hashes, deadline_mono_ns)
+        }
+
+        "storage.media.exists.batch.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["media_hashes", "owner_id"],
+                "storage.media.exists.batch.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let media_hashes = match validate_hash_batch(&map["media_hashes"], "media_hashes") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match is_bounded_nonempty_str(&map["owner_id"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.media_objects_exist_batch(&media_hashes, owner_id, deadline_mono_ns)
+        }
+
+        "storage.media.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["limit", "media_hash", "owner_id", "session_id"],
+                "storage.media.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let media_hash = match map["media_hash"].as_str() {
+                Some(s) if is_lower_sha256(s) => s,
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "media_hash must be lowercase SHA-256 hex",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let session_id = match optional_canonical_uuid(&map["session_id"], "session_id", false)
+            {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match is_bounded_nonempty_str(&map["owner_id"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.read_media_object(
+                media_hash,
+                session_id.as_deref(),
+                owner_id,
+                limit,
+                deadline_mono_ns,
+            )
         }
 
         _ => unreachable!("is_reader_method checked above"),

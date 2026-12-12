@@ -3,8 +3,10 @@
 mod dispatch;
 mod dto;
 mod store;
+mod store_control;
 
 use clap::Parser;
+use longhouse_catalog_core::is_projector_reader_method;
 use longhouse_catalog_core::schema_fence::{FenceVerdict, SchemaFenceState};
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, read_request_frame, write_response_frame, CatalogRpcClientError,
@@ -47,6 +49,10 @@ struct Args {
     /// Bounded concurrent projector read workers
     #[arg(long, default_value_t = 2)]
     projector_workers: usize,
+
+    /// Bounded concurrent control/interactive read workers
+    #[arg(long, default_value_t = 16)]
+    interactive_workers: usize,
 }
 
 struct ReaderState {
@@ -55,7 +61,8 @@ struct ReaderState {
     runtime_boot_id: String,
     fence_broken: AtomicBool,
     socket_path: PathBuf,
-    read_permits: Semaphore,
+    projector_permits: Semaphore,
+    interactive_permits: Semaphore,
 }
 
 fn cleanup_socket(path: &PathBuf) {
@@ -130,7 +137,8 @@ async fn main() {
         runtime_boot_id: args.runtime_boot_id.clone(),
         fence_broken: AtomicBool::new(false),
         socket_path: args.socket.clone(),
-        read_permits: Semaphore::new(args.projector_workers.max(1)),
+        projector_permits: Semaphore::new(args.projector_workers.max(1)),
+        interactive_permits: Semaphore::new(args.interactive_workers.max(1)),
     });
 
     info!(
@@ -294,7 +302,12 @@ async fn handle_connection(mut stream: UnixStream, state: Arc<ReaderState>) {
         let response = if request.method == "ping.v2" {
             handle_ping(&request, &state.catalog_id, &state.runtime_boot_id)
         } else {
-            let permit = match state.read_permits.acquire().await {
+            let sem = if is_projector_reader_method(&request.method) {
+                &state.projector_permits
+            } else {
+                &state.interactive_permits
+            };
+            let permit = match sem.acquire().await {
                 Ok(p) => p,
                 Err(_) => break,
             };
