@@ -846,6 +846,7 @@ def test_usage_latest_is_the_newest_step_usage_with_context_size():
     ]
     assert usage_latest(facts) == {
         "model": "claude-opus-5",
+        "model_label": "opus 5",
         "effort": "high",
         "context_tokens": 401_302,
         "context_window": None,
@@ -894,6 +895,7 @@ def test_usage_latest_trusts_the_providers_own_context_accounting():
     ]
     assert usage_latest(facts) == {
         "model": "gpt-5.6-luna",
+        "model_label": "gpt 5.6 luna",
         "effort": "xhigh",
         "context_tokens": 25_210,
         "context_window": 258_400,

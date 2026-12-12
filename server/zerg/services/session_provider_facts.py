@@ -22,6 +22,9 @@ from uuid import UUID
 from zerg.catalogd.client import CatalogClient
 from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
 from zerg.services.delegation_words import counted_kinds
+from zerg.services.model_identity import parse_model_ref
+from zerg.services.model_identity import short_model_name as _canonical_short_model_name
+from zerg.services.model_identity import visible_route_for_harness
 from zerg.storage_v2.row_identity import served_event_id
 
 logger = logging.getLogger(__name__)
@@ -562,7 +565,7 @@ def checklist(
     }
 
 
-def usage_latest(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
+def usage_latest(facts: list[dict[str, Any]], *, provider: str | None = None) -> dict[str, Any] | None:
     """The newest step usage: the last model response, which is what the next request starts from."""
     latest = None
     for fact in facts:
@@ -589,40 +592,46 @@ def usage_latest(facts: list[dict[str, Any]]) -> dict[str, Any] | None:
         )
     model = payload.get("model") if isinstance(payload.get("model"), str) else None
     effort = payload.get("effort") if isinstance(payload.get("effort"), str) else None
+    native_provider = payload.get("native_provider") if isinstance(payload.get("native_provider"), str) else None
+    fact_harness = provider or (payload.get("provider") if isinstance(payload.get("provider"), str) else None)
+    parsed = parse_model_ref(fact_harness, model, raw_upstream=native_provider, raw_effort=effort) if model else None
+    resolved_effort = effort or (parsed.effort if parsed else None)
+    model_label = parsed.display_name if parsed and parsed.display_name else short_model_name(model)
+    upstream_provider = parsed.display_route if parsed else visible_route_for_harness(fact_harness, native_provider)
     context_window = int(payload["context_window"]) if type(payload.get("context_window")) is int else None
     context_window_source = "native" if context_window is not None else None
-    return {
+    result: dict[str, Any] = {
         "model": model,
-        "effort": effort,
+        "effort": resolved_effort,
         "context_tokens": context_tokens,
         "context_window": context_window,
         "context_window_source": context_window_source,
         "output_tokens": int(payload["output_tokens"]),
         "thinking_tokens": int(payload["thinking_tokens"]) if type(payload.get("thinking_tokens")) is int else None,
         "at": latest["at"].isoformat(),
-        "label": usage_label(model, effort, context_tokens, context_window),
+        "label": usage_label(
+            model,
+            resolved_effort,
+            context_tokens,
+            context_window,
+            model_label=model_label,
+            upstream_provider=upstream_provider,
+        ),
     }
+    if model_label is not None:
+        result["model_label"] = model_label
+    if upstream_provider is not None:
+        result["upstream_provider"] = upstream_provider
+    return result
 
 
 def short_model_name(raw: str | None) -> str | None:
     """'claude-fable-5-1' → 'fable 5.1', 'deepseek/deepseek-v4.1-flash' → 'deepseek v4.1 flash'.
 
-    Vendor and router paths are chrome: the provider glyph already says whose
-    session it is. A dash between two digits is a version separator.
+    Delegates to ``model_identity.short_model_name`` so Bedrock prefixes,
+    router paths, and ``:effort`` suffixes are handled uniformly everywhere.
     """
-    name = (raw or "").strip().lower().rsplit("/", 1)[-1]
-    name = name.removeprefix("claude-")
-    if not name:
-        return None
-    out = []
-    for index, char in enumerate(name):
-        if char != "-":
-            out.append(char)
-            continue
-        previous = name[index - 1] if index > 0 else " "
-        following = name[index + 1] if index + 1 < len(name) else " "
-        out.append("." if previous.isdigit() and following.isdigit() else " ")
-    return "".join(out)
+    return _canonical_short_model_name(raw)
 
 
 def compact_tokens(tokens: int) -> str:
@@ -635,13 +644,24 @@ def compact_tokens(tokens: int) -> str:
     return str(tokens)
 
 
-def usage_label(model: str | None, effort: str | None, context_tokens: int, context_window: int | None) -> str:
+def usage_label(
+    model: str | None,
+    effort: str | None,
+    context_tokens: int,
+    context_window: int | None,
+    *,
+    model_label: str | None = None,
+    upstream_provider: str | None = None,
+) -> str:
     """The one model/context line every client shows: 'opus 5 · high · 501k ctx'.
 
     With a provider-reported window it reads '25k/258k ctx'. Clients render it
-    verbatim so web and iOS cannot drift.
+    verbatim or read the structured fields when available.
     """
-    parts = [part for part in (short_model_name(model), (effort or "").strip()) if part]
+    display_model = (model_label or "").strip() or short_model_name(model)
+    route = (upstream_provider or "").strip() or None
+    effort_clean = (effort or "").strip() or None
+    parts = [part for part in (display_model, route, effort_clean) if part]
     context = compact_tokens(context_tokens)
     if context_window:
         context = f"{context}/{compact_tokens(context_window)}"
@@ -678,14 +698,16 @@ def project_session_hud(
     *,
     delegation: Any = None,
     fallback_model: str | None = None,
+    fallback_effort: str | None = None,
     base_hud: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Combine durable provider facts with live runtime metadata for session HUD surfaces."""
     norm_facts = provider_facts_from_rows(provider_facts)
     meta = dict(runtime_meta) if isinstance(runtime_meta, Mapping) else {}
     base = dict(base_hud) if isinstance(base_hud, Mapping) else {}
+    harness = base.get("provider") if isinstance(base.get("provider"), str) else None
 
-    usage_d = usage_latest(norm_facts)
+    usage_d = usage_latest(norm_facts, provider=harness)
     cost_fact = _newest_fact(norm_facts, SESSION_COST)
     cost_payload = cost_fact["payload"] if cost_fact is not None else {}
 
@@ -706,7 +728,19 @@ def project_session_hud(
             rt_is_newer = True
 
         model = (usage_d.get("model") if usage_d else None) or (base_usage.get("model") if base_usage else None) or fallback_model
-        effort = (usage_d.get("effort") if usage_d else None) or (base_usage.get("effort") if base_usage else None)
+        effort = (usage_d.get("effort") if usage_d else None) or (base_usage.get("effort") if base_usage else None) or fallback_effort
+        raw_upstream = (usage_d.get("upstream_provider") if usage_d else None) or (
+            base_usage.get("upstream_provider") if isinstance(base_usage, Mapping) else None
+        )
+        parsed_hud = parse_model_ref(harness, model, raw_upstream=raw_upstream, raw_effort=effort) if model else None
+        if effort is None and parsed_hud is not None:
+            effort = parsed_hud.effort
+        model_label = (usage_d.get("model_label") if usage_d else None) or (
+            parsed_hud.display_name if parsed_hud and parsed_hud.display_name else short_model_name(model)
+        )
+        upstream_provider = (usage_d.get("upstream_provider") if usage_d else None) or (
+            parsed_hud.display_route if parsed_hud else visible_route_for_harness(harness, raw_upstream)
+        )
 
         base_window_raw = (
             int(base_usage["context_window"]) if base_usage is not None and type(base_usage.get("context_window")) is int else None
@@ -861,6 +895,8 @@ def project_session_hud(
 
         merged_usage = {
             "model": model,
+            "model_label": model_label,
+            "upstream_provider": upstream_provider,
             "effort": effort,
             "context_tokens": context_tokens,
             "context_window": context_window,
@@ -873,7 +909,14 @@ def project_session_hud(
             "cumulative_duration_ms": cumulative_duration_ms,
             "rate_limits": rate_limits,
             "at": at_dt.isoformat(),
-            "label": usage_label(model, effort, context_tokens, context_window),
+            "label": usage_label(
+                model,
+                effort,
+                context_tokens,
+                context_window,
+                model_label=model_label,
+                upstream_provider=upstream_provider,
+            ),
         }
 
     rt_mode = str(meta.get("permission_mode") or "").strip() or None

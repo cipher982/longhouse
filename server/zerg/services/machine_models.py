@@ -29,7 +29,11 @@ from zerg.schemas.machines import MachineProviderModels
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_models as machine_model_history
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
-from zerg.services.session_provider_facts import short_model_name
+from zerg.services.model_identity import default_efforts_for_harness
+from zerg.services.model_identity import group_variant_model_rows
+from zerg.services.model_identity import is_multi_upstream_harness
+from zerg.services.model_identity import parse_model_ref
+from zerg.services.model_identity import sort_efforts
 
 logger = logging.getLogger(__name__)
 
@@ -59,51 +63,118 @@ def _provider_models(
     history: list[Mapping[str, Any]],
 ) -> MachineProviderModels:
     last_used = {str(row["model"]).casefold(): row for row in history}
+    harness_efforts, harness_default_effort = default_efforts_for_harness(provider)
+    multi_provider = is_multi_upstream_harness(provider)
 
     own = registry.provider_models(owner_id=owner_id, device_id=device_id, provider=provider) or {}
     default = None
     if own.get("default"):
-        model = own["default"].get("model")
-        label = own["default"].get("label") or (short_model_name(model) if model else None)
+        raw_default = own["default"]
+        raw_model = raw_default.get("model")
+        raw_label = raw_default.get("label")
+        raw_upstream = raw_default.get("upstream_provider")
+        raw_effort = raw_default.get("effort")
+        parsed = parse_model_ref(
+            provider,
+            raw_model or raw_label,
+            raw_upstream=raw_upstream,
+            raw_effort=raw_effort,
+        )
+        # Preserve an explicit human display name from the machine when it is
+        # not a raw config path like "cursor/gemini-4-neon:high".
+        label = (
+            raw_label
+            if raw_label and "/" not in raw_label and ":" not in raw_label and "(" not in raw_label
+            else (parsed.display_name or raw_label or raw_model)
+        )
         if label:
-            default = MachineModelDefault(model=model, label=label)
+            default = MachineModelDefault(
+                model=raw_model,
+                label=label,
+                upstream_provider=parsed.display_route,
+                effort=parsed.effort,
+            )
     if own.get("models"):
         listed_on, listed = device_id, list(own["models"])
     else:
         listed_on, listed = _borrowed_list(registry, owner_id=owner_id, device_id=device_id, provider=provider)
 
-    rows: list[MachineModel] = []
+    raw_rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for row in listed:
-        key = row["model"].casefold()
-        if key in seen:
+        wire_model = str(row["model"]).strip()
+        key = wire_model.casefold()
+        if not wire_model or key in seen:
             continue
         seen.add(key)
         used = last_used.get(key)
-        rows.append(
-            MachineModel(
-                model=row["model"],
-                label=row.get("label") or short_model_name(row["model"]) or row["model"],
-                source="machine",
-                device_id=listed_on,
-                last_used_at=used["last_used_at"] if used else None,
-            )
+        parsed = parse_model_ref(
+            provider,
+            wire_model,
+            raw_upstream=row.get("upstream_provider"),
+            raw_effort=row.get("default_effort"),
+        )
+        raw_label = row.get("label")
+        label = (
+            raw_label
+            if isinstance(raw_label, str) and raw_label.strip() and "/" not in raw_label and ":" not in raw_label
+            else (parsed.display_name or wire_model)
+        )
+        row_efforts = sort_efforts(row.get("efforts") or []) or list(harness_efforts)
+        row_default_effort = (
+            (row.get("default_effort") or "").strip().lower()
+            or (default.effort if default and default.effort else None)
+            or harness_default_effort
+        )
+        if row_efforts and row_default_effort and row_default_effort not in row_efforts:
+            row_default_effort = row_efforts[0]
+        raw_rows.append(
+            {
+                "model": wire_model,
+                "label": label,
+                "source": "machine",
+                "device_id": listed_on,
+                "last_used_at": used["last_used_at"] if used else None,
+                "upstream_provider": parsed.display_route,
+                "efforts": row_efforts,
+                "default_effort": row_default_effort if row_efforts else None,
+                "effort_variants": None,
+            }
         )
     for row in history:
-        key = str(row["model"]).casefold()
-        if key in seen:
+        wire_model = str(row["model"]).strip()
+        key = wire_model.casefold()
+        if not wire_model or key in seen:
             continue
         seen.add(key)
-        rows.append(
-            MachineModel(
-                model=row["model"],
-                label=short_model_name(row["model"]) or row["model"],
-                source="history",
-                device_id=row.get("device_id") or device_id,
-                last_used_at=row["last_used_at"],
-            )
+        parsed = parse_model_ref(provider, wire_model)
+        row_efforts = list(harness_efforts)
+        row_default_effort = parsed.effort or (default.effort if default and default.effort else None) or harness_default_effort
+        if row_efforts and row_default_effort and row_default_effort not in row_efforts:
+            row_default_effort = harness_default_effort if harness_default_effort in row_efforts else row_efforts[0]
+        raw_rows.append(
+            {
+                "model": wire_model,
+                "label": parsed.display_name or wire_model,
+                "source": "history",
+                "device_id": row.get("device_id") or device_id,
+                "last_used_at": row["last_used_at"],
+                "upstream_provider": parsed.display_route,
+                "efforts": row_efforts,
+                "default_effort": row_default_effort if row_efforts else None,
+                "effort_variants": None,
+            }
         )
-    return MachineProviderModels(provider=provider, default=default, models=rows)
+    grouped_rows = group_variant_model_rows(provider, raw_rows)
+    rows = [MachineModel(**entry) for entry in grouped_rows]
+    return MachineProviderModels(
+        provider=provider,
+        multi_provider=multi_provider,
+        default=default,
+        default_efforts=harness_efforts,
+        default_effort=(default.effort if default and default.effort and default.effort in harness_efforts else harness_default_effort),
+        models=rows,
+    )
 
 
 def machine_model_choices(

@@ -42,6 +42,9 @@ import {
 interface SendManagedLocalInputContext {
   sessionId: string;
   selectedModel: string;
+  selectedModelExplicit: boolean;
+  selectedEffort: string | null;
+  selectedEffortExplicit: boolean;
   queryClient: QueryClient;
   postsInFlightRef: RefObject<Set<string>>;
   autoRetryTimersRef: RefObject<Map<string, ReturnType<typeof setTimeout>>>;
@@ -77,6 +80,9 @@ export async function sendManagedLocalInput(
   const {
     sessionId,
     selectedModel,
+    selectedModelExplicit,
+    selectedEffort,
+    selectedEffortExplicit,
     queryClient,
     postsInFlightRef,
     autoRetryTimersRef,
@@ -97,6 +103,17 @@ export async function sendManagedLocalInput(
     Object.prototype.hasOwnProperty.call(options, "model")
       ? options.model
       : selectedModel.trim() || null;
+  const includeModel =
+    Object.prototype.hasOwnProperty.call(options, "model") ||
+    selectedModelExplicit ||
+    Boolean(model);
+  const effort =
+    Object.prototype.hasOwnProperty.call(options, "effort")
+      ? options.effort
+      : selectedEffort?.trim().toLowerCase() || null;
+  const includeEffort =
+    Object.prototype.hasOwnProperty.call(options, "effort") ||
+    selectedEffortExplicit;
   // A new send's row appears in the same frame the composer clears; the
   // storage write follows. If the write fails, the row goes and the
   // caller puts the draft back.
@@ -115,6 +132,7 @@ export async function sendManagedLocalInput(
     serverLiveInputId: null,
     intent,
     model,
+    effort,
     legacyModelMissing: options.legacyModelMissing,
     attachments,
     phase: "submitting" as const,
@@ -396,7 +414,8 @@ export async function sendManagedLocalInput(
             attachments,
             intent,
             client_request_id: clientRequestId,
-            ...(model ? { model } : {}),
+            ...(includeModel ? { model } : {}),
+            ...(includeEffort ? { effort } : {}),
           },
           { signal },
         )
@@ -406,7 +425,8 @@ export async function sendManagedLocalInput(
             text: message,
             intent,
             client_request_id: clientRequestId,
-            ...(model ? { model } : {}),
+            ...(includeModel ? { model } : {}),
+            ...(includeEffort ? { effort } : {}),
           },
           { signal },
         );

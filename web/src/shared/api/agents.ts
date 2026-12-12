@@ -113,6 +113,8 @@ export interface AgentSession {
   /** Model, effort and context size from the provider's last model response (step). */
   usage_latest?: {
     model?: string | null;
+    model_label?: string | null;
+    upstream_provider?: string | null;
     effort?: string | null;
     context_tokens: number;
     /** The model's context window when the provider reports it (Codex does). */
@@ -1664,6 +1666,7 @@ export interface SessionContinuationCreateRequest {
   message: string;
   client_request_id: string;
   model?: string | null;
+  effort?: string | null;
   display_name?: string | null;
   launch_surface?: string;
 }

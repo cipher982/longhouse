@@ -517,6 +517,8 @@ struct APISessionRateLimitResponse: Codable, Hashable, Sendable {
 
 struct APIUsageLatestResponse: Codable, Hashable, Sendable {
     let model: String?
+    let modelLabel: String?
+    let upstreamProvider: String?
     let effort: String?
     let contextTokens: Int
     let contextWindow: Int?

@@ -133,10 +133,14 @@ export function useLaunchForm({
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>({});
   // The effort per agent, shown before Start and sent with the launch, so the
   // session runs at exactly this level. An agent without one has no entry.
-  const [effortByProvider, setEffortByProvider] = useState<Record<string, string>>({});
-  const effort = provider ? (effortByProvider[provider] ?? initialConsoleEffort(provider)) : null;
+  const [effortByProvider, setEffortByProvider] = useState<Record<string, string | null>>({});
+  const effort = provider
+    ? Object.prototype.hasOwnProperty.call(effortByProvider, provider)
+      ? effortByProvider[provider]
+      : initialConsoleEffort(provider)
+    : null;
   const setEffort = useCallback(
-    (next: string) => {
+    (next: string | null) => {
       if (provider) setEffortByProvider((prev) => ({ ...prev, [provider]: next }));
     },
     [provider],

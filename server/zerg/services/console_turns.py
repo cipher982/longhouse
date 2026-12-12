@@ -588,13 +588,17 @@ async def steer_console_turn(
     return ConsoleSteerResult(failure=(code, str(detail.get("message") or response.error or "Console steer failed")))
 
 
+_UNSET: Any = object()
+
+
 async def enqueue_catalog_console_turn(
     *,
     owner_id: int,
     session_id: UUID,
     message: str,
     client_request_id: str,
-    model: str | None = None,
+    model: str | None = _UNSET,
+    effort: str | None = _UNSET,
     report_id: UUID | None = None,
     attachments: list[dict] | None = None,
     attachments_digest: str | None = None,
@@ -640,7 +644,8 @@ async def enqueue_catalog_console_turn(
                 "attachments": list(attachments or []),
                 "attachments_digest": attachments_digest,
                 "intent": intent,
-                **({"model": model} if model is not None else {}),
+                **({"model": model} if model is not _UNSET else {}),
+                **({"effort": effort} if effort is not _UNSET else {}),
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
         },

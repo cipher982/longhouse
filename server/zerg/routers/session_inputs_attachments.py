@@ -145,6 +145,7 @@ async def create_session_input_with_attachments(
     intent: str = Form(INPUT_INTENT_AUTO),
     client_request_id: str = Form(..., min_length=1, max_length=64),
     model: str | None = Form(None),
+    effort: str | None = Form(None),
     attachments: List[UploadFile] = File(...),
     user_agent: str | None = Header(default=None),
     db: Session | None = Depends(no_request_db),
@@ -169,6 +170,7 @@ async def create_session_input_with_attachments(
             intent=intent,
             client_request_id=client_request_id,
             model=model,
+            effort=effort,
             attachments=attachments,
             user_agent=user_agent,
             db=db,
@@ -189,6 +191,7 @@ async def _create_session_input_with_attachments(
     intent: str,
     client_request_id: str,
     model: str | None,
+    effort: str | None,
     attachments: List[UploadFile],
     user_agent: str | None,
     db: Session | None,
@@ -280,12 +283,19 @@ async def _create_session_input_with_attachments(
         raise HTTPException(status_code=exc.status_code, detail=_rejected_detail(detail, code=code), headers=exc.headers) from exc
 
     # The JSON schema requires text; an image-only input is valid here.
+    fields_set = {"text", "intent", "client_request_id", "report_id"}
+    if model is not None:
+        fields_set.add("model")
+    if effort is not None:
+        fields_set.add("effort")
     body = SessionInputRequest.model_construct(
+        _fields_set=fields_set,
         text=text,
         intent=intent,
         client_request_id=request_id,
         report_id=None,
         model=model,
+        effort=effort,
     )
     try:
         response = await _create_catalog_session_input_response(

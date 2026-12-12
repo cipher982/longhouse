@@ -22,6 +22,7 @@ import { toast } from "react-hot-toast";
 import { parseUTC } from "@/shared/lib/dateUtils";
 import { Button, EmptyState, Spinner } from "@/shared/ui";
 import { SessionChat, type SessionChatTarget } from "./chat/SessionChat";
+import { RoutePill } from "@/features/launch/ModelPicker";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { SessionContextPane } from "./SessionContextPane";
 import { SessionInfoDrawer } from "./SessionInfoDrawer";
@@ -607,9 +608,11 @@ function SessionDetailWorkspaceRoute({
     messages: 0,
     toolCalls: 0,
   });
-  // The reasoning effort the last reply ran at, as the provider recorded it.
-  // It reads beside the model ("opus 5.5 · high"), not in the token details.
+  // Prefer structured usage_latest fields authored by the server; fall back to
+  // parsing usage_latest.label only for older payloads/fixtures.
   const effortLabel = displaySession.usage_latest?.effort?.trim() || null;
+  const upstreamRouteLabel = displaySession.usage_latest?.upstream_provider?.trim() || null;
+  const structuredModelLabel = displaySession.usage_latest?.model_label?.trim() || null;
   const usageSegments = (
     usageLabel
       ? usageLabel
@@ -617,12 +620,13 @@ function SessionDetailWorkspaceRoute({
           .map((segment) => segment.trim())
           .filter(Boolean)
       : []
-  ).filter((segment, index) => !(effortLabel && index <= 1 && segment === effortLabel));
-  const primaryModelLabel = usageSegments[0] ?? null;
-  const modelWithEffortLabel =
-    primaryModelLabel && effortLabel && !/\bctx\b/i.test(primaryModelLabel)
-      ? `${primaryModelLabel} · ${effortLabel}`
-      : primaryModelLabel;
+  ).filter(
+    (segment, index) =>
+      !(effortLabel && index <= 2 && segment === effortLabel) &&
+      !(upstreamRouteLabel && index <= 2 && segment === upstreamRouteLabel),
+  );
+  const primaryModelLabel =
+    structuredModelLabel ?? (usageSegments[0] && !/\bctx\b/i.test(usageSegments[0]) ? usageSegments[0] : usageSegments[0] ?? null);
   const secondaryUsageLabel =
     usageSegments.length > 1 ? usageSegments.slice(1).join(" · ") : null;
   const identityLabel = [...metaItems, ...(usageLabel ? [usageLabel] : [])].join(" · ") || null;
@@ -881,7 +885,14 @@ function SessionDetailWorkspaceRoute({
               {showHeaderModel ? (
                 <span className="session-workspace-header__model" data-testid="session-header-model">
                   {coreMetaItems.length > 0 ? " · " : ""}
-                  {modelWithEffortLabel}
+                  {primaryModelLabel}
+                  {upstreamRouteLabel ? (
+                    <>
+                      {" "}
+                      <RoutePill route={upstreamRouteLabel} compact />
+                    </>
+                  ) : null}
+                  {effortLabel && primaryModelLabel && !/\bctx\b/i.test(primaryModelLabel) ? ` · ${effortLabel}` : ""}
                 </span>
               ) : null}
               {gitContextLabel ? (
@@ -1274,7 +1285,16 @@ function SessionDetailWorkspaceRoute({
                   <div className="session-mobile-hud" data-testid="session-mobile-hud">
                     <div className="session-mobile-hud__track">
                       {primaryModelLabel ? (
-                        <span className="session-mobile-hud__item">{modelWithEffortLabel}</span>
+                        <span className="session-mobile-hud__item">
+                          {primaryModelLabel}
+                          {upstreamRouteLabel ? (
+                            <>
+                              {" "}
+                              <RoutePill route={upstreamRouteLabel} compact />
+                            </>
+                          ) : null}
+                          {effortLabel && !/\bctx\b/i.test(primaryModelLabel) ? ` · ${effortLabel}` : ""}
+                        </span>
                       ) : null}
                       {worktreeName || gitBranch ? (
                         <span className="session-mobile-hud__item">

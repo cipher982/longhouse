@@ -53,6 +53,7 @@ pub struct OmpPrintRunConfig {
     /// attaches them as image content natively.
     pub image_paths: Vec<PathBuf>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub profile: Option<String>,
     pub session_dir: Option<PathBuf>,
     pub resume_provider_thread_id: Option<String>,
@@ -330,6 +331,7 @@ pub async fn start_omp_print_turn(config: OmpPrintRunConfig) -> Result<OmpPrintR
     )?;
     let args = build_omp_args(
         config.model.as_deref(),
+        config.effort.as_deref(),
         config.profile.as_deref(),
         explicit_session_dir.then_some(session_dir.as_path()),
         session_file.as_deref(),
@@ -2853,8 +2855,23 @@ fn help_advertises_no_ui(help: &str) -> bool {
         .any(|line| line.trim_start().starts_with("--no-ui"))
 }
 
+fn strip_omp_thinking_suffix(model: &str) -> &str {
+    match model.rsplit_once(':') {
+        Some((base, suffix))
+            if matches!(
+                suffix.to_ascii_lowercase().as_str(),
+                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto"
+            ) =>
+        {
+            base.trim()
+        }
+        _ => model,
+    }
+}
+
 pub fn build_omp_args(
     model: Option<&str>,
+    effort: Option<&str>,
     profile: Option<&str>,
     session_dir: Option<&Path>,
     session_file: Option<&Path>,
@@ -2889,8 +2906,19 @@ pub fn build_omp_args(
     if let Some(profile) = profile.map(str::trim).filter(|value| !value.is_empty()) {
         args.extend(["--profile".into(), profile.into()]);
     }
+    let clean_effort = effort.map(str::trim).filter(|value| !value.is_empty());
     if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
-        args.extend(["--model".into(), model.into()]);
+        let wire_model = if clean_effort.is_some() {
+            strip_omp_thinking_suffix(model)
+        } else {
+            model
+        };
+        if !wire_model.is_empty() {
+            args.extend(["--model".into(), wire_model.into()]);
+        }
+    }
+    if let Some(effort) = clean_effort {
+        args.extend(["--thinking".into(), effort.to_ascii_lowercase()]);
     }
     // The prompt and its images (one user message) go over stdin as an RPC
     // `prompt` command; see `console_rpc`.
@@ -4479,6 +4507,7 @@ mod tests {
                 prompt,
                 image_paths: Vec::new(),
                 model: Some(model.to_string()),
+                effort: None,
                 profile: None,
                 session_dir: session_dir.map(Path::to_path_buf),
                 resume_provider_thread_id,
@@ -4654,6 +4683,7 @@ mod tests {
         let overlay = Path::new("/run/omp-helm-config.yml");
         let args = build_omp_args(
             Some("gpt-5.2"),
+            None,
             Some("work"),
             Some(Path::new("/sessions")),
             Some(Path::new("/sessions/exact.jsonl")),
@@ -4689,7 +4719,7 @@ mod tests {
             "--no-tools" | "--no-extensions" | "--no-skills"
         )));
 
-        let default_fresh = build_omp_args(None, None, None, None, Some(overlay), true);
+        let default_fresh = build_omp_args(None, None, None, None, None, Some(overlay), true);
         assert_eq!(
             default_fresh,
             vec![
@@ -4701,6 +4731,20 @@ mod tests {
                 "/run/omp-helm-config.yml"
             ]
         );
+
+        let with_effort = build_omp_args(
+            Some("cursor/gemini-4-neon:low"),
+            Some("high"),
+            None,
+            None,
+            None,
+            Some(overlay),
+            true,
+        );
+        assert!(with_effort
+            .windows(2)
+            .any(|w| w == ["--model", "cursor/gemini-4-neon"]));
+        assert!(with_effort.windows(2).any(|w| w == ["--thinking", "high"]));
     }
 
     #[test]
@@ -5567,6 +5611,7 @@ for line in sys.stdin:
             prompt: prompt.to_string(),
             image_paths: Vec::new(),
             model: None,
+            effort: None,
             profile: None,
             session_dir: Some(temp.join("omp-sessions")),
             resume_provider_thread_id,
@@ -6563,6 +6608,7 @@ for line in sys.stdin:
             prompt: "--OMP_FIRST".into(),
             image_paths: Vec::new(),
             model: Some("gpt-5.2".into()),
+            effort: None,
             profile: Some("work".into()),
             session_dir: None,
             resume_provider_thread_id: None,
@@ -6664,6 +6710,7 @@ for line in sys.stdin:
             prompt: "OMP_SECOND".into(),
             image_paths: Vec::new(),
             model: Some("gpt-5.2".into()),
+            effort: None,
             profile: Some("work".into()),
             session_dir: None,
             resume_provider_thread_id: Some(native_id.clone()),
@@ -6832,6 +6879,7 @@ for line in sys.stdin:
                 prompt,
                 image_paths: Vec::new(),
                 model: None,
+                effort: None,
                 profile: None,
                 session_dir: Some(temp.join("omp-sessions")),
                 resume_provider_thread_id: None,

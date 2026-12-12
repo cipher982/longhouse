@@ -906,6 +906,11 @@ class UsageLatestResponse(BaseModel):
     """The provider's usage on the last model response (step): model, effort, context size."""
 
     model: Optional[str] = Field(None, description="Model id the provider reported")
+    model_label: Optional[str] = Field(None, description="Clean formatted model display name (without route or effort)")
+    upstream_provider: Optional[str] = Field(
+        None,
+        description="Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter')",
+    )
     effort: Optional[str] = Field(None, description="Reasoning effort the provider reported")
     context_tokens: int = Field(..., description="The provider's own context size after the last model response")
     context_window: Optional[int] = Field(None, description="The model's context window, when the provider reports it")

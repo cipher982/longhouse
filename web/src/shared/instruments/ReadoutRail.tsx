@@ -11,6 +11,7 @@
  */
 import type { ReactNode } from "react";
 import { formatElapsedClock } from "@/shared/lib/dateUtils";
+import { formatCompactTokens } from "@/shared/session/model";
 import { Nixie } from "./Nixie";
 
 export interface ReadoutRailProps {
@@ -28,11 +29,6 @@ export interface ReadoutRailProps {
   toolCallsLive: boolean;
   /** The currently running tool row; omitted when nothing is running. */
   waitingOn: { toolName: string; label: string } | null;
-}
-
-function formatCompactTokens(n: number): string {
-  if (n >= 1000) return `${Math.round(n / 1000)}k`;
-  return String(Math.round(n));
 }
 
 export function ReadoutRail({

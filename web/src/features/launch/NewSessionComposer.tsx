@@ -15,7 +15,6 @@ import type { MachineDirectoryEntry } from "@/shared/api/index";
 import { Spinner } from "@/shared/ui";
 import { useReadinessFlag } from "@/shared/lib/readiness-contract";
 import { getProviderLabel } from "@/shared/lib/providers";
-import { CONSOLE_EFFORT_LEVELS } from "@/shared/lib/consoleEffort";
 import ConnectMachine from "@/features/machines/ConnectMachine";
 import { AttachmentTray } from "@/features/session/chat/AttachmentTray";
 import { onlineForLabel } from "@/features/machines/machineStatus";
@@ -95,10 +94,9 @@ export default function NewSessionComposer({
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspacePickerRef = useRef<HTMLDetailsElement | null>(null);
   const workspaceSearchRef = useRef<HTMLInputElement | null>(null);
-  const effortPickerRef = useRef<HTMLDetailsElement | null>(null);
   const advancedPickerRef = useRef<HTMLDetailsElement | null>(null);
   const displayNameInputRef = useRef<HTMLInputElement | null>(null);
-  const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, effortPickerRef, advancedPickerRef]).current;
+  const chipRefs = useRef([machinePickerRef, providerPickerRef, workspacePickerRef, advancedPickerRef]).current;
   useDismissChips(chipRefs);
   const promptRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -437,50 +435,14 @@ export default function NewSessionComposer({
                 provider={form.provider}
                 value={form.model}
                 onChange={form.setModel}
+                effort={form.effort}
+                onEffortChange={form.setEffort}
                 pickerRef={modelPickerRef}
                 deviceLabels={deviceLabels}
                 testId="launch-model-select"
+                effortTestId="launch-effort-select"
                 allowDefault={false}
               />
-
-              {form.effort ? (
-                <details ref={effortPickerRef} className="launch-chip" data-testid="launch-effort-select">
-                  <summary aria-label={`Reasoning effort: ${form.effort}`} title="Reasoning effort the agent runs at">
-                    <span className="launch-chip__value">{form.effort}</span>
-                    <span className="launch-chip__key">effort</span>
-                    <Caret />
-                  </summary>
-                  <div className="launch-chip__panel launch-chip__panel--compact" data-popover-panel>
-                    <div className="launch-chip__header">
-                      <span className="launch-chip__title">Reasoning effort</span>
-                      <span className="launch-chip__context">{getProviderLabel(form.provider)}</span>
-                    </div>
-                    <div className="launch-chip__list">
-                      {(CONSOLE_EFFORT_LEVELS[form.provider] ?? []).map((level) => {
-                        const selected = level === form.effort;
-                        return (
-                          <button
-                            key={level}
-                            type="button"
-                            className={`launch-option-row${selected ? " is-selected" : ""}`}
-                            onClick={() => {
-                              form.setEffort(level);
-                              close(effortPickerRef);
-                            }}
-                          >
-                            <span className="launch-option-copy">
-                              <strong>{level}</strong>
-                            </span>
-                            <span className="launch-chip__option-mark" aria-hidden="true">
-                              {selected ? <CheckIcon /> : null}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </details>
-              ) : null}
 
               <details ref={advancedPickerRef} className="launch-chip launch-chip--quiet" data-testid="launch-advanced-runtime">
                 <summary aria-label="Session name">

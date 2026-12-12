@@ -1,11 +1,12 @@
 import { Badge, Button } from "@/shared/ui";
 import type { AgentSession } from "@/shared/api/agents";
 import { normalizeExecutionVenueLabel } from "./sessionExecutionHome";
-import { formatSessionCost } from "./sessionHeaderState";
+import { formatSessionCost, permissionModeLabel } from "./sessionHeaderState";
 import { isSessionClosed } from "@/shared/session/sessionRuntime";
 import { getBranchLabel } from "@/shared/session/sessionLabels";
 import { plural } from "@/shared/lib/plural";
 import {
+  formatCompactTokens,
   formatContinuationStamp,
   formatDuration,
   formatProviderLabel,
@@ -268,8 +269,42 @@ export function SessionContextPane({
             {session.project ? (
               <MetaRow label="Project" value={session.project} />
             ) : null}
+            {session.usage_latest?.model || session.selected_model ? (
+              <MetaRow
+                label="Model"
+                value={
+                  session.usage_latest?.model_label &&
+                  session.usage_latest.model &&
+                  session.usage_latest.model_label !== session.usage_latest.model
+                    ? `${session.usage_latest.model_label} (${session.usage_latest.model})`
+                    : session.usage_latest?.model || session.selected_model || ""
+                }
+              />
+            ) : null}
+            {session.usage_latest?.upstream_provider ? (
+              <MetaRow label="Provider route" value={session.usage_latest.upstream_provider} />
+            ) : null}
+            {session.usage_latest?.effort || session.selected_effort ? (
+              <MetaRow
+                label="Reasoning effort"
+                value={session.usage_latest?.effort || session.selected_effort || ""}
+              />
+            ) : null}
+            {session.usage_latest?.context_tokens != null ? (
+              <MetaRow
+                label="Context"
+                value={
+                  session.usage_latest.context_window
+                    ? `${formatCompactTokens(session.usage_latest.context_tokens)} / ${formatCompactTokens(session.usage_latest.context_window)}`
+                    : formatCompactTokens(session.usage_latest.context_tokens)
+                }
+              />
+            ) : null}
             {session.permission_mode ? (
-              <MetaRow label="Permission mode" value={session.permission_mode} />
+              <MetaRow
+                label="Permission mode"
+                value={permissionModeLabel(session.permission_mode) ?? session.permission_mode}
+              />
             ) : null}
             {session.worktree?.name || session.worktree?.path ? (
               <MetaRow

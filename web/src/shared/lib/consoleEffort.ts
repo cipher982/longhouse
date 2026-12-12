@@ -1,18 +1,51 @@
 /**
- * Reasoning effort Longhouse launches a Console session with, per agent. The
- * server holds the same table and checks every launch against it
- * (`server/zerg/services/live_catalog_launch.py`, CONSOLE_EFFORT_LEVELS); an
- * agent missing here takes no effort and its own config decides.
+ * Reasoning effort levels and per-model effort memory for Console launches and
+ * mid-session updates. Matches `server/zerg/services/model_identity.py`.
  */
 export const CONSOLE_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["low", "medium", "high", "xhigh", "max"],
+  omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+  pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
 export const CONSOLE_EFFORT_DEFAULT: Readonly<Record<string, string>> = {
   claude: "high",
+  codex: "medium",
+  omp: "medium",
+  pi: "medium",
 };
 
 const LAST_EFFORT_KEY = "longhouse:launch:effort";
+const MODEL_EFFORT_KEY = "longhouse:model:effort:v1";
+
+export function formatEffortLabel(level: string | null | undefined): string {
+  const clean = (level ?? "").trim().toLowerCase();
+  if (!clean) return "";
+  return clean;
+}
+
+export function effortSignalBars(level: string | null | undefined): number {
+  switch ((level ?? "").trim().toLowerCase()) {
+    case "off":
+    case "none":
+      return 0;
+    case "minimal":
+    case "low":
+      return 1;
+    case "medium":
+    case "auto":
+      return 2;
+    case "high":
+      return 3;
+    case "xhigh":
+    case "max":
+    case "thinking":
+      return 4;
+    default:
+      return 2;
+  }
+}
 
 /** The level this browser last launched an agent with, else the default. */
 export function initialConsoleEffort(provider: string): string | null {
@@ -34,5 +67,29 @@ export function rememberConsoleEffort(provider: string, effort: string): void {
     window.localStorage.setItem(LAST_EFFORT_KEY, JSON.stringify({ ...stored, [provider]: effort }));
   } catch {
     // Storage is a convenience: a launch never fails over it.
+  }
+}
+
+export function readModelEffort(provider: string, model: string): string | null {
+  const key = `${provider.toLowerCase()}::${model.trim().toLowerCase()}`;
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(MODEL_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
+    const value = stored[key];
+    return typeof value === "string" && value.trim() ? value.trim().toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function rememberModelEffort(provider: string, model: string, effort: string): void {
+  const cleanModel = model.trim().toLowerCase();
+  const cleanEffort = effort.trim().toLowerCase();
+  if (!cleanModel || !cleanEffort) return;
+  const key = `${provider.toLowerCase()}::${cleanModel}`;
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(MODEL_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
+    window.localStorage.setItem(MODEL_EFFORT_KEY, JSON.stringify({ ...stored, [key]: cleanEffort }));
+  } catch {
+    // Storage is a convenience.
   }
 }

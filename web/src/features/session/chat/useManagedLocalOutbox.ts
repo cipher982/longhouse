@@ -48,6 +48,9 @@ interface UseManagedLocalOutboxOptions {
   timelineItems: TimelineItem[] | undefined;
   streamConnected: boolean;
   selectedModel: string;
+  selectedModelExplicit?: boolean;
+  selectedEffort?: string | null;
+  selectedEffortExplicit?: boolean;
   isSubmitting: boolean;
   setIsSubmitting: Dispatch<SetStateAction<boolean>>;
   onSelectedModelChange: (model: string) => void;
@@ -67,6 +70,9 @@ export function useManagedLocalOutbox({
   timelineItems,
   streamConnected,
   selectedModel,
+  selectedModelExplicit = false,
+  selectedEffort = null,
+  selectedEffortExplicit = false,
   isSubmitting,
   setIsSubmitting,
   onSelectedModelChange,
@@ -268,6 +274,9 @@ export function useManagedLocalOutbox({
         {
           sessionId: session.id,
           selectedModel,
+          selectedModelExplicit,
+          selectedEffort,
+          selectedEffortExplicit,
           queryClient,
           postsInFlightRef,
           autoRetryTimersRef,
@@ -291,7 +300,10 @@ export function useManagedLocalOutbox({
       queryClient,
       queueSendUntilHostServes,
       refreshAfterSend,
+      selectedEffort,
+      selectedEffortExplicit,
       selectedModel,
+      selectedModelExplicit,
       session.id,
       setError,
       setIsSubmitting,

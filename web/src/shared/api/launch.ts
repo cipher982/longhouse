@@ -89,18 +89,31 @@ export type MachineModel = {
   /** Machine that listed or last ran it; differs from the response device_id when borrowed. */
   device_id: string;
   last_used_at: string | null;
+  /** Upstream LLM/billing route when disambiguating (e.g. "bedrock", "cursor", "openrouter"). */
+  upstream_provider?: string | null;
+  /** Ordered reasoning effort levels supported by this model. */
+  efforts?: string[];
+  /** Default reasoning effort level for this model when known. */
+  default_effort?: string | null;
+  /** For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id. */
+  effort_variants?: Record<string, string> | null;
 };
 
 /** What the CLI runs when Longhouse sends no model. `model` is null when the CLI names it in a form it does not take back as an id. */
 export type MachineModelDefault = {
   model: string | null;
   label: string;
+  upstream_provider?: string | null;
+  effort?: string | null;
 };
 
 /** One provider's picker rows on one machine. */
 export type MachineProviderModels = {
   provider: string;
+  multi_provider?: boolean;
   default: MachineModelDefault | null;
+  default_efforts?: string[];
+  default_effort?: string | null;
   models: MachineModel[];
 };
 

@@ -963,6 +963,7 @@ pub struct CodexExecRunConfig {
     pub approval_policy: Option<String>,
     pub sandbox: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub prompt: String,
     /// Staged image files for this turn, sent as `localImage` items ahead of
     /// the prompt text (same shape the Helm bridge sends).
@@ -1305,6 +1306,7 @@ async fn spawn_initialized_codex_worker(
         approval_policy: approval_policy.map(str::to_string),
         sandbox: sandbox.map(str::to_string),
         model: None,
+        effort: None,
         prompt: String::new(),
         image_paths: Vec::new(),
         launch_actor: launch_actor.map(str::to_string),
@@ -2201,6 +2203,7 @@ fn recovered_codex_config(
         approval_policy: None,
         sandbox: None,
         model: None,
+        effort: None,
         prompt: String::new(),
         image_paths: Vec::new(),
         launch_actor: None,
@@ -2819,6 +2822,7 @@ async fn run_codex_invocation(
             &current_config.prompt,
             &current_config.image_paths,
             normalized_optional(&current_config.model).as_deref(),
+            normalized_optional(&current_config.effort).as_deref(),
             &mut projection,
             current_warm_hit,
             current_leased_at,
@@ -3199,6 +3203,7 @@ async fn run_app_server_turn(
     prompt: &str,
     image_paths: &[PathBuf],
     model: Option<&str>,
+    effort: Option<&str>,
     projection: &mut AppServerProjection,
     warm_hit: bool,
     leased_at: std::time::Instant,
@@ -3275,6 +3280,9 @@ async fn run_app_server_turn(
         });
         if let Some(model) = model {
             turn_params["model"] = Value::String(model.to_string());
+        }
+        if let Some(effort) = effort {
+            turn_params["effort"] = Value::String(effort.to_string());
         }
         let turn_response = match rpc
             .request("turn/start", turn_params, sink, projection)
@@ -5125,6 +5133,7 @@ mod tests {
             approval_policy: Some(DEFAULT_CONSOLE_APPROVAL_POLICY.to_string()),
             sandbox: Some(DEFAULT_CONSOLE_SANDBOX.to_string()),
             model: None,
+            effort: None,
             prompt: "Do one bounded turn".to_string(),
             image_paths: Vec::new(),
             launch_actor: None,
@@ -8166,6 +8175,7 @@ elif method == "golden/bye":
                 &format!("prompt for {control}"),
                 &[],
                 Some("gpt-golden"),
+                None,
                 &mut projection,
                 false,
                 std::time::Instant::now(),
@@ -8277,6 +8287,7 @@ elif method == "turn/start":
                 &sink,
                 prompt,
                 &[],
+                None,
                 None,
                 &mut projection,
                 false,

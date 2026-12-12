@@ -313,7 +313,8 @@ describe("SessionChat", () => {
         session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
       }),
     });
-    expect(await screen.findByTestId("session-effort")).toHaveTextContent("xhigh effort");
+    const effortChip = await screen.findByTestId("session-effort");
+    expect(effortChip.querySelector("summary")).toHaveTextContent("xhigh");
   });
 
   it("searches models, corrects a mistyped id, and cautions on an unlisted one", async () => {

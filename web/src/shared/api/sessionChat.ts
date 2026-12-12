@@ -88,11 +88,23 @@ export async function postSessionInput(
     intent: SessionInputIntent;
     client_request_id: string;
     model?: string | null;
+    effort?: string | null;
   },
   options: { signal?: AbortSignal } = {},
 ): Promise<SessionInputResponse> {
-  const payload = { ...body };
-  if (!payload.model?.trim()) delete payload.model;
+  const payload: Record<string, unknown> = { ...body };
+  if (body.model === undefined) {
+    delete payload.model;
+  } else if (typeof body.model === "string") {
+    const trimmed = body.model.trim();
+    payload.model = trimmed || null;
+  }
+  if (body.effort === undefined) {
+    delete payload.effort;
+  } else if (typeof body.effort === "string") {
+    const trimmed = body.effort.trim().toLowerCase();
+    payload.effort = trimmed || null;
+  }
   return request<SessionInputResponse>(`/sessions/${sessionId}/input`, {
     method: "POST",
     body: JSON.stringify(payload),
@@ -112,6 +124,7 @@ export async function postSessionInputMultipart(
     attachments: MultipartAttachment[];
     client_request_id: string;
     model?: string | null;
+    effort?: string | null;
     /** `follow_up` only behind a running Console turn; the server refuses it elsewhere. */
     intent?: SessionInputIntent;
   },
@@ -121,7 +134,8 @@ export async function postSessionInputMultipart(
   form.append("text", body.text);
   form.append("intent", body.intent ?? "auto");
   form.append("client_request_id", body.client_request_id);
-  if (body.model?.trim()) form.append("model", body.model);
+  if (body.model !== undefined) form.append("model", body.model?.trim() ?? "");
+  if (body.effort !== undefined) form.append("effort", body.effort?.trim().toLowerCase() ?? "");
   body.attachments.forEach((a) => form.append("attachments", a.blob, a.filename));
   const totalBytes = body.attachments.reduce((sum, a) => sum + a.blob.size, 0);
   const started = performance.now();

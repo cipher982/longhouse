@@ -1021,6 +1021,22 @@ fn opencode_step_usage(message_data: &Value, part_data: &Value) -> Option<Value>
     if let Some(model) = message_data.get("modelID").and_then(Value::as_str) {
         payload.insert("model".to_string(), Value::from(model));
     }
+    if let Some(provider) = message_data
+        .get("providerID")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payload.insert("native_provider".to_string(), Value::from(provider));
+    }
+    if let Some(variant) = message_data
+        .get("variant")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        payload.insert("effort".to_string(), Value::from(variant));
+    }
     Some(Value::Object(payload))
 }
 

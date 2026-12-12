@@ -577,12 +577,14 @@ def _pending_response_from_catalog(
     )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
+    selected_effort = _thread_config_str(_primary_thread_facts(catalog_facts), "effort")
     norm_provider_facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
     hud = project_session_hud(
         norm_provider_facts,
         catalog_facts.get("runtime_meta"),
         delegation=session_state.delegation,
         fallback_model=selected_model,
+        fallback_effort=selected_effort,
         base_hud={"provider": session.provider},
     )
     execution_lifetime = readiness.execution_lifetime
@@ -754,12 +756,14 @@ def _response_from_catalog(
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     title, title_state, title_source = _title_projection(session, card, catalog_facts=catalog_facts)
     selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
+    selected_effort = _thread_config_str(_primary_thread_facts(catalog_facts), "effort")
     norm_provider_facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
     hud = project_session_hud(
         norm_provider_facts,
         catalog_facts.get("runtime_meta"),
         delegation=session_state.delegation,
         fallback_model=selected_model,
+        fallback_effort=selected_effort,
         base_hud={"provider": session.provider},
     )
     lineage = _continuation_lineage(catalog_facts)

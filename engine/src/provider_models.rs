@@ -37,6 +37,12 @@ pub struct DefaultModel {
     pub model: Option<String>,
     /// What to show the reader; falls back to `model` on the server.
     pub label: Option<String>,
+    /// Upstream billing/route provider (e.g. `cursor`, `amazon-bedrock`, `openrouter`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_provider: Option<String>,
+    /// Configured default reasoning/thinking effort, when the CLI's config names one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -44,6 +50,12 @@ pub struct ModelChoice {
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
 }
 
 impl ProviderModels {
@@ -53,6 +65,17 @@ impl ProviderModels {
 
     /// Append a row unless its id is blank or already listed (case-insensitive).
     fn push(&mut self, model: &str, label: Option<&str>) {
+        self.push_full(model, label, None, None, None);
+    }
+
+    fn push_full(
+        &mut self,
+        model: &str,
+        label: Option<&str>,
+        upstream_provider: Option<&str>,
+        efforts: Option<Vec<String>>,
+        default_effort: Option<&str>,
+    ) {
         let model = model.trim();
         if model.is_empty() || self.models.len() >= MAX_MODELS {
             return;
@@ -64,9 +87,13 @@ impl ProviderModels {
         {
             return;
         }
+        let efforts = efforts.filter(|levels| !levels.is_empty());
         self.models.push(ModelChoice {
             model: model.to_string(),
             label: nonblank(label),
+            upstream_provider: nonblank(upstream_provider),
+            efforts,
+            default_effort: nonblank(default_effort),
         });
     }
 }
@@ -206,6 +233,11 @@ pub fn snapshot(roots: &Roots) -> Value {
 /// Claude Code's stable aliases; each always resolves to the newest model of
 /// that tier for the signed-in account, so they never go stale.
 const CLAUDE_ALIASES: &[&str] = &["opus", "sonnet", "haiku"];
+const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const OMP_EFFORTS: &[&str] = &[
+    "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+];
+const PI_EFFORTS: &[&str] = &["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 fn claude_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.claude.join("settings.json")]
@@ -213,16 +245,30 @@ fn claude_inputs(roots: &Roots) -> Vec<PathBuf> {
 
 fn read_claude(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
-    let configured = read_json(&roots.claude.join("settings.json"))
-        .and_then(|settings| string_at(&settings, &["model"]));
-    if let Some(model) = configured {
+    let settings = read_json(&roots.claude.join("settings.json"));
+    let configured = settings.as_ref().and_then(|s| string_at(s, &["model"]));
+    let configured_effort = settings
+        .as_ref()
+        .and_then(|s| string_at(s, &["effortLevel"]).or_else(|| string_at(s, &["effort"])))
+        .map(|value| value.to_ascii_lowercase());
+    if configured.is_some() || configured_effort.is_some() {
         out.default = Some(DefaultModel {
-            model: Some(model),
+            model: configured,
             label: None,
+            upstream_provider: None,
+            effort: configured_effort.clone(),
         });
     }
+    let efforts: Vec<String> = CLAUDE_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+    let default_effort = configured_effort.as_deref().unwrap_or("high");
     for alias in CLAUDE_ALIASES {
-        out.push(alias, None);
+        out.push_full(
+            alias,
+            None,
+            None,
+            Some(efforts.clone()),
+            Some(default_effort),
+        );
     }
     out
 }
@@ -236,18 +282,49 @@ fn codex_inputs(roots: &Roots) -> Vec<PathBuf> {
     ]
 }
 
+fn codex_row_efforts(row: &Value) -> Option<Vec<String>> {
+    let items = row
+        .get("supported_reasoning_levels")
+        .or_else(|| row.get("reasoning_levels"))
+        .and_then(Value::as_array)?;
+    let mut levels = Vec::new();
+    for item in items {
+        let raw = item
+            .as_str()
+            .or_else(|| item.get("effort").and_then(Value::as_str))
+            .or_else(|| item.get("level").and_then(Value::as_str));
+        if let Some(level) = nonblank(raw).map(|s| s.to_ascii_lowercase()) {
+            if !levels.iter().any(|existing| existing == &level) {
+                levels.push(level);
+            }
+        }
+    }
+    if levels.is_empty() {
+        None
+    } else {
+        Some(levels)
+    }
+}
+
 /// `models_cache.json` is the account's model list Codex fetches for its own
 /// `/model` menu, per client version; `visibility: "hide"` rows are ones the
 /// menu leaves out.
 fn read_codex(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
-    if let Some(model) = std::fs::read_to_string(roots.codex.join("config.toml"))
-        .ok()
-        .and_then(|text| toml_top_level_string(&text, "model"))
-    {
+    let toml_text = std::fs::read_to_string(roots.codex.join("config.toml")).ok();
+    let configured_model = toml_text
+        .as_deref()
+        .and_then(|text| toml_top_level_string(text, "model"));
+    let configured_effort = toml_text
+        .as_deref()
+        .and_then(|text| toml_top_level_string(text, "model_reasoning_effort"))
+        .map(|value| value.to_ascii_lowercase());
+    if configured_model.is_some() || configured_effort.is_some() {
         out.default = Some(DefaultModel {
-            model: Some(model),
+            model: configured_model,
             label: None,
+            upstream_provider: None,
+            effort: configured_effort,
         });
     }
     let cache = read_json(&roots.codex.join("models_cache.json"));
@@ -265,7 +342,18 @@ fn read_codex(roots: &Roots) -> ProviderModels {
     });
     for row in rows {
         if let Some(slug) = row.get("slug").and_then(Value::as_str) {
-            out.push(slug, row.get("display_name").and_then(Value::as_str));
+            let efforts = codex_row_efforts(row);
+            let default_effort = row
+                .get("default_reasoning_level")
+                .and_then(Value::as_str)
+                .map(|s| s.to_ascii_lowercase());
+            out.push_full(
+                slug,
+                row.get("display_name").and_then(Value::as_str),
+                None,
+                efforts,
+                default_effort.as_deref(),
+            );
         }
     }
     if let Some(default) = out.default.as_mut() {
@@ -307,6 +395,8 @@ fn read_cursor(roots: &Roots) -> ProviderModels {
         out.default = Some(DefaultModel {
             model: current,
             label: current_label,
+            upstream_provider: None,
+            effort: None,
         });
     }
     out
@@ -318,15 +408,30 @@ fn antigravity_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.antigravity.join("settings.json")]
 }
 
+fn parse_parenthesized_effort(label: &str) -> Option<String> {
+    let trimmed = label.trim();
+    let inner = trimmed.strip_suffix(')')?.rsplit_once('(')?.1.trim();
+    let lowered = inner.to_ascii_lowercase();
+    match lowered.as_str() {
+        "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => Some(lowered),
+        _ => None,
+    }
+}
+
 /// agy stores its default as a display name ("Gemini 4 Neon (High)"), not the
 /// ACP model id, so it is a label only.
 fn read_antigravity(roots: &Roots) -> ProviderModels {
     let label = read_json(&roots.antigravity.join("settings.json"))
         .and_then(|settings| string_at(&settings, &["model"]));
     ProviderModels {
-        default: label.map(|label| DefaultModel {
-            model: None,
-            label: Some(label),
+        default: label.map(|label| {
+            let effort = parse_parenthesized_effort(&label);
+            DefaultModel {
+                model: None,
+                label: Some(label),
+                upstream_provider: None,
+                effort,
+            }
         }),
         models: Vec::new(),
     }
@@ -368,12 +473,39 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
         let (provider, model) = id.split_once('/')?;
         string_at(catalog.as_ref()?, &[provider, "models", model, "name"])
     };
+    let configured_variants = |id: &str| -> Option<Vec<String>> {
+        let (provider, model) = id.split_once('/')?;
+        for config in &configs {
+            if let Some(variants) = config
+                .get("provider")
+                .and_then(|v| v.get(provider))
+                .and_then(|v| v.get("models"))
+                .and_then(|v| v.get(model))
+                .and_then(|v| v.get("variants"))
+                .and_then(Value::as_object)
+            {
+                let mut keys: Vec<String> = variants.keys().cloned().collect();
+                keys.sort();
+                if !keys.is_empty() {
+                    return Some(keys);
+                }
+            }
+        }
+        None
+    };
 
     let configured_default = configs
         .iter()
         .find_map(|config| string_at(config, &["model"]));
     if let Some(model) = configured_default.as_deref() {
-        out.push(model, catalog_name(model).as_deref());
+        let upstream = model.split_once('/').map(|(p, _)| p);
+        out.push_full(
+            model,
+            catalog_name(model).as_deref(),
+            upstream,
+            configured_variants(model),
+            None,
+        );
     }
     let state = read_json(&roots.opencode_state.join("model.json"));
     for key in ["favorite", "recent"] {
@@ -391,7 +523,13 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
                 continue;
             };
             let id = format!("{provider}/{model}");
-            out.push(&id, catalog_name(&id).as_deref());
+            out.push_full(
+                &id,
+                catalog_name(&id).as_deref(),
+                Some(provider),
+                configured_variants(&id),
+                None,
+            );
         }
     }
 
@@ -428,16 +566,23 @@ fn read_opencode(roots: &Roots) -> ProviderModels {
             date(b.1).cmp(&date(a.1)).then_with(|| a.0.cmp(b.0))
         });
         for (model, row) in rows.into_iter().take(12) {
-            out.push(
-                &format!("{provider}/{model}"),
+            let id = format!("{provider}/{model}");
+            out.push_full(
+                &id,
                 row.get("name").and_then(Value::as_str),
+                Some(&provider),
+                configured_variants(&id),
+                None,
             );
         }
     }
     if let Some(model) = configured_default {
+        let upstream = model.split_once('/').map(|(p, _)| p.to_string());
         out.default = Some(DefaultModel {
             label: catalog_name(&model),
             model: Some(model),
+            upstream_provider: upstream,
+            effort: None,
         });
     }
     out
@@ -449,9 +594,11 @@ fn pi_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.pi.join("settings.json")]
 }
 
-/// Pi takes its upstream provider separately from the model, so its default
-/// (`defaultProvider` + `defaultModel`) is a label only.
+/// Pi stores `defaultProvider`, `defaultModel`, and `defaultThinkingLevel` in
+/// `settings.json`. Console launch (`pi_print`) splits `provider/model` back
+/// into `--provider` and `--model`.
 fn read_pi(roots: &Roots) -> ProviderModels {
+    let mut out = ProviderModels::default();
     let settings = read_json(&roots.pi.join("settings.json"));
     let model = settings
         .as_ref()
@@ -459,37 +606,128 @@ fn read_pi(roots: &Roots) -> ProviderModels {
     let provider = settings
         .as_ref()
         .and_then(|s| string_at(s, &["defaultProvider"]));
-    let label = match (model, provider) {
-        (Some(model), Some(provider)) => Some(format!("{model} ({provider})")),
-        (Some(model), None) => Some(model),
-        _ => None,
-    };
-    ProviderModels {
-        default: label.map(|label| DefaultModel {
-            model: None,
-            label: Some(label),
-        }),
-        models: Vec::new(),
+    let thinking = settings
+        .as_ref()
+        .and_then(|s| string_at(s, &["defaultThinkingLevel"]))
+        .map(|s| s.to_ascii_lowercase());
+    let pi_efforts: Vec<String> = PI_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+    if let Some(model) = model {
+        let combined = match provider.as_deref() {
+            Some(p) if !model.starts_with(&format!("{p}/")) => format!("{p}/{model}"),
+            _ => model.clone(),
+        };
+        out.push_full(
+            &combined,
+            None,
+            provider.as_deref(),
+            Some(pi_efforts),
+            thinking.as_deref().or(Some("medium")),
+        );
+        out.default = Some(DefaultModel {
+            model: Some(combined),
+            label: None,
+            upstream_provider: provider,
+            effort: thinking,
+        });
     }
+    out
 }
 
 fn omp_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.omp.join("config.yml")]
 }
 
-/// OMP's default is the `default` model role in `config.yml`, written as
-/// `provider/model[:thinking]`; shown as a label only.
-fn read_omp(roots: &Roots) -> ProviderModels {
-    let label = std::fs::read_to_string(roots.omp.join("config.yml"))
-        .ok()
-        .and_then(|text| yaml_nested_string(&text, "modelRoles", "default"));
-    ProviderModels {
-        default: label.map(|label| DefaultModel {
-            model: None,
-            label: Some(label),
-        }),
-        models: Vec::new(),
+/// Split an OMP role spec like `cursor/gemini-4-neon:high` into
+/// `(wire_model, upstream_provider, effort)`.
+fn split_omp_model_spec(raw: &str) -> (String, Option<String>, Option<String>) {
+    let trimmed = raw.trim();
+    let (base, effort) = match trimmed.rsplit_once(':') {
+        Some((prefix, suffix))
+            if matches!(
+                suffix.to_ascii_lowercase().as_str(),
+                "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "auto"
+            ) =>
+        {
+            (prefix.trim(), Some(suffix.to_ascii_lowercase()))
+        }
+        _ => (trimmed, None),
+    };
+    let upstream = base
+        .split_once('/')
+        .map(|(p, _)| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    (base.to_string(), upstream, effort)
+}
+
+/// All `child: value` entries under a top-level YAML mapping, preserving order.
+fn yaml_nested_entries(text: &str, parent: &str) -> Vec<(String, String)> {
+    let mut inside = false;
+    let mut entries = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            continue;
+        }
+        let indented = line.starts_with(' ') || line.starts_with('\t');
+        if !indented {
+            inside = line.trim_end() == format!("{parent}:");
+            continue;
+        }
+        if inside {
+            if let Some((name, value)) = line.trim().split_once(':') {
+                if let Some(val) = unquote(value.split(" #").next().unwrap_or(value)) {
+                    entries.push((name.trim().to_string(), val));
+                }
+            }
+        }
     }
+    entries
+}
+
+/// OMP's roles in `config.yml` are written as `provider/model[:thinking]`.
+/// Emit `default` as a structured `DefaultModel` and list every configured role
+/// model so the picker offers all models the user configured.
+fn read_omp(roots: &Roots) -> ProviderModels {
+    let mut out = ProviderModels::default();
+    let Ok(text) = std::fs::read_to_string(roots.omp.join("config.yml")) else {
+        return out;
+    };
+    let entries = yaml_nested_entries(&text, "modelRoles");
+    let omp_efforts: Vec<String> = OMP_EFFORTS.iter().map(|s| (*s).to_string()).collect();
+    // Put the default role first when present.
+    if let Some((_, raw_default)) = entries.iter().find(|(k, _)| k == "default") {
+        let (wire_model, upstream, effort) = split_omp_model_spec(raw_default);
+        if !wire_model.is_empty() {
+            out.push_full(
+                &wire_model,
+                None,
+                upstream.as_deref(),
+                Some(omp_efforts.clone()),
+                effort.as_deref().or(Some("medium")),
+            );
+            out.default = Some(DefaultModel {
+                model: Some(wire_model),
+                label: None,
+                upstream_provider: upstream,
+                effort,
+            });
+        }
+    }
+    for (role, raw_value) in entries {
+        if role == "default" {
+            continue;
+        }
+        let (wire_model, upstream, effort) = split_omp_model_spec(&raw_value);
+        if !wire_model.is_empty() {
+            out.push_full(
+                &wire_model,
+                None,
+                upstream.as_deref(),
+                Some(omp_efforts.clone()),
+                effort.as_deref().or(Some("medium")),
+            );
+        }
+    }
+    out
 }
 
 // --- Helpers ----------------------------------------------------------------
@@ -547,29 +785,6 @@ fn toml_top_level_string(text: &str, key: &str) -> Option<String> {
         if name.trim() == key {
             let value = value.split(" #").next().unwrap_or(value);
             return unquote(value);
-        }
-    }
-    None
-}
-
-/// `child` under the top-level mapping `parent` in block-style YAML.
-fn yaml_nested_string(text: &str, parent: &str, child: &str) -> Option<String> {
-    let mut inside = false;
-    for line in text.lines() {
-        if line.trim().is_empty() || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let indented = line.starts_with(' ') || line.starts_with('\t');
-        if !indented {
-            inside = line.trim_end() == format!("{parent}:");
-            continue;
-        }
-        if inside {
-            if let Some((name, value)) = line.trim().split_once(':') {
-                if name.trim() == child {
-                    return unquote(value.split(" #").next().unwrap_or(value));
-                }
-            }
         }
     }
     None
@@ -657,10 +872,17 @@ mod tests {
         let snapshot = snapshot(&roots(dir.path()));
         let providers: Vec<&String> = snapshot.as_object().unwrap().keys().collect();
         assert_eq!(providers, vec!["claude"]);
+        let models = snapshot["claude"]["models"].as_array().unwrap();
+        let names: Vec<&str> = models
+            .iter()
+            .map(|row| row["model"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["opus", "sonnet", "haiku"]);
         assert_eq!(
-            snapshot["claude"],
-            json!({"models": [{"model": "opus"}, {"model": "sonnet"}, {"model": "haiku"}]})
+            models[0]["efforts"],
+            json!(["low", "medium", "high", "xhigh", "max"])
         );
+        assert_eq!(models[0]["default_effort"], json!("high"));
     }
 
     #[test]
@@ -669,13 +891,12 @@ mod tests {
         let r = roots(dir.path());
         write(
             r.claude.join("settings.json"),
-            r#"{"model": "claude-opus-5-5", "env": {}}"#,
+            r#"{"model": "claude-opus-5-5", "effortLevel": "xhigh", "env": {}}"#,
         );
         let models = read_claude(&r);
-        assert_eq!(
-            models.default.as_ref().unwrap().model.as_deref(),
-            Some("claude-opus-5-5")
-        );
+        let default = models.default.as_ref().unwrap();
+        assert_eq!(default.model.as_deref(), Some("claude-opus-5-5"));
+        assert_eq!(default.effort.as_deref(), Some("xhigh"));
         assert_eq!(ids(&models), vec!["opus", "sonnet", "haiku"]);
     }
 
@@ -690,7 +911,14 @@ mod tests {
                 "models": [
                     {"slug": "gpt-6.1-sol", "display_name": "GPT-6.1-Sol", "visibility": "list", "priority": 5},
                     {"slug": "gpt-reserve", "display_name": "Reserve", "visibility": "hide", "priority": 4},
-                    {"slug": "gpt-6.2-sol", "display_name": "GPT-6.2-Sol", "visibility": "list", "priority": 1},
+                    {
+                        "slug": "gpt-6.2-sol",
+                        "display_name": "GPT-6.2-Sol",
+                        "visibility": "list",
+                        "priority": 1,
+                        "default_reasoning_level": "medium",
+                        "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]
+                    },
                     {"slug": "gpt-5.6-luna", "display_name": "GPT-5.6-Luna", "visibility": "list", "priority": 11}
                 ]
             })
@@ -706,10 +934,25 @@ mod tests {
             vec!["gpt-6.2-sol", "gpt-6.1-sol", "gpt-5.6-luna"]
         );
         assert_eq!(
+            models.models[0].efforts.as_deref(),
+            Some(
+                [
+                    "low".to_string(),
+                    "medium".to_string(),
+                    "high".to_string(),
+                    "xhigh".to_string()
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(models.models[0].default_effort.as_deref(), Some("medium"));
+        assert_eq!(
             models.default,
             Some(DefaultModel {
                 model: Some("gpt-5.6-luna".into()),
-                label: Some("GPT-5.6-Luna".into())
+                label: Some("GPT-5.6-Luna".into()),
+                upstream_provider: None,
+                effort: Some("xhigh".into()),
             })
         );
     }
@@ -745,7 +988,9 @@ mod tests {
             models.default,
             Some(DefaultModel {
                 model: Some("kimi-k3".into()),
-                label: Some("Kimi K3 Max".into())
+                label: Some("Kimi K3 Max".into()),
+                upstream_provider: None,
+                effort: None,
             })
         );
     }
@@ -784,17 +1029,20 @@ mod tests {
             vec!["go/b", "openrouter/z-ai/glm-5.2", "go/a"]
         );
         assert_eq!(models.models[0].label.as_deref(), Some("B"));
+        assert_eq!(models.models[0].upstream_provider.as_deref(), Some("go"));
         assert_eq!(
             models.default,
             Some(DefaultModel {
                 model: Some("go/b".into()),
-                label: Some("B".into())
+                label: Some("B".into()),
+                upstream_provider: Some("go".into()),
+                effort: None,
             })
         );
     }
 
     #[test]
-    fn label_only_defaults_for_antigravity_pi_and_omp() {
+    fn structured_defaults_for_antigravity_pi_and_omp() {
         let dir = tempfile::tempdir().unwrap();
         let r = roots(dir.path());
         write(
@@ -803,23 +1051,34 @@ mod tests {
         );
         write(
             r.pi.join("settings.json"),
-            r#"{"defaultProvider": "openrouter", "defaultModel": "deepseek/deepseek-v4-flash"}"#,
+            r#"{"defaultProvider": "openrouter", "defaultModel": "deepseek/deepseek-v4-flash", "defaultThinkingLevel": "high"}"#,
         );
         write(
             r.omp.join("config.yml"),
             "# comment\nmodelRoles:\n  deepseek: opencode-go/x\n  default: cursor/gemini-4-neon:high\nretry:\n  default: nope\n",
         );
-        let label = |models: ProviderModels| {
-            let default = models.default.unwrap();
-            assert_eq!(default.model, None);
-            default.label.unwrap()
-        };
-        assert_eq!(label(read_antigravity(&r)), "Gemini 4 Neon (High)");
+        let agy = read_antigravity(&r);
+        let agy_def = agy.default.unwrap();
+        assert_eq!(agy_def.model, None);
+        assert_eq!(agy_def.label.as_deref(), Some("Gemini 4 Neon (High)"));
+        assert_eq!(agy_def.effort.as_deref(), Some("high"));
+
+        let pi = read_pi(&r);
+        let pi_def = pi.default.as_ref().unwrap();
         assert_eq!(
-            label(read_pi(&r)),
-            "deepseek/deepseek-v4-flash (openrouter)"
+            pi_def.model.as_deref(),
+            Some("openrouter/deepseek/deepseek-v4-flash")
         );
-        assert_eq!(label(read_omp(&r)), "cursor/gemini-4-neon:high");
+        assert_eq!(pi_def.upstream_provider.as_deref(), Some("openrouter"));
+        assert_eq!(pi_def.effort.as_deref(), Some("high"));
+        assert_eq!(ids(&pi), vec!["openrouter/deepseek/deepseek-v4-flash"]);
+
+        let omp = read_omp(&r);
+        let omp_def = omp.default.as_ref().unwrap();
+        assert_eq!(omp_def.model.as_deref(), Some("cursor/gemini-4-neon"));
+        assert_eq!(omp_def.upstream_provider.as_deref(), Some("cursor"));
+        assert_eq!(omp_def.effort.as_deref(), Some("high"));
+        assert_eq!(ids(&omp), vec!["cursor/gemini-4-neon", "opencode-go/x"]);
     }
 
     #[test]

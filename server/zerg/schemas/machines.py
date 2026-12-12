@@ -243,17 +243,47 @@ class MachineModel(UTCBaseModel):
     )
     device_id: str = Field(..., description="Machine that listed or last ran it; differs from the response device_id when borrowed.")
     last_used_at: datetime | None = Field(None, description="When Longhouse last saw it run, if it has.")
+    upstream_provider: str | None = Field(
+        None,
+        description="Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter').",
+    )
+    efforts: list[str] = Field(
+        default_factory=list,
+        description="Ordered reasoning effort levels supported by this model.",
+    )
+    default_effort: str | None = Field(
+        None,
+        description="Default reasoning effort level for this model when known.",
+    )
+    effort_variants: dict[str, str] | None = Field(
+        None,
+        description="For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id.",
+    )
 
 
 class MachineModelDefault(UTCBaseModel):
     model: str | None = Field(None, description="The id the CLI's config names, when it is one the CLI accepts as --model.")
     label: str = Field(..., description="What the CLI runs when Longhouse sends no model.")
+    upstream_provider: str | None = Field(None, description="Upstream LLM/billing route of the configured default, when meaningful.")
+    effort: str | None = Field(None, description="Configured default reasoning effort, when the CLI names one.")
 
 
 class MachineProviderModels(UTCBaseModel):
     provider: str = Field(..., description="Provider CLI the models are for.")
+    multi_provider: bool = Field(
+        False,
+        description="True for harnesses that route across multiple upstream LLM providers (omp, pi, opencode).",
+    )
     default: MachineModelDefault | None = Field(
         None, description="What this machine's CLI runs with no model sent; null when the machine has not said."
+    )
+    default_efforts: list[str] = Field(
+        default_factory=list,
+        description="Fallback reasoning effort levels supported by this harness (used for custom/unlisted models).",
+    )
+    default_effort: str | None = Field(
+        None,
+        description="Default reasoning effort for this harness when not overridden per model.",
     )
     models: list[MachineModel] = Field(default_factory=list, description="Machine rows in provider order, then history rows newest first.")
 

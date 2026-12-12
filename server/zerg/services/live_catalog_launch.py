@@ -29,6 +29,8 @@ from zerg.models.live_store import LiveTimelineCard
 from zerg.provider_contract.managed_provider_contracts import require_contract_for_provider
 from zerg.provider_contract.session_visibility_policy import SessionVisibilityFacts
 from zerg.provider_contract.session_visibility_policy import evaluate_origin_visibility
+from zerg.services.model_identity import HARNESS_DEFAULT_EFFORT
+from zerg.services.model_identity import HARNESS_EFFORT_LEVELS
 
 LIVE_CATALOG_CARD_REVISION = "live-catalog-v1"
 
@@ -41,24 +43,36 @@ logger = logging.getLogger(__name__)
 CONSOLE_PERMISSION_MODE = "bypass"
 
 
-# Reasoning effort Longhouse sets on a Console launch, per provider. Longhouse
-# owns the level so the app can show it before the session starts; a provider
-# missing here gets no effort and its own config decides. Claude: `--effort`.
-CONSOLE_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {"claude": ("low", "medium", "high", "xhigh", "max")}
-CONSOLE_EFFORT_DEFAULT: dict[str, str] = {"claude": "high"}
+# Reasoning effort Longhouse sets on a Console launch or turn, per harness.
+# Claude: `--effort`, Codex: `turn/start.effort`, OMP/Pi: `--thinking`.
+# Harnesses with effort baked into model ids (Antigravity, Cursor) resolve
+# the variant model id instead of taking an orthogonal effort flag.
+CONSOLE_EFFORT_LEVELS: dict[str, tuple[str, ...]] = HARNESS_EFFORT_LEVELS
+CONSOLE_EFFORT_DEFAULT: dict[str, str] = HARNESS_DEFAULT_EFFORT
+# Only Claude applies a Longhouse-forced default when the caller omits effort;
+# Codex, OMP, and Pi preserve their own config default unless effort is chosen.
+_FORCED_LAUNCH_EFFORT_DEFAULT: dict[str, str] = {"claude": "high"}
 
 
-def resolve_console_effort(provider: str, requested: str | None) -> str | None:
-    """The effort a new Console session runs at: the request, else the provider default."""
+def resolve_console_effort(
+    provider: str,
+    requested: str | None,
+    *,
+    allow_clear: bool = False,
+) -> str | None:
+    """Validate and resolve a Console reasoning effort for a harness."""
 
-    levels = CONSOLE_EFFORT_LEVELS.get(provider)
+    harness = (provider or "").strip().lower()
+    levels = CONSOLE_EFFORT_LEVELS.get(harness)
     effort = (requested or "").strip().lower() or None
     if levels is None:
         if effort is not None:
-            raise ValueError(f"{provider} Console sessions do not take a reasoning effort")
+            raise ValueError(f"{harness or provider} Console sessions do not take a reasoning effort")
         return None
     if effort is None:
-        return CONSOLE_EFFORT_DEFAULT[provider]
+        if allow_clear:
+            return None
+        return _FORCED_LAUNCH_EFFORT_DEFAULT.get(harness)
     if effort not in levels:
         raise ValueError(f"effort must be one of: {', '.join(levels)}")
     return effort

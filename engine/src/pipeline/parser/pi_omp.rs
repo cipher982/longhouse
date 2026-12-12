@@ -1167,11 +1167,17 @@ pub(super) fn extract_pi_provider_facts(
                     ("output", "output_tokens"),
                     ("cacheRead", "cache_read_input_tokens"),
                     ("cacheWrite", "cache_creation_input_tokens"),
-                    ("reasoning", "thinking_tokens"),
                 ] {
                     if let Some(count) = usage.get(native).and_then(Value::as_u64) {
                         payload.insert(canonical.to_string(), json!(count));
                     }
+                }
+                if let Some(thinking) = usage
+                    .get("reasoning")
+                    .or_else(|| usage.get("reasoningTokens"))
+                    .and_then(Value::as_u64)
+                {
+                    payload.insert("thinking_tokens".to_string(), json!(thinking));
                 }
                 let context_tokens: u64 = ["input", "cacheRead", "cacheWrite"]
                     .iter()
@@ -1180,6 +1186,23 @@ pub(super) fn extract_pi_provider_facts(
                 payload.insert("context_tokens".to_string(), json!(context_tokens));
                 if let Some(model) = message.model_id.as_deref() {
                     payload.insert("model".to_string(), json!(model));
+                }
+                if let Some(provider) = message
+                    .provider
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    payload.insert("native_provider".to_string(), json!(provider));
+                }
+                if let Some(effort) = message
+                    .thinking_level
+                    .as_deref()
+                    .or(obj.thinking_level.as_deref())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    payload.insert("effort".to_string(), json!(effort));
                 }
                 push("step.usage", Value::Object(payload));
             }

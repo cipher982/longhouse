@@ -646,7 +646,18 @@ describe("NewSessionComposer", () => {
   });
 
   it("offers no effort for an agent Longhouse cannot set one on", async () => {
-    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    apiMocks.listMachines.mockResolvedValue({
+      machines: [
+        machine({
+          launch: {
+            blocked_by: null,
+            providers: [{ provider: "cursor" }],
+            default_provider: "cursor",
+            unavailable_providers: [],
+          },
+        }),
+      ],
+    });
     apiMocks.createConsoleSession.mockResolvedValue({ session_id: "s-c", thread_id: "t-c", created: true });
     const onLaunched = vi.fn();
     const user = userEvent.setup();

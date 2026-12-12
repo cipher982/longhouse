@@ -11,6 +11,7 @@ export interface PendingManagedLocalInput {
   serverLiveInputId?: string | null;
   intent: SessionInputIntent;
   model?: string | null;
+  effort?: string | null;
   legacyModelMissing?: boolean;
   attachments: { blob: Blob; filename: string }[];
   attachmentSummaries?: { filename: string; mimeType: string | null; byteSize: number }[];
@@ -47,6 +48,7 @@ export interface ManagedSendOptions {
   autoRetryAttempt?: number;
   replacementClientRequestId?: string;
   model?: string | null;
+  effort?: string | null;
   legacyModelMissing?: boolean;
   onPersisted?: () => void;
 }

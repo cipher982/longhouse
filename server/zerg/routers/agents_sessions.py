@@ -129,6 +129,7 @@ class ConsoleTurnCreate(UTCBaseModel):
     message: str
     client_request_id: str
     model: str | None = None
+    effort: str | None = None
 
 
 class ConsoleTurnCreateResponse(UTCBaseModel):
@@ -146,6 +147,7 @@ class ConsoleSessionCreate(UTCBaseModel):
     project: str | None = None
     display_name: str | None = None
     model: str | None = None
+    effort: str | None = None
     launch_surface: str = "api"
 
 
@@ -863,6 +865,12 @@ async def create_console_session(
     not_ready = provider_not_ready_detail(registry, owner_id=owner_id, device_id=body.device_id, provider=provider)
     if not_ready is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=not_ready)
+    from zerg.services.live_catalog_launch import resolve_console_effort
+
+    try:
+        effort = resolve_console_effort(provider, body.effort)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     try:
         created = await create_empty_console_session(
             db,
@@ -874,6 +882,7 @@ async def create_console_session(
             display_name=body.display_name,
             provider_config={
                 **({"model": body.model.strip()} if body.model and body.model.strip() else {}),
+                **({"effort": effort} if effort is not None else {}),
             },
             launch_surface=body.launch_surface,
         )
@@ -908,8 +917,10 @@ async def create_console_turn(
             "message": body.message,
             "client_request_id": body.client_request_id,
         }
-        if body.model is not None:
-            enqueue_kwargs["model"] = body.model
+        if "model" in body.model_fields_set:
+            enqueue_kwargs["model"] = (body.model or "").strip() or None
+        if "effort" in body.model_fields_set:
+            enqueue_kwargs["effort"] = (body.effort or "").strip().lower() or None
         turn = await enqueue_catalog_console_turn(**enqueue_kwargs)
     except ConsoleTurnUnavailable as exc:
         raise HTTPException(

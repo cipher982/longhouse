@@ -25,6 +25,7 @@ import type {
   TimelineItem,
 } from "@/shared/session/model";
 import { sessionModelUnavailable } from "@/shared/session/sessionRuntime";
+import { getProviderLabel } from "@/shared/lib/providers";
 import { useMediaQuery } from "@/shared/hooks/useMediaQuery";
 import { useWallClock } from "@/shared/hooks/useWallClock";
 import { useWindowActivity } from "@/shared/hooks/useWindowActivity";
@@ -123,6 +124,7 @@ export type SessionChatTarget = Pick<
   | "device_id"
   | "selected_model"
   | "selected_effort"
+  | "usage_latest"
   | "capabilities"
   | "session_state"
   | "origin_kind"
@@ -187,23 +189,50 @@ export function SessionChat({
   const [selectedModel, setSelectedModel] = useState(
     () => session.selected_model?.trim() ?? "",
   );
+  const [selectedModelExplicit, setSelectedModelExplicit] = useState(false);
   const selectedModelChoiceRef = useRef({
+    sessionId: session.id,
+    explicit: false,
+  });
+  const initialSessionEffort =
+    session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null;
+  const [selectedEffort, setSelectedEffort] = useState<string | null>(
+    () => initialSessionEffort,
+  );
+  const [selectedEffortExplicit, setSelectedEffortExplicit] = useState(false);
+  const selectedEffortChoiceRef = useRef({
     sessionId: session.id,
     explicit: false,
   });
   const handleSelectedModelChange = useCallback(
     (model: string) => {
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
+      setSelectedModelExplicit(true);
       setSelectedModel(model);
+    },
+    [session.id],
+  );
+  const handleSelectedEffortChange = useCallback(
+    (effort: string | null) => {
+      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: true };
+      setSelectedEffortExplicit(true);
+      setSelectedEffort(effort);
     },
     [session.id],
   );
   const resetModelToSession = useCallback(() => {
     selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
+    setSelectedModelExplicit(false);
     setSelectedModel(session.selected_model?.trim() ?? "");
-  }, [session.id, session.selected_model]);
+    selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
+    setSelectedEffortExplicit(false);
+    setSelectedEffort(
+      session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null,
+    );
+  }, [session.id, session.selected_model, session.selected_effort, session.usage_latest?.effort]);
   const clearModelForContinuation = useCallback(() => {
     selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
+    setSelectedModelExplicit(true);
     setSelectedModel("");
   }, [session.id]);
 
@@ -224,11 +253,24 @@ export function SessionChat({
   useEffect(() => {
     if (selectedModelChoiceRef.current.sessionId !== session.id) {
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedModelExplicit(false);
     }
     if (!selectedModelChoiceRef.current.explicit) {
       setSelectedModel(session.selected_model?.trim() ?? "");
     }
   }, [session.id, session.selected_model]);
+
+  useEffect(() => {
+    if (selectedEffortChoiceRef.current.sessionId !== session.id) {
+      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedEffortExplicit(false);
+    }
+    if (!selectedEffortChoiceRef.current.explicit) {
+      setSelectedEffort(
+        session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null,
+      );
+    }
+  }, [session.id, session.selected_effort, session.usage_latest?.effort]);
 
   const {
     selectedTargetDeviceId,
@@ -253,6 +295,8 @@ export function SessionChat({
     draft,
     setDraft,
     selectedModel,
+    selectedEffort,
+    selectedEffortExplicit,
     isSubmitting,
     setIsSubmitting,
     setError,
@@ -290,6 +334,9 @@ export function SessionChat({
     timelineItems,
     streamConnected,
     selectedModel,
+    selectedModelExplicit,
+    selectedEffort,
+    selectedEffortExplicit,
     isSubmitting,
     setIsSubmitting,
     onSelectedModelChange: handleSelectedModelChange,
@@ -620,16 +667,17 @@ export function SessionChat({
   });
   const leafRef = useComposerLeafPulse(activityFeed, statusState.leafLive);
 
-  // Console sessions (and ended Helm sessions continuing via Console) pick a
-  // model per turn, so their dock composer is two rows: the text, then a
-  // toolbar holding attach, the model chip and the actions. Live Helm keeps
-  // the one-row composer; a second row appears only for a control the user can change.
-  const hasComposerToolbar =
+  // Only show Model + Reasoning controls when the active send target honors
+  // overrides (Console turns, ended-Helm Console continuations, or relocated
+  // continuations). Live Helm targeting the current machine owns its own model
+  // and silently ignores composer overrides, so never render a fake picker there.
+  const targetHonorsModelOverride =
     session.session_state.mode === "console" ||
     isRelocatedTarget ||
-    otherAvailableTargets.length > 0 ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
+  const hasComposerToolbar =
+    targetHonorsModelOverride || otherAvailableTargets.length > 0;
   // Offer another model only when the provider said the model was the
   // problem, and never beside a turn that is running: any other failure (a
   // crash, a sign-in, a usage limit) has its own headline and its own fix.
@@ -661,8 +709,7 @@ export function SessionChat({
       : targetMachineOnline;
   const showMachineChip = hasComposerToolbar && Boolean(activeMachineName);
   const hasMultipleMachineTargets = continuationTargets.length > 1;
-  const providerDisplayName =
-    session.provider ? session.provider.charAt(0).toUpperCase() + session.provider.slice(1) : "agent";
+  const providerDisplayName = session.provider ? getProviderLabel(session.provider) : "agent";
 
   // The runtime evidence icon belongs with the composer's controls when there
   // is a toolbar; without one it rides at the end of the status strip.
@@ -908,22 +955,18 @@ export function SessionChat({
                       onOpenBranch={onOpenBranch}
                     />
                   ) : null}
-                  <ModelPicker
-                    pickerRef={modelPickerRef}
-                    deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
-                    provider={session.provider}
-                    value={selectedModel}
-                    onChange={handleSelectedModelChange}
-                    testId="session-model-select"
-                  />
-                  {session.selected_effort ? (
-                    <span
-                      className="session-chat-effort"
-                      title="Reasoning effort Longhouse started this session with"
-                      data-testid="session-effort"
-                    >
-                      {session.selected_effort} effort
-                    </span>
+                  {targetHonorsModelOverride ? (
+                    <ModelPicker
+                      pickerRef={modelPickerRef}
+                      deviceId={selectedContinuationTarget?.device_id ?? session.device_id}
+                      provider={session.provider}
+                      value={selectedModel}
+                      onChange={handleSelectedModelChange}
+                      effort={selectedEffort}
+                      onEffortChange={handleSelectedEffortChange}
+                      testId="session-model-select"
+                      effortTestId="session-effort"
+                    />
                   ) : null}
                   <span className="session-chat-composer-toolbar__spacer" />
                   {accessoryInToolbar && composerHeaderAccessory ? (

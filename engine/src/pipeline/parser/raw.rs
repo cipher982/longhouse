@@ -158,6 +158,8 @@ pub(super) struct RawMessage {
     pub(super) provider: Option<String>,
     #[serde(rename = "modelId", alias = "model")]
     pub(super) model_id: Option<String>,
+    #[serde(rename = "thinkingLevel")]
+    pub(super) thinking_level: Option<String>,
     #[serde(rename = "stopReason", alias = "stop_reason")]
     pub(super) stop_reason: Option<String>,
     #[serde(rename = "errorMessage")]

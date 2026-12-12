@@ -619,6 +619,7 @@ pub(super) async fn execute_turn_start(
             image_paths: image_paths.clone(),
             provider: payload_optional_string(payload, "pi_provider"),
             model: payload_optional_string(payload, "model"),
+            effort: payload_optional_string(payload, "effort"),
             session_dir: payload_optional_string(payload, "session_dir").map(PathBuf::from),
             resume_thread_id: resume_provider_thread_id.clone(),
             resume_session_file: payload_optional_string(payload, "resume_session_file")
@@ -657,6 +658,7 @@ pub(super) async fn execute_turn_start(
             prompt: message,
             image_paths: image_paths.clone(),
             model: payload_optional_string(payload, "model"),
+            effort: payload_optional_string(payload, "effort"),
             profile: payload_optional_string(payload, "profile"),
             session_dir: payload_optional_string(payload, "session_dir").map(PathBuf::from),
             resume_provider_thread_id: resume_provider_thread_id.clone(),
@@ -759,6 +761,7 @@ pub(super) async fn execute_turn_start(
                 approval_policy: Some(REMOTE_CODEX_EXEC_APPROVAL_POLICY.to_string()),
                 sandbox: Some(REMOTE_CODEX_EXEC_SANDBOX.to_string()),
                 model: payload_optional_string(payload, "model"),
+                effort: payload_optional_string(payload, "effort"),
                 prompt: message,
                 image_paths: image_paths.clone(),
                 launch_actor,

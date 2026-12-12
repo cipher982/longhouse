@@ -1,6 +1,14 @@
-/* The model chip. The composer sits at the bottom of the window, so the
-   menu opens upward. It is anchored to the toolbar, not the chip, so at
-   phone width it can never run past the composer's edges. */
+/* Unified Direction B split capsule: left half picks Model, right half picks Reasoning.
+   Both stay `position: static` so their panels anchor to the composer toolbar and
+   never overflow at phone width. */
+.model-capsule {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .model-chip {
   flex: 0 1 auto;
   min-width: 0;
@@ -11,6 +19,8 @@
   align-items: center;
   gap: 6px;
   height: 30px;
+  max-width: 100%;
+  overflow: hidden;
   padding: 0 10px;
   border: 1px solid var(--color-border-primary);
   border-radius: 15px;
@@ -21,6 +31,243 @@
   list-style: none;
   cursor: pointer;
   user-select: none;
+}
+
+.model-capsule--split .model-chip > summary {
+  border-radius: 15px 0 0 15px;
+  padding-right: 9px;
+}
+
+.effort-chip {
+  flex: none;
+}
+
+.effort-chip > summary {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border-primary);
+  border-left: 0;
+  border-radius: 0 15px 15px 0;
+  background: var(--color-surface-elevated);
+  color: var(--color-brand-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+}
+
+.effort-chip > summary::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--color-border-primary);
+}
+
+.effort-chip > summary::-webkit-details-marker {
+  display: none;
+}
+
+.effort-chip > summary:hover,
+.effort-chip[open] > summary {
+  border-color: rgba(233, 185, 73, 0.45);
+  background: rgba(233, 185, 73, 0.08);
+}
+
+.effort-chip > summary:focus-visible {
+  outline: 2px solid rgba(233, 185, 73, 0.6);
+  outline-offset: 2px;
+}
+
+.effort-chip[open] .model-chip__caret {
+  transform: none;
+}
+
+.effort-chip__panel {
+  width: min(15rem, 100%);
+}
+
+.effort-chip__option {
+  min-height: 34px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.effort-chip__option-name {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-text-primary);
+}
+
+.effort-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 11px;
+  flex: none;
+}
+
+.effort-bars i {
+  display: block;
+  width: 2.5px;
+  border-radius: 1px;
+  background: rgba(138, 120, 98, 0.32);
+}
+
+.effort-bars i.is-on {
+  background: var(--color-brand-primary);
+}
+
+.effort-bars i:nth-child(1) { height: 4px; }
+.effort-bars i:nth-child(2) { height: 6px; }
+.effort-bars i:nth-child(3) { height: 8.5px; }
+.effort-bars i:nth-child(4) { height: 11px; }
+
+.model-route-pill {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  background: rgba(196, 176, 150, 0.1);
+  border: 1px solid rgba(196, 176, 150, 0.22);
+  color: var(--color-text-secondary);
+}
+
+.model-route-pill--compact {
+  height: 17px;
+  padding: 0 5px;
+  font-size: 10px;
+}
+
+.model-route-pill--bedrock {
+  background: rgba(245, 163, 59, 0.1);
+  border-color: rgba(245, 163, 59, 0.28);
+  color: #f5c37a;
+}
+
+.model-route-pill--cursor {
+  background: rgba(237, 236, 236, 0.08);
+  border-color: rgba(237, 236, 236, 0.24);
+  color: #e2e0dc;
+}
+
+.model-route-pill--google,
+.model-route-pill--vertex {
+  background: rgba(79, 135, 237, 0.12);
+  border-color: rgba(79, 135, 237, 0.32);
+  color: #9cc0ff;
+}
+
+.model-route-pill--openrouter {
+  background: rgba(168, 85, 247, 0.12);
+  border-color: rgba(168, 85, 247, 0.3);
+  color: #d4b2ff;
+}
+
+.model-chip__route-filters {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 0 10px 8px;
+}
+
+.model-chip__route-filter {
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-well);
+  color: var(--color-text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.model-chip__route-filter:hover {
+  border-color: rgba(233, 185, 73, 0.45);
+  color: var(--color-text-primary);
+}
+
+.model-chip__route-filter.is-active {
+  background: rgba(233, 185, 73, 0.16);
+  border-color: rgba(233, 185, 73, 0.55);
+  color: var(--color-brand-primary);
+}
+
+.model-chip__option-title-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.model-chip__option-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-chip__dot {
+  color: var(--color-text-muted);
+}
+
+.model-chip__default-detail {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.model-chip__default-effort {
+  font-size: 11.5px;
+  color: var(--color-brand-secondary);
+  font-weight: 500;
+  flex: none;
+}
+
+.model-chip__inline-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.model-chip__inline-effort {
+  border: 1px solid var(--color-border-primary);
+  background: var(--color-surface-well);
+  color: var(--color-text-secondary);
+  border-radius: 5px;
+  padding: 1px 7px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.model-chip__inline-effort:hover {
+  border-color: rgba(233, 185, 73, 0.5);
+  color: var(--color-text-primary);
+}
+
+.model-chip__inline-effort.is-active {
+  background: rgba(233, 185, 73, 0.2);
+  border-color: rgba(233, 185, 73, 0.65);
+  color: var(--color-brand-primary);
 }
 
 .model-chip > summary::-webkit-details-marker {

@@ -90,6 +90,25 @@ def _clean_text(value: Any, limit: int) -> str | None:
     return text[:limit] if text else None
 
 
+def _clean_effort_list(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        level = _clean_text(item, 32)
+        if level is None:
+            continue
+        low = level.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        out.append(low)
+        if len(out) >= 12:
+            break
+    return out
+
+
 def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[str, Mapping[str, Any]]:
     """Keep only well-formed model reports; an older engine sends none."""
 
@@ -99,7 +118,10 @@ def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[st
     for provider, entry in payload.items():
         if not isinstance(entry, Mapping):
             continue
-        models: list[dict[str, str | None]] = []
+        provider_key = str(provider).strip().lower()
+        if not provider_key:
+            continue
+        models: list[dict[str, Any]] = []
         seen: set[str] = set()
         raw_models = entry.get("models")
         for row in raw_models if isinstance(raw_models, list) else []:
@@ -107,7 +129,20 @@ def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[st
             if model is None or model.casefold() in seen:
                 continue
             seen.add(model.casefold())
-            models.append({"model": model, "label": _clean_text(row.get("label"), 120)})
+            item: dict[str, Any] = {
+                "model": model,
+                "label": _clean_text(row.get("label"), 120),
+            }
+            upstream = _clean_text(row.get("upstream_provider"), 64)
+            if upstream:
+                item["upstream_provider"] = upstream
+            efforts = _clean_effort_list(row.get("efforts"))
+            if efforts:
+                item["efforts"] = efforts
+            default_effort = _clean_text(row.get("default_effort"), 32)
+            if default_effort:
+                item["default_effort"] = default_effort.lower()
+            models.append(item)
             if len(models) >= MAX_REPORTED_MODELS:
                 break
         default = None
@@ -115,10 +150,17 @@ def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[st
         if isinstance(raw_default, Mapping):
             model = _clean_text(raw_default.get("model"), 255)
             label = _clean_text(raw_default.get("label"), 120)
+            upstream = _clean_text(raw_default.get("upstream_provider"), 64)
+            effort = _clean_text(raw_default.get("effort"), 32)
             if model or label:
-                default = {"model": model, "label": label}
+                default = {
+                    "model": model,
+                    "label": label,
+                    "upstream_provider": upstream,
+                    "effort": effort.lower() if effort else None,
+                }
         if models or default:
-            normalized[str(provider)] = {"default": default, "models": models}
+            normalized[provider_key] = {"default": default, "models": models}
     return normalized
 
 

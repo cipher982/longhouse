@@ -29,6 +29,8 @@ interface UseContinuationTargetOptions {
   draft: string;
   setDraft: (value: string) => void;
   selectedModel: string;
+  selectedEffort?: string | null;
+  selectedEffortExplicit?: boolean;
   isSubmitting: boolean;
   setIsSubmitting: Dispatch<SetStateAction<boolean>>;
   setError: Dispatch<SetStateAction<string | null>>;
@@ -45,6 +47,8 @@ export function useContinuationTarget({
   draft,
   setDraft,
   selectedModel,
+  selectedEffort = null,
+  selectedEffortExplicit = false,
   isSubmitting,
   setIsSubmitting,
   setError,
@@ -241,6 +245,7 @@ export function useContinuationTarget({
         message,
         client_request_id: attempt.id,
         model: selectedModel.trim() || undefined,
+        ...(selectedEffortExplicit ? { effort: selectedEffort?.trim().toLowerCase() || null } : {}),
       });
       continuationAttemptRef.current = null;
       writeStoredContinuationAttempt(null);
@@ -277,6 +282,8 @@ export function useContinuationTarget({
     queryClient,
     readStoredContinuationAttempt,
     selectedContinuationTarget,
+    selectedEffort,
+    selectedEffortExplicit,
     selectedModel,
     selectedTargetCwd,
     sessionId,

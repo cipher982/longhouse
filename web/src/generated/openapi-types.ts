@@ -3646,6 +3646,8 @@ export interface components {
             client_request_id: string;
             /** Model */
             model?: string | null;
+            /** Effort */
+            effort?: string | null;
             /** Attachments */
             attachments: string[];
         };
@@ -3854,6 +3856,8 @@ export interface components {
             display_name?: string | null;
             /** Model */
             model?: string | null;
+            /** Effort */
+            effort?: string | null;
             /**
              * Launch Surface
              * @default api
@@ -3897,6 +3901,8 @@ export interface components {
             client_request_id: string;
             /** Model */
             model?: string | null;
+            /** Effort */
+            effort?: string | null;
         };
         /** ConsoleTurnCreateResponse */
         ConsoleTurnCreateResponse: {
@@ -5134,6 +5140,28 @@ export interface components {
              * @description When Longhouse last saw it run, if it has.
              */
             last_used_at?: string | null;
+            /**
+             * Upstream Provider
+             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter').
+             */
+            upstream_provider?: string | null;
+            /**
+             * Efforts
+             * @description Ordered reasoning effort levels supported by this model.
+             */
+            efforts?: string[];
+            /**
+             * Default Effort
+             * @description Default reasoning effort level for this model when known.
+             */
+            default_effort?: string | null;
+            /**
+             * Effort Variants
+             * @description For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id.
+             */
+            effort_variants?: {
+                [key: string]: string;
+            } | null;
         };
         /** MachineModelDefault */
         MachineModelDefault: {
@@ -5147,6 +5175,16 @@ export interface components {
              * @description What the CLI runs when Longhouse sends no model.
              */
             label: string;
+            /**
+             * Upstream Provider
+             * @description Upstream LLM/billing route of the configured default, when meaningful.
+             */
+            upstream_provider?: string | null;
+            /**
+             * Effort
+             * @description Configured default reasoning effort, when the CLI names one.
+             */
+            effort?: string | null;
         };
         /** MachineModelsResponse */
         MachineModelsResponse: {
@@ -5228,8 +5266,24 @@ export interface components {
              * @description Provider CLI the models are for.
              */
             provider: string;
+            /**
+             * Multi Provider
+             * @description True for harnesses that route across multiple upstream LLM providers (omp, pi, opencode).
+             * @default false
+             */
+            multi_provider: boolean;
             /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
             default?: components["schemas"]["MachineModelDefault"] | null;
+            /**
+             * Default Efforts
+             * @description Fallback reasoning effort levels supported by this harness (used for custom/unlisted models).
+             */
+            default_efforts?: string[];
+            /**
+             * Default Effort
+             * @description Default reasoning effort for this harness when not overridden per model.
+             */
+            default_effort?: string | null;
             /**
              * Models
              * @description Machine rows in provider order, then history rows newest first.
@@ -7073,6 +7127,8 @@ export interface components {
             client_request_id: string;
             /** Model */
             model?: string | null;
+            /** Effort */
+            effort?: string | null;
             /** Display Name */
             display_name?: string | null;
             /**
@@ -7581,6 +7637,8 @@ export interface components {
             report_id?: string | null;
             /** Model */
             model?: string | null;
+            /** Effort */
+            effort?: string | null;
             /**
              * Async Accept
              * @description Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.
@@ -10493,6 +10551,16 @@ export interface components {
              * @description Model id the provider reported
              */
             model?: string | null;
+            /**
+             * Model Label
+             * @description Clean formatted model display name (without route or effort)
+             */
+            model_label?: string | null;
+            /**
+             * Upstream Provider
+             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter')
+             */
+            upstream_provider?: string | null;
             /**
              * Effort
              * @description Reasoning effort the provider reported

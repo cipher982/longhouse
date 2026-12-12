@@ -88,6 +88,7 @@
 }
 
 .launch-chip,
+.new-session__chips .model-capsule,
 .new-session__chips .model-chip {
   position: relative;
   min-width: 0;
@@ -484,11 +485,16 @@ button.launch-machine-row:focus-visible {
   box-shadow: none;
 }
 
-/* The model chip keeps its own upward menu; here it is anchored to the chip,
-   so give it the other menus' width instead of the chip's. */
+/* The model chip keeps its own upward menu; here it is anchored to the capsule,
+   so give it the other menus' width and keep it clear of the app bar at 720p. */
 .new-session__chips .model-chip__panel {
   width: min(22rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(26rem, 48vh);
+  max-height: min(21rem, 42vh);
+}
+
+.new-session__chips .effort-chip__panel {
+  width: min(15rem, calc(100vw - 2 * var(--space-4)));
+  max-height: min(15rem, 29vh);
 }
 
 .new-session__start {
@@ -591,12 +597,14 @@ button.launch-machine-row:focus-visible {
   }
 
   .launch-chip,
+  .new-session__chips .model-capsule,
   .new-session__chips .model-chip {
     position: static;
   }
 
   .launch-chip__panel,
-  .new-session__chips .model-chip__panel {
+  .new-session__chips .model-chip__panel,
+  .new-session__chips .effort-chip__panel {
     width: 100%;
   }
 }

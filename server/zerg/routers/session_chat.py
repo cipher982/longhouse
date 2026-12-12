@@ -252,6 +252,7 @@ class SessionContinuationCreateRequest(BaseModel):
     message: str = Field(..., min_length=1)
     client_request_id: str = Field(..., min_length=1)
     model: str | None = None
+    effort: str | None = None
     display_name: str | None = None
     launch_surface: str = "web"
 
@@ -503,6 +504,7 @@ class SessionInputRequest(BaseModel):
         description="Optional immutable bug report to stage before a Console turn",
     )
     model: str | None = None
+    effort: str | None = None
     async_accept: bool = Field(
         False,
         description=(
@@ -1725,6 +1727,13 @@ async def create_session_continuation_endpoint(
                 continue
         if parsed_ancestors:
             ancestor_uuids = parsed_ancestors
+    effort_specified = "effort" in body.model_fields_set
+    resolved_effort: str | None = None
+    if effort_specified:
+        try:
+            resolved_effort = resolve_console_effort(provider, body.effort, allow_clear=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     try:
         created = await create_continuation_with_first_turn(
             owner_id=owner_id,
@@ -1746,6 +1755,8 @@ async def create_session_continuation_endpoint(
             message=body.message,
             client_request_id=body.client_request_id,
             model=body.model,
+            effort=resolved_effort,
+            effort_specified=effort_specified,
             display_name=body.display_name,
             launch_surface=body.launch_surface,
         )
@@ -3152,8 +3163,28 @@ async def _enqueue_console_turn_input(
     }
     if uploads is not None:
         enqueue_kwargs.update(attachments=stored_refs, attachments_digest=uploads.console_digest, receipt_id=group_id)
-    if body.model is not None:
-        enqueue_kwargs["model"] = body.model
+    if "model" in body.model_fields_set:
+        enqueue_kwargs["model"] = (body.model or "").strip() or None
+    elif body.model is not None:
+        enqueue_kwargs["model"] = body.model.strip() or None
+    if "effort" in body.model_fields_set or body.effort is not None:
+        try:
+            enqueue_kwargs["effort"] = resolve_console_effort(
+                str(source_session.provider or ""),
+                body.effort,
+                allow_clear=True,
+            )
+        except ValueError as exc:
+            await discard_group()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_input_error_detail(
+                    "invalid_effort",
+                    str(exc),
+                    disposition="rejected",
+                    client_request_id=client_request_id,
+                ),
+            ) from exc
     if body.async_accept:
         enqueue_kwargs["async_accept"] = True
     try:

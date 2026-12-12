@@ -52,6 +52,7 @@ pub struct PiPrintRunConfig {
     /// the caller explicitly selected one.
     pub provider: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     /// Where Pi writes its native session JSONL. When absent, Pi's native
     /// `PI_CODING_AGENT_DIR`/default root is used by `prepare_session`.
     pub session_dir: Option<PathBuf>,
@@ -164,7 +165,12 @@ pub async fn start_pi_print_turn(config: PiPrintRunConfig) -> Result<PiPrintRunS
     let stderr_file = private_output_file(&stderr_path)?;
     let runtime_events_outbox_dir = crate::config::get_agent_runtime_events_outbox_dir()?;
 
-    let args = build_pi_args(config.provider.as_deref(), config.model.as_deref(), &target);
+    let args = build_pi_args(
+        config.provider.as_deref(),
+        config.model.as_deref(),
+        config.effort.as_deref(),
+        &target,
+    );
     // RPC mode reads commands from stdin. Pi opens this FIFO read-write itself,
     // so it never sees EOF: the turn survives a Machine Agent restart exactly
     // as the print-mode turn did, and a steer can be written at any time.
@@ -921,18 +927,66 @@ async fn settle_recovered_dead_claim(
     });
 }
 
+fn split_pi_provider_prefix(model: &str) -> Option<(&str, &str)> {
+    let (prefix, rest) = model.split_once('/')?;
+    let p = prefix.trim();
+    let r = rest.trim();
+    if p.is_empty() || r.is_empty() {
+        return None;
+    }
+    let is_known_provider = matches!(
+        p.to_ascii_lowercase().as_str(),
+        "openrouter"
+            | "anthropic"
+            | "openai"
+            | "google"
+            | "vertex"
+            | "google-vertex"
+            | "amazon-bedrock"
+            | "bedrock"
+            | "cursor"
+            | "opencode-go"
+            | "groq"
+            | "xai"
+            | "mistral"
+            | "together"
+            | "fireworks"
+            | "ollama"
+            | "github-copilot"
+    );
+    if is_known_provider {
+        Some((p, r))
+    } else {
+        None
+    }
+}
+
 fn build_pi_args(
     provider: Option<&str>,
     model: Option<&str>,
+    effort: Option<&str>,
     target: &crate::pi_session::PiSessionTarget,
 ) -> Vec<String> {
     // The prompt and any images go over stdin as an RPC `prompt` command.
     let mut args = vec!["--mode".to_string(), "rpc".to_string()];
-    if let Some(provider) = provider.map(str::trim).filter(|value| !value.is_empty()) {
+    let explicit_provider = provider.map(str::trim).filter(|value| !value.is_empty());
+    let raw_model = model.map(str::trim).filter(|value| !value.is_empty());
+    let (resolved_provider, resolved_model) = match (explicit_provider, raw_model) {
+        (Some(p), m) => (Some(p), m),
+        (None, Some(m)) => match split_pi_provider_prefix(m) {
+            Some((p, rest)) => (Some(p), Some(rest)),
+            None => (None, Some(m)),
+        },
+        (None, None) => (None, None),
+    };
+    if let Some(provider) = resolved_provider {
         args.extend(["--provider".to_string(), provider.to_string()]);
     }
-    if let Some(model) = model.map(str::trim).filter(|value| !value.is_empty()) {
+    if let Some(model) = resolved_model {
         args.extend(["--model".to_string(), model.to_string()]);
+    }
+    if let Some(effort) = effort.map(str::trim).filter(|value| !value.is_empty()) {
+        args.extend(["--thinking".to_string(), effort.to_ascii_lowercase()]);
     }
     args.extend([
         "--session-dir".to_string(),
@@ -1714,9 +1768,21 @@ mod tests {
             session_dir: PathBuf::from("/sessions"),
             session_file: None,
         };
-        let args = build_pi_args(None, None, &target);
+        let args = build_pi_args(None, None, None, &target);
         assert_eq!(&args[..2], ["--mode", "rpc"]);
         assert!(!args.iter().any(|arg| arg == "-p" || arg.starts_with('@')));
+
+        let routed = build_pi_args(
+            None,
+            Some("openrouter/deepseek/deepseek-v4-flash"),
+            Some("high"),
+            &target,
+        );
+        assert!(routed.windows(2).any(|w| w == ["--provider", "openrouter"]));
+        assert!(routed
+            .windows(2)
+            .any(|w| w == ["--model", "deepseek/deepseek-v4-flash"]));
+        assert!(routed.windows(2).any(|w| w == ["--thinking", "high"]));
 
         let temp = tempfile::tempdir().unwrap();
         let image = temp.path().join("a.png");
@@ -2082,6 +2148,7 @@ if args[:2] == ["--mode", "rpc"]:
             image_paths: Vec::new(),
             provider: Some("openrouter".to_string()),
             model: Some("deepseek/deepseek-v4-flash-latest".to_string()),
+            effort: None,
             session_dir: Some(cwd.join("pi-sessions")),
             resume_thread_id: None,
             resume_session_file: None,
