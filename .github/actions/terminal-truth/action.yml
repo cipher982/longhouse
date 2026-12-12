@@ -177,6 +177,22 @@ runs:
         echo "TT_FAULT_ENGINE=$fault_engine" >> "$GITHUB_ENV"
         echo "TT_FAULT_CLI=$fault_cli" >> "$GITHUB_ENV"
 
+    # Every scratch host's catalogd and searchd supervisors run the Rust runtime-host daemons (since the 2026-12-12
+    # cutover; without them no host answered /api/health). The harness strips LONGHOUSE_* from a host's environment,
+    # so the binaries reach it through PATH. Cargo locks the cached target directory against a concurrent build.
+    - name: Build runtime-host daemons
+      shell: bash
+      run: |
+        set -euo pipefail
+        target="$TT_CACHE/runtime-host-target"
+        (cd runtime-host && CARGO_TARGET_DIR="$target" cargo build --locked --profile ci \
+          --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime)
+        # Copied out, so a later build into the shared cache never swaps a binary under this run's hosts.
+        bin_dir="$RUNNER_TEMP/runtime-host-bin"
+        mkdir -p "$bin_dir"
+        for bin in catalogd searchd runtime; do install -m 0755 "$target/ci/longhouse-$bin" "$bin_dir/"; done
+        echo "$bin_dir" >> "$GITHUB_PATH"
+
     # Exactly the versions in scripts/ci/terminal-truth-providers.toml, in job-owned paths, installed with an
     # empty credential environment and a disposable HOME, or unpacked from the archive of that same install.
     # The path is fixed because it is part of the archive's key. `verify` fails the job if any binary reports a

@@ -162,6 +162,9 @@ QA_DB_PATH="${QA_HOME}/.longhouse/qa.db"
 rm -rf "$QA_HOME"
 mkdir -p "$(dirname "$QA_DB_PATH")"
 
+# The server's catalogd and searchd supervisors run the Rust binaries.
+(cd "$WORKDIR" && make --no-print-directory ensure-runtime-host-test-bins)
+
 echo "🚀 Starting Longhouse at ${BASE_URL}"
 (
   cd "$WORKDIR/server"
