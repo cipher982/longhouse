@@ -80,13 +80,9 @@ def _provider_models(
             raw_upstream=raw_upstream,
             raw_effort=raw_effort,
         )
-        # Preserve an explicit human display name from the machine when it is
-        # not a raw config path like "cursor/gemini-4-neon:high".
-        label = (
-            raw_label
-            if raw_label and "/" not in raw_label and ":" not in raw_label and "(" not in raw_label
-            else (parsed.display_name or raw_label or raw_model)
-        )
+        # Surface the raw model id directly (minus only the route prefix shown
+        # in the route pill); fall back to raw_label only when no model id exists.
+        label = parsed.display_name or raw_model or raw_label
         default_effort = (
             filter_efforts_for_harness(provider, [parsed.effort])[0]
             if parsed.effort and filter_efforts_for_harness(provider, [parsed.effort])
@@ -119,12 +115,7 @@ def _provider_models(
             raw_upstream=row.get("upstream_provider"),
             raw_effort=row.get("default_effort"),
         )
-        raw_label = row.get("label")
-        label = (
-            raw_label
-            if isinstance(raw_label, str) and raw_label.strip() and "/" not in raw_label and ":" not in raw_label
-            else (parsed.display_name or wire_model)
-        )
+        label = parsed.display_name or wire_model
         row_efforts = filter_efforts_for_harness(provider, row.get("efforts") or []) or list(harness_efforts)
         raw_default_effort = (row.get("default_effort") or "").strip().lower() or None
         row_default_effort = raw_default_effort or (default.effort if default and default.effort else None) or harness_default_effort

@@ -626,11 +626,7 @@ def usage_latest(facts: list[dict[str, Any]], *, provider: str | None = None) ->
 
 
 def short_model_name(raw: str | None) -> str | None:
-    """'claude-fable-5-1' → 'fable 5.1', 'deepseek/deepseek-v4.1-flash' → 'deepseek v4.1 flash'.
-
-    Delegates to ``model_identity.short_model_name`` so Bedrock prefixes,
-    router paths, and ``:effort`` suffixes are handled uniformly everywhere.
-    """
+    """Return the raw model id verbatim, stripping only an inline effort suffix."""
     return _canonical_short_model_name(raw)
 
 

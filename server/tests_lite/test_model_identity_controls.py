@@ -26,18 +26,18 @@ from zerg.services.model_identity import short_model_name
 from zerg.services.session_provider_facts import usage_latest
 
 
-def test_parse_model_ref_strips_bedrock_prefixes_and_preserves_route():
+def test_parse_model_ref_preserves_raw_ids_and_extracts_route():
     sol = parse_model_ref("omp", "global.openai.gpt-6.2-sol", raw_upstream="amazon-bedrock")
-    assert sol.display_name == "gpt 6.2 sol"
+    assert sol.display_name == "global.openai.gpt-6.2-sol"
     assert sol.display_route == "bedrock"
     assert sol.wire_model == "amazon-bedrock/global.openai.gpt-6.2-sol"
 
     ergo = parse_model_ref("omp", "global.amazon.ergo-1.0")
-    assert ergo.display_name == "ergo 1.0"
+    assert ergo.display_name == "global.amazon.ergo-1.0"
     assert ergo.display_route == "bedrock"
 
     neon = parse_model_ref("omp", "cursor/gemini-4-neon:high")
-    assert neon.display_name == "gemini 4 neon"
+    assert neon.display_name == "gemini-4-neon"
     assert neon.display_route == "cursor"
     assert neon.effort == "high"
     assert neon.wire_model == "cursor/gemini-4-neon"
@@ -45,24 +45,24 @@ def test_parse_model_ref_strips_bedrock_prefixes_and_preserves_route():
 
 def test_single_upstream_harnesses_hide_redundant_route_except_bedrock_claude():
     codex = parse_model_ref("codex", "gpt-6.2-astra", raw_upstream="openai", raw_effort="xhigh")
-    assert codex.display_name == "gpt 6.2 astra"
+    assert codex.display_name == "gpt-6.2-astra"
     assert codex.display_route is None
     assert codex.effort == "xhigh"
 
     claude_native = parse_model_ref("claude", "claude-opus-5-5", raw_upstream="anthropic", raw_effort="high")
-    assert claude_native.display_name == "opus 5.5"
+    assert claude_native.display_name == "claude-opus-5-5"
     assert claude_native.display_route is None
 
     claude_bedrock = parse_model_ref("claude", "us.anthropic.claude-opus-5-5")
-    assert claude_bedrock.display_name == "opus 5.5"
+    assert claude_bedrock.display_name == "us.anthropic.claude-opus-5-5"
     assert claude_bedrock.display_route == "bedrock"
 
 
-def test_short_model_name_handles_bedrock_colon_effort_and_1m():
-    assert short_model_name("global.openai.gpt-6.2-sol") == "gpt 6.2 sol"
-    assert short_model_name("cursor/gemini-4-neon:high") == "gemini 4 neon"
-    assert short_model_name("claude-opus-4-6[1m]") == "opus 4.6 (1m)"
-    assert short_model_name("Gemini 4 Neon (High)") == "gemini 4 neon"
+def test_short_model_name_keeps_raw_ids_and_strips_only_inline_effort():
+    assert short_model_name("global.openai.gpt-6.2-sol") == "global.openai.gpt-6.2-sol"
+    assert short_model_name("cursor/gemini-4-neon:high") == "cursor/gemini-4-neon"
+    assert short_model_name("claude-opus-4-6[1m]") == "claude-opus-4-6[1m]"
+    assert short_model_name("Gemini 4 Neon (High)") == "Gemini 4 Neon"
 
 
 def test_group_variant_model_rows_merges_cursor_and_antigravity_siblings():
@@ -75,7 +75,7 @@ def test_group_variant_model_rows_merges_cursor_and_antigravity_siblings():
     grouped = group_variant_model_rows("antigravity", rows)
     assert len(grouped) == 2
     neon = grouped[0]
-    assert neon["label"] == "gemini 4 neon"
+    assert neon["label"] == "gemini-4-neon"
     assert neon["efforts"] == ["low", "high"]
     assert neon["default_effort"] == "high"
     assert neon["effort_variants"] == {"low": "gemini-4-neon-low", "high": "gemini-4-neon-high"}
@@ -103,10 +103,10 @@ def test_usage_latest_projects_structured_model_label_and_route_for_omp():
     ]
     latest = usage_latest(facts, provider="omp")
     assert latest is not None
-    assert latest["model_label"] == "gpt 6.2 sol"
+    assert latest["model_label"] == "global.openai.gpt-6.2-sol"
     assert latest["upstream_provider"] == "bedrock"
     assert latest["effort"] == "high"
-    assert latest["label"] == "gpt 6.2 sol · bedrock · high · 248k ctx"
+    assert latest["label"] == "global.openai.gpt-6.2-sol · bedrock · high · 248k ctx"
 
 
 def test_normalized_provider_models_preserves_efforts_and_upstream():
@@ -269,19 +269,20 @@ def test_effort_contract_matches_web_and_accepts_codex_ultra_and_opencode():
 
 
 def test_openrouter_nested_model_and_claude_bedrock_vertex_routes():
-    # OpenRouter model with vendor slash keeps explicit openrouter route (M1).
+    # OpenRouter model with vendor slash keeps explicit openrouter route (M1) and full vendor/model id.
     or_ref = parse_model_ref("pi", "deepseek/deepseek-v4", raw_upstream="openrouter")
     assert or_ref.display_route == "openrouter"
     assert or_ref.wire_model == "openrouter/deepseek/deepseek-v4"
-    assert or_ref.display_name == "deepseek v4"
+    assert or_ref.display_name == "deepseek/deepseek-v4"
 
-    # Claude on Bedrock (unprefixed) and Vertex (@YYYYMMDD) surface route (M4).
+    # Claude on Bedrock (unprefixed) and Vertex (@YYYYMMDD) surface route (M4) with full raw id.
     bedrock_claude = parse_model_ref("claude", "anthropic.claude-opus-5-5")
     assert bedrock_claude.display_route == "bedrock"
-    assert bedrock_claude.display_name == "opus 5.5"
+    assert bedrock_claude.display_name == "anthropic.claude-opus-5-5"
 
     vertex_claude = parse_model_ref("claude", "claude-sonnet-4@20250514")
     assert vertex_claude.display_route == "vertex"
+    assert vertex_claude.display_name == "claude-sonnet-4@20250514"
 
 
 def test_machine_models_preserves_effort_only_default_and_clamps_efforts():

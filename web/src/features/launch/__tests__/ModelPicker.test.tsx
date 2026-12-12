@@ -121,7 +121,7 @@ describe("ModelPicker", () => {
           multi_provider: true,
           default: {
             model: "cursor/gemini-4-neon",
-            label: "gemini 4 neon",
+            label: "gemini-4-neon",
             upstream_provider: "cursor",
             effort: "high",
           },
@@ -133,7 +133,7 @@ describe("ModelPicker", () => {
               device_id: "cinder",
               last_used_at: null,
               model: "amazon-bedrock/global.openai.gpt-6.2-sol",
-              label: "gpt 6.2 sol",
+              label: "global.openai.gpt-6.2-sol",
               upstream_provider: "bedrock",
               efforts: ["low", "medium", "high", "xhigh"],
               default_effort: "high",
@@ -143,7 +143,7 @@ describe("ModelPicker", () => {
               device_id: "cinder",
               last_used_at: null,
               model: "cursor/gemini-4-neon",
-              label: "gemini 4 neon",
+              label: "gemini-4-neon",
               upstream_provider: "cursor",
               efforts: ["low", "medium", "high"],
               default_effort: "high",
@@ -168,8 +168,8 @@ describe("ModelPicker", () => {
     const cursorFilter = await within(picker).findByRole("button", { name: "cursor" });
     await user.click(cursorFilter);
     const listbox = within(picker).getByRole("listbox", { name: "Models" });
-    expect(within(listbox).queryByText("gpt 6.2 sol")).toBeNull();
-    expect(within(listbox).getByText("gemini 4 neon")).toBeInTheDocument();
+    expect(within(listbox).queryByText("global.openai.gpt-6.2-sol")).toBeNull();
+    expect(within(listbox).getByText("gemini-4-neon")).toBeInTheDocument();
 
     // Clicking an inline effort pill selects both model and effort in one click.
     await user.click(within(listbox).getByRole("button", { name: "low" }));

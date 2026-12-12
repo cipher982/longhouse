@@ -387,6 +387,16 @@ export default function ModelPicker({
       : row.model.toLowerCase() === selectedModel.toLowerCase();
     const ranOn = option.group === "history" && row.device_id !== deviceId ? machineLabel(row.device_id) : null;
     const rowEfforts = onEffortChange ? (row.efforts ?? []) : [];
+    const titleText = row.label || row.model;
+    const showWireSubtitle = row.model !== titleText;
+    const rowDetail =
+      showWireSubtitle || ranOn ? (
+        <>
+          {showWireSubtitle ? <code>{row.model}</code> : null}
+          {showWireSubtitle && ranOn ? " · " : ""}
+          {ranOn ? `on ${ranOn}` : null}
+        </>
+      ) : null;
     return (
       <OptionRow
         key={option.key}
@@ -394,16 +404,11 @@ export default function ModelPicker({
         selected={isRowSelected}
         name={
           <span className="model-chip__option-title-line">
-            <span className="model-chip__option-title-text">{row.label || row.model}</span>
+            <span className="model-chip__option-title-text">{titleText}</span>
             {row.upstream_provider ? <RoutePill route={row.upstream_provider} /> : null}
           </span>
         }
-        detail={
-          <>
-            <code>{row.model}</code>
-            {ranOn ? ` · on ${ranOn}` : ""}
-          </>
-        }
+        detail={rowDetail}
         inlineEfforts={
           rowEfforts.length > 0 ? (
             <div className="model-chip__inline-efforts" role="group" aria-label={`Reasoning levels for ${row.label || row.model}`}>
@@ -746,7 +751,7 @@ function OptionRow({
     >
       <span className="model-chip__option-copy">
         <span className="model-chip__option-name">{name}</span>
-        <small>{detail}</small>
+        {detail ? <small>{detail}</small> : null}
         {inlineEfforts}
       </span>
       {trailing ? <span className="model-chip__option-when">{trailing}</span> : null}

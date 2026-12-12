@@ -118,9 +118,6 @@ _VARIANT_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Context tier tags like "[1m]" or ":1m" or "-1m" that should not be mistaken for effort.
-_CONTEXT_1M_RE = re.compile(r"(?:\[1m\]|(?::|-)1m)$", re.IGNORECASE)
-
 
 @dataclass(frozen=True)
 class ParsedModelRef:
@@ -211,46 +208,18 @@ def split_variant_effort(raw: str) -> tuple[str, str | None]:
 
 
 def short_model_name(raw: str | None) -> str | None:
-    """Format a raw model id into a concise display label.
+    """Return the raw model id verbatim, stripping only an inline effort suffix.
 
-    Examples:
-    - 'claude-fable-5-1' -> 'fable 5.1'
-    - 'deepseek/deepseek-v4.1-flash' -> 'deepseek v4.1 flash'
-    - 'openrouter/z-ai/glm-5.3-flash' -> 'glm 5.3 flash'
-    - 'amazon-bedrock/global.openai.gpt-6.2-sol' -> 'gpt 6.2 sol'
-    - 'global.amazon.ergo-1.0' -> 'ergo 1.0'
-    - 'cursor/gemini-4-neon:high' -> 'gemini 4 neon'
-    - 'Gemini 4 Neon (High)' -> 'gemini 4 neon'
+    We intentionally keep Bedrock prefixes ('global.openai.', 'us.anthropic.'),
+    OpenRouter vendor prefixes ('deepseek/', 'z-ai/'), 'claude-', hyphens, and
+    context tags ('[1m]') intact so no routing/profile information is hidden.
     """
     text = (raw or "").strip()
     if not text:
         return None
     text, _ = _strip_colon_effort(text)
     text, _ = _strip_paren_effort(text)
-    has_1m = bool(_CONTEXT_1M_RE.search(text))
-    if has_1m:
-        text = _CONTEXT_1M_RE.sub("", text).strip()
-
-    # Strip router/provider slash prefixes, keeping the leaf slug.
-    leaf = text.lower().rsplit("/", 1)[-1].strip()
-    # Strip Bedrock cross-region dotted prefixes (global.openai., us.anthropic., global.amazon.).
-    leaf = _BEDROCK_PREFIX_RE.sub("", leaf)
-    leaf = leaf.removeprefix("claude-")
-    if not leaf:
-        return None
-
-    out: list[str] = []
-    for index, char in enumerate(leaf):
-        if char != "-":
-            out.append(char)
-            continue
-        previous = leaf[index - 1] if index > 0 else " "
-        following = leaf[index + 1] if index + 1 < len(leaf) else " "
-        out.append("." if previous.isdigit() and following.isdigit() else " ")
-    formatted = " ".join("".join(out).split())
-    if has_1m and formatted:
-        return f"{formatted} (1m)"
-    return formatted or None
+    return text.strip() or None
 
 
 def parse_model_ref(
@@ -310,7 +279,8 @@ def parse_model_ref(
         ):
             wire_model = f"{raw_prefix}/{wire_model}"
 
-    base_for_name = variant_base if variant_effort else model_without_route
+    visible_model = model_without_route if display_route else stripped
+    base_for_name = variant_base if variant_effort else visible_model
     display_name = short_model_name(base_for_name) or short_model_name(raw) or raw
 
     return ParsedModelRef(
@@ -417,7 +387,7 @@ def group_variant_model_rows(harness: str | None, rows: list[dict[str, Any]]) ->
         canonical_wire = variants.get(default_effort) or str(entries[0][2]["model"])
         first_index_to_merged[first_idx] = {
             "model": canonical_wire,
-            "label": short_model_name(base_slug) or base_slug,
+            "label": base_slug,
             "source": source,
             "device_id": device_id,
             "last_used_at": latest_used,
