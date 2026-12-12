@@ -1084,7 +1084,10 @@ async def _sweep(
             for session_id in [key for key, until in backoff.items() if until <= now]:
                 del backoff[session_id]
             listed = (
-                await catalog.call("render.shadow.candidates.v2", {"limit": SWEEP_BATCH + len(backoff), "revision": worker.revision})
+                await catalog.call(
+                    "render.shadow.candidates.v2",
+                    {"limit": min(100, SWEEP_BATCH + len(backoff)), "revision": worker.revision},
+                )
             ).get("sessions") or []
             candidates = [candidate for candidate in listed if str(candidate["session_id"]) not in backoff][:SWEEP_BATCH]
             for candidate in candidates:

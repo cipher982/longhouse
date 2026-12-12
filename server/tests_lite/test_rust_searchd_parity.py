@@ -209,6 +209,12 @@ async def test_rust_searchd_reads_python_written_db_with_exact_parity(tmp_path: 
         py_search = await py_client.call("search.query.v2", search_req)
         py_dense = await py_client.call("search.embedding.query.v2", dense_req)
         py_cov = await py_client.call("search.coverage.v2", {"owner_id": "1"})
+        hashes_req = {
+            "session_id": sid,
+            "model": ACTIVE_EMBEDDING_MODEL,
+            "dims": ACTIVE_EMBEDDING_DIMS,
+        }
+        py_hashes = await py_client.call("search.embedding.hashes.v2", hashes_req)
     finally:
         await py_client.close()
         py_proc.terminate()
@@ -278,6 +284,12 @@ async def test_rust_searchd_reads_python_written_db_with_exact_parity(tmp_path: 
             },
         )
         assert rs_reuse == {"reused": {obj_id: 2}, "missing": [], "removed": 0}
+
+        # Validate embedding.hashes.v2 parity (must return published_generation_id and published_revision)
+        rs_hashes = await rs_client.call("search.embedding.hashes.v2", hashes_req)
+        assert rs_hashes == {k: v for k, v in py_hashes.items() if k != "timing"}
+        assert rs_hashes["published_generation_id"] == gen_id
+        assert rs_hashes["published_revision"] == "1"
 
         # Validate embedding.source.v2 contract (records + next_cursor + revision + provider)
         rs_src = await rs_client.call(

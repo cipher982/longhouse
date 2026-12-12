@@ -146,12 +146,29 @@ async def test_rust_reader_exact_parity_across_all_16_methods(root):
             rs_answer = await reader_client.call(method, params)
             assert _strip_volatile(rs_answer) == _strip_volatile(py_answer), f"parity mismatch on {method}"
 
+        # Seed a legacy media ref with NULL envelope_id so map_rebuild_media_row exercises nullable envelope_id.
+        import sqlite3 as _sqlite3
+
+        with _sqlite3.connect(str(database)) as _conn:
+            _conn.execute(
+                "INSERT INTO media_objects (media_hash, state, mime_type, byte_size, object_path, commit_seq, observed_at, created_at, updated_at) "
+                "VALUES ('a' || hex(zeroblob(31)), 'present', 'image/png', 10, 'media/aa/a.png', 1, '2026-12-12 00:00:00', '2026-12-12 00:00:00', '2026-12-12 00:00:00')"
+            )
+            _conn.execute(
+                "INSERT INTO session_media_refs (session_id, media_hash, envelope_id, ref_key, state, commit_seq, created_at) "
+                "VALUES (?, 'a' || hex(zeroblob(31)), NULL, 'legacy:0', 'active', 1, '2026-12-12 00:00:00')",
+                (str(session.session_id),),
+            )
+            _conn.commit()
+
         # Exercise all 5 rebuild_inputs.page.v2 sections
         for section in ("raw_objects", "facts", "render_objects", "media", "checked"):
             page_params = {"session_id": str(session.session_id), "section": section, "after": None, "limit": 2}
             py_page = await writer_client.call("storage.session.rebuild_inputs.page.v2", page_params)
             rs_page = await reader_client.call("storage.session.rebuild_inputs.page.v2", page_params)
             assert rs_page == py_page, f"parity mismatch on rebuild page section={section}"
+            if section == "media":
+                assert len(rs_page["rows"]) == 1 and rs_page["rows"][0]["envelope_id"] is None
 
         # Write methods must be rejected with unknown_method on reader.sock
         with pytest.raises(CatalogRemoteError) as exc_info:

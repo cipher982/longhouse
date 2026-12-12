@@ -1079,11 +1079,20 @@ impl SearchStore {
             let (ord, h) = row?;
             hashes.insert(ord.to_string(), Value::String(h));
         }
+        let published: Option<(String, i64)> = self
+            .conn
+            .prepare_cached(
+                "SELECT generation_id, desired_revision
+                 FROM sessions
+                 WHERE session_id = ?1 AND generation_id != ''",
+            )?
+            .query_row(params![session_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(StoreError::from_sqlite)?;
         Ok(json!({
-            "session_id": session_id,
-            "model": model,
-            "dims": dims,
             "hashes": hashes,
+            "published_generation_id": published.as_ref().map(|(g, _)| g.as_str()),
+            "published_revision": published.as_ref().map(|(_, r)| r.to_string()),
         }))
     }
 

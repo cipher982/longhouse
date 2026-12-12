@@ -1939,7 +1939,7 @@ fn map_rebuild_render_candidate(
 fn map_rebuild_media_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(json!({
         "id": row.get::<_, i64>(0)?,
-        "envelope_id": row.get::<_, String>(1)?,
+        "envelope_id": row.get::<_, Option<String>>(1)?,
         "media_hash": row.get::<_, String>(2)?,
         "ref_key": row.get::<_, String>(3)?,
         "object_path": row.get::<_, Option<String>>(4)?,
