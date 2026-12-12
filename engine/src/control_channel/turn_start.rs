@@ -585,6 +585,7 @@ pub(super) async fn execute_turn_start(
             image_paths: image_paths.clone(),
             resume_provider_thread_id,
             model: payload_optional_string(payload, "model"),
+            effort: payload_optional_string(payload, "effort"),
             machine_name: config.machine_name.clone(),
             local_db_path,
         })

@@ -340,6 +340,7 @@ export function SessionChat({
     isSubmitting,
     setIsSubmitting,
     onSelectedModelChange: handleSelectedModelChange,
+    onSelectedEffortChange: handleSelectedEffortChange,
     setDraft,
     restoreAttachments: composerAttachments.restore,
     setEditingPendingId,

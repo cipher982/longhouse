@@ -74,6 +74,7 @@ pub struct OpenCodeRunConfig {
     pub image_paths: Vec<PathBuf>,
     pub resume_provider_thread_id: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub machine_name: String,
     pub local_db_path: Option<PathBuf>,
 }
@@ -399,6 +400,9 @@ fn prompt_body(config: &OpenCodeRunConfig) -> Result<Value> {
         .and_then(model_ref)
     {
         body["model"] = model;
+    }
+    if let Some(variant) = normalized_optional(&config.effort) {
+        body["variant"] = json!(variant);
     }
     Ok(body)
 }
@@ -1343,6 +1347,9 @@ async fn submit_console_prompt(
                 normalized_optional(&config.model).filter(|m| model_ref(m).is_some())
             {
                 body["model"] = json!(model);
+            }
+            if let Some(variant) = normalized_optional(&config.effort) {
+                body["variant"] = json!(variant);
             }
             // The route answers once the turn is over; the turn is observed
             // like any other, so the request runs in the background.
@@ -3311,6 +3318,7 @@ mod tests {
             image_paths: Vec::new(),
             resume_provider_thread_id: None,
             model: Some("openrouter/deepseek/deepseek-v4.1-flash".into()),
+            effort: Some("high".into()),
             machine_name: "m".into(),
             local_db_path: None,
         };
@@ -3318,6 +3326,7 @@ mod tests {
         assert_eq!(body["parts"][0]["type"], "text");
         assert_eq!(body["parts"][0]["text"], "hello");
         assert_eq!(body["model"]["providerID"], "openrouter");
+        assert_eq!(body["variant"], "high");
         // A re-posted id appends to the stored message, so none is ever sent.
         assert!(body.get("messageID").is_none());
     }
@@ -3795,6 +3804,7 @@ mod tests {
                 image_paths: Vec::new(),
                 resume_provider_thread_id: resume.map(str::to_string),
                 model: Some("fake/model-1".to_string()),
+                effort: None,
                 machine_name: "fake-opencode".to_string(),
                 local_db_path: None,
             })
@@ -4484,6 +4494,7 @@ mod tests {
             image_paths: Vec::new(),
             resume_provider_thread_id: None,
             model: std::env::var("LONGHOUSE_OPENCODE_MODEL").ok(),
+            effort: None,
             machine_name: "opencode-steer-live".to_string(),
             local_db_path: None,
         })
@@ -4684,6 +4695,7 @@ mod tests {
                 image_paths: Vec::new(),
                 resume_provider_thread_id: resume,
                 model: None,
+                effort: None,
                 machine_name: "opencode-console-canary".to_string(),
                 local_db_path: None,
             })
@@ -4777,6 +4789,7 @@ mod tests {
             image_paths: Vec::new(),
             resume_provider_thread_id: Some(provider_thread_id.clone()),
             model: None,
+            effort: None,
             machine_name: "opencode-console-canary".to_string(),
             local_db_path: None,
         })

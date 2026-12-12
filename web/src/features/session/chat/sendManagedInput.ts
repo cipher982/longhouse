@@ -67,6 +67,7 @@ interface SendManagedLocalInputContext {
     options: ManagedSendOptions,
     clientRequestId: string,
     model: string | null | undefined,
+    effort?: string | null,
   ) => ManagedSendResult;
 }
 
@@ -132,7 +133,7 @@ export async function sendManagedLocalInput(
     serverLiveInputId: null,
     intent,
     model,
-    effort,
+    ...(includeEffort ? { effort } : {}),
     legacyModelMissing: options.legacyModelMissing,
     attachments,
     phase: "submitting" as const,
@@ -150,6 +151,7 @@ export async function sendManagedLocalInput(
       intent,
       clientRequestId,
       model,
+      ...(includeEffort ? { effort } : {}),
       attachments,
     });
     if (hostResumeRetryWaitersRef.current.get(clientRequestId) === null) {
@@ -403,6 +405,7 @@ export async function sendManagedLocalInput(
         options,
         clientRequestId,
         model,
+        includeEffort ? effort : undefined,
       );
     }
     const signal = sendRequestSignal();
@@ -581,6 +584,7 @@ export async function sendManagedLocalInput(
         options,
         clientRequestId,
         model,
+        includeEffort ? effort : undefined,
       );
     }
     const structured = structuredInputErrorDetail(error);
@@ -712,6 +716,7 @@ export async function sendManagedLocalInput(
         void outboxActionsRef.current.retry(message, intent, attachments, {
           existingClientRequestId: clientRequestId,
           model,
+          ...(includeEffort ? { effort } : {}),
           legacyModelMissing: options.legacyModelMissing,
           autoRetryAttempt: attempt + 1,
         });

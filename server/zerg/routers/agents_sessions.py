@@ -923,8 +923,9 @@ async def create_console_turn(
             enqueue_kwargs["effort"] = (body.effort or "").strip().lower() or None
         turn = await enqueue_catalog_console_turn(**enqueue_kwargs)
     except ConsoleTurnUnavailable as exc:
+        http_status = status.HTTP_400_BAD_REQUEST if exc.code == "invalid_effort" else status.HTTP_409_CONFLICT
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
+            status_code=http_status,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
     except ConsoleTurnConflict as exc:

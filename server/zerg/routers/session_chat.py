@@ -3106,6 +3106,27 @@ async def _enqueue_console_turn_input(
     or a conflict.
     """
     client_request_id = body.client_request_id
+    # Validate request-shape overrides before storing any attachments so a 400
+    # never creates or deletes uploaded blobs.
+    resolved_effort: str | None = None
+    has_effort_override = "effort" in body.model_fields_set or body.effort is not None
+    if has_effort_override:
+        try:
+            resolved_effort = resolve_console_effort(
+                str(source_session.provider or ""),
+                body.effort,
+                allow_clear=True,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_input_error_detail(
+                    "invalid_effort",
+                    str(exc),
+                    disposition="rejected",
+                    client_request_id=client_request_id,
+                ),
+            ) from exc
     # A Console turn is started either way; follow_up only says the sender chose to wait.
     console_intent = INPUT_INTENT_FOLLOW_UP if body.intent == INPUT_INTENT_FOLLOW_UP else INPUT_INTENT_AUTO
     group_id: str | None = None
@@ -3167,24 +3188,8 @@ async def _enqueue_console_turn_input(
         enqueue_kwargs["model"] = (body.model or "").strip() or None
     elif body.model is not None:
         enqueue_kwargs["model"] = body.model.strip() or None
-    if "effort" in body.model_fields_set or body.effort is not None:
-        try:
-            enqueue_kwargs["effort"] = resolve_console_effort(
-                str(source_session.provider or ""),
-                body.effort,
-                allow_clear=True,
-            )
-        except ValueError as exc:
-            await discard_group()
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=_input_error_detail(
-                    "invalid_effort",
-                    str(exc),
-                    disposition="rejected",
-                    client_request_id=client_request_id,
-                ),
-            ) from exc
+    if has_effort_override:
+        enqueue_kwargs["effort"] = resolved_effort
     if body.async_accept:
         enqueue_kwargs["async_accept"] = True
     try:

@@ -99,6 +99,9 @@ export function useSessionInputQueries({
               serverLiveInputId: null,
               intent: metadata.intent,
               model: metadata.model,
+              ...(Object.prototype.hasOwnProperty.call(metadata, "effort")
+                ? { effort: metadata.effort }
+                : {}),
               legacyModelMissing: !Object.prototype.hasOwnProperty.call(metadata, "model"),
               attachments,
               attachmentSummaries: metadata.attachments.map((attachment) => ({

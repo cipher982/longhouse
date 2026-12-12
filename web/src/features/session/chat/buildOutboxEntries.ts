@@ -440,6 +440,7 @@ export function buildOutboxEntries({
                       {
                         existingClientRequestId: pending.clientRequestId,
                         model: pending.model,
+                        ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
                         legacyModelMissing: pending.legacyModelMissing,
                       },
                     ),

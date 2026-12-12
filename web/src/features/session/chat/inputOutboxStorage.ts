@@ -193,6 +193,7 @@ interface StoredInputOutbox {
   clientRequestId: string;
   /** Null is an explicit no-override selection; absent means legacy metadata. */
   model?: string | null;
+  effort?: string | null;
   attachments: { filename: string; type: string; size: number }[];
   createdAt: number;
   deliveryConfirmed?: boolean;
@@ -292,6 +293,7 @@ export async function persistInputOutbox(
     intent: SessionInputIntent;
     clientRequestId: string;
     model?: string | null;
+    effort?: string | null;
     attachments: { blob: Blob; filename: string }[];
   },
 ): Promise<void> {
@@ -304,6 +306,7 @@ export async function persistInputOutbox(
     intent: pending.intent,
     clientRequestId: pending.clientRequestId,
     model: pending.model,
+    ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
     attachments: pending.attachments.map(({ blob, filename }) => ({
       filename,
       type: blob.type || "application/octet-stream",

@@ -621,10 +621,17 @@ fn read_pi(roots: &Roots) -> ProviderModels {
             None,
             provider.as_deref(),
             Some(pi_efforts),
-            thinking.as_deref().or(Some("medium")),
+            thinking.as_deref(),
         );
         out.default = Some(DefaultModel {
             model: Some(combined),
+            label: None,
+            upstream_provider: provider,
+            effort: thinking,
+        });
+    } else if thinking.is_some() || provider.is_some() {
+        out.default = Some(DefaultModel {
+            model: None,
             label: None,
             upstream_provider: provider,
             effort: thinking,
@@ -702,7 +709,7 @@ fn read_omp(roots: &Roots) -> ProviderModels {
                 None,
                 upstream.as_deref(),
                 Some(omp_efforts.clone()),
-                effort.as_deref().or(Some("medium")),
+                effort.as_deref(),
             );
             out.default = Some(DefaultModel {
                 model: Some(wire_model),
@@ -723,7 +730,7 @@ fn read_omp(roots: &Roots) -> ProviderModels {
                 None,
                 upstream.as_deref(),
                 Some(omp_efforts.clone()),
-                effort.as_deref().or(Some("medium")),
+                effort.as_deref(),
             );
         }
     }

@@ -210,8 +210,9 @@ export default function ModelPicker({
     null;
   const activeEffort = selectedRow?.effort_variants
     ? (variantEffort ?? selectedRow.default_effort ?? activeEfforts[0] ?? null)
-    : ((effort?.trim().toLowerCase() || null) ?? effectiveDefaultEffort ?? activeEfforts[0] ?? null);
-  const showEffortSegment = Boolean(onEffortChange) && activeEfforts.length > 0 && Boolean(activeEffort);
+    : ((effort?.trim().toLowerCase() || null) ?? effectiveDefaultEffort ?? null);
+  const showEffortSegment = Boolean(onEffortChange) && activeEfforts.length > 0;
+  const effortTriggerLabel = activeEffort ? formatEffortLabel(activeEffort) : "default";
 
   const closeModelPopover = () => {
     setQuery("");
@@ -558,15 +559,15 @@ export default function ModelPicker({
         </div>
       </details>
 
-      {showEffortSegment && activeEffort ? (
+      {showEffortSegment ? (
         <details ref={effortDetailsRef} className="effort-chip" data-testid={effortTestId}>
           <summary
             aria-haspopup="listbox"
-            aria-label={`Reasoning effort: ${formatEffortLabel(activeEffort)}`}
-            title={`Reasoning effort: ${formatEffortLabel(activeEffort)}`}
+            aria-label={`Reasoning effort: ${effortTriggerLabel}`}
+            title={`Reasoning effort: ${effortTriggerLabel}`}
           >
-            <EffortBars level={activeEffort} />
-            <span className="effort-chip__label">{formatEffortLabel(activeEffort)}</span>
+            <EffortBars level={activeEffort ?? "medium"} />
+            <span className="effort-chip__label">{effortTriggerLabel}</span>
             <svg className="model-chip__caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
               <path d="M2 6.5 5 3.5l3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
             </svg>

@@ -54,6 +54,7 @@ interface UseManagedLocalOutboxOptions {
   isSubmitting: boolean;
   setIsSubmitting: Dispatch<SetStateAction<boolean>>;
   onSelectedModelChange: (model: string) => void;
+  onSelectedEffortChange: (effort: string | null) => void;
   setDraft: (value: string) => void;
   restoreAttachments: (attachments: { blob: Blob; filename: string }[]) => void;
   setEditingPendingId: Dispatch<SetStateAction<string | null>>;
@@ -76,6 +77,7 @@ export function useManagedLocalOutbox({
   isSubmitting,
   setIsSubmitting,
   onSelectedModelChange,
+  onSelectedEffortChange,
   setDraft,
   restoreAttachments,
   setEditingPendingId,
@@ -231,6 +233,7 @@ export function useManagedLocalOutbox({
       options: ManagedSendOptions,
       clientRequestId: string,
       model: string | null | undefined,
+      effort?: string | null,
     ): ManagedSendResult => {
       setInputWaitingForHostUpdate(session.id, clientRequestId, true);
       setPendingManagedLocalInputs((current) =>
@@ -252,6 +255,7 @@ export function useManagedLocalOutbox({
           void outboxActionsRef.current.retry(message, intent, attachments, {
             existingClientRequestId: clientRequestId,
             model,
+            ...(effort !== undefined ? { effort } : {}),
             legacyModelMissing: options.legacyModelMissing,
           });
         });
@@ -525,10 +529,21 @@ export function useManagedLocalOutbox({
       if (!pending.legacyModelMissing) {
         onSelectedModelChange(pending.model ?? "");
       }
+      if (pending.effort !== undefined) {
+        onSelectedEffortChange(pending.effort ?? null);
+      }
       restoreAttachments(pending.attachments);
       setError(null);
     },
-    [onSelectedModelChange, restoreAttachments, session.id, setDraft, setEditingPendingId, setError],
+    [
+      onSelectedEffortChange,
+      onSelectedModelChange,
+      restoreAttachments,
+      session.id,
+      setDraft,
+      setEditingPendingId,
+      setError,
+    ],
   );
 
   // Actions go through a ref so the reported entries only change when what
@@ -561,6 +576,7 @@ export function useManagedLocalOutbox({
           {
             existingClientRequestId: pending.clientRequestId,
             model: pending.model,
+            ...(pending.effort !== undefined ? { effort: pending.effort } : {}),
             legacyModelMissing: pending.legacyModelMissing,
           },
         );

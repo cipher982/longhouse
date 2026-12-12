@@ -24,12 +24,14 @@ VARIANT_EFFORT_HARNESSES: frozenset[str] = frozenset({"antigravity", "cursor"})
 # Canonical ordering of reasoning effort tiers across all harnesses.
 CANONICAL_EFFORT_ORDER: tuple[str, ...] = (
     "off",
+    "none",
     "minimal",
     "low",
     "medium",
     "high",
     "xhigh",
     "max",
+    "ultra",
     "auto",
 )
 _EFFORT_RANK: dict[str, int] = {level: idx for idx, level in enumerate(CANONICAL_EFFORT_ORDER)}
@@ -39,17 +41,21 @@ _KNOWN_EFFORTS: frozenset[str] = frozenset(CANONICAL_EFFORT_ORDER)
 # not supply per-model levels, and for server-side launch/turn validation).
 HARNESS_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {
     "claude": ("low", "medium", "high", "xhigh", "max"),
-    "codex": ("low", "medium", "high", "xhigh", "max"),
+    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
     "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"),
     "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
+    "opencode": ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
 }
 
+# Only Claude applies a Longhouse-chosen default effort; Codex, OMP, Pi, and
+# OpenCode preserve their own config default unless the user picks one.
 HARNESS_DEFAULT_EFFORT: dict[str, str] = {
     "claude": "high",
-    "codex": "medium",
-    "omp": "medium",
-    "pi": "medium",
 }
+
+# Harnesses whose effort control is opt-in per model (only models reporting
+# configured variants/efforts expose an effort selector).
+PER_MODEL_EFFORT_HARNESSES: frozenset[str] = frozenset({"opencode"})
 
 _ROUTE_ALIASES: dict[str, str] = {
     "amazon-bedrock": "bedrock",
@@ -90,22 +96,25 @@ _KNOWN_ROUTE_PREFIXES: frozenset[str] = frozenset(
     }
 )
 
-# AWS Bedrock cross-region inference profile prefixes (e.g.
+# AWS Bedrock cross-region or regional model prefixes (e.g.
 # "global.openai.gpt-6.2-sol", "us.anthropic.claude-opus-5-5",
-# "global.amazon.ergo-1.0").
+# "anthropic.claude-opus-5-5", "global.amazon.ergo-1.0").
 _BEDROCK_PREFIX_RE = re.compile(
-    r"^(?:global|us|eu|ap|apac|ca|sa|me|af|gov|us-gov)\."
+    r"^(?:(?:global|us|eu|ap|apac|ca|sa|me|af|gov|us-gov)\.)?"
     r"(?:openai|anthropic|amazon|meta|mistral|deepseek|cohere|ai21|qwen|google|writer|twelvelabs)\.",
     re.IGNORECASE,
 )
 
+# Google Vertex AI Claude version suffix (e.g. "claude-sonnet-4@20250514").
+_VERTEX_MODEL_RE = re.compile(r"^claude-[a-z0-9._-]+@\d{8}$", re.IGNORECASE)
+
 # Trailing parenthesized effort (e.g. Antigravity "Gemini 4 Neon (High)").
-_PAREN_EFFORT_RE = re.compile(r"\s*\((off|minimal|low|medium|high|xhigh|max|auto)\)\s*$", re.IGNORECASE)
+_PAREN_EFFORT_RE = re.compile(r"\s*\((off|none|minimal|low|medium|high|xhigh|max|ultra|auto)\)\s*$", re.IGNORECASE)
 
 # Embedded hyphen effort suffix used by Antigravity / Cursor variant ids
 # (e.g. "gemini-4-neon-high", "gpt-5.3-codex-low", "claude-sonnet-4-thinking").
 _VARIANT_SUFFIX_RE = re.compile(
-    r"^(?P<base>.+?)-(?P<effort>off|minimal|low|medium|high|xhigh|max|thinking)$",
+    r"^(?P<base>.+?)-(?P<effort>off|none|minimal|low|medium|high|xhigh|max|ultra|thinking)$",
     re.IGNORECASE,
 )
 
@@ -260,17 +269,27 @@ def parse_model_ref(
 
     extracted_route: str | None = None
     model_without_route = stripped
+    explicit_route = normalize_route_name(raw_upstream)
     if "/" in stripped:
         first, rest = stripped.split("/", 1)
         first_clean = first.strip().lower()
-        if rest.strip() and (h in MULTI_UPSTREAM_HARNESSES or first_clean in _KNOWN_ROUTE_PREFIXES):
-            extracted_route = first_clean
-            model_without_route = rest.strip()
+        # When an explicit upstream route is already known (e.g. native_provider="openrouter"
+        # for "deepseek/deepseek-v4"), only strip the leading segment if it matches that route.
+        if rest.strip():
+            if explicit_route:
+                if normalize_route_name(first_clean) == explicit_route:
+                    extracted_route = first_clean
+                    model_without_route = rest.strip()
+            elif h in MULTI_UPSTREAM_HARNESSES or first_clean in _KNOWN_ROUTE_PREFIXES:
+                extracted_route = first_clean
+                model_without_route = rest.strip()
 
-    if _BEDROCK_PREFIX_RE.match(model_without_route):
+    if _BEDROCK_PREFIX_RE.match(model_without_route) or model_without_route.lower().startswith("arn:aws:bedrock:"):
         extracted_route = extracted_route or "bedrock"
+    elif _VERTEX_MODEL_RE.match(model_without_route):
+        extracted_route = extracted_route or "vertex"
 
-    upstream = normalize_route_name(raw_upstream) or normalize_route_name(extracted_route)
+    upstream = explicit_route or normalize_route_name(extracted_route)
     display_route = visible_route_for_harness(h, upstream)
 
     explicit_effort = (raw_effort or "").strip().lower() or None
@@ -284,9 +303,12 @@ def parse_model_ref(
     # Preserve the sendable wire model id (stripping only a redundant :effort suffix
     # on OMP/Pi when effort is carried separately).
     wire_model = stripped if h in MULTI_UPSTREAM_HARNESSES and colon_effort else raw
-    if h in MULTI_UPSTREAM_HARNESSES and upstream and wire_model and "/" not in wire_model:
+    if h in MULTI_UPSTREAM_HARNESSES and upstream and wire_model:
         raw_prefix = (raw_upstream or "").strip() or upstream
-        wire_model = f"{raw_prefix}/{wire_model}"
+        if not wire_model.lower().startswith(f"{raw_prefix.lower()}/") and (
+            "/" not in wire_model or bool(explicit_route and normalize_route_name(wire_model.split("/", 1)[0]) != explicit_route)
+        ):
+            wire_model = f"{raw_prefix}/{wire_model}"
 
     base_for_name = variant_base if variant_effort else model_without_route
     display_name = short_model_name(base_for_name) or short_model_name(raw) or raw
@@ -304,10 +326,50 @@ def parse_model_ref(
 def default_efforts_for_harness(harness: str | None) -> tuple[list[str], str | None]:
     """Fallback orthogonal effort levels and default for a harness."""
     h = (harness or "").strip().lower()
+    if h in PER_MODEL_EFFORT_HARNESSES:
+        return [], None
     levels = HARNESS_EFFORT_LEVELS.get(h)
     if not levels:
         return [], None
     return list(levels), HARNESS_DEFAULT_EFFORT.get(h)
+
+
+def filter_efforts_for_harness(harness: str | None, levels: Iterable[str]) -> list[str]:
+    """Keep only effort levels valid for the harness (preserving variant harnesses)."""
+    cleaned = sort_efforts(levels)
+    if not cleaned:
+        return []
+    h = (harness or "").strip().lower()
+    if h in VARIANT_EFFORT_HARNESSES:
+        return cleaned
+    allowed = HARNESS_EFFORT_LEVELS.get(h)
+    if not allowed:
+        return []
+    allowed_set = set(allowed)
+    return [level for level in cleaned if level in allowed_set]
+
+
+def resolve_console_effort(
+    provider: str,
+    requested: str | None,
+    *,
+    allow_clear: bool = False,
+) -> str | None:
+    """Validate and resolve a Console reasoning effort for a harness."""
+    harness = (provider or "").strip().lower()
+    levels = HARNESS_EFFORT_LEVELS.get(harness)
+    effort = (requested or "").strip().lower() or None
+    if levels is None:
+        if effort is not None:
+            raise ValueError(f"{harness or provider} Console sessions do not take a reasoning effort")
+        return None
+    if effort is None:
+        if allow_clear:
+            return None
+        return HARNESS_DEFAULT_EFFORT.get(harness)
+    if effort not in levels:
+        raise ValueError(f"effort must be one of: {', '.join(levels)}")
+    return effort
 
 
 def group_variant_model_rows(harness: str | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -652,6 +652,8 @@ async def enqueue_catalog_console_turn(
     )
     if result.get("found") is not True:
         raise ConsoleTurnUnavailable("session_not_found", "Console session was not found")
+    if result.get("invalid_effort"):
+        raise ConsoleTurnUnavailable("invalid_effort", str(result["invalid_effort"]))
     if result.get("idempotency_conflict") is True:
         raise ConsoleTurnConflict("client_request_id was reused with different text or attachments")
     if result.get("report_conflict") is True:

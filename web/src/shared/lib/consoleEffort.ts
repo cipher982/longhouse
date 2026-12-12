@@ -4,16 +4,15 @@
  */
 export const CONSOLE_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
   omp: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
   pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
+// Only Claude applies a Longhouse-chosen default effort; Codex, OMP, Pi, and
+// OpenCode preserve their own CLI config default unless the user picks one.
 export const CONSOLE_EFFORT_DEFAULT: Readonly<Record<string, string>> = {
   claude: "high",
-  codex: "medium",
-  omp: "medium",
-  pi: "medium",
 };
 
 const LAST_EFFORT_KEY = "longhouse:launch:effort";
@@ -40,6 +39,7 @@ export function effortSignalBars(level: string | null | undefined): number {
       return 3;
     case "xhigh":
     case "max":
+    case "ultra":
     case "thinking":
       return 4;
     default:

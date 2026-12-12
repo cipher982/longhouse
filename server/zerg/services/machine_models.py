@@ -30,10 +30,10 @@ from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_models as machine_model_history
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
 from zerg.services.model_identity import default_efforts_for_harness
+from zerg.services.model_identity import filter_efforts_for_harness
 from zerg.services.model_identity import group_variant_model_rows
 from zerg.services.model_identity import is_multi_upstream_harness
 from zerg.services.model_identity import parse_model_ref
-from zerg.services.model_identity import sort_efforts
 
 logger = logging.getLogger(__name__)
 
@@ -87,12 +87,17 @@ def _provider_models(
             if raw_label and "/" not in raw_label and ":" not in raw_label and "(" not in raw_label
             else (parsed.display_name or raw_label or raw_model)
         )
-        if label:
+        default_effort = (
+            filter_efforts_for_harness(provider, [parsed.effort])[0]
+            if parsed.effort and filter_efforts_for_harness(provider, [parsed.effort])
+            else None
+        )
+        if label or default_effort:
             default = MachineModelDefault(
                 model=raw_model,
-                label=label,
+                label=label or "",
                 upstream_provider=parsed.display_route,
-                effort=parsed.effort,
+                effort=default_effort,
             )
     if own.get("models"):
         listed_on, listed = device_id, list(own["models"])
@@ -120,14 +125,11 @@ def _provider_models(
             if isinstance(raw_label, str) and raw_label.strip() and "/" not in raw_label and ":" not in raw_label
             else (parsed.display_name or wire_model)
         )
-        row_efforts = sort_efforts(row.get("efforts") or []) or list(harness_efforts)
-        row_default_effort = (
-            (row.get("default_effort") or "").strip().lower()
-            or (default.effort if default and default.effort else None)
-            or harness_default_effort
-        )
+        row_efforts = filter_efforts_for_harness(provider, row.get("efforts") or []) or list(harness_efforts)
+        raw_default_effort = (row.get("default_effort") or "").strip().lower() or None
+        row_default_effort = raw_default_effort or (default.effort if default and default.effort else None) or harness_default_effort
         if row_efforts and row_default_effort and row_default_effort not in row_efforts:
-            row_default_effort = row_efforts[0]
+            row_default_effort = harness_default_effort if harness_default_effort in row_efforts else None
         raw_rows.append(
             {
                 "model": wire_model,
@@ -151,7 +153,7 @@ def _provider_models(
         row_efforts = list(harness_efforts)
         row_default_effort = parsed.effort or (default.effort if default and default.effort else None) or harness_default_effort
         if row_efforts and row_default_effort and row_default_effort not in row_efforts:
-            row_default_effort = harness_default_effort if harness_default_effort in row_efforts else row_efforts[0]
+            row_default_effort = harness_default_effort if harness_default_effort in row_efforts else None
         raw_rows.append(
             {
                 "model": wire_model,

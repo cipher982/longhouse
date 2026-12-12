@@ -201,3 +201,183 @@ def test_sticky_mid_session_model_and_effort_updates_thread_provider_config(tmp_
             assert '"effort": "xhigh"' in (thread.provider_config_json or "")
     finally:
         engine.dispose()
+
+
+def test_effort_contract_matches_web_and_accepts_codex_ultra_and_opencode():
+    import json
+    import re
+    from pathlib import Path
+
+    from zerg.services.model_identity import HARNESS_DEFAULT_EFFORT
+    from zerg.services.model_identity import filter_efforts_for_harness
+    from zerg.services.model_identity import resolve_console_effort
+
+    ts_path = Path(__file__).resolve().parents[2] / "web" / "src" / "shared" / "lib" / "consoleEffort.ts"
+    source = ts_path.read_text(encoding="utf-8")
+    levels_match = re.search(r"CONSOLE_EFFORT_LEVELS[^=]*=\s*\{(?P<body>.*?)\};", source, re.DOTALL)
+    assert levels_match is not None
+    for provider, raw_list in re.findall(r"(\w+)\s*:\s*(\[[^\]]+\])", levels_match.group("body")):
+        for level in json.loads(raw_list):
+            assert resolve_console_effort(provider, level, allow_clear=True) == level
+
+    defaults_match = re.search(r"CONSOLE_EFFORT_DEFAULT[^=]*=\s*\{(?P<body>.*?)\};", source, re.DOTALL)
+    assert defaults_match is not None
+    web_defaults = dict(re.findall(r'(\w+)\s*:\s*"([^"]+)"', defaults_match.group("body")))
+    assert web_defaults == HARNESS_DEFAULT_EFFORT
+
+    # Codex models_cache levels (including none, minimal, ultra) and OpenCode variants pass validation.
+    for level in ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"):
+        assert resolve_console_effort("codex", level, allow_clear=True) == level
+    assert resolve_console_effort("opencode", "high", allow_clear=True) == "high"
+    assert resolve_console_effort("opencode", None) is None
+    assert filter_efforts_for_harness("codex", ["ultra", "bogus", "none", "high"]) == ["none", "high", "ultra"]
+
+
+def test_openrouter_nested_model_and_claude_bedrock_vertex_routes():
+    # OpenRouter model with vendor slash keeps explicit openrouter route (M1).
+    or_ref = parse_model_ref("pi", "deepseek/deepseek-v4", raw_upstream="openrouter")
+    assert or_ref.display_route == "openrouter"
+    assert or_ref.wire_model == "openrouter/deepseek/deepseek-v4"
+    assert or_ref.display_name == "deepseek v4"
+
+    # Claude on Bedrock (unprefixed) and Vertex (@YYYYMMDD) surface route (M4).
+    bedrock_claude = parse_model_ref("claude", "anthropic.claude-opus-5-5")
+    assert bedrock_claude.display_route == "bedrock"
+    assert bedrock_claude.display_name == "opus 5.5"
+
+    vertex_claude = parse_model_ref("claude", "claude-sonnet-4@20250514")
+    assert vertex_claude.display_route == "vertex"
+
+
+def test_machine_models_preserves_effort_only_default_and_clamps_efforts():
+    from types import SimpleNamespace
+
+    from zerg.services.machine_models import _provider_models
+
+    class _FakeRegistry:
+        def provider_models(self, *, owner_id: int, device_id: str, provider: str):
+            assert provider == "codex"
+            return {
+                "default": {"model": None, "label": None, "effort": "high"},
+                "models": [
+                    {
+                        "model": "gpt-6.2-sol",
+                        "efforts": ["medium", "ultra", "bogus-level"],
+                        "default_effort": "high",
+                    }
+                ],
+            }
+
+        def list_for_owner(self, *, owner_id: int):
+            return []
+
+    result = _provider_models(_FakeRegistry(), owner_id=1, device_id="cinder", provider="codex", history=[])
+    assert result.default is not None
+    assert result.default.effort == "high"
+    assert result.default_effort == "high"
+    assert result.models[0].efforts == ["medium", "ultra"]
+
+
+def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_and_rejects_bad_effort(tmp_path):
+    from uuid import uuid4
+
+    from sqlalchemy.orm import Session
+
+    from zerg.catalogd.schema import create_catalog_engine
+    from zerg.catalogd.schema import initialize_catalog_schema
+    from zerg.catalogd.store import CatalogStore
+    from zerg.models.live_store import LiveSessionCatalog
+    from zerg.models.live_store import LiveSessionRun
+    from zerg.models.live_store import LiveSessionThread
+    from zerg.models.live_store import LiveSessionThreadAlias
+    from zerg.models.live_store import LiveUser
+
+    engine = create_catalog_engine(tmp_path / "helm-origin.db")
+    initialize_catalog_schema(engine)
+    try:
+        session_id = str(uuid4())
+        thread_id = str(uuid4())
+        now = datetime.now(UTC)
+        with Session(engine) as db:
+            db.add(LiveUser(id=1, email="owner@example.com", is_active=True))
+            db.commit()
+
+        store = CatalogStore(engine)
+        store.create_console_session(
+            data={
+                "session_id": session_id,
+                "thread_id": thread_id,
+                "owner_id": 1,
+                "provider": "codex",
+                "device_id": "cinder",
+                "cwd": "/tmp/repo",
+                "project": "repo",
+                "provider_config": {},
+                "started_at": now,
+            }
+        )
+        with Session(engine) as db:
+            cat = db.get(LiveSessionCatalog, session_id)
+            assert cat is not None
+            cat.origin_kind = "terminal"
+            thread = db.get(LiveSessionThread, thread_id)
+            assert thread is not None
+            thread.provider_config_json = '{"permission_mode": "default"}'
+            db.add(
+                LiveSessionThreadAlias(
+                    thread_id=thread_id,
+                    provider="codex",
+                    alias_kind="provider_session_id",
+                    alias_value="thr_helm_1",
+                    first_seen_at=now,
+                    last_seen_at=now,
+                )
+            )
+            db.add(
+                LiveSessionRun(
+                    id=str(uuid4()),
+                    thread_id=thread_id,
+                    provider="codex",
+                    host_id="cinder",
+                    cwd="/tmp/repo",
+                    launch_origin="longhouse_spawned",
+                    started_at=now,
+                    ended_at=now,
+                )
+            )
+            db.commit()
+        bad = store.enqueue_console_turn(
+            data={
+                "session_id": session_id,
+                "owner_id": 1,
+                "message": "bad effort",
+                "client_request_id": "helm-bad-effort",
+                "effort": "totally-bogus",
+                "created_at": now,
+            }
+        )
+        assert bad.get("invalid_effort")
+
+        good = store.enqueue_console_turn(
+            data={
+                "session_id": session_id,
+                "owner_id": 1,
+                "message": "continue in console",
+                "client_request_id": "helm-good-1",
+                "model": "gpt-6.2-sol",
+                "effort": "ultra",
+                "created_at": now,
+            }
+        )
+        assert good["created"] is True
+        assert good["turn"]["provider_config"]["model"] == "gpt-6.2-sol"
+        assert good["turn"]["provider_config"]["effort"] == "ultra"
+        assert "permission_mode" not in good["turn"]["provider_config"]
+
+        # Helm thread's stored provider_config_json stays untouched!
+        with Session(engine) as db:
+            thread = db.get(LiveSessionThread, thread_id)
+            assert thread is not None
+            assert thread.provider_config_json == '{"permission_mode": "default"}'
+    finally:
+        engine.dispose()
