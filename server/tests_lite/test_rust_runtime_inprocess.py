@@ -898,23 +898,37 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             p_slp = MachineSleepsResponse.model_validate(slp.json())
             assert p_slp.recorded == 1
 
-            # Phase 3f: /api/health admission + /api/agents/control/ws + /api/agents/sessions/stream SSE
+            # Phase 3f: /api/health + /api/health/served + /api/agents/control/ws + /api/agents/sessions/stream SSE
             h = client.get("/api/health").json()
             assert h["admission"] == "open"
             assert h["connected_machines"] == 0
             assert isinstance(h["runtime_epoch"], str) and len(h["runtime_epoch"]) == 32
+
+            hs = client.get("/api/health/served")
+            assert hs.status_code == 200
+            assert hs.json()["served"] is True
+
+            # /api/timeline/sessions sets X-Limit-Cap: 100 and fails closed on ?query= without upstream
+            tl = client.get("/api/timeline/sessions")
+            assert tl.status_code == 200
+            assert tl.headers.get("x-limit-cap") == "100"
+            assert client.get("/api/timeline/sessions?query=foo").status_code == 503
 
             # SSE initial frames: connected -> host_lifecycle (matching Python/MenuBar contract)
             with client.stream("GET", "/api/agents/sessions/stream?limit=10") as sse_resp:
                 assert sse_resp.status_code == 200
                 assert sse_resp.headers.get("x-limit-cap") == "100"
                 events_seen = []
+                connected_data = None
                 for line in sse_resp.iter_lines():
                     if line.startswith("event:"):
                         events_seen.append(line.split(":", 1)[1].strip())
+                    elif line.startswith("data:") and connected_data is None and events_seen == ["connected"]:
+                        connected_data = line.split(":", 1)[1].strip()
                     if len(events_seen) >= 2:
                         break
                 assert events_seen[:2] == ["connected", "host_lifecycle"]
+                assert connected_data is not None and '"source":"runtime_host"' in connected_data
 
             # Control WS: reject Origin header, then connect natively and test hello/heartbeat/ping/yield
             import asyncio as _asyncio

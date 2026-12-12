@@ -109,7 +109,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 )
                     .into_response();
             };
-            (
+            let mut resp = (
                 StatusCode::OK,
                 Json(json!({
                     "accepted": accepted,
@@ -118,18 +118,30 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                     "ignored": ignored,
                 })),
             )
-                .into_response()
+                .into_response();
+            if let Some(seq) = val.get("commit_seq").and_then(|v| {
+                v.as_str()
+                    .map(String::from)
+                    .or_else(|| v.as_i64().map(|n| n.to_string()))
+            }) {
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&seq) {
+                    resp.headers_mut()
+                        .insert(axum::http::header::HeaderName::from_static("x-catalog-commit-seq"), hv);
+                }
+            }
+            resp
         }
         Err(err) => {
-            let status = match err.code.as_str() {
-                "invalid_request" => StatusCode::UNPROCESSABLE_ENTITY,
-                "conflict" => StatusCode::CONFLICT,
-                "not_found" => StatusCode::NOT_FOUND,
-                _ => StatusCode::SERVICE_UNAVAILABLE,
+            let (status, code) = match err.code.as_str() {
+                "invalid_request" => (StatusCode::UNPROCESSABLE_ENTITY, "invalid_runtime_batch"),
+                "payload_too_large" => (StatusCode::PAYLOAD_TOO_LARGE, "runtime_batch_too_large"),
+                "conflict" => (StatusCode::CONFLICT, "conflict"),
+                "not_found" => (StatusCode::NOT_FOUND, "not_found"),
+                _ => (StatusCode::SERVICE_UNAVAILABLE, err.code.as_str()),
             };
             (
                 status,
-                Json(json!({"detail": {"code": err.code, "message": err.message}})),
+                Json(json!({"detail": {"code": code, "message": err.message}})),
             )
                 .into_response()
         }

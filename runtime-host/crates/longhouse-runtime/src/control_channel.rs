@@ -520,15 +520,34 @@ async fn handle_control_socket(
         .await;
 }
 
-/// Machine-safe projection matching `project_machine_session_delta` allowlist
-/// (strictly excludes browser control leases and composer copy).
+/// Machine-safe projection matching `project_machine_session_delta` and Desktop
+/// `SessionProjectionStream.swift` (`session_id` + `source: "runtime_host"` required).
 fn project_machine_delta_row(row: &Value, commit_seq: i64, observed_at: &str) -> Option<(String, Value)> {
     let cat = row.pointer("/facts/catalog")?;
     let sid = cat.get("session_id").and_then(Value::as_str)?.to_string();
     let card = row.pointer("/facts/card");
     let proj = project_catalog_session_facts(row, commit_seq, observed_at);
+    let title = card
+        .and_then(|c| c.get("summary_title"))
+        .or_else(|| cat.get("summary_title"))
+        .or_else(|| cat.get("anchor_title"));
+    let title_state = if title.and_then(Value::as_str).is_some_and(|s| !s.is_empty()) {
+        "ready"
+    } else {
+        "pending"
+    };
+    let runtime_phase = &proj.session_state.activity.state;
+    let display_phase = proj
+        .session_state
+        .presentation
+        .primary
+        .as_ref()
+        .map(|b| b.key.as_str())
+        .unwrap_or(runtime_phase.as_str());
     let delta = json!({
-        "id": sid,
+        "session_id": sid,
+        "source": "runtime_host",
+        "commit_seq": commit_seq,
         "provider": cat.get("provider"),
         "project": cat.get("project"),
         "device_id": cat.get("device_id"),
@@ -539,7 +558,10 @@ fn project_machine_delta_row(row: &Value, commit_seq: i64, observed_at: &str) ->
         "ended_at": cat.get("ended_at"),
         "last_activity_at": proj.last_activity_at,
         "timeline_anchor_at": proj.timeline_anchor_at,
-        "summary_title": card.and_then(|c| c.get("summary_title")).or_else(|| cat.get("summary_title")),
+        "timeline_title": title,
+        "title_state": title_state,
+        "runtime_phase": runtime_phase,
+        "display_phase": display_phase,
         "user_messages": card.and_then(|c| c.get("user_messages")).or_else(|| cat.get("user_messages")).unwrap_or(&json!(0)),
         "assistant_messages": card.and_then(|c| c.get("assistant_messages")).or_else(|| cat.get("assistant_messages")).unwrap_or(&json!(0)),
         "tool_calls": card.and_then(|c| c.get("tool_calls")).or_else(|| cat.get("tool_calls")).unwrap_or(&json!(0)),
@@ -667,11 +689,10 @@ fn build_session_sse_stream(
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
         let _guard = sse_guard;
-        let stream_epoch = Uuid::new_v4().simple().to_string();
         let connected = Event::default().event("connected").data(
             json!({
-                "source": "live_catalog",
-                "stream_epoch": stream_epoch,
+                "source": "runtime_host",
+                "stream_epoch": state.admission.runtime_epoch,
                 "runtime_epoch": state.admission.runtime_epoch,
                 "admission": state.admission.admission_str(),
             })
@@ -770,7 +791,7 @@ fn build_session_sse_stream(
                         if !next_seen.contains_key(old_sid) {
                             let ev = Event::default()
                                 .event("session_remove")
-                                .data(json!({"session_id": old_sid}).to_string());
+                                .data(json!({"session_id": old_sid, "source": "runtime_host"}).to_string());
                             if tx.send(Ok(ev)).await.is_err() {
                                 return;
                             }

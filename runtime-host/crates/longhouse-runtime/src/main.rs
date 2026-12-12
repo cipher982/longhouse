@@ -129,6 +129,17 @@ struct TimelineQuery {
     hide_autonomous: Option<bool>,
     include_automation: Option<bool>,
     include_hidden: Option<bool>,
+    query: Option<String>,
+    sort: Option<String>,
+    #[allow(dead_code)]
+    context_mode: Option<String>,
+}
+
+pub fn default_list_days_back() -> i64 {
+    let demo = std::env::var("DEMO_MODE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if demo { 3650 } else { 14 }
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -210,9 +221,50 @@ async fn health_handler(State(state): State<AppState>) -> impl IntoResponse {
             )
         }
         Err(err) => (
+            // Python /api/health always returns 200 (unlike /api/readyz and /api/health/served).
+            StatusCode::OK,
+            Json(json!({
+                "status": "degraded",
+                "admission": state.admission.admission_str(),
+                "runtime_epoch": state.admission.runtime_epoch,
+                "error": err.to_string(),
+            })),
+        ),
+    }
+}
+
+async fn health_served_handler(State(state): State<AppState>) -> impl IntoResponse {
+    match state.catalog.call("ping.v2", json!({})).await {
+        Ok(ping_body)
+            if ping_body
+                .get("ready")
+                .and_then(Value::as_bool)
+                .unwrap_or(false) =>
+        {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "served": true,
+                    "admission": state.admission.admission_str(),
+                    "runtime_epoch": state.admission.runtime_epoch,
+                    "catalog_ready": true,
+                })),
+            )
+        }
+        Ok(_) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "status": "degraded",
+                "served": false,
+                "catalog_ready": false,
+            })),
+        ),
+        Err(err) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "degraded",
+                "served": false,
                 "error": err.to_string(),
             })),
         ),
@@ -257,12 +309,12 @@ async fn project_timeline_page_rust(
         "provider": params.provider,
         "environment": params.environment,
         "include_test": params.include_test.unwrap_or(false),
-        "hide_autonomous": params.hide_autonomous.unwrap_or(false),
+        "hide_autonomous": params.hide_autonomous.unwrap_or(true),
         "include_automation": params.include_automation.unwrap_or(false),
         "include_hidden": params.include_hidden.unwrap_or(false),
         "device_id": params.device_id,
-        "days_back": params.days_back.unwrap_or(14).clamp(1, 3650),
-        "limit": params.limit.unwrap_or(40).clamp(1, 200),
+        "days_back": params.days_back.unwrap_or_else(default_list_days_back).clamp(1, 3650),
+        "limit": params.limit.unwrap_or(20).clamp(1, 100),
         "offset": params.offset.unwrap_or(0).clamp(0, 1_000_000),
         "owner_id": owner_id,
         "include_state_heads": true,
@@ -420,8 +472,34 @@ async fn timeline_sessions_handler(
             .into_response();
     }
 
+    if query
+        .query
+        .as_deref()
+        .is_some_and(|q| !q.trim().is_empty())
+        || query
+            .sort
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+    {
+        if state.upstream.is_some() {
+            return proxy_fallback(State(state), req).await;
+        }
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": "Timeline search/sort query requires search backend"})),
+        )
+            .into_response();
+    }
+
     match project_timeline_page_rust(&state, owner_id, &query).await {
-        Ok((body, _)) => (StatusCode::OK, Json(body)).into_response(),
+        Ok((body, _)) => {
+            let mut resp = (StatusCode::OK, Json(body)).into_response();
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("x-limit-cap"),
+                axum::http::HeaderValue::from_static("100"),
+            );
+            resp
+        }
         Err((code, body)) => (code, Json(body)).into_response(),
     }
 }
@@ -714,6 +792,7 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
     let single_binary = state.upstream.is_none();
     let mut router = Router::new()
         .route("/api/health", get(health_handler))
+        .route("/api/health/served", get(health_served_handler))
         .route("/api/readyz", get(readyz_handler))
         .route("/api/timeline/sessions", get(timeline_sessions_handler))
         .route(

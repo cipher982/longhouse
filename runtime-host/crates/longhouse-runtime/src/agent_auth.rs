@@ -12,7 +12,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
-use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::AppState;
 
 const DEVICE_TOKEN_CACHE_TTL: Duration = Duration::from_secs(10);

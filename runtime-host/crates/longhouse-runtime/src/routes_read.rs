@@ -93,7 +93,7 @@ pub async fn timeline_filters_handler(
         Ok(id) => id,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
-    let days_back = query.days_back.unwrap_or(14);
+    let days_back = query.days_back.unwrap_or_else(crate::default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -641,7 +641,7 @@ pub async fn timeline_sessions_summary_handler(
         Ok(id) => id,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
-    let days_back = query.days_back.unwrap_or(14);
+    let days_back = query.days_back.unwrap_or_else(crate::default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
