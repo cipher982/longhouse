@@ -4,7 +4,7 @@
   "compacted": {
    "classification": "signal:context.compaction",
    "first_seen_version": "0.142.2",
-   "last_seen_version": "0.151.0",
+   "last_seen_version": "0.177.3",
    "entrypoints": [
     "codex-tui",
     "codex_cli_rs",
@@ -12,10 +12,15 @@
     "longhouse_console"
    ],
    "keys": [
+    "compaction_response_id",
     "first_window_id",
+    "latest_token_usage_record",
     "message",
     "previous_window_id",
     "replacement_history",
+    "replacement_history_metadata",
+    "resume_metadata",
+    "retained_context",
     "window_id",
     "window_number"
    ],

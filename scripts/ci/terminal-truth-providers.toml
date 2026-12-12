@@ -22,16 +22,16 @@
 [codex]
 kind = "npm"
 package = "@openai/codex"
-version = "0.175.0"
+version = "0.177.3"
 binary = "codex"
-reports = "codex-cli 0.175.0"
+reports = "codex-cli 0.177.3"
 
 [claude]
 kind = "npm"
 package = "@anthropic-ai/claude-code"
-version = "2.1.341"
+version = "2.1.346"
 binary = "claude"
-reports = "2.1.341 (Claude Code)"
+reports = "2.1.346 (Claude Code)"
 
 [opencode]
 kind = "npm"
@@ -43,9 +43,9 @@ reports = "1.19.6"
 [pi]
 kind = "npm"
 package = "@earendil-works/pi-coding-agent"
-version = "1.9.0"
+version = "1.10.0"
 binary = "pi"
-reports = "1.9.0"
+reports = "1.10.0"
 
 [omp]
 kind = "omp"

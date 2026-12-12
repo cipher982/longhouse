@@ -2672,7 +2672,7 @@
     "user/string": {
       "classification": "transcript",
       "first_seen_version": "2.0.76",
-      "last_seen_version": "2.1.341",
+      "last_seen_version": "2.1.346",
       "entrypoints": [
         "claude-desktop",
         "cli",
@@ -2695,6 +2695,7 @@
         "queueOrigin",
         "queuePriority",
         "queueSkipAttachments",
+        "repeatsCompactSummary",
         "rowSource",
         "sentAtMs",
         "sessionId",

@@ -27,13 +27,17 @@
    "last_seen_version": null,
    "entrypoints": [],
    "keys": [
+    "details",
     "firstKeptEntryId",
+    "fromHook",
     "id",
     "parentId",
     "summary",
+    "systemMessage",
     "timestamp",
     "tokensBefore",
-    "type"
+    "type",
+    "usage"
    ],
    "required_keys": [
     "type",
