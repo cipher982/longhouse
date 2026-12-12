@@ -4947,3 +4947,277 @@ def test_rust_catalog_writer_session_views_w8jb_parity(tmp_path: Path):
             rs_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             rs_proc.kill()
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_timeline_w8jc_parity(tmp_path: Path):
+    """Cross-language golden parity for Slice 2b-W8j-c (3 RPCs):
+    - session.timeline.list.v2 (page, canonical w/ state heads, targeted session_ids)
+    - session.titles.search.v2 (multi-term search, empty punctuation, device filter)
+    - machine.activity.summary.v2 (local-day bucketing, top_projects, open_candidates)
+    """
+    import json
+    import uuid
+
+    from sqlalchemy import text
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    t_recent = (now - timedelta(minutes=2)).strftime("%Y-%m-%d %H:%M:%S")
+    t_older = (now - timedelta(hours=3)).strftime("%Y-%m-%d %H:%M:%S")
+    t_future = (now + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+    t_recent_iso = (now - timedelta(minutes=2)).isoformat()
+    t_future_iso = (now + timedelta(minutes=10)).isoformat()
+
+    sid_open = str(uuid.uuid4())
+    th_open = str(uuid.uuid4())
+    run_open = str(uuid.uuid4())
+
+    sid_hist = str(uuid.uuid4())
+    sid_test = str(uuid.uuid4())
+    sid_hidden = str(uuid.uuid4())
+
+    base_db = tmp_path / "base_w8jc.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (1, 'owner@test.local', 1, 'ADMIN', :t)"),
+            {"t": t_older},
+        )
+        # 1. Open storage session (older activity, but active working state -> must rank FIRST)
+        conn.execute(
+            text(
+                "INSERT INTO live_sessions (session_id, owner_id, provider, device_id, machine_id, state, started_at, last_seen_at, updated_at) "
+                "VALUES (:s, '1', 'claude', 'cinder', 'cinder', 'active', :t, :t, :t)"
+            ),
+            {"s": sid_open, "t": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, project, cwd, "
+                "user_messages, assistant_messages, tool_calls, summary_title, hidden_from_default_timeline, user_hidden_from_timeline, "
+                "started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:s, 't1', '1', 'cinder', 'claude', 'mac', 'zerg', '/tmp/w', 2, 2, 1, 'Rust Catalogd Migration', 0, 0, :t, :t, 1, :t, :t)"
+            ),
+            {"s": sid_open, "t": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog (session_id, provider, environment, project, device_id, cwd, primary_thread_id, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'claude', 'mac', 'zerg', 'cinder', '/tmp/w', :th, 0, 0, :t, :t, :t)"
+            ),
+            {"s": sid_open, "th": th_open, "t": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, branch_kind, created_at, updated_at) "
+                "VALUES (:th, :s, 'claude', 1, 'cinder', '/tmp/w', 'root', :t, :t)"
+            ),
+            {"th": th_open, "s": sid_open, "t": t_older},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_runs (id, thread_id, provider, host_id, cwd, launch_origin, started_at) "
+                "VALUES (:r, :th, 'claude', 'cinder', '/tmp/w', 'longhouse_spawned', :t)"
+            ),
+            {"r": run_open, "th": th_open, "t": t_older},
+        )
+        act_src = json.dumps(
+            {
+                "hook": {
+                    "kind": "thinking",
+                    "raw_kind": "thinking",
+                    "observed_at": t_recent_iso,
+                    "valid_until": t_future_iso,
+                    "source_epoch": run_open,
+                    "received_at": t_recent_iso,
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "provider": "claude",
+                        "session_id": sid_open,
+                        "run_id": run_open,
+                        "kind": "thinking",
+                        "raw_kind": "thinking",
+                        "source": "hook",
+                        "observed_at": t_recent_iso,
+                        "valid_until": t_future_iso,
+                    },
+                }
+            }
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_state (session_id, updated_commit_seq, activity_kind, activity_raw_kind, activity_run_id, "
+                "activity_observed_at, activity_valid_until, activity_sources_json, updated_at) "
+                "VALUES (:s, 0, 'thinking', 'thinking', :r, :t, :tf, :src, :t)"
+            ),
+            {"s": sid_open, "r": run_open, "t": t_recent, "tf": t_future, "src": act_src},
+        )
+
+        # 2. Recent history session on second machine
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, project, cwd, "
+                "user_messages, assistant_messages, tool_calls, summary_title, hidden_from_default_timeline, user_hidden_from_timeline, "
+                "started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:s, 't1', '1', 'cube-ws', 'codex', 'linux', 'alpha', '/home/d/a', 3, 3, 0, 'Rust Searchd Benchmarks', 0, 0, :t, :t, 1, :t, :t)"
+            ),
+            {"s": sid_hist, "t": t_recent},
+        )
+        # 3. Test session (excluded unless include_test=True)
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, project, cwd, "
+                "user_messages, assistant_messages, tool_calls, summary_title, hidden_from_default_timeline, user_hidden_from_timeline, "
+                "started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:s, 't1', '1', 'cinder', 'claude', 'test', 'zerg', '/tmp/t', 1, 1, 0, 'Test Rust Run', 1, 0, :t, :t, 1, :t, :t)"
+            ),
+            {"s": sid_test, "t": t_recent},
+        )
+        # 4. User-hidden session (excluded unless include_hidden=True)
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, project, cwd, "
+                "user_messages, assistant_messages, tool_calls, summary_title, hidden_from_default_timeline, user_hidden_from_timeline, "
+                "started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:s, 't1', '1', 'cinder', 'claude', 'mac', 'zerg', '/tmp/h', 1, 1, 0, 'Hidden Rust Note', 0, 1, :t, :t, 1, :t, :t)"
+            ),
+            {"s": sid_hidden, "t": t_recent},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8jc.db"
+    rs_db = tmp_path / "rs_w8jc.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8jc.sock"
+    rs_sock = tmp_path / "rs_w8jc.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8jc-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8jc-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_obs(d: dict) -> dict:
+                    out = dict(d)
+                    out.pop("observed_at", None)
+                    return out
+
+                # 1. session.timeline.list.v2 (canonical w/ state heads)
+                base_tl = {
+                    "project": None,
+                    "provider": None,
+                    "environment": None,
+                    "include_test": False,
+                    "hide_autonomous": True,
+                    "include_automation": False,
+                    "include_hidden": False,
+                    "device_id": None,
+                    "days_back": 14,
+                    "limit": 20,
+                    "offset": 0,
+                    "owner_id": 1,
+                    "include_state_heads": True,
+                }
+                py_tl, rs_tl = await call_both("session.timeline.list.v2", base_tl)
+                assert strip_obs(py_tl) == strip_obs(rs_tl)
+                assert rs_tl["total"] == 2
+                # Open session must rank ahead of newer history session
+                assert [r["facts"]["catalog"]["session_id"] for r in rs_tl["rows"]] == [sid_open, sid_hist]
+
+                # Targeted session_ids
+                py_tlt, rs_tlt = await call_both(
+                    "session.timeline.list.v2",
+                    {**base_tl, "session_ids": [sid_hist]},
+                )
+                assert strip_obs(py_tlt) == strip_obs(rs_tlt)
+                assert rs_tlt["total"] == 1
+
+                # 2. session.titles.search.v2
+                py_ts, rs_ts = await call_both(
+                    "session.titles.search.v2",
+                    {
+                        "owner_id": 1,
+                        "query": "rust catalogd",
+                        "project": None,
+                        "provider": None,
+                        "environment": None,
+                        "device_id": None,
+                        "include_test": False,
+                        "include_automation": False,
+                        "days_back": 30,
+                        "limit": 10,
+                    },
+                )
+                assert py_ts == rs_ts
+                assert [m["session_id"] for m in rs_ts["matches"]] == [sid_open]
+
+                py_ts_empty, rs_ts_empty = await call_both(
+                    "session.titles.search.v2",
+                    {
+                        "owner_id": 1,
+                        "query": "   ---   ",
+                        "project": None,
+                        "provider": None,
+                        "environment": None,
+                        "include_test": False,
+                        "include_automation": False,
+                        "days_back": 30,
+                        "limit": 10,
+                    },
+                )
+                assert py_ts_empty == rs_ts_empty == {"matches": []}
+
+                # 3. machine.activity.summary.v2
+                py_ma, rs_ma = await call_both(
+                    "machine.activity.summary.v2",
+                    {"owner_id": 1, "days_back": 7, "utc_offset_minutes": -300},
+                )
+                assert strip_obs(py_ma) == strip_obs(rs_ma)
+                assert len(rs_ma["machines"]) == 2
+                cinder_m = next(m for m in rs_ma["machines"] if m["device_id"] == "cinder")
+                assert cinder_m["open_candidates"] == 1
+                assert cinder_m["open_session_ids"] == [sid_open]
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()

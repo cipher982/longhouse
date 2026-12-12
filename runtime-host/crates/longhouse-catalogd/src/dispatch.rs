@@ -129,6 +129,13 @@ pub fn dispatch_reader_request(
     ) {
         return resp;
     }
+    if let Some(resp) = crate::dispatch_timeline::try_dispatch_timeline_reader(
+        store,
+        request,
+        deadline_mono_ns,
+    ) {
+        return resp;
+    }
 
     let result = match method {
         "session.input.queued.list.v2" => {

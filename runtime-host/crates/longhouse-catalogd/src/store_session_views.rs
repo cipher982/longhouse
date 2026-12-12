@@ -525,7 +525,7 @@ fn launch_attempt_to_result_json(
 }
 
 /// Helper: enrich subagent child stats matching `_enrich_subagent_child_stats`.
-fn enrich_subagent_child_stats(
+pub(crate) fn enrich_subagent_child_stats(
     conn: &Connection,
     child_ids: &[String],
     now: DateTime<Utc>,

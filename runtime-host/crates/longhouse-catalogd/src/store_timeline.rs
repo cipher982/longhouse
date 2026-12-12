@@ -1,0 +1,1437 @@
+//! Store implementation for Slice 2b-W8j-c (3 pure-read RPCs sharing `list_session_timeline`):
+//! - `session.timeline.list.v2`
+//! - `session.titles.search.v2`
+//! - `machine.activity.summary.v2`
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Duration, TimeZone, Utc};
+use longhouse_catalog_core::session_views::subagent_native_variants;
+use longhouse_catalog_core::time::{
+    format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
+};
+use longhouse_catalog_core::timeline::{
+    escape_like_contains, extract_title_terms, summarize_machine_activity_rows, MachineActivityRow,
+    CLEAN_EXIT_STATUSES, FAILED_RUN_END_REASONS, WORKING_RAW_PHASES_SORTED,
+};
+use longhouse_catalog_core::title::sanitize_timeline_title;
+use rusqlite::{params_from_iter, types::Value as SqlVal, Connection};
+use serde_json::{json, Map, Value};
+
+use crate::store::{CatalogReadStore, StoreError};
+use crate::store_session_facts::{assemble_session_facts, read_typed_sessions_heads};
+use crate::store_session_views::enrich_subagent_child_stats;
+
+const CONSOLE_TURN_FRESHNESS_SECS: i64 = 30 * 60;
+
+#[derive(Debug, Clone)]
+pub struct TimelineRequest {
+    pub project: Option<String>,
+    pub provider: Option<String>,
+    pub environment: Option<String>,
+    pub include_test: bool,
+    pub hide_autonomous: bool,
+    pub include_automation: bool,
+    pub include_hidden: bool,
+    pub device_id: Option<String>,
+    pub days_back: Option<i64>,
+    pub limit: i64,
+    pub offset: i64,
+    pub owner_id: Option<i64>,
+    pub include_state_heads: bool,
+    pub title_query: Option<String>,
+    pub machine_activity: bool,
+    pub utc_offset_minutes: i32,
+    pub session_ids: Option<Vec<String>>,
+}
+
+struct SqlBuilder {
+    params: Vec<SqlVal>,
+}
+
+impl SqlBuilder {
+    fn new() -> Self {
+        Self { params: Vec::new() }
+    }
+
+    fn bind_text(&mut self, s: impl Into<String>) -> String {
+        self.params.push(SqlVal::Text(s.into()));
+        format!("?{}", self.params.len())
+    }
+
+    fn bind_int(&mut self, n: i64) -> String {
+        self.params.push(SqlVal::Integer(n));
+        format!("?{}", self.params.len())
+    }
+
+    fn bind_text_list(&mut self, items: &[String]) -> String {
+        items
+            .iter()
+            .map(|s| self.bind_text(s.clone()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn encode_sqlite_dt(raw: Option<&str>) -> Value {
+    match raw.and_then(parse_sqlite_utc) {
+        Some(dt) => Value::String(format_python_utc_iso(dt)),
+        None => Value::Null,
+    }
+}
+
+fn working_phases_in_sql() -> String {
+    WORKING_RAW_PHASES_SORTED
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn failed_reasons_in_sql() -> String {
+    FAILED_RUN_END_REASONS
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn clean_exits_in_sql() -> String {
+    CLEAN_EXIT_STATUSES
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Mirrors `_timeline_possibly_open_session_ids`.
+fn query_possibly_open_ids(
+    conn: &Connection,
+    observed_ts: &str,
+    console_fresh_ts: &str,
+    session_ids: Option<&[String]>,
+) -> Result<Vec<String>, StoreError> {
+    if let Some(sids) = session_ids {
+        if sids.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+    let mut b = SqlBuilder::new();
+    let obs_p = b.bind_text(observed_ts.to_string());
+    let fresh_p = b.bind_text(console_fresh_ts.to_string());
+    let phases = working_phases_in_sql();
+
+    let only_clause = |b: &mut SqlBuilder, col: &str| -> String {
+        match session_ids {
+            None => "1=1".to_string(),
+            Some(sids) => format!("{col} IN ({})", b.bind_text_list(sids)),
+        }
+    };
+
+    let c1 = only_clause(&mut b, "a.session_id");
+    let c2 = only_clause(&mut b, "ct.session_id");
+    let c3 = only_clause(&mut b, "i.session_id");
+    let c4 = only_clause(&mut b, "d.session_id");
+    let c5 = only_clause(&mut b, "t.session_id");
+    let c6 = only_clause(&mut b, "cd.session_id");
+    let c7 = only_clause(&mut b, "cr.session_id");
+
+    let sql = format!(
+        "SELECT a.session_id FROM live_session_state a \
+           WHERE {c1} AND a.activity_valid_until > {obs_p} AND a.activity_kind IN ({phases}) \
+         UNION \
+         SELECT ct.session_id FROM live_session_connections c \
+           JOIN live_session_runs r ON r.id = c.run_id \
+           JOIN live_session_threads ct ON ct.id = r.thread_id \
+           WHERE {c2} AND c.released_at IS NULL AND c.control_observed_at IS NOT NULL \
+             AND c.control_valid_until > {obs_p} AND c.control_terminal_attached = 1 \
+         UNION \
+         SELECT i.session_id FROM live_interaction_requests i \
+           WHERE {c3} AND i.status = 'pending' AND (i.expires_at IS NULL OR i.expires_at > {obs_p}) \
+         UNION \
+         SELECT d.session_id FROM live_session_state d \
+           WHERE {c4} AND d.delegation_valid_until > {obs_p} AND d.delegation_count > 0 \
+         UNION \
+         SELECT t.session_id FROM live_console_turns t \
+           WHERE {c5} AND t.state IN ('queued', 'starting', 'active', 'draining') \
+             AND t.terminal_at IS NULL AND t.updated_at > {fresh_p} \
+         UNION \
+         SELECT cd.session_id FROM live_session_catalog cd \
+           WHERE {c6} AND cd.origin_kind = 'console' AND cd.closed_at IS NULL AND cd.done_at IS NULL \
+         UNION \
+         SELECT cr.session_id FROM live_session_catalog cr \
+           WHERE {c7} AND cr.last_console_result_at IS NOT NULL AND cr.closed_at IS NULL \
+             AND (cr.done_at IS NULL OR cr.last_console_result_at > cr.done_at)"
+    );
+
+    let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+    let rows = stmt
+        .query_map(params_from_iter(b.params.iter()), |r| r.get::<_, String>(0))
+        .map_err(StoreError::from)?;
+    let mut ids = Vec::new();
+    for r in rows {
+        ids.push(r.map_err(StoreError::from)?);
+    }
+    Ok(ids)
+}
+
+fn run_bound_activity_sql(sid_expr: &str, tid_expr: &str, obs_p: &str) -> String {
+    let phases = working_phases_in_sql();
+    format!(
+        "EXISTS (SELECT 1 FROM live_session_runs r \
+           JOIN live_session_threads th ON th.id = r.thread_id \
+             AND th.session_id = {sid_expr} AND th.branch_kind = 'root' AND th.is_primary = 1 \
+           JOIN live_session_state st ON st.session_id = {sid_expr} \
+           WHERE ({tid_expr} IS NULL OR r.thread_id = {tid_expr}) \
+             AND r.ended_at IS NULL \
+             AND st.activity_run_id = r.id \
+             AND st.activity_valid_until > {obs_p} \
+             AND st.activity_kind IN ({phases}))"
+    )
+}
+
+fn attached_terminal_sql(sid_expr: &str, tid_expr: &str, obs_p: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM live_session_runs r \
+           JOIN live_session_threads th ON th.id = r.thread_id \
+             AND th.session_id = {sid_expr} AND th.branch_kind = 'root' AND th.is_primary = 1 \
+           JOIN live_session_connections ctrl ON ctrl.run_id = r.id \
+           WHERE ({tid_expr} IS NULL OR r.thread_id = {tid_expr}) \
+             AND r.ended_at IS NULL \
+             AND ctrl.released_at IS NULL \
+             AND ctrl.state NOT IN ('released', 'ended') \
+             AND ctrl.adapter_connection_id IS NOT NULL \
+             AND ctrl.lease_generation IS NOT NULL \
+             AND ctrl.control_observed_at IS NOT NULL \
+             AND ctrl.control_valid_until > {obs_p} \
+             AND ctrl.control_terminal_attached = 1)"
+    )
+}
+
+fn console_session_is_desk_open_sql(sid_expr: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM live_session_catalog cdesk \
+           WHERE cdesk.session_id = {sid_expr} AND cdesk.closed_at IS NULL \
+             AND ((cdesk.origin_kind = 'console' AND cdesk.done_at IS NULL) \
+                  OR (cdesk.last_console_result_at IS NOT NULL \
+                      AND (cdesk.done_at IS NULL OR cdesk.last_console_result_at > cdesk.done_at))))"
+    )
+}
+
+fn timeline_current_work_is_open_sql(
+    b: &mut SqlBuilder,
+    sid_expr: &str,
+    tid_expr: &str,
+    obs_p: &str,
+    fresh_p: &str,
+    possibly_open_ids: &[String],
+) -> String {
+    if possibly_open_ids.is_empty() {
+        return "0".to_string();
+    }
+    let in_list = b.bind_text_list(possibly_open_ids);
+    let act = run_bound_activity_sql(sid_expr, tid_expr, obs_p);
+    let term = attached_terminal_sql(sid_expr, tid_expr, obs_p);
+    let inter = format!(
+        "EXISTS (SELECT 1 FROM live_interaction_requests ir \
+           WHERE ir.session_id = {sid_expr} AND ir.status = 'pending' \
+             AND (ir.expires_at IS NULL OR ir.expires_at > {obs_p}))"
+    );
+    let deleg = format!(
+        "EXISTS (SELECT 1 FROM live_session_state ds \
+           WHERE ds.session_id = {sid_expr} AND ds.delegation_valid_until > {obs_p} \
+             AND ds.delegation_count > 0)"
+    );
+    let cturn = format!(
+        "EXISTS (SELECT 1 FROM live_console_turns ct \
+           WHERE ct.session_id = {sid_expr} \
+             AND ct.state IN ('queued', 'starting', 'active', 'draining') \
+             AND ct.terminal_at IS NULL AND ct.updated_at > {fresh_p})"
+    );
+    let cdesk = console_session_is_desk_open_sql(sid_expr);
+    format!("({sid_expr} IN ({in_list}) AND ({act} OR {term} OR {inter} OR {deleg} OR {cturn} OR {cdesk}))")
+}
+
+fn empty_human_helm_is_shown_sql(
+    b: &mut SqlBuilder,
+    sid_expr: &str,
+    tid_expr: &str,
+    obs_p: &str,
+    possibly_open_ids: &[String],
+) -> String {
+    let failed_reasons = failed_reasons_in_sql();
+    let clean_exits = clean_exits_in_sql();
+    let failed_sql = format!(
+        "EXISTS (SELECT 1 FROM live_session_runs fr \
+           WHERE fr.thread_id = {tid_expr} AND fr.ended_at IS NOT NULL \
+             AND (fr.exit_status IN ({failed_reasons}) \
+                  OR (fr.exit_status LIKE 'exit\\_%' ESCAPE '\\' AND fr.exit_status NOT IN ({clean_exits}))))"
+    );
+    if possibly_open_ids.is_empty() {
+        return failed_sql;
+    }
+    let in_list = b.bind_text_list(possibly_open_ids);
+    let act = run_bound_activity_sql(sid_expr, tid_expr, obs_p);
+    let term = attached_terminal_sql(sid_expr, tid_expr, obs_p);
+    format!("(({sid_expr} IN ({in_list}) AND ({act} OR {term})) OR {failed_sql})")
+}
+
+fn sent_console_session_is_shown_sql(sid_expr: &str) -> String {
+    let desk = console_session_is_desk_open_sql(sid_expr);
+    format!(
+        "({desk} AND EXISTS (SELECT 1 FROM live_console_turns sct WHERE sct.session_id = {sid_expr}))"
+    )
+}
+
+/// Mirrors `effective_system_hidden_clause` for a table alias with known columns.
+fn effective_system_hidden_sql(
+    alias: &str,
+    machine_col: &str,
+    has_is_subagent: bool,
+    has_cwd: bool,
+    include_test: bool,
+    worker_only_sql: &str,
+) -> String {
+    let mut ev: Vec<String> = Vec::new();
+    if has_is_subagent {
+        ev.push(format!("COALESCE({alias}.is_subagent, 0) = 1"));
+    }
+    ev.push(format!(
+        "LOWER(COALESCE({alias}.origin_kind, '')) IN ('hatch_automation', 'test_or_canary')"
+    ));
+    if !include_test {
+        ev.push(format!(
+            "LOWER(COALESCE({alias}.environment, '')) IN ('test', 'e2e')"
+        ));
+    }
+    ev.push(format!(
+        "LOWER(COALESCE({alias}.launch_actor, '')) = 'automation'"
+    ));
+    if !include_test {
+        ev.push(format!(
+            "LOWER(COALESCE({alias}.launch_surface, '')) IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance')"
+        ));
+    }
+    ev.push(format!(
+        "LOWER(COALESCE({alias}.provider, '')) IN ('canary', 'cnary')"
+    ));
+    for p in ["canary", "cnary"] {
+        ev.push(format!("LOWER(COALESCE({alias}.project, '')) = '{p}'"));
+        ev.push(format!("LOWER(COALESCE({alias}.project, '')) LIKE '{p}-%'"));
+        ev.push(format!(
+            "LOWER(COALESCE({alias}.{machine_col}, '')) = '{p}'"
+        ));
+        ev.push(format!(
+            "LOWER(COALESCE({alias}.{machine_col}, '')) LIKE '%-{p}'"
+        ));
+    }
+    if has_cwd {
+        let cwd = format!("LOWER(COALESCE({alias}.cwd, ''))");
+        let mach = format!("LOWER(COALESCE({alias}.{machine_col}, ''))");
+        ev.push(format!(
+            "({cwd} LIKE '%/canaries/provider-live/%' \
+              OR {cwd} LIKE '%longhouse-provider-live-proof%' \
+              OR {cwd} LIKE '%/provider-factory/artifacts/%' \
+              OR {cwd} LIKE '/tmp/provider-factory-%' \
+              OR {cwd} LIKE '/private/tmp/provider-factory-%' \
+              OR {cwd} LIKE '/tmp/live-cell-run-%' \
+              OR {cwd} LIKE '/private/tmp/live-cell-run-%' \
+              OR {cwd} LIKE '/tmp/lhx-claude-coord-%' \
+              OR {cwd} LIKE '/private/tmp/lhx-claude-coord-%' \
+              OR {cwd} LIKE '/tmp/%/evidence/raw/%' \
+              OR {cwd} LIKE '/private/tmp/%/evidence/raw/%' \
+              OR {mach} = 'provider-factory-resume')"
+        ));
+    }
+    ev.push(worker_only_sql.to_string());
+    let evidence = format!("({})", ev.join(" OR "));
+
+    let persisted = if !include_test {
+        format!("COALESCE({alias}.hidden_from_default_timeline, 0) != 0")
+    } else {
+        format!(
+            "(COALESCE({alias}.hidden_from_default_timeline, 0) != 0 \
+              AND LOWER(COALESCE({alias}.environment, '')) NOT IN ('test', 'e2e') \
+              AND LOWER(COALESCE({alias}.launch_surface, '')) NOT IN ('product-e2e', 'e2e', 'test', 'qa', 'ci', 'canary', 'factory_assurance'))"
+        )
+    };
+    format!("({persisted} OR {evidence})")
+}
+
+/// Mirrors `_attach_delegation_children` for timeline page reads when `include_state_heads=true`.
+fn attach_delegation_children(
+    conn: &Connection,
+    facts: &mut [Value],
+    heads_by_session: &HashMap<String, Vec<Value>>,
+) -> Result<(), StoreError> {
+    if facts.is_empty() {
+        return Ok(());
+    }
+    let mut requested: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut native_id_requested: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut fallback_parent_ids: HashSet<String> = HashSet::new();
+
+    for fact in facts.iter() {
+        let Some(sid) = fact
+            .get("catalog")
+            .and_then(|c| c.get("session_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let latest_run = fact.get("latest_run");
+        let run_id = latest_run
+            .and_then(|r| r.get("id"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        let catalog = fact.get("catalog");
+        let readiness = fact.get("readiness");
+        let is_console = latest_run
+            .and_then(|r| r.get("launch_origin"))
+            .and_then(Value::as_str)
+            == Some("console_turn")
+            || catalog
+                .and_then(|c| c.get("origin_kind"))
+                .and_then(Value::as_str)
+                == Some("console")
+            || readiness
+                .and_then(|r| r.get("execution_lifetime"))
+                .and_then(Value::as_str)
+                == Some("one_shot")
+            || matches!(
+                catalog
+                    .and_then(|c| c.get("launch_surface"))
+                    .and_then(Value::as_str),
+                Some("web" | "ios" | "api")
+            );
+        let session_heads = heads_by_session
+            .get(&sid)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let has_delegation_head = session_heads
+            .iter()
+            .any(|h| h.get("family").and_then(Value::as_str) == Some("delegation"));
+        if catalog
+            .and_then(|c| c.get("ended_at"))
+            .map(Value::is_null)
+            .unwrap_or(true)
+            && !has_delegation_head
+        {
+            fallback_parent_ids.insert(sid.clone());
+        }
+        let Some(rid) = run_id else {
+            continue;
+        };
+        if latest_run
+            .and_then(|r| r.get("ended_at"))
+            .map(|v| !v.is_null())
+            .unwrap_or(false)
+            && !is_console
+        {
+            continue;
+        }
+        for head in session_heads {
+            let fam = head.get("family").and_then(Value::as_str).unwrap_or("");
+            if fam != "delegation" && fam != "delegation_lifecycle" {
+                continue;
+            }
+            let Some(val) = head.get("value").and_then(Value::as_object) else {
+                continue;
+            };
+            if val.get("run_id").and_then(Value::as_str) != Some(rid) {
+                continue;
+            }
+            let mut items: Vec<&Value> = Vec::new();
+            if fam == "delegation" {
+                if let Some(arr) = val.get("items").and_then(Value::as_array) {
+                    items.extend(arr.iter());
+                }
+                if let Some(arr) = val.get("recent_items").and_then(Value::as_array) {
+                    items.extend(arr.iter());
+                }
+            } else if let Some(item) = val.get("item") {
+                items.push(item);
+            }
+            for item in items {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
+                if matches!(kind, "subagent" | "agent" | "teammate" | "workflow" | "other") {
+                    if let Some(tid) = obj
+                        .get("parent_tool_call_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        requested
+                            .entry(sid.clone())
+                            .or_default()
+                            .insert(tid.to_string());
+                    }
+                    let native_id = obj.get("native_child_id").and_then(Value::as_str);
+                    let native_path = obj.get("native_child_source_path").and_then(Value::as_str);
+                    if !(matches!(kind, "subagent" | "agent" | "teammate" | "workflow")
+                        && native_id.map(|s| !s.is_empty()).unwrap_or(false)
+                        && native_path.is_some())
+                    {
+                        for cand in [native_id, obj.get("id").and_then(Value::as_str)]
+                            .into_iter()
+                            .flatten()
+                        {
+                            let trimmed = cand.trim();
+                            if !trimmed.is_empty() {
+                                native_id_requested
+                                    .entry(sid.clone())
+                                    .or_default()
+                                    .insert(trimmed.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut parent_ids_to_walk: Vec<String> = requested
+        .keys()
+        .chain(native_id_requested.keys())
+        .chain(fallback_parent_ids.iter())
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    parent_ids_to_walk.sort();
+    if parent_ids_to_walk.is_empty() {
+        return Ok(());
+    }
+
+    let mut parent_scope: HashMap<String, (String, String, Option<String>)> = HashMap::new();
+    {
+        let ph: String = (0..parent_ids_to_walk.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT session_id, owner_id, provider, machine_id FROM sessions \
+             WHERE session_id IN ({ph})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map(params_from_iter(parent_ids_to_walk.iter()), |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            })
+            .map_err(StoreError::from)?;
+        for r in rows {
+            let (sid, oid, prov, mid) = r.map_err(StoreError::from)?;
+            parent_scope.insert(sid, (oid, prov, mid));
+        }
+    }
+    if parent_scope.is_empty() {
+        return Ok(());
+    }
+
+    struct DescRow {
+        spawn_depth: i64,
+        direct_parent: String,
+        tool_call_id: Option<String>,
+        session_id: String,
+        provider_session_id: Option<String>,
+        summary_title: Option<String>,
+        started_at: Option<String>,
+        last_activity_at: Option<String>,
+        ended_at: Option<String>,
+        user_messages: Option<i64>,
+        assistant_messages: Option<i64>,
+        tool_calls: Option<i64>,
+    }
+
+    let mut descendants_by_root: HashMap<String, Vec<DescRow>> = parent_scope
+        .keys()
+        .map(|k| (k.clone(), Vec::new()))
+        .collect();
+    let mut frontier_to_root: HashMap<String, String> = parent_scope
+        .keys()
+        .map(|k| (k.clone(), k.clone()))
+        .collect();
+    let mut visited: HashSet<String> = parent_scope.keys().cloned().collect();
+    let explicit_roots: HashSet<String> = requested
+        .keys()
+        .chain(native_id_requested.keys())
+        .cloned()
+        .collect();
+
+    for depth_idx in 0..6 {
+        if frontier_to_root.is_empty() {
+            break;
+        }
+        let mut frontier_ids: Vec<String> = frontier_to_root.keys().cloned().collect();
+        frontier_ids.sort();
+        let fallback_only = frontier_ids
+            .iter()
+            .all(|fid| !explicit_roots.contains(&frontier_to_root[fid]));
+        let ph: String = (0..frontier_ids.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ended_clause = if fallback_only {
+            " AND ended_at IS NULL"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT subagent_parent_session_id, subagent_parent_tool_call_id, session_id, \
+                    owner_id, provider, machine_id, provider_session_id, summary_title, \
+                    started_at, last_activity_at, ended_at, \
+                    CASE WHEN render_state = 'ready' AND current_render_generation IS NOT NULL THEN user_messages ELSE NULL END, \
+                    CASE WHEN render_state = 'ready' AND current_render_generation IS NOT NULL THEN assistant_messages ELSE NULL END, \
+                    CASE WHEN render_state = 'ready' AND current_render_generation IS NOT NULL THEN tool_calls ELSE NULL END \
+             FROM sessions \
+             WHERE subagent_parent_session_id IN ({ph}) \
+               AND COALESCE(raw_state, '') != 'retired' \
+               AND COALESCE(render_state, '') != 'retired' \
+               AND is_subagent = 1{ended_clause}"
+        );
+        let mut next_frontier: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map(params_from_iter(frontier_ids.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                        r.get::<_, String>(4)?,
+                        r.get::<_, Option<String>>(5)?,
+                        r.get::<_, Option<String>>(6)?,
+                        r.get::<_, Option<String>>(7)?,
+                        r.get::<_, Option<String>>(8)?,
+                        r.get::<_, Option<String>>(9)?,
+                        r.get::<_, Option<String>>(10)?,
+                        r.get::<_, Option<i64>>(11)?,
+                        r.get::<_, Option<i64>>(12)?,
+                        r.get::<_, Option<i64>>(13)?,
+                    ))
+                })
+                .map_err(StoreError::from)?;
+            for r in rows {
+                let (
+                    direct_parent,
+                    tool_call_id,
+                    cid,
+                    oid,
+                    prov,
+                    mid,
+                    psid,
+                    title,
+                    started_at,
+                    last_activity_at,
+                    ended_at,
+                    um,
+                    am,
+                    tc,
+                ) = r.map_err(StoreError::from)?;
+                if visited.contains(&cid) {
+                    continue;
+                }
+                let Some(root_id) = frontier_to_root.get(&direct_parent).cloned() else {
+                    continue;
+                };
+                let Some((scope_oid, scope_prov, scope_mid)) = parent_scope.get(&root_id) else {
+                    continue;
+                };
+                if &oid != scope_oid || &prov != scope_prov || &mid != scope_mid {
+                    continue;
+                }
+                visited.insert(cid.clone());
+                descendants_by_root
+                    .entry(root_id.clone())
+                    .or_default()
+                    .push(DescRow {
+                        spawn_depth: depth_idx + 1,
+                        direct_parent,
+                        tool_call_id,
+                        session_id: cid.clone(),
+                        provider_session_id: psid,
+                        summary_title: title,
+                        started_at,
+                        last_activity_at,
+                        ended_at,
+                        user_messages: um,
+                        assistant_messages: am,
+                        tool_calls: tc,
+                    });
+                next_frontier.insert(cid, root_id);
+            }
+        }
+        frontier_to_root = next_frontier;
+    }
+
+    let all_child_ids: Vec<String> = descendants_by_root
+        .values()
+        .flat_map(|v| v.iter().map(|r| r.session_id.clone()))
+        .collect();
+    if all_child_ids.is_empty() {
+        return Ok(());
+    }
+
+    let mut aliases_by_child: HashMap<String, HashSet<String>> = HashMap::new();
+    if !native_id_requested.is_empty() {
+        let ph: String = (0..all_child_ids.len())
+            .map(|i| format!("?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT t.session_id, a.alias_value FROM live_session_thread_aliases a \
+             JOIN live_session_threads t ON t.id = a.thread_id \
+             WHERE t.session_id IN ({ph}) AND a.alias_kind = 'provider_session_id'"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map(params_from_iter(all_child_ids.iter()), |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(StoreError::from)?;
+        for r in rows {
+            let (cid, val) = r.map_err(StoreError::from)?;
+            let entry = aliases_by_child.entry(cid).or_default();
+            for v in subagent_native_variants(Some(&val)) {
+                entry.insert(v);
+            }
+        }
+    }
+
+    let enriched_map = enrich_subagent_child_stats(conn, &all_child_ids, Utc::now())?;
+    let enrichment_keys = [
+        "agent_type",
+        "description",
+        "model",
+        "is_fork",
+        "parent_agent_id",
+        "spawn_depth",
+        "finished",
+        "live_status",
+        "live_observed_at",
+        "live_valid_until",
+        "live_current_tool",
+        "live_step_label",
+        "tokens",
+        "context_tokens",
+        "context_window",
+        "duration_ms",
+    ];
+
+    let mut fact_idx_by_sid: HashMap<String, usize> = HashMap::new();
+    for (idx, fact) in facts.iter().enumerate() {
+        if let Some(sid) = fact
+            .get("catalog")
+            .and_then(|c| c.get("session_id"))
+            .and_then(Value::as_str)
+        {
+            fact_idx_by_sid.insert(sid.to_string(), idx);
+        }
+    }
+
+    let mut ambiguous: HashSet<(String, String)> = HashSet::new();
+    for (root_id, rows_list) in &descendants_by_root {
+        let Some(&fidx) = fact_idx_by_sid.get(root_id) else {
+            continue;
+        };
+        let req_tools = requested.get(root_id);
+        let req_native = native_id_requested.get(root_id);
+        let has_explicit = req_tools.is_some() || req_native.is_some();
+        let is_fallback_root = fallback_parent_ids.contains(root_id);
+        if !has_explicit && !is_fallback_root {
+            continue;
+        }
+        let mut children_map: Map<String, Value> = if has_explicit {
+            facts[fidx]
+                .get("delegation_children")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        let mut active_fallback_children: Vec<Value> = Vec::new();
+
+        for row in rows_list {
+            let mut base_obj = Map::new();
+            base_obj.insert("session_id".to_string(), Value::String(row.session_id.clone()));
+            base_obj.insert(
+                "summary_title".to_string(),
+                row.summary_title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_string()))
+                    .unwrap_or(Value::Null),
+            );
+            base_obj.insert("started_at".to_string(), encode_sqlite_dt(row.started_at.as_deref()));
+            base_obj.insert(
+                "last_activity_at".to_string(),
+                encode_sqlite_dt(row.last_activity_at.as_deref()),
+            );
+            base_obj.insert("ended_at".to_string(), encode_sqlite_dt(row.ended_at.as_deref()));
+            base_obj.insert(
+                "user_messages".to_string(),
+                row.user_messages.map(Value::from).unwrap_or(Value::Null),
+            );
+            base_obj.insert(
+                "assistant_messages".to_string(),
+                row.assistant_messages.map(Value::from).unwrap_or(Value::Null),
+            );
+            base_obj.insert(
+                "tool_calls".to_string(),
+                row.tool_calls.map(Value::from).unwrap_or(Value::Null),
+            );
+
+            // Fallback active child sessions (parents with no delegation head)
+            if is_fallback_root && row.ended_at.is_none() {
+                if let Some(extra) = enriched_map.get(&row.session_id) {
+                    let is_finished = extra.get("finished").and_then(Value::as_bool) == Some(true);
+                    let live_ok = matches!(
+                        extra.get("live_status").and_then(Value::as_str),
+                        Some("running" | "waiting")
+                    );
+                    if !is_finished && live_ok {
+                        let mut fb = base_obj.clone();
+                        if !row.direct_parent.is_empty() && row.direct_parent != *root_id {
+                            fb.insert(
+                                "parent_agent_id".to_string(),
+                                Value::String(row.direct_parent.clone()),
+                            );
+                        }
+                        fb.insert("spawn_depth".to_string(), Value::from(row.spawn_depth));
+                        for key in enrichment_keys {
+                            if let Some(v) = extra.get(key) {
+                                if !v.is_null() {
+                                    if matches!(key, "parent_agent_id" | "spawn_depth")
+                                        && fb.contains_key(key)
+                                    {
+                                        continue;
+                                    }
+                                    fb.insert(key.to_string(), v.clone());
+                                }
+                            }
+                        }
+                        active_fallback_children.push(Value::Object(fb));
+                    }
+                }
+            }
+
+            if !has_explicit {
+                continue;
+            }
+
+            let mut child_obj = base_obj;
+            if let Some(extra) = enriched_map.get(&row.session_id) {
+                for key in enrichment_keys {
+                    if let Some(v) = extra.get(key) {
+                        if !v.is_null() {
+                            child_obj.insert(key.to_string(), v.clone());
+                        }
+                    }
+                }
+            }
+            if !child_obj.contains_key("duration_ms") {
+                if let (Some(st), Some(en)) = (
+                    row.started_at.as_deref().and_then(parse_sqlite_utc),
+                    row.ended_at.as_deref().and_then(parse_sqlite_utc),
+                ) {
+                    let delta = (en - st).num_milliseconds();
+                    if delta >= 0 {
+                        child_obj.insert("duration_ms".to_string(), Value::from(delta));
+                    }
+                }
+            }
+            let child_val = Value::Object(child_obj);
+
+            if let (Some(tools), Some(tid)) = (
+                req_tools,
+                row.tool_call_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
+                if tools.contains(tid) {
+                    let coord = (root_id.clone(), tid.to_string());
+                    if children_map.contains_key(tid) || ambiguous.contains(&coord) {
+                        children_map.remove(tid);
+                        ambiguous.insert(coord);
+                    } else {
+                        children_map.insert(tid.to_string(), child_val.clone());
+                    }
+                }
+            }
+            if let Some(natives) = req_native {
+                let mut child_variants: HashSet<String> =
+                    subagent_native_variants(row.provider_session_id.as_deref())
+                        .into_iter()
+                        .collect();
+                if let Some(al) = aliases_by_child.get(&row.session_id) {
+                    child_variants.extend(al.iter().cloned());
+                }
+                for mk in child_variants.intersection(natives) {
+                    let nkey = format!("native:{mk}");
+                    let coord = (root_id.clone(), nkey.clone());
+                    if ambiguous.contains(&coord) {
+                        continue;
+                    }
+                    if let Some(existing) = children_map.get(&nkey) {
+                        if existing.get("session_id").and_then(Value::as_str)
+                            != Some(row.session_id.as_str())
+                        {
+                            children_map.remove(&nkey);
+                            ambiguous.insert(coord);
+                        }
+                        continue;
+                    }
+                    children_map.insert(nkey, child_val.clone());
+                }
+            }
+        }
+        if let Some(obj) = facts[fidx].as_object_mut() {
+            if has_explicit {
+                obj.insert(
+                    "delegation_children".to_string(),
+                    Value::Object(children_map),
+                );
+            }
+            if !active_fallback_children.is_empty() {
+                obj.insert(
+                    "active_child_sessions".to_string(),
+                    Value::Array(active_fallback_children),
+                );
+            }
+        }
+    }
+
+    Ok(())
+}
+
+impl CatalogReadStore {
+    /// Mirrors `SessionsMixin.list_session_timeline`.
+    pub fn list_session_timeline(
+        &self,
+        req: &TimelineRequest,
+        deadline_mono_ns: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at = Utc::now();
+        let observed_iso = format_python_utc_iso(observed_at);
+
+        let mut since: Option<DateTime<Utc>> = req
+            .days_back
+            .map(|d| observed_at - Duration::days(d));
+        let mut machine_window_start: Option<DateTime<Utc>> = None;
+        if req.machine_activity {
+            let days_back = req.days_back.ok_or_else(|| {
+                StoreError::Sqlite("machine activity requires days_back and owner_id".to_string())
+            })?;
+            if req.owner_id.is_none() {
+                return Err(StoreError::Sqlite(
+                    "machine activity requires days_back and owner_id".to_string(),
+                ));
+            }
+            let offset = Duration::minutes(i64::from(req.utc_offset_minutes));
+            let local_first_day =
+                (observed_at + offset).date_naive() - Duration::days(days_back - 1);
+            let local_midnight_utc = Utc
+                .from_utc_datetime(&local_first_day.and_hms_opt(0, 0, 0).unwrap())
+                - offset;
+            machine_window_start = Some(local_midnight_utc);
+            since = Some(local_midnight_utc);
+        }
+
+        let title_terms: Vec<String> = match req.title_query.as_deref() {
+            Some(q) => {
+                let terms = extract_title_terms(q);
+                if terms.is_empty() {
+                    return Ok(json!({"matches": []}));
+                }
+                terms
+            }
+            None => Vec::new(),
+        };
+
+        let owner_scoped =
+            req.include_state_heads || req.title_query.is_some() || req.machine_activity;
+        if owner_scoped && req.owner_id.is_none() {
+            return Err(StoreError::Sqlite(
+                "canonical timeline projection requires owner_id".to_string(),
+            ));
+        }
+
+        let (eff_limit, eff_offset) = if let Some(ref sids) = req.session_ids {
+            ((sids.len().max(1)) as i64, 0i64)
+        } else {
+            (req.limit, req.offset)
+        };
+
+        let mode = if req.title_query.is_some() {
+            "title"
+        } else if req.machine_activity {
+            "machine"
+        } else {
+            "page"
+        };
+
+        self.with_snapshot(deadline_mono_ns, |conn| {
+            let obs_ts = format_sqlite_naive_utc(observed_at);
+            let fresh_ts = format_sqlite_naive_utc(
+                observed_at - Duration::seconds(CONSOLE_TURN_FRESHNESS_SECS),
+            );
+            let possibly_open_ids = query_possibly_open_ids(
+                conn,
+                &obs_ts,
+                &fresh_ts,
+                req.session_ids.as_deref(),
+            )?;
+
+            let mut b = SqlBuilder::new();
+            let obs_p = b.bind_text(obs_ts.clone());
+            let fresh_p = b.bind_text(fresh_ts.clone());
+            let since_p = since.map(|dt| b.bind_text(format_sqlite_naive_utc(dt)));
+
+            let legacy_activity = "COALESCE(card.last_activity_at, card.started_at)";
+            let storage_activity = "COALESCE(storage.last_activity_at, storage.started_at)";
+
+            let legacy_open = timeline_current_work_is_open_sql(
+                &mut b,
+                "card.session_id",
+                "catalog.primary_thread_id",
+                &obs_p,
+                &fresh_p,
+                &possibly_open_ids,
+            );
+            let storage_open = timeline_current_work_is_open_sql(
+                &mut b,
+                "storage.session_id",
+                "catalog.primary_thread_id",
+                &obs_p,
+                &fresh_p,
+                &possibly_open_ids,
+            );
+
+            let mut legacy_where: Vec<String> = Vec::new();
+            let mut storage_where: Vec<String> = Vec::new();
+
+            if let Some(ref sp) = since_p {
+                legacy_where.push(format!("({legacy_activity} >= {sp} OR {legacy_open})"));
+                storage_where.push(format!("({storage_activity} >= {sp} OR {storage_open})"));
+            }
+            legacy_where.push(
+                "NOT EXISTS (SELECT 1 FROM sessions s_dup WHERE s_dup.session_id = card.session_id)"
+                    .to_string(),
+            );
+            storage_where.push(
+                "NOT EXISTS (SELECT 1 FROM session_tombstones tb WHERE tb.session_id = storage.session_id)"
+                    .to_string(),
+            );
+
+            if mode != "machine" {
+                legacy_where.push(
+                    "NOT EXISTS (SELECT 1 FROM live_session_threads th_c \
+                       WHERE th_c.parent_session_id = card.session_id \
+                         AND th_c.branch_kind = 'continuation' AND th_c.is_primary = 1 \
+                         AND NOT EXISTS (SELECT 1 FROM session_tombstones tb2 WHERE tb2.session_id = th_c.session_id))"
+                        .to_string(),
+                );
+                storage_where.push(
+                    "NOT EXISTS (SELECT 1 FROM live_session_threads th_c \
+                       WHERE th_c.parent_session_id = storage.session_id \
+                         AND th_c.branch_kind = 'continuation' AND th_c.is_primary = 1 \
+                         AND NOT EXISTS (SELECT 1 FROM session_tombstones tb2 WHERE tb2.session_id = th_c.session_id))"
+                        .to_string(),
+                );
+            }
+
+            if !req.include_hidden {
+                legacy_where.push("card.user_hidden_from_timeline = 0".to_string());
+                storage_where.push("storage.user_hidden_from_timeline = 0".to_string());
+            }
+
+            if let Some(ref sids) = req.session_ids {
+                if sids.is_empty() {
+                    legacy_where.push("0".to_string());
+                    storage_where.push("0".to_string());
+                } else {
+                    let l_in = b.bind_text_list(sids);
+                    let s_in = b.bind_text_list(sids);
+                    legacy_where.push(format!("card.session_id IN ({l_in})"));
+                    storage_where.push(format!("storage.session_id IN ({s_in})"));
+                }
+            }
+
+            let storage_project = "COALESCE(catalog.project, storage.project)";
+            let storage_provider = "COALESCE(catalog.provider, storage.provider)";
+            let storage_environment = "COALESCE(catalog.environment, storage.environment)";
+            let storage_device = "COALESCE(catalog.device_id, storage.machine_id)";
+            let storage_launch_actor = "COALESCE(catalog.launch_actor, storage.launch_actor)";
+            let storage_launch_surface =
+                "COALESCE(catalog.launch_surface, storage.launch_surface)";
+
+            let legacy_empty_inner = empty_human_helm_is_shown_sql(
+                &mut b,
+                "card.session_id",
+                "catalog.primary_thread_id",
+                &obs_p,
+                &possibly_open_ids,
+            );
+            let legacy_empty_shown = format!(
+                "(catalog.launch_actor = 'human_shell' AND catalog.launch_surface = 'terminal' AND {legacy_empty_inner})"
+            );
+            let storage_empty_inner = empty_human_helm_is_shown_sql(
+                &mut b,
+                "storage.session_id",
+                "catalog.primary_thread_id",
+                &obs_p,
+                &possibly_open_ids,
+            );
+            let storage_empty_shown = format!(
+                "({storage_launch_actor} = 'human_shell' AND {storage_launch_surface} = 'terminal' AND {storage_empty_inner})"
+            );
+
+            let legacy_sent_console = sent_console_session_is_shown_sql("card.session_id");
+            let storage_sent_console = sent_console_session_is_shown_sql("storage.session_id");
+
+            legacy_where.push(format!(
+                "((card.user_messages > 0 OR card.assistant_messages > 0 OR card.tool_calls > 0) \
+                  OR {legacy_empty_shown} OR {legacy_sent_console})"
+            ));
+            storage_where.push(format!(
+                "((storage.user_messages > 0 OR storage.assistant_messages > 0 OR storage.tool_calls > 0) \
+                  OR {storage_empty_shown} OR {storage_sent_console})"
+            ));
+
+            if let Some(ref proj) = req.project {
+                let p1 = b.bind_text(proj.clone());
+                let p2 = b.bind_text(proj.clone());
+                legacy_where.push(format!("card.project = {p1}"));
+                storage_where.push(format!("{storage_project} = {p2}"));
+            }
+            if let Some(ref prov) = req.provider {
+                let p1 = b.bind_text(prov.clone());
+                let p2 = b.bind_text(prov.clone());
+                legacy_where.push(format!("card.provider = {p1}"));
+                storage_where.push(format!("{storage_provider} = {p2}"));
+            }
+            if let Some(ref env) = req.environment {
+                let p1 = b.bind_text(env.clone());
+                let p2 = b.bind_text(env.clone());
+                legacy_where.push(format!("card.environment = {p1}"));
+                storage_where.push(format!("{storage_environment} = {p2}"));
+            } else if !req.include_test && !req.include_automation && !req.include_hidden {
+                legacy_where.push("card.environment NOT IN ('test', 'e2e')".to_string());
+                storage_where.push(format!("{storage_environment} NOT IN ('test', 'e2e')"));
+            }
+            if let Some(ref dev) = req.device_id {
+                let p1 = b.bind_text(dev.clone());
+                let p2 = b.bind_text(dev.clone());
+                legacy_where.push(format!("card.device_id = {p1}"));
+                storage_where.push(format!("{storage_device} = {p2}"));
+            }
+
+            if req.hide_autonomous && !req.include_hidden {
+                legacy_where.push(format!(
+                    "(card.user_messages > 0 OR card.archive_state = 'pending' \
+                      OR card.launch_actor = 'human_ui' \
+                      OR card.launch_surface IN ('web', 'ios', 'api') \
+                      OR {legacy_empty_shown})"
+                ));
+                storage_where.push(format!(
+                    "(storage.user_messages > 0 \
+                      OR {storage_launch_actor} = 'human_ui' \
+                      OR {storage_launch_surface} IN ('web', 'ios', 'api') \
+                      OR {storage_empty_shown})"
+                ));
+            }
+
+            if !req.include_automation && !req.include_hidden {
+                let legacy_worker =
+                    "EXISTS (SELECT 1 FROM live_session_threads th_w \
+                       WHERE th_w.session_id = card.session_id AND th_w.is_primary = 1 AND th_w.branch_kind = 'subagent')";
+                let storage_worker =
+                    "EXISTS (SELECT 1 FROM live_session_threads th_w \
+                       WHERE th_w.session_id = storage.session_id AND th_w.is_primary = 1 AND th_w.branch_kind = 'subagent')";
+                let card_hid = effective_system_hidden_sql(
+                    "card",
+                    "device_id",
+                    false,
+                    true,
+                    req.include_test,
+                    legacy_worker,
+                );
+                let cat_l_hid = effective_system_hidden_sql(
+                    "catalog",
+                    "device_id",
+                    false,
+                    true,
+                    req.include_test,
+                    legacy_worker,
+                );
+                legacy_where.push(format!("NOT ({card_hid} OR {cat_l_hid})"));
+
+                let st_hid = effective_system_hidden_sql(
+                    "storage",
+                    "machine_id",
+                    true,
+                    true,
+                    req.include_test,
+                    storage_worker,
+                );
+                let cat_s_hid = effective_system_hidden_sql(
+                    "catalog",
+                    "device_id",
+                    false,
+                    true,
+                    req.include_test,
+                    storage_worker,
+                );
+                storage_where.push(format!("NOT ({st_hid} OR {cat_s_hid})"));
+            }
+
+            if owner_scoped {
+                let oid = req.owner_id.unwrap();
+                let oid_txt = oid.to_string();
+                let p_ot1 = b.bind_text(oid_txt.clone());
+                let p_oi1 = b.bind_int(oid);
+                let p_oi2 = b.bind_int(oid);
+                let p_ot2 = b.bind_text(oid_txt);
+                legacy_where.push(format!(
+                    "(EXISTS (SELECT 1 FROM live_sessions ls_o WHERE ls_o.session_id = card.session_id AND ls_o.owner_id = {p_ot1}) \
+                      OR (NOT EXISTS (SELECT 1 FROM live_sessions ls_b WHERE ls_b.session_id = card.session_id AND ls_b.owner_id IS NOT NULL) \
+                          AND EXISTS (SELECT 1 FROM live_session_launch_attempts la1 WHERE la1.session_id = card.session_id AND la1.owner_id = {p_oi1}) \
+                          AND NOT EXISTS (SELECT 1 FROM live_session_launch_attempts la2 WHERE la2.session_id = card.session_id AND la2.owner_id IS NOT NULL AND la2.owner_id != {p_oi2})))"
+                ));
+                storage_where.push(format!(
+                    "COALESCE(live_sessions.owner_id, storage.owner_id) = {p_ot2}"
+                ));
+            }
+
+            let legacy_title =
+                "COALESCE(NULLIF(catalog.anchor_title, ''), NULLIF(card.summary_title, ''), card.first_user_message_preview, '')";
+            let storage_title =
+                "COALESCE(NULLIF(storage.anchor_title, ''), NULLIF(storage.summary_title, ''), storage.first_user_message_preview, '')";
+
+            if mode == "title" {
+                for term in &title_terms {
+                    let pat = escape_like_contains(term);
+                    let p1 = b.bind_text(pat.clone());
+                    let p2 = b.bind_text(pat);
+                    legacy_where.push(format!("LOWER({legacy_title}) LIKE {p1} ESCAPE '\\'"));
+                    storage_where.push(format!("LOWER({storage_title}) LIKE {p2} ESCAPE '\\'"));
+                }
+                if let Some(ref sp) = since_p {
+                    legacy_where.push(format!("{legacy_activity} >= {sp}"));
+                    storage_where.push(format!("{storage_activity} >= {sp}"));
+                }
+            }
+
+            let candidates_sql = format!(
+                "SELECT card.session_id AS session_id, \
+                        {legacy_activity} AS order_at, \
+                        {legacy_title} AS title, \
+                        card.project AS project, \
+                        card.provider AS provider, \
+                        card.device_id AS device_id, \
+                        card.environment AS environment, \
+                        card.started_at AS started_at, \
+                        card.user_messages AS user_messages, \
+                        CASE WHEN {legacy_open} THEN 1 ELSE 0 END AS open_now \
+                 FROM live_timeline_cards card \
+                 JOIN live_session_catalog catalog ON catalog.session_id = card.session_id \
+                 WHERE {lw} \
+                 UNION ALL \
+                 SELECT storage.session_id AS session_id, \
+                        {storage_activity} AS order_at, \
+                        {storage_title} AS title, \
+                        {storage_project} AS project, \
+                        {storage_provider} AS provider, \
+                        {storage_device} AS device_id, \
+                        {storage_environment} AS environment, \
+                        storage.started_at AS started_at, \
+                        storage.user_messages AS user_messages, \
+                        CASE WHEN {storage_open} THEN 1 ELSE 0 END AS open_now \
+                 FROM sessions storage \
+                 LEFT JOIN live_session_catalog catalog ON catalog.session_id = storage.session_id \
+                 LEFT JOIN live_sessions ON live_sessions.session_id = storage.session_id \
+                 WHERE {sw}",
+                lw = legacy_where.join(" AND "),
+                sw = storage_where.join(" AND "),
+            );
+
+            if mode == "title" {
+                let lim_p = b.bind_int(eff_limit);
+                let sql = format!(
+                    "SELECT session_id, title, project, provider, device_id, environment, started_at, user_messages \
+                     FROM ({candidates_sql}) c \
+                     ORDER BY c.order_at DESC, c.session_id ASC \
+                     LIMIT {lim_p}"
+                );
+                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+                let rows = stmt
+                    .query_map(params_from_iter(b.params.iter()), |r| {
+                        let raw_title: Option<String> = r.get(1)?;
+                        let raw_started: Option<String> = r.get(6)?;
+                        let um: Option<i64> = r.get(7)?;
+                        Ok(json!({
+                            "session_id": r.get::<_, String>(0)?,
+                            "title": sanitize_timeline_title(raw_title.as_deref(), 8),
+                            "project": r.get::<_, Option<String>>(2)?,
+                            "provider": r.get::<_, Option<String>>(3)?,
+                            "device_id": r.get::<_, Option<String>>(4)?,
+                            "environment": r.get::<_, Option<String>>(5)?,
+                            "started_at": encode_sqlite_dt(raw_started.as_deref()),
+                            "user_messages": um.unwrap_or(0),
+                        }))
+                    })
+                    .map_err(StoreError::from)?;
+                let mut matches = Vec::new();
+                for r in rows {
+                    matches.push(r.map_err(StoreError::from)?);
+                }
+                return Ok(json!({"matches": matches}));
+            }
+
+            if mode == "machine" {
+                let win_start = machine_window_start.unwrap();
+                let sql = format!(
+                    "SELECT session_id, device_id, order_at, title, project, provider, started_at, open_now \
+                     FROM ({candidates_sql}) c \
+                     WHERE c.device_id IS NOT NULL AND c.device_id != ''"
+                );
+                let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+                let rows = stmt
+                    .query_map(params_from_iter(b.params.iter()), |r| {
+                        let order_raw: Option<String> = r.get(2)?;
+                        let started_raw: Option<String> = r.get(6)?;
+                        let open_int: i64 = r.get::<_, Option<i64>>(7)?.unwrap_or(0);
+                        Ok(MachineActivityRow {
+                            session_id: r.get(0)?,
+                            device_id: r.get(1)?,
+                            order_at: order_raw.as_deref().and_then(parse_sqlite_utc),
+                            title: r.get(3)?,
+                            project: r.get(4)?,
+                            provider: r.get(5)?,
+                            started_at: started_raw.as_deref().and_then(parse_sqlite_utc),
+                            open_now: open_int != 0,
+                        })
+                    })
+                    .map_err(StoreError::from)?;
+                let mut act_rows = Vec::new();
+                for r in rows {
+                    act_rows.push(r.map_err(StoreError::from)?);
+                }
+                let machines = summarize_machine_activity_rows(
+                    &act_rows,
+                    win_start,
+                    req.utc_offset_minutes,
+                );
+                return Ok(json!({
+                    "observed_at": observed_iso,
+                    "window_start": format_python_utc_iso(win_start),
+                    "machines": machines,
+                }));
+            }
+
+            // Page mode
+            let count_params = b.params.clone();
+            let lim_p = b.bind_int(eff_limit);
+            let off_p = b.bind_int(eff_offset);
+            let page_sql = format!(
+                "SELECT session_id, COUNT(*) OVER () AS total \
+                 FROM ({candidates_sql}) c \
+                 ORDER BY c.open_now DESC, c.order_at DESC, c.session_id DESC \
+                 LIMIT {lim_p} OFFSET {off_p}"
+            );
+            let mut page_ids: Vec<String> = Vec::new();
+            let mut total: Option<i64> = None;
+            {
+                let mut stmt = conn.prepare(&page_sql).map_err(StoreError::from)?;
+                let rows = stmt
+                    .query_map(params_from_iter(b.params.iter()), |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+                    })
+                    .map_err(StoreError::from)?;
+                for r in rows {
+                    let (sid, tot) = r.map_err(StoreError::from)?;
+                    if total.is_none() {
+                        total = Some(tot);
+                    }
+                    page_ids.push(sid);
+                }
+            }
+            let total_count = match total {
+                Some(t) => t,
+                None => {
+                    let count_sql = format!("SELECT COUNT(*) FROM ({candidates_sql}) c");
+                    conn.query_row(
+                        &count_sql,
+                        params_from_iter(count_params.iter()),
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .map_err(StoreError::from)?
+                }
+            };
+
+            let mut facts = assemble_session_facts(conn, &page_ids, observed_at, true)?;
+            let mut heads_by_session: HashMap<String, Vec<Value>> = HashMap::new();
+            if req.include_state_heads {
+                let (_hcseq, grouped) = read_typed_sessions_heads(conn, &page_ids)?;
+                heads_by_session = grouped;
+                attach_delegation_children(conn, &mut facts, &heads_by_session)?;
+            }
+
+            let has_real_sessions = total_count == 0
+                || facts.iter().any(|item| {
+                    item.get("catalog")
+                        .and_then(|c| c.get("device_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        != "demo-mac"
+                });
+
+            let commit_seq = Self::current_commit_seq(conn)?;
+            let rows_out: Vec<Value> = facts
+                .into_iter()
+                .map(|item| {
+                    let thread_id = item
+                        .get("primary_thread")
+                        .and_then(|t| t.get("id"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let sid = item
+                        .get("catalog")
+                        .and_then(|c| c.get("session_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let mut row = Map::new();
+                    row.insert("thread_id".to_string(), thread_id);
+                    row.insert("facts".to_string(), item);
+                    if req.include_state_heads {
+                        let heads = heads_by_session.remove(&sid).unwrap_or_default();
+                        row.insert("heads_truncated".to_string(), Value::Bool(false));
+                        row.insert("heads".to_string(), Value::Array(heads));
+                    }
+                    Value::Object(row)
+                })
+                .collect();
+
+            Ok(json!({
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_iso,
+                "rows": rows_out,
+                "total": total_count,
+                "has_real_sessions": has_real_sessions,
+            }))
+        })
+    }
+}

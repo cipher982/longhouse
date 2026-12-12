@@ -28,6 +28,7 @@ use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
 use crate::dispatch_inputs::try_dispatch_inputs_request;
 use crate::dispatch_interactions::try_dispatch_interactions_request;
 use crate::dispatch_session_views::try_dispatch_session_views_write;
+use crate::dispatch_timeline::try_dispatch_timeline_writer;
 use crate::dispatch_launch_facts::try_dispatch_launch_facts_request;
 use crate::dispatch_ops_admin::try_dispatch_ops_admin_request;
 use crate::dispatch_storage_maint::try_dispatch_storage_maint_request;
@@ -350,6 +351,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_session_views_write(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_timeline_writer(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }

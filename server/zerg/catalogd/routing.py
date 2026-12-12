@@ -91,5 +91,8 @@ READER_METHODS = frozenset(
         "session.subagents.list.v2",
         "session.console.turn.current.v2",
         "session.input.activity.read.v2",
+        # Title search & machine activity summary reads
+        "session.titles.search.v2",
+        "machine.activity.summary.v2",
     }
 )

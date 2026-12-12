@@ -295,6 +295,23 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
             "session_id": str(session.session_id),
             "owner_id": 42,
         },
+        "session.titles.search.v2": {
+            "owner_id": 42,
+            "query": "hello",
+            "project": None,
+            "provider": None,
+            "environment": None,
+            "device_id": None,
+            "include_test": False,
+            "include_automation": False,
+            "days_back": 30,
+            "limit": 10,
+        },
+        "machine.activity.summary.v2": {
+            "owner_id": 42,
+            "days_back": 7,
+            "utc_offset_minutes": 0,
+        },
     }
 
 
