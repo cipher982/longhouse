@@ -36,9 +36,28 @@ cleanup_runner_tmpdir() {
 trap cleanup_runner_tmpdir EXIT
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$SCRIPT_DIR"
 
 mkdir -p "$XDG_CACHE_HOME" "$TMPDIR"
+
+# Ensure Rust runtime-host binaries (longhouse-catalogd, longhouse-searchd,
+# longhouse-runtime) are available for supervisors and live-catalog tests.
+if [ -d "$REPO_ROOT/runtime-host" ] && command -v cargo >/dev/null 2>&1; then
+    if [ -d "/work/.build/runtime-host-target" ] && [ "$REPO_ROOT" = "/work" ]; then
+        rh_target="/work/.build/runtime-host-target"
+        rh_profile="ci-test"
+    else
+        rh_target="$REPO_ROOT/runtime-host/target"
+        rh_profile="ci-test"
+    fi
+    rh_bin_dir="$rh_target/$rh_profile"
+    if [ ! -x "$rh_bin_dir/longhouse-catalogd" ] || [ ! -x "$rh_bin_dir/longhouse-searchd" ] || [ ! -x "$rh_bin_dir/longhouse-runtime" ]; then
+        (cd "$REPO_ROOT/runtime-host" && CARGO_TARGET_DIR="$rh_target" cargo build --locked --profile "$rh_profile" \
+            --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime)
+    fi
+    export PATH="$rh_bin_dir:$PATH"
+fi
 
 export TESTING=1
 

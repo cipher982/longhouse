@@ -2229,31 +2229,35 @@ def test_old_device_omission_preserves_index_before_new_owner_heartbeat(live_cat
     assert _catalog_rows(LiveSessionRun.__table__) == current_runs
 
 
-def test_heartbeat_missing_managed_detach_can_be_disabled(live_catalog, live_catalog_client, monkeypatch):
-    session_id = uuid4()
-    headers = _headers(live_catalog)
-
-    attach = live_catalog_client.post(
-        "/agents/heartbeat",
-        headers=headers,
-        json={"version": "0.7.0", "daemon_pid": 42, "sessions": [_resolved_managed_session(session_id)]},
-    )
-    assert attach.status_code == 204, attach.text
+def test_heartbeat_missing_managed_detach_can_be_disabled(monkeypatch):
+    from tests_lite.live_catalog_harness import provision_live_catalog
 
     monkeypatch.setenv("LONGHOUSE_DISABLE_MISSING_MANAGED_LEASE_DETACH", "1")
-    empty = live_catalog_client.post(
-        "/agents/heartbeat",
-        headers=headers,
-        json={
-            "version": "0.7.0",
-            "daemon_pid": 42,
-            "sessions": [],
-            "machine_evidence": _managed_snapshot_evidence(complete=True),
-        },
-    )
-    assert empty.status_code == 204, empty.text
+    with provision_live_catalog() as live_catalog:
+        with live_catalog.http_client() as live_catalog_client:
+            session_id = uuid4()
+            headers = _headers(live_catalog)
 
-    leases = _leases()
-    assert len(leases) == 1
-    assert leases[0]["state"] == "attached"
+            attach = live_catalog_client.post(
+                "/agents/heartbeat",
+                headers=headers,
+                json={"version": "0.7.0", "daemon_pid": 42, "sessions": [_resolved_managed_session(session_id)]},
+            )
+            assert attach.status_code == 204, attach.text
+
+            empty = live_catalog_client.post(
+                "/agents/heartbeat",
+                headers=headers,
+                json={
+                    "version": "0.7.0",
+                    "daemon_pid": 42,
+                    "sessions": [],
+                    "machine_evidence": _managed_snapshot_evidence(complete=True),
+                },
+            )
+            assert empty.status_code == 204, empty.text
+
+            leases = _leases()
+            assert len(leases) == 1
+            assert leases[0]["state"] == "attached"
     assert leases[0]["device_id"] == DEVICE_ID

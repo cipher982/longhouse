@@ -8,9 +8,7 @@ import json
 import logging
 import os
 import shutil
-import sys
 import tempfile
-import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -85,7 +83,7 @@ def catalog_reader_enabled() -> bool:
     """Return whether the separate read-only catalog reader process is enabled."""
     if _supervisor is not None:
         return _supervisor.reader_enabled
-    return _catalog_reader_enabled(inprocess=_catalogd_inprocess_enabled())
+    return _catalog_reader_enabled()
 
 
 def catalog_reader_socket_path() -> Path:
@@ -94,49 +92,26 @@ def catalog_reader_socket_path() -> Path:
     return catalogd_paths()[1].with_name(CATALOG_READER_SOCKET_NAME)
 
 
-def _catalogd_inprocess_enabled() -> bool:
-    return os.getenv("LONGHOUSE_CATALOGD_MODE", "subprocess").strip().lower() == "inprocess"
-
-
-def _resolve_rust_catalogd_bin() -> str | None:
-    """Resolve the compiled Rust `longhouse-catalogd` binary when available.
-
-    Set ``LONGHOUSE_CATALOG_READER_IMPL=python`` for instant rollback to the
-    Python reader subprocess.
-    """
-    impl = os.getenv("LONGHOUSE_CATALOG_READER_IMPL", "auto").strip().lower()
-    if impl == "python":
-        return None
-    return _find_rust_catalogd_binary()
-
-
-def _resolve_rust_catalogd_writer_bin() -> str | None:
-    """Resolve the compiled Rust `longhouse-catalogd` binary for the writer lane.
-
-    Set ``LONGHOUSE_CATALOGD_IMPL=python`` for instant rollback to the Python
-    catalogd writer subprocess.
-    """
-    impl = os.getenv("LONGHOUSE_CATALOGD_IMPL", "auto").strip().lower()
-    if impl == "python":
-        return None
-    return _find_rust_catalogd_binary()
-
-
-def _find_rust_catalogd_binary() -> str | None:
+def _require_rust_catalogd_binary() -> str:
+    """Locate the compiled Rust `longhouse-catalogd` binary or fail fast."""
     override = os.getenv("LONGHOUSE_CATALOGD_BIN", "").strip()
     if override and os.access(override, os.X_OK):
         return override
+    repo_root = Path(__file__).resolve().parents[3]
     for candidate in (
         Path("/usr/local/bin/longhouse-catalogd"),
-        Path(__file__).resolve().parents[3] / "runtime-host" / "target" / "release" / "longhouse-catalogd",
-        Path(__file__).resolve().parents[3] / "runtime-host" / "target" / "ci" / "longhouse-catalogd",
+        Path("/work/.build/runtime-host-target/ci-test/longhouse-catalogd"),
+        repo_root / "runtime-host" / "target" / "release" / "longhouse-catalogd",
+        repo_root / "runtime-host" / "target" / "ci" / "longhouse-catalogd",
+        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-catalogd",
+        repo_root / "runtime-host" / "target" / "debug" / "longhouse-catalogd",
     ):
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
     found = shutil.which("longhouse-catalogd")
     if found:
         return found
-    return None
+    raise RuntimeError("longhouse-catalogd Rust binary not found; build it with `make build-runtime-host` or set LONGHOUSE_CATALOGD_BIN")
 
 
 def _ensure_catalog_schema_ready(database_path: Path) -> None:
@@ -176,15 +151,11 @@ def _ensure_catalog_schema_ready(database_path: Path) -> None:
         engine.dispose()
 
 
-def _catalog_reader_enabled(*, inprocess: bool) -> bool:
+def _catalog_reader_enabled() -> bool:
     raw = os.getenv("LONGHOUSE_CATALOG_READER_ENABLED", "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
-    if raw in {"1", "true", "yes", "on"}:
-        return True
-    # Running catalogd in-process targets compact/low-memory tenants where
-    # spawning a second 100+ MiB reader interpreter defeats the goal.
-    return not inprocess
+    return True
 
 
 class CatalogdSupervisor:
@@ -193,17 +164,15 @@ class CatalogdSupervisor:
         *,
         database_path: Path,
         socket_path: Path,
-        inprocess: bool = False,
         reader_enabled: bool = True,
     ) -> None:
         self.database_path = database_path
         self.socket_path = socket_path
-        self.inprocess = inprocess
         self.reader_enabled = reader_enabled
         self.status_path = socket_path.with_name("catalogd-status.json")
         # Background reads (routing.READER_METHODS) go to the read-only
         # sibling process when enabled; otherwise they route straight to
-        # catalogd's own projector read lane with zero extra Python process.
+        # catalogd's own projector read lane.
         self.reader_socket_path = socket_path.with_name(CATALOG_READER_SOCKET_NAME) if reader_enabled else None
         self.reader_status_path = socket_path.with_name("catalogd-reader-status.json")
         self.client = CatalogClient(socket_path, reader_socket_path=self.reader_socket_path, reuse_connections=True)
@@ -216,8 +185,6 @@ class CatalogdSupervisor:
         self.reader_health_client = CatalogClient(self.reader_socket_path) if self.reader_socket_path is not None else None
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
-        self._inprocess_thread: threading.Thread | None = None
-        self._inprocess_stop_fn: Any = None
         self._reader_task: asyncio.Task | None = None
         self._reader_process: asyncio.subprocess.Process | None = None
         self._reader_restart_count = 0
@@ -250,11 +217,7 @@ class CatalogdSupervisor:
 
     @property
     def ownership(self) -> str:
-        if (self._process is not None and self._process.returncode is None) or (
-            self._inprocess_thread is not None and self._inprocess_thread.is_alive()
-        ):
-            return "owned"
-        return "adopted"
+        return "owned" if self._process is not None and self._process.returncode is None else "adopted"
 
     @property
     def reader_ownership(self) -> str:
@@ -320,31 +283,17 @@ class CatalogdSupervisor:
                 await asyncio.sleep(0.1)
                 continue
             try:
-                rust_bin = _resolve_rust_catalogd_bin()
-                if rust_bin is not None:
-                    reader_cmd = [
-                        rust_bin,
-                        "--reader",
-                        "--database",
-                        str(self.database_path),
-                        "--socket",
-                        str(self.reader_socket_path),
-                        "--runtime-boot-id",
-                        RUNTIME_BOOT_ID,
-                    ]
-                else:
-                    reader_cmd = [
-                        sys.executable,
-                        "-m",
-                        "zerg.catalogd",
-                        "--reader",
-                        "--database",
-                        str(self.database_path),
-                        "--socket",
-                        str(self.reader_socket_path),
-                        "--runtime-boot-id",
-                        RUNTIME_BOOT_ID,
-                    ]
+                rust_bin = _require_rust_catalogd_binary()
+                reader_cmd = [
+                    rust_bin,
+                    "--reader",
+                    "--database",
+                    str(self.database_path),
+                    "--socket",
+                    str(self.reader_socket_path),
+                    "--runtime-boot-id",
+                    RUNTIME_BOOT_ID,
+                ]
                 process = await asyncio.create_subprocess_exec(*reader_cmd)
                 self._reader_process = process
                 self._write_reader_status("starting", ownership="owned", pid=process.pid)
@@ -442,7 +391,6 @@ class CatalogdSupervisor:
                     pass
             self._reader_task = None
             self._write_reader_status("stopped", ownership="none")
-        await self._stop_inprocess_daemon()
         await self._terminate_owned_process()
         if self._task is not None:
             if not self._task.done():
@@ -453,109 +401,6 @@ class CatalogdSupervisor:
                     pass
             self._task = None
         self._write_status("stopped", ownership="none")
-
-    async def _stop_inprocess_daemon(self) -> None:
-        stop_fn = self._inprocess_stop_fn
-        thread = self._inprocess_thread
-        if stop_fn is not None:
-            try:
-                stop_fn()
-            except Exception:
-                pass
-        if thread is not None and thread.is_alive():
-            await asyncio.to_thread(thread.join, 10.0)
-        if thread is not None and thread.is_alive():
-            logger.error("In-process catalogd thread did not exit within 10s; retaining thread handle")
-            return
-        self._inprocess_stop_fn = None
-        self._inprocess_thread = None
-
-    async def _run_inprocess_once(self) -> None:
-        """Run CatalogDaemon on a dedicated thread+loop so sync callers never deadlock."""
-        from contextlib import suppress
-
-        from zerg.catalogd.server import CatalogDaemon
-
-        self._write_status("starting", ownership="owned", pid=os.getpid(), mode="inprocess")
-        stop_flag = threading.Event()
-        thread_loop_holder: list[asyncio.AbstractEventLoop] = []
-        stop_event_holder: list[asyncio.Event] = []
-        error_holder: list[BaseException] = []
-        started_event = threading.Event()
-
-        def _request_stop() -> None:
-            stop_flag.set()
-            if thread_loop_holder and stop_event_holder:
-                with suppress(RuntimeError):
-                    thread_loop_holder[0].call_soon_threadsafe(stop_event_holder[0].set)
-
-        def _thread_main() -> None:
-            async def _serve() -> None:
-                daemon = CatalogDaemon(
-                    database_path=self.database_path,
-                    socket_path=self.socket_path,
-                    runtime_boot_id=RUNTIME_BOOT_ID,
-                )
-                stop_ev = asyncio.Event()
-                thread_loop_holder.append(asyncio.get_running_loop())
-                stop_event_holder.append(stop_ev)
-                if stop_flag.is_set():
-                    stop_ev.set()
-                await daemon.start()
-                started_event.set()
-                serve_task = asyncio.create_task(daemon.serve_forever(), name="catalogd-inprocess-serve")
-                stop_task = asyncio.create_task(stop_ev.wait(), name="catalogd-inprocess-stop")
-                try:
-                    done, _ = await asyncio.wait({serve_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
-                    if serve_task in done:
-                        await serve_task
-                finally:
-                    daemon.drop_idle_connections()
-                    for task in (serve_task, stop_task):
-                        task.cancel()
-                    for task in (serve_task, stop_task):
-                        with suppress(BaseException):
-                            await task
-                    await daemon.close()
-
-            try:
-                asyncio.run(_serve())
-            except BaseException as exc:  # noqa: BLE001
-                error_holder.append(exc)
-            finally:
-                started_event.set()
-
-        thread = threading.Thread(target=_thread_main, name="catalogd-inprocess-loop", daemon=True)
-        self._inprocess_stop_fn = _request_stop
-        self._inprocess_thread = thread
-        thread.start()
-        try:
-            failures = 0
-            while thread.is_alive() and not self._stopping:
-                if started_event.is_set():
-                    try:
-                        ping = await self.client.call("ping.v2")
-                        if self._is_compatible(ping):
-                            failures = 0
-                            self._write_status(
-                                "running",
-                                ping=ping,
-                                ownership="owned",
-                                restart_count=self._restart_count,
-                                mode="inprocess",
-                            )
-                        else:
-                            failures += 1
-                    except CatalogUnavailable:
-                        failures += 1
-                    if failures >= 3:
-                        self._write_status("degraded", ownership="owned", mode="inprocess", error="catalogd is not responding")
-                await asyncio.sleep(SUPERVISOR_HEALTHY_PING_INTERVAL_SECONDS if started_event.is_set() else 0.05)
-            await asyncio.to_thread(thread.join, 10.0)
-            if error_holder and not self._stopping:
-                raise error_holder[0]
-        finally:
-            await self._stop_inprocess_daemon()
 
     async def _run(self) -> None:
         backoff = 0.1
@@ -577,53 +422,32 @@ class CatalogdSupervisor:
                 continue
 
             try:
-                if self.inprocess:
-                    await self._run_inprocess_once()
-                    if self._stopping:
-                        return
-                    self._restart_count += 1
-                    self._write_status("degraded", ownership="none", restart_count=self._restart_count)
-                else:
-                    rust_bin = _resolve_rust_catalogd_writer_bin()
-                    if rust_bin is not None:
-                        await asyncio.to_thread(_ensure_catalog_schema_ready, self.database_path)
-                        cmd = [
-                            rust_bin,
-                            "--writer",
-                            "--database",
-                            str(self.database_path),
-                            "--socket",
-                            str(self.socket_path),
-                            "--runtime-boot-id",
-                            RUNTIME_BOOT_ID,
-                        ]
-                    else:
-                        cmd = [
-                            sys.executable,
-                            "-m",
-                            "zerg.catalogd",
-                            "--database",
-                            str(self.database_path),
-                            "--socket",
-                            str(self.socket_path),
-                            "--runtime-boot-id",
-                            RUNTIME_BOOT_ID,
-                        ]
-                    process = await asyncio.create_subprocess_exec(*cmd)
-                    self._process = process
-                    self._write_status("starting", ownership="owned", pid=process.pid)
-                    returncode = await self._monitor_owned_process(process)
-                    if self._stopping:
-                        return
-                    self._restart_count += 1
-                    self._write_status(
-                        "degraded",
-                        ownership="none",
-                        last_exit_code=returncode,
-                        restart_count=self._restart_count,
-                    )
+                rust_bin = _require_rust_catalogd_binary()
+                await asyncio.to_thread(_ensure_catalog_schema_ready, self.database_path)
+                cmd = [
+                    rust_bin,
+                    "--writer",
+                    "--database",
+                    str(self.database_path),
+                    "--socket",
+                    str(self.socket_path),
+                    "--runtime-boot-id",
+                    RUNTIME_BOOT_ID,
+                ]
+                process = await asyncio.create_subprocess_exec(*cmd)
+                self._process = process
+                self._write_status("starting", ownership="owned", pid=process.pid)
+                returncode = await self._monitor_owned_process(process)
+                if self._stopping:
+                    return
+                self._restart_count += 1
+                self._write_status(
+                    "degraded",
+                    ownership="none",
+                    last_exit_code=returncode,
+                    restart_count=self._restart_count,
+                )
             except asyncio.CancelledError:
-                await self._stop_inprocess_daemon()
                 await self._terminate_owned_process()
                 raise
             except Exception as exc:
@@ -788,13 +612,10 @@ async def start_catalogd_supervisor(*, readiness_timeout_seconds: float | None =
     global _supervisor
     if _supervisor is None:
         database_path, socket_path = catalogd_paths()
-        inprocess = _catalogd_inprocess_enabled()
-        reader_enabled = _catalog_reader_enabled(inprocess=inprocess)
         _supervisor = CatalogdSupervisor(
             database_path=database_path,
             socket_path=socket_path,
-            inprocess=inprocess,
-            reader_enabled=reader_enabled,
+            reader_enabled=_catalog_reader_enabled(),
         )
     return await _supervisor.start(
         readiness_timeout_seconds=readiness_timeout_seconds or CATALOGD_COLD_START_READINESS_TIMEOUT_SECONDS,

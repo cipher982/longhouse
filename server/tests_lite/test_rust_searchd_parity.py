@@ -22,9 +22,10 @@ import numpy as np
 import pytest
 
 from zerg.catalogd.client import CatalogClient
-from zerg.embedding_space import ACTIVE_EMBEDDING_DIMS, ACTIVE_EMBEDDING_MODEL
+from zerg.embedding_space import ACTIVE_EMBEDDING_DIMS
+from zerg.embedding_space import ACTIVE_EMBEDDING_MODEL
 from zerg.searchd.store import object_set_hash
-from zerg.services.searchd_supervisor import _resolve_rust_searchd_bin
+from zerg.services.searchd_supervisor import _require_rust_searchd_bin
 
 
 async def _wait_ping(client: CatalogClient, proc: subprocess.Popen, timeout: float = 10.0) -> dict:
@@ -44,8 +45,9 @@ async def _wait_ping(client: CatalogClient, proc: subprocess.Popen, timeout: flo
 
 @pytest.mark.asyncio
 async def test_rust_searchd_reads_python_written_db_with_exact_parity(tmp_path: Path):
-    rust_bin = _resolve_rust_searchd_bin()
-    if rust_bin is None:
+    try:
+        rust_bin = _require_rust_searchd_bin()
+    except RuntimeError:
         pytest.skip("longhouse-searchd binary not built in this environment")
 
     db_path = tmp_path / "search.db"
@@ -253,7 +255,8 @@ async def test_rust_searchd_reads_python_written_db_with_exact_parity(tmp_path: 
         assert rs_dense["results"][0]["session_id"] == py_dense["results"][0]["session_id"] == sid
         assert abs(rs_dense["results"][0]["score"] - py_dense["results"][0]["score"]) < 1e-4
         # Validate dense hit keys strictly against agents_search._DenseEpisodeHit (extra="forbid")
-        from zerg.routers.agents_search import _DenseEpisodeHit, _RecallContextPayload
+        from zerg.routers.agents_search import _DenseEpisodeHit
+        from zerg.routers.agents_search import _RecallContextPayload
 
         _DenseEpisodeHit.model_validate(rs_dense["results"][0])
 

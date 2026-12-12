@@ -66,6 +66,11 @@ pub fn device_token_expired(
     last_used_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> bool {
+    let max_idle = std::env::var("LONGHOUSE_DEVICE_TOKEN_MAX_IDLE_SECONDS")
+        .ok()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .map(chrono::Duration::seconds)
+        .unwrap_or_else(|| chrono::Duration::days(90));
     let epoch = DateTime::<Utc>::from_timestamp(1_796_515_200, 0).expect("2026-12-06 UTC");
     let mut idle_since = epoch;
     if let Some(c) = created_at {
@@ -78,7 +83,7 @@ pub fn device_token_expired(
             idle_since = u;
         }
     }
-    (now - idle_since) > chrono::Duration::days(90)
+    (now - idle_since) > max_idle
 }
 
 #[cfg(test)]

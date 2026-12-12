@@ -358,8 +358,8 @@ fn effective_system_hidden_sql(
     format!("({persisted} OR {evidence})")
 }
 
-/// Mirrors `_attach_delegation_children` for timeline page reads when `include_state_heads=true`.
-fn attach_delegation_children(
+/// Mirrors `_attach_delegation_children` for timeline & shadow-state reads when `include_state_heads=true`.
+pub(crate) fn attach_delegation_children(
     conn: &Connection,
     facts: &mut [Value],
     heads_by_session: &HashMap<String, Vec<Value>>,
@@ -405,10 +405,7 @@ fn attach_delegation_children(
                     .and_then(Value::as_str),
                 Some("web" | "ios" | "api")
             );
-        let session_heads = heads_by_session
-            .get(&sid)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
+        let session_heads = heads_by_session.get(&sid).map(Vec::as_slice).unwrap_or(&[]);
         let has_delegation_head = session_heads
             .iter()
             .any(|h| h.get("family").and_then(Value::as_str) == Some("delegation"));
@@ -458,7 +455,10 @@ fn attach_delegation_children(
                     continue;
                 };
                 let kind = obj.get("kind").and_then(Value::as_str).unwrap_or("");
-                if matches!(kind, "subagent" | "agent" | "teammate" | "workflow" | "other") {
+                if matches!(
+                    kind,
+                    "subagent" | "agent" | "teammate" | "workflow" | "other"
+                ) {
                     if let Some(tid) = obj
                         .get("parent_tool_call_id")
                         .and_then(Value::as_str)
@@ -763,7 +763,10 @@ fn attach_delegation_children(
 
         for row in rows_list {
             let mut base_obj = Map::new();
-            base_obj.insert("session_id".to_string(), Value::String(row.session_id.clone()));
+            base_obj.insert(
+                "session_id".to_string(),
+                Value::String(row.session_id.clone()),
+            );
             base_obj.insert(
                 "summary_title".to_string(),
                 row.summary_title
@@ -773,19 +776,27 @@ fn attach_delegation_children(
                     .map(|s| Value::String(s.to_string()))
                     .unwrap_or(Value::Null),
             );
-            base_obj.insert("started_at".to_string(), encode_sqlite_dt(row.started_at.as_deref()));
+            base_obj.insert(
+                "started_at".to_string(),
+                encode_sqlite_dt(row.started_at.as_deref()),
+            );
             base_obj.insert(
                 "last_activity_at".to_string(),
                 encode_sqlite_dt(row.last_activity_at.as_deref()),
             );
-            base_obj.insert("ended_at".to_string(), encode_sqlite_dt(row.ended_at.as_deref()));
+            base_obj.insert(
+                "ended_at".to_string(),
+                encode_sqlite_dt(row.ended_at.as_deref()),
+            );
             base_obj.insert(
                 "user_messages".to_string(),
                 row.user_messages.map(Value::from).unwrap_or(Value::Null),
             );
             base_obj.insert(
                 "assistant_messages".to_string(),
-                row.assistant_messages.map(Value::from).unwrap_or(Value::Null),
+                row.assistant_messages
+                    .map(Value::from)
+                    .unwrap_or(Value::Null),
             );
             base_obj.insert(
                 "tool_calls".to_string(),
@@ -926,9 +937,8 @@ impl CatalogReadStore {
         let observed_at = Utc::now();
         let observed_iso = format_python_utc_iso(observed_at);
 
-        let mut since: Option<DateTime<Utc>> = req
-            .days_back
-            .map(|d| observed_at - Duration::days(d));
+        let mut since: Option<DateTime<Utc>> =
+            req.days_back.map(|d| observed_at - Duration::days(d));
         let mut machine_window_start: Option<DateTime<Utc>> = None;
         if req.machine_activity {
             let days_back = req.days_back.ok_or_else(|| {
@@ -942,9 +952,8 @@ impl CatalogReadStore {
             let offset = Duration::minutes(i64::from(req.utc_offset_minutes));
             let local_first_day =
                 (observed_at + offset).date_naive() - Duration::days(days_back - 1);
-            let local_midnight_utc = Utc
-                .from_utc_datetime(&local_first_day.and_hms_opt(0, 0, 0).unwrap())
-                - offset;
+            let local_midnight_utc =
+                Utc.from_utc_datetime(&local_first_day.and_hms_opt(0, 0, 0).unwrap()) - offset;
             machine_window_start = Some(local_midnight_utc);
             since = Some(local_midnight_utc);
         }

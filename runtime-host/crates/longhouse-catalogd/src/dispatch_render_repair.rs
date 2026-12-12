@@ -35,7 +35,7 @@ fn bounded_text(val: Option<&Value>, field: &str, max_bytes: usize) -> Result<St
     let Some(s) = val.and_then(Value::as_str) else {
         return Err(format!("{field} must be a non-empty string"));
     };
-    if s.is_empty() || s.len() > max_bytes || s.contains('\0') {
+    if s.is_empty() || s.len() > max_bytes {
         return Err(format!("{field} exceeds its bound"));
     }
     Ok(s.to_string())

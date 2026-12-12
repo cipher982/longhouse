@@ -8,9 +8,7 @@ import json
 import logging
 import os
 import shutil
-import sys
 import tempfile
-import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -64,40 +62,36 @@ def searchd_paths() -> tuple[Path, Path]:
     return database_path, socket_directory / "searchd.sock"
 
 
-def _resolve_rust_searchd_bin() -> Path | None:
-    """Locate the Rust `longhouse-searchd` binary unless explicitly forced to Python."""
-    if os.getenv("LONGHOUSE_SEARCHD_IMPL", "").strip().lower() == "python":
-        return None
+def _require_rust_searchd_bin() -> Path:
+    """Locate the compiled Rust `longhouse-searchd` binary or fail fast."""
     override = os.getenv("LONGHOUSE_SEARCHD_BIN", "").strip()
     if override:
         candidate = Path(override)
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return candidate
+    repo_root = Path(__file__).resolve().parents[3]
+    for candidate in (
+        Path("/usr/local/bin/longhouse-searchd"),
+        Path("/work/.build/runtime-host-target/ci-test/longhouse-searchd"),
+        repo_root / "runtime-host" / "target" / "release" / "longhouse-searchd",
+        repo_root / "runtime-host" / "target" / "ci" / "longhouse-searchd",
+        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-searchd",
+        repo_root / "runtime-host" / "target" / "debug" / "longhouse-searchd",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
     found = shutil.which("longhouse-searchd")
     if found:
         return Path(found)
-    installed = Path("/usr/local/bin/longhouse-searchd")
-    if installed.is_file() and os.access(installed, os.X_OK):
-        return installed
-    repo_root = Path(__file__).resolve().parents[3]
-    for profile in ("release", "ci", "debug"):
-        local = repo_root / "runtime-host" / "target" / profile / "longhouse-searchd"
-        if local.is_file() and os.access(local, os.X_OK):
-            return local
-    return None
-
-
-def _searchd_inprocess_enabled() -> bool:
-    return os.getenv("LONGHOUSE_SEARCHD_MODE", "subprocess").strip().lower() == "inprocess"
+    raise RuntimeError("longhouse-searchd Rust binary not found; build it with `make build-runtime-host` or set LONGHOUSE_SEARCHD_BIN")
 
 
 class SearchdSupervisor:
     """Keep searchd available without making it part of hot readiness."""
 
-    def __init__(self, *, database_path: Path, socket_path: Path, inprocess: bool = False) -> None:
+    def __init__(self, *, database_path: Path, socket_path: Path) -> None:
         self.database_path = database_path
         self.socket_path = socket_path
-        self.inprocess = inprocess
         self.status_path = socket_path.with_name("searchd-status.json")
         # Search and worklog are user-facing all-history reads with a five-second
         # hard budget. Keep supervisor health probes on the generic one-second
@@ -115,8 +109,6 @@ class SearchdSupervisor:
         )
         self._task: asyncio.Task | None = None
         self._process: asyncio.subprocess.Process | None = None
-        self._inprocess_thread: threading.Thread | None = None
-        self._inprocess_stop_fn: Any = None
         self._stopping = False
         self._restart_count = 0
         self._last_logged_status: tuple[object, ...] | None = None
@@ -165,18 +157,13 @@ class SearchdSupervisor:
 
     @property
     def ownership(self) -> str:
-        if (self._process is not None and self._process.returncode is None) or (
-            self._inprocess_thread is not None and self._inprocess_thread.is_alive()
-        ):
-            return "owned"
-        return "adopted"
+        return "owned" if self._process is not None and self._process.returncode is None else "adopted"
 
     async def stop(self) -> None:
         self._stopping = True
         await self.client.close()
         await self.health_client.close()
         await self.projector_client.close()
-        await self._stop_inprocess_daemon()
         await self._terminate_owned_process()
         if self._task is not None:
             if not self._task.done():
@@ -187,103 +174,6 @@ class SearchdSupervisor:
                     pass
             self._task = None
         self._write_status("stopped", ownership="none")
-
-    async def _stop_inprocess_daemon(self) -> None:
-        stop_fn = self._inprocess_stop_fn
-        thread = self._inprocess_thread
-        if stop_fn is not None:
-            try:
-                stop_fn()
-            except Exception:
-                pass
-        if thread is not None and thread.is_alive():
-            await asyncio.to_thread(thread.join, 10.0)
-        if thread is not None and thread.is_alive():
-            logger.error("In-process searchd thread did not exit within 10s; retaining thread handle")
-            return
-        self._inprocess_stop_fn = None
-        self._inprocess_thread = None
-
-    async def _run_inprocess_once(self) -> None:
-        """Run SearchDaemon on a dedicated thread+loop so sync callers never deadlock."""
-        from zerg.searchd.server import SearchDaemon
-
-        self._write_status("starting", ownership="owned", pid=os.getpid(), mode="inprocess")
-        stop_flag = threading.Event()
-        thread_loop_holder: list[asyncio.AbstractEventLoop] = []
-        stop_event_holder: list[asyncio.Event] = []
-        error_holder: list[BaseException] = []
-        started_event = threading.Event()
-
-        def _request_stop() -> None:
-            stop_flag.set()
-            if thread_loop_holder and stop_event_holder:
-                with suppress(RuntimeError):
-                    thread_loop_holder[0].call_soon_threadsafe(stop_event_holder[0].set)
-
-        def _thread_main() -> None:
-            async def _serve() -> None:
-                daemon = SearchDaemon(database_path=self.database_path, socket_path=self.socket_path)
-                stop_ev = asyncio.Event()
-                thread_loop_holder.append(asyncio.get_running_loop())
-                stop_event_holder.append(stop_ev)
-                if stop_flag.is_set():
-                    stop_ev.set()
-                await daemon.start()
-                started_event.set()
-                serve_task = asyncio.create_task(daemon.serve_forever(), name="searchd-inprocess-serve")
-                stop_task = asyncio.create_task(stop_ev.wait(), name="searchd-inprocess-stop")
-                try:
-                    done, _ = await asyncio.wait({serve_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
-                    if serve_task in done:
-                        await serve_task
-                finally:
-                    daemon.drop_idle_connections()
-                    for task in (serve_task, stop_task):
-                        task.cancel()
-                    for task in (serve_task, stop_task):
-                        with suppress(BaseException):
-                            await task
-                    await daemon.close()
-
-            try:
-                asyncio.run(_serve())
-            except BaseException as exc:  # noqa: BLE001
-                error_holder.append(exc)
-            finally:
-                started_event.set()
-
-        thread = threading.Thread(target=_thread_main, name="searchd-inprocess-loop", daemon=True)
-        self._inprocess_stop_fn = _request_stop
-        self._inprocess_thread = thread
-        thread.start()
-        try:
-            failures = 0
-            while thread.is_alive() and not self._stopping:
-                if started_event.is_set():
-                    try:
-                        ping = await self.health_client.call("search.ping.v2")
-                        if self._is_compatible(ping):
-                            failures = 0
-                            self._write_status(
-                                "running",
-                                ping=ping,
-                                ownership="owned",
-                                restart_count=self._restart_count,
-                                mode="inprocess",
-                            )
-                        else:
-                            failures += 1
-                    except CatalogUnavailable:
-                        failures += 1
-                    if failures >= 3:
-                        self._write_status("degraded", ownership="owned", mode="inprocess", error="searchd is not responding")
-                await asyncio.sleep(SEARCHD_HEALTHY_PING_INTERVAL_SECONDS if started_event.is_set() else 0.05)
-            await asyncio.to_thread(thread.join, 10.0)
-            if error_holder and not self._stopping:
-                raise error_holder[0]
-        finally:
-            await self._stop_inprocess_daemon()
 
     async def _run(self) -> None:
         backoff = 0.1
@@ -303,31 +193,23 @@ class SearchdSupervisor:
                 continue
 
             try:
-                if self.inprocess:
-                    await self._run_inprocess_once()
-                    if self._stopping:
-                        return
-                    self._restart_count += 1
-                    self._write_status("degraded", ownership="none", restart_count=self._restart_count)
-                else:
-                    process = await self._spawn_process()
-                    self._process = process
-                    self._child_output_tail = bytearray()
-                    self._child_output_task = asyncio.create_task(self._drain_child_output(process), name="searchd-child-output")
-                    self._write_status("starting", ownership="owned", pid=process.pid)
-                    returncode = await self._monitor_owned_process(process)
-                    if self._stopping:
-                        return
-                    self._restart_count += 1
-                    self._write_status(
-                        "degraded",
-                        ownership="none",
-                        last_exit_code=returncode,
-                        restart_count=self._restart_count,
-                        **self._child_error_fields(returncode),
-                    )
+                process = await self._spawn_process()
+                self._process = process
+                self._child_output_tail = bytearray()
+                self._child_output_task = asyncio.create_task(self._drain_child_output(process), name="searchd-child-output")
+                self._write_status("starting", ownership="owned", pid=process.pid)
+                returncode = await self._monitor_owned_process(process)
+                if self._stopping:
+                    return
+                self._restart_count += 1
+                self._write_status(
+                    "degraded",
+                    ownership="none",
+                    last_exit_code=returncode,
+                    restart_count=self._restart_count,
+                    **self._child_error_fields(returncode),
+                )
             except asyncio.CancelledError:
-                await self._stop_inprocess_daemon()
                 await self._terminate_owned_process()
                 raise
             except Exception as exc:
@@ -349,21 +231,9 @@ class SearchdSupervisor:
             backoff = min(5.0, backoff * 2)
 
     async def _spawn_process(self) -> asyncio.subprocess.Process:
-        rust_bin = _resolve_rust_searchd_bin()
-        if rust_bin is not None:
-            return await asyncio.create_subprocess_exec(
-                str(rust_bin),
-                "--database",
-                str(self.database_path),
-                "--socket",
-                str(self.socket_path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-            )
+        rust_bin = _require_rust_searchd_bin()
         return await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "zerg.searchd",
+            str(rust_bin),
             "--database",
             str(self.database_path),
             "--socket",
@@ -553,7 +423,6 @@ async def start_searchd_supervisor() -> dict[str, Any] | None:
         _supervisor = SearchdSupervisor(
             database_path=database_path,
             socket_path=socket_path,
-            inprocess=_searchd_inprocess_enabled(),
         )
     return await _supervisor.start()
 

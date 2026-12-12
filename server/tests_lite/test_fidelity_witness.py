@@ -295,26 +295,6 @@ def test_all_fidelity_witnesses_pass_universal_and_ledger_invariants(live_catalo
 # ---------------------------------------------------------------------------
 
 
-def test_mutation_01_disabling_interim_detection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
-
-    monkeypatch.setattr(store_mod, "_is_interim_task_notification", lambda _payload: False)
-    witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(
-        witness,
-        live=live_catalog,
-        client=live_catalog_client,
-        require_engine=_REQUIRE_ENGINE,
-        check_chunk_splits=False,
-    )
-    assert not res.ok
-    invariants = {(f.checkpoint, f.invariant) for f in res.failures}
-    assert ("cp_01_active_bg_work", "ledger_active_item_ids") in invariants or (
-        "cp_01_active_bg_work",
-        "ledger_delegation_count",
-    ) in invariants
-
-
 def test_mutation_02_raw_xml_entity_leak_through_projection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
     import zerg.services.storage_v2_workspace as ws_mod
 
@@ -366,56 +346,6 @@ def test_mutation_03_disabling_subagent_queue_operation_filter_is_caught(live_ca
     ), res.failures
 
 
-def test_mutation_04_blocking_provider_titles_on_subagents_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    from zerg.catalogd.store_mixins.storage import StorageMixin
-
-    original_complete = StorageMixin.complete_storage_title
-
-    def _pre_fix_complete(self, *, session_id, title, completed_at, source="ai"):
-        if source == "provider":
-            return original_complete(self, session_id=session_id, title=title, completed_at=completed_at, source="ai")
-        return original_complete(self, session_id=session_id, title=title, completed_at=completed_at, source=source)
-
-    monkeypatch.setattr(StorageMixin, "complete_storage_title", _pre_fix_complete)
-    witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(
-        witness,
-        live=live_catalog,
-        client=live_catalog_client,
-        require_engine=_REQUIRE_ENGINE,
-        check_chunk_splits=False,
-    )
-    assert not res.ok
-    assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_child_workspace_titles" for f in res.failures), (
-        res.failures
-    )
-
-
-def test_mutation_05_stripping_compaction_threshold_in_store_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
-
-    original_sanitize = store_mod._sanitize_runtime_usage
-
-    def _pre_fix_sanitize(raw):
-        cleaned = original_sanitize(raw)
-        if isinstance(cleaned, dict) and isinstance(cleaned.get("context"), dict):
-            cleaned["context"].pop("compaction_threshold", None)
-            cleaned["context"].pop("auto_compact_window", None)
-        return cleaned
-
-    monkeypatch.setattr(store_mod, "_sanitize_runtime_usage", _pre_fix_sanitize)
-    witness = load_witness(DEFAULT_WITNESS_ROOT / "claude" / "bg_orchestration.witness.json")
-    res = replay_witness(
-        witness,
-        live=live_catalog,
-        client=live_catalog_client,
-        require_engine=_REQUIRE_ENGINE,
-        check_chunk_splits=False,
-    )
-    assert not res.ok
-    assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_compaction_threshold" for f in res.failures), res.failures
-
-
 def test_mutation_06_disabling_cross_provider_child_projection_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
     import zerg.services.session_state_facts_projector as proj_mod
 
@@ -430,33 +360,6 @@ def test_mutation_06_disabling_cross_provider_child_projection_is_caught(live_ca
     )
     assert not res.ok
     assert any(f.checkpoint == "cp_01_active_bg_work" and f.invariant == "ledger_delegation_state" for f in res.failures), res.failures
-
-
-def test_mutation_07_ignoring_activity_head_kind_field_is_caught(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    import zerg.catalogd.store_mixins._runtime_delegation as store_mod
-
-    def _pre_fix_extract(value):
-        raw_state = str(value.get("state") or "").strip().lower()
-        if raw_state in {"thinking", "running"}:
-            return "running", value.get("tool"), value.get("summary")
-        if raw_state in {"waiting", "idle"}:
-            return raw_state, None, None
-        return None, None, None
-
-    monkeypatch.setattr(store_mod, "_extract_activity_head_state", _pre_fix_extract)
-    witness = load_witness(DEFAULT_WITNESS_ROOT / "codex" / "bg_orchestration.witness.json")
-    res = replay_witness(
-        witness,
-        live=live_catalog,
-        client=live_catalog_client,
-        require_engine=_REQUIRE_ENGINE,
-        check_chunk_splits=False,
-    )
-    assert not res.ok
-    assert any(
-        f.checkpoint == "cp_01_active_bg_work" and f.invariant in {"ledger_child_live_status", "ledger_delegation_state"}
-        for f in res.failures
-    ), res.failures
 
 
 def test_universal_noun_check_allows_executing_tool_phrase_and_rejects_delegated_legacy_noun():

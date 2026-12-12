@@ -83,6 +83,49 @@ RUN set -eu; \
       "$target"/ci-test/.fingerprint/longhouse-engine-* \
       "$target"/ci-test/.fingerprint/longhouse-core-*; \
     du -sh "$target"
+# Pre-fetch and prebuild runtime-host (longhouse-catalogd, longhouse-searchd,
+# longhouse-runtime) dependencies into /work/.build/runtime-host-target so
+# offline test containers compile the real Rust daemons in seconds.
+COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
+COPY runtime-host/.cargo/config.toml runtime-host/.cargo/
+COPY runtime-host/crates/longhouse-catalog-core/Cargo.toml runtime-host/crates/longhouse-catalog-core/
+COPY runtime-host/crates/longhouse-catalogd/Cargo.toml runtime-host/crates/longhouse-catalogd/
+COPY runtime-host/crates/longhouse-core/Cargo.toml runtime-host/crates/longhouse-core/
+COPY runtime-host/crates/longhouse-runtime/Cargo.toml runtime-host/crates/longhouse-runtime/
+COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/longhouse-search-core/
+COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
+RUN set -eu; \
+    rh_target=/work/.build/runtime-host-target; \
+    mkdir -p \
+      runtime-host/crates/longhouse-catalog-core/src \
+      runtime-host/crates/longhouse-catalogd/src \
+      runtime-host/crates/longhouse-core/src \
+      runtime-host/crates/longhouse-runtime/src \
+      runtime-host/crates/longhouse-search-core/src \
+      runtime-host/crates/longhouse-searchd/src; \
+    printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs; \
+    printf 'fn main() {}\n' > runtime-host/crates/longhouse-catalogd/src/main.rs; \
+    printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs; \
+    printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs; \
+    (cd runtime-host && cargo fetch --locked && \
+      CARGO_TARGET_DIR="$rh_target" cargo build --locked --offline --profile ci-test \
+        --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
+    rm -rf \
+      runtime-host/crates/longhouse-catalog-core/src \
+      runtime-host/crates/longhouse-catalogd/src \
+      runtime-host/crates/longhouse-core/src \
+      runtime-host/crates/longhouse-runtime/src \
+      runtime-host/crates/longhouse-search-core/src \
+      runtime-host/crates/longhouse-searchd/src \
+      "$rh_target"/ci-test/longhouse* \
+      "$rh_target"/ci-test/deps/longhouse* \
+      "$rh_target"/ci-test/deps/liblonghouse* \
+      "$rh_target"/ci-test/.fingerprint/longhouse-*; \
+    du -sh "$rh_target"
 RUN rustup component add rustfmt clippy
 # cargo-nextest runs each engine test in its own process (`make test-engine`).
 # Pinned release binary, verified against the GitHub release asset digest.

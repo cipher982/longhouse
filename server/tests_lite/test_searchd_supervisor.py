@@ -186,31 +186,6 @@ async def test_degraded_status_captures_the_crashing_child_traceback(supervisor_
 
 
 @pytest.mark.asyncio
-async def test_searchd_supervisor_inprocess_mode_runs_without_subprocess(supervisor_paths):
-    database_path, socket_path = supervisor_paths
-    supervisor = SearchdSupervisor(
-        database_path=database_path,
-        socket_path=socket_path,
-        inprocess=True,
-    )
-    try:
-        ping = await supervisor.start(readiness_timeout_seconds=10)
-        assert ping is not None
-        assert ping["ready"] is True
-        assert ping["pid"] == os.getpid()
-        assert supervisor.ownership == "owned"
-        assert supervisor._process is None
-        assert supervisor._inprocess_thread is not None and supervisor._inprocess_thread.is_alive()
-
-        result = await supervisor.client.call("search.ping.v2")
-        assert result["pid"] == os.getpid()
-    finally:
-        await supervisor.stop()
-        assert supervisor._inprocess_thread is None
-        assert not socket_path.exists()
-
-
-@pytest.mark.asyncio
 async def test_new_searchd_waits_for_a_departing_owner_instead_of_crashing(supervisor_paths):
     """A deploy starts the new container's searchd while the old one is still
     shutting down: its socket is already gone but it holds the database lock

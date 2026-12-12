@@ -217,11 +217,11 @@ impl RenderHydrator {
 
 fn load_render_object(path: &Path, expected_hash: &str) -> Option<Vec<RenderRecord>> {
     let compressed = fs::read(path).ok()?;
-    let raw = zstd::stream::decode_all(compressed.as_slice()).ok()?;
-    let actual_hash = hex_lower(&Sha256::digest(&raw));
+    let actual_hash = hex_lower(&Sha256::digest(&compressed));
     if actual_hash != expected_hash {
         return None;
     }
+    let raw = zstd::stream::decode_all(compressed.as_slice()).ok()?;
     let parsed: RenderObjectFile = serde_json::from_slice(&raw).ok()?;
     Some(parsed.records)
 }

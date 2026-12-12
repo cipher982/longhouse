@@ -1441,16 +1441,23 @@ impl CatalogReadStore {
         conn: &Connection,
         session_id: &str,
     ) -> Result<Option<String>, StoreError> {
-        let live_owner: Option<i64> = conn
+        let live_owner: Option<String> = conn
             .query_row(
                 "SELECT owner_id FROM live_sessions WHERE session_id = ?1",
                 [session_id],
-                |row| row.get(0),
+                |row| match row.get_ref(0)? {
+                    rusqlite::types::ValueRef::Integer(i) => Ok(Some(i.to_string())),
+                    rusqlite::types::ValueRef::Text(t) => {
+                        let s = String::from_utf8_lossy(t).trim().to_string();
+                        Ok((!s.is_empty()).then_some(s))
+                    }
+                    _ => Ok(None),
+                },
             )
             .optional()?
             .flatten();
-        if let Some(owner) = live_owner {
-            return Ok(Some(owner.to_string()));
+        if live_owner.is_some() {
+            return Ok(live_owner);
         }
         let storage_owner: Option<String> = conn
             .query_row(

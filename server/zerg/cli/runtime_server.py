@@ -50,10 +50,15 @@ def find_rust_runtime_binary() -> Path | None:
     if installed.is_file() and os.access(installed, os.X_OK):
         return installed
     repo_root = Path(__file__).resolve().parents[3]
-    for profile in ("release", "ci", "debug"):
-        local = repo_root / "runtime-host" / "target" / profile / "longhouse-runtime"
-        if local.is_file() and os.access(local, os.X_OK):
-            return local
+    for candidate in (
+        Path("/work/.build/runtime-host-target/ci-test/longhouse-runtime"),
+        repo_root / "runtime-host" / "target" / "release" / "longhouse-runtime",
+        repo_root / "runtime-host" / "target" / "ci" / "longhouse-runtime",
+        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-runtime",
+        repo_root / "runtime-host" / "target" / "debug" / "longhouse-runtime",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
     found = shutil.which("longhouse-runtime")
     if found:
         return Path(found)

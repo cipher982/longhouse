@@ -1616,7 +1616,7 @@ fn load_recent_terminal_task_notifications(
     let mut stmt = conn
         .prepare(
             "SELECT at, payload_json FROM session_provider_facts \
-             WHERE session_id = ?1 AND kind = 'task.notification' AND at >= ?2 \
+             WHERE session_id = ?1 AND kind = 'delegation.task_notification' AND at >= ?2 \
              ORDER BY at ASC, id ASC",
         )
         .map_err(StoreError::from)?;
@@ -2238,14 +2238,16 @@ fn build_runtime_delegation_facts(
                         clean_item.remove("parent_tool_call_id");
                     }
                 }
-                if let Some(prog) = rm.get("native_progress") {
+                if let Some(prog) = rm.get("native_progress").filter(|v| !v.is_null()) {
                     let Some(pm) = prog.as_object() else {
                         continue;
                     };
-                    clean_item.insert(
-                        "native_progress".to_string(),
-                        Value::Object(sanitize_delegation_progress(pm)),
-                    );
+                    let Some(validated) =
+                        longhouse_catalog_core::runtime_events::validate_delegation_progress(pm)
+                    else {
+                        continue;
+                    };
+                    clean_item.insert("native_progress".to_string(), Value::Object(validated));
                 }
                 let agent_coord = (raw_source.clone(), rid.clone(), agent_id.to_string());
                 let subject_key = format!("run:{rid}:agent:{agent_id}");
@@ -2636,11 +2638,17 @@ fn build_runtime_delegation_facts(
                         if let Some(d) = rm.get("description").and_then(|v| v.as_str()) {
                             term.insert("description".to_string(), json!(d));
                         }
-                        if let Some(e) = rm.get("ended_at").and_then(|v| v.as_str()) {
-                            term.insert("ended_at".to_string(), json!(e));
+                        if let Some(e_val) = rm.get("ended_at").filter(|v| !v.is_null()) {
+                            let Some(e_dt) = e_val.as_str().and_then(parse_iso_utc) else {
+                                continue;
+                            };
+                            term.insert("ended_at".to_string(), json!(format_iso_utc(e_dt)));
                         }
-                        if let Some(reg) = rm.get("registered_at").and_then(|v| v.as_str()) {
-                            term.insert("registered_at".to_string(), json!(reg));
+                        if let Some(reg_val) = rm.get("registered_at").filter(|v| !v.is_null()) {
+                            let Some(reg_dt) = reg_val.as_str().and_then(parse_iso_utc) else {
+                                continue;
+                            };
+                            term.insert("registered_at".to_string(), json!(format_iso_utc(reg_dt)));
                         }
                         term.insert(
                             "first_observed_at".to_string(),

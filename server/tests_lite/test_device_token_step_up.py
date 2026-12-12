@@ -22,7 +22,6 @@ os.environ.setdefault("TESTING", "1")
 from tests_lite.live_catalog_harness import LiveCatalog  # noqa: E402
 from tests_lite.live_catalog_harness import live_catalog  # noqa: E402, F401
 from tests_lite.live_catalog_harness import live_catalog_client  # noqa: E402, F401
-from zerg.auth import device_token_policy  # noqa: E402
 from zerg.auth import recent_login  # noqa: E402
 from zerg.auth import session_tokens  # noqa: E402
 from zerg.auth.device_token_policy import DEVICE_TOKEN_EXPIRY_EPOCH  # noqa: E402
@@ -157,16 +156,18 @@ def test_policy_idle_clock():
     assert not device_token_expired(datetime(2027, 5, 30), None, now=now)
 
 
-def test_idle_token_stops_working_and_lists_invalid(live_catalog, live_catalog_client, monkeypatch):  # noqa: F811
-    owner = _owner(live_catalog)
-    token = live_catalog.create_device_token(owner_id=owner, device_id="laptop")
-    assert live_catalog_client.get("/timeline/sessions", headers=_bearer(token)).status_code == 200
+def test_idle_token_stops_working_and_lists_invalid(monkeypatch):
+    from tests_lite.live_catalog_harness import provision_live_catalog
 
-    monkeypatch.setattr(device_token_policy, "DEVICE_TOKEN_MAX_IDLE", timedelta(seconds=-1))
+    monkeypatch.setenv("LONGHOUSE_DEVICE_TOKEN_MAX_IDLE_SECONDS", "-1")
+    with provision_live_catalog() as live:
+        with live.http_client() as client:
+            owner = _owner(live)
+            token = live.create_device_token(owner_id=owner, device_id="laptop")
 
-    assert live_catalog_client.get("/timeline/sessions", headers=_bearer(token)).status_code == 401
-    (row,) = _tokens(live_catalog, owner)
-    assert row["is_valid"] is False and row["revoked_at"] is None
+            assert client.get("/timeline/sessions", headers=_bearer(token)).status_code == 401
+            (row,) = _tokens(live, owner)
+            assert row["is_valid"] is False and row["revoked_at"] is None
 
 
 def test_use_on_the_machine_surface_stamps_last_used(live_catalog, live_catalog_client):  # noqa: F811

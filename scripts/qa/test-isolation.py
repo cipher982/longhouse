@@ -139,6 +139,15 @@ MANIFESTS = (
     "engine/crates/longhouse-core/Cargo.toml",
     "engine/Cargo.lock",
     ".cargo/config.toml",
+    "runtime-host/Cargo.toml",
+    "runtime-host/Cargo.lock",
+    "runtime-host/.cargo/config.toml",
+    "runtime-host/crates/longhouse-catalog-core/Cargo.toml",
+    "runtime-host/crates/longhouse-catalogd/Cargo.toml",
+    "runtime-host/crates/longhouse-core/Cargo.toml",
+    "runtime-host/crates/longhouse-runtime/Cargo.toml",
+    "runtime-host/crates/longhouse-search-core/Cargo.toml",
+    "runtime-host/crates/longhouse-searchd/Cargo.toml",
 )
 
 

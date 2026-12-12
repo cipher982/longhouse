@@ -9,7 +9,6 @@ parked unread client socket), and integrates with `CatalogdSupervisor`.
 from __future__ import annotations
 
 import asyncio
-import os
 import re
 import shutil
 import socket
@@ -30,15 +29,16 @@ from zerg.catalogd.schema import CATALOG_SCHEMA_GENERATION
 from zerg.catalogd.schema import CATALOG_SCHEMA_VERSION
 from zerg.catalogd.server import CatalogDaemon
 from zerg.services.catalogd_supervisor import CatalogdSupervisor
-from zerg.services.catalogd_supervisor import _resolve_rust_catalogd_bin
+from zerg.services.catalogd_supervisor import _require_rust_catalogd_binary
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUST_CORE_LIB = REPO_ROOT / "runtime-host" / "crates" / "longhouse-catalog-core" / "src" / "lib.rs"
 
 
 def _rust_bin() -> Path:
-    resolved = _resolve_rust_catalogd_bin()
-    if resolved is None:
+    try:
+        resolved = _require_rust_catalogd_binary()
+    except RuntimeError:
         pytest.skip("longhouse-catalogd Rust binary not built")
     return Path(resolved)
 
@@ -252,7 +252,6 @@ async def test_rust_reader_fences_and_exits_3_even_with_parked_unread_socket(roo
 async def test_supervisor_spawns_rust_reader_and_routes_reads(root, monkeypatch):
     rust_bin = _rust_bin()
     monkeypatch.setenv("LONGHOUSE_CATALOGD_BIN", str(rust_bin))
-    monkeypatch.setenv("LONGHOUSE_CATALOG_READER_IMPL", "auto")
 
     supervisor = CatalogdSupervisor(
         database_path=root / "live.db",

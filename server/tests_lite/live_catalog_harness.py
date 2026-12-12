@@ -48,8 +48,11 @@ import hashlib
 import json
 import os
 import secrets
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC
@@ -79,7 +82,6 @@ from zerg.auth import session_tokens  # noqa: E402
 from zerg.catalogd.client import CatalogClient  # noqa: E402
 from zerg.catalogd.client import call_catalogd_sync  # noqa: E402
 from zerg.catalogd.schema import catalogd_ping_is_compatible  # noqa: E402
-from zerg.catalogd.server import CatalogDaemon  # noqa: E402
 from zerg.config import get_settings_unchecked  # noqa: E402
 from zerg.dependencies import auth as auth_deps  # noqa: E402
 from zerg.dependencies.rate_limit import reset_rate_limits  # noqa: E402
@@ -87,7 +89,6 @@ from zerg.dependencies.rate_limit import reset_rate_limits  # noqa: E402
 # Importing ``api_app`` is what guarantees every router module is loaded before
 # the db dependencies FastAPI captured are collected below.
 from zerg.main import api_app  # noqa: E402
-from zerg.searchd.server import SearchDaemon  # noqa: E402
 from zerg.services import catalog_read_gateway  # noqa: E402
 from zerg.services import catalogd_supervisor  # noqa: E402
 from zerg.services import raw_object_workers  # noqa: E402
@@ -254,8 +255,8 @@ def _import_time_db_dependencies() -> set[Any]:
 
 
 def _live_root() -> Path:
-    root = _ROOT_PARENT / f"{_ROOT_PREFIX}-{uuid4().hex[:10]}"
-    root.mkdir(mode=0o700)
+    root = Path(tempfile.mkdtemp(prefix=f"{_ROOT_PREFIX}-", dir=str(_ROOT_PARENT)))
+    root.chmod(0o700)
     return root
 
 
@@ -765,12 +766,58 @@ def provision_live_catalog(
 
         live_database_path, catalog_socket = catalogd_supervisor.catalogd_paths()
         search_socket = root / "searchd.sock"
+        search_database_path = root / "search.db"
 
         loop = _DaemonLoop()
-        catalog_daemon = CatalogDaemon(database_path=live_database_path, socket_path=catalog_socket)
-        search_daemon = SearchDaemon(database_path=root / "search.db", socket_path=search_socket)
-        loop.run(catalog_daemon.start())
-        loop.run(search_daemon.start())
+        catalogd_supervisor._ensure_catalog_schema_ready(live_database_path)
+        catalog_proc = subprocess.Popen(
+            [
+                catalogd_supervisor._require_rust_catalogd_binary(),
+                "--writer",
+                "--database",
+                str(live_database_path),
+                "--socket",
+                str(catalog_socket),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+        search_proc = subprocess.Popen(
+            [
+                str(searchd_supervisor._require_rust_searchd_bin()),
+                "--database",
+                str(search_database_path),
+                "--socket",
+                str(search_socket),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+        def _wait_ready(proc: subprocess.Popen[bytes], sock: Path, method: str) -> dict[str, Any]:
+            deadline = time.monotonic() + 15.0
+            last_err: Exception | None = None
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    err_out = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
+                    raise RuntimeError(f"Rust daemon ({method}) exited early ({proc.returncode}): {err_out}")
+                try:
+                    return call_catalogd_sync(sock, method, timeout_seconds=1.0)
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+                time.sleep(0.02)
+            raise RuntimeError(f"Rust daemon ({method}) did not become ready on {sock}: {last_err}")
+
+        def _stop_proc(proc: subprocess.Popen[bytes]) -> None:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5.0)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=2.0)
+            if proc.stderr is not None:
+                proc.stderr.close()
 
         monkeypatch.setattr(catalogd_supervisor, "_supervisor", _PerCallSupervisor(catalog_socket))
         monkeypatch.setattr(searchd_supervisor, "_supervisor", _PerCallSupervisor(search_socket))
@@ -788,21 +835,15 @@ def provision_live_catalog(
         reset_rate_limits()
 
         try:
-            # Socket publication is not the production startup contract. Warm
-            # the same control-read path that /readyz probes, once and without
-            # retrying, so the test's first request is not a cold-start race.
-            catalog_ping = call_catalogd_sync(
-                catalog_socket,
-                "ping.v2",
-                timeout_seconds=RPC_TIMEOUT_SECONDS,
-            )
+            catalog_ping = _wait_ready(catalog_proc, catalog_socket, "ping.v2")
             assert catalogd_ping_is_compatible(catalog_ping), f"catalogd startup ping was incompatible: {catalog_ping}"
+            _wait_ready(search_proc, search_socket, "search.ping.v2")
             yield LiveCatalog(root, loop, catalog_socket, search_socket, instance_id)
         finally:
             loop.run(raw_object_workers.close_raw_object_worker_pool())
             loop.run(render_object_workers.close_render_object_worker_pool())
-            loop.run(search_daemon.close())
-            loop.run(catalog_daemon.close())
+            _stop_proc(search_proc)
+            _stop_proc(catalog_proc)
             loop.close()
             reset_rate_limits()
             _remove_tree(root)

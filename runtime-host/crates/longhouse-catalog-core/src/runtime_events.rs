@@ -66,7 +66,10 @@ pub fn is_known_runtime_event_kind(kind: &str) -> bool {
 }
 
 pub fn is_stateless_runtime_event_kind(kind: &str) -> bool {
-    matches!(kind, "delegation_signal" | "wake_signal" | "invocation_closed")
+    matches!(
+        kind,
+        "delegation_signal" | "wake_signal" | "invocation_closed"
+    )
 }
 
 pub fn is_explicit_closed_terminal(state: &str) -> bool {
@@ -140,7 +143,10 @@ pub fn phase_reanchors(prev_phase: Option<&str>, next_phase: &str) -> bool {
 }
 
 pub fn payload_timestamp(payload: &Map<String, Value>, key: &str) -> Option<DateTime<Utc>> {
-    payload.get(key).and_then(|v| v.as_str()).and_then(parse_iso_utc)
+    payload
+        .get(key)
+        .and_then(|v| v.as_str())
+        .and_then(parse_iso_utc)
 }
 
 pub fn stale_managed_lease_observed_at(
@@ -159,7 +165,10 @@ pub fn stale_managed_lease_observed_at(
     Some(lease_obs)
 }
 
-pub fn managed_lease_refresh_at(event: &RuntimeEventInput, fallback: DateTime<Utc>) -> DateTime<Utc> {
+pub fn managed_lease_refresh_at(
+    event: &RuntimeEventInput,
+    fallback: DateTime<Utc>,
+) -> DateTime<Utc> {
     if event.source.trim() != MANAGED_SESSION_LEASE_SOURCE {
         return fallback;
     }
@@ -259,16 +268,19 @@ pub fn classify_provider_failure(text: Option<&str>) -> &'static str {
     // 1. machine_slept
     if h.contains("went to sleep")
         || h.contains("sleep mid-response")
-        || ["computer", "machine", "laptop", "system"].iter().any(|noun| {
-            ["asleep", "sleeping", "suspended"].iter().any(|st| {
-                h.contains(&format!("{noun} {st}"))
-                    || h.contains(&format!("{noun} was {st}"))
-                    || h.contains(&format!("{noun} is {st}"))
-            })
-        })
-        || ["system", "machine", "laptop"]
+        || ["computer", "machine", "laptop", "system"]
             .iter()
-            .any(|noun| contains_word(&h, &format!("{noun} sleep")) || contains_word(&h, &format!("{noun} went to sleep")))
+            .any(|noun| {
+                ["asleep", "sleeping", "suspended"].iter().any(|st| {
+                    h.contains(&format!("{noun} {st}"))
+                        || h.contains(&format!("{noun} was {st}"))
+                        || h.contains(&format!("{noun} is {st}"))
+                })
+            })
+        || ["system", "machine", "laptop"].iter().any(|noun| {
+            contains_word(&h, &format!("{noun} sleep"))
+                || contains_word(&h, &format!("{noun} went to sleep"))
+        })
     {
         return "machine_slept";
     }
@@ -512,7 +524,9 @@ pub fn console_terminal_failure(
     detail: Option<&str>,
     provider: Option<&str>,
 ) -> (Option<String>, Option<String>) {
-    let state = terminal_state.filter(|s| !s.is_empty()).unwrap_or("run_failed");
+    let state = terminal_state
+        .filter(|s| !s.is_empty())
+        .unwrap_or("run_failed");
     if state == "run_completed" {
         return (None, None);
     }
@@ -532,7 +546,8 @@ pub fn console_terminal_failure(
         let message = if reason == "provider_auth_missing" && provider_id == "omp" {
             "OMP has no OpenAI credential; run `omp /login` on the selected machine.".to_string()
         } else if reason == "provider_auth_invalid" && provider_id == "codex" {
-            "Codex rejected its OpenAI credential; run `codex login` on the selected machine.".to_string()
+            "Codex rejected its OpenAI credential; run `codex login` on the selected machine."
+                .to_string()
         } else if reason == "provider_auth_helper_failed" {
             let base = "OMP's OpenAI credential helper failed on the selected machine; inspect its error there.";
             let helper_detail: String = detail
@@ -554,7 +569,8 @@ pub fn console_terminal_failure(
         return (Some(reason.to_string()), Some(message));
     }
     let rendered = detail.unwrap_or("").trim();
-    let cls = failure_class_of_code(Some(reason)).unwrap_or_else(|| classify_provider_failure(Some(rendered)));
+    let cls = failure_class_of_code(Some(reason))
+        .unwrap_or_else(|| classify_provider_failure(Some(rendered)));
     let code = if cls != "other" {
         Some(failure_code(cls).to_string())
     } else {
@@ -574,7 +590,11 @@ pub fn console_terminal_failure(
     (None, Some(state.to_string()))
 }
 
-pub fn invocation_close_notice(reason: &str, stopped: &[Map<String, Value>], cleanup: Option<&str>) -> String {
+pub fn invocation_close_notice(
+    reason: &str,
+    stopped: &[Map<String, Value>],
+    cleanup: Option<&str>,
+) -> String {
     let descriptions: Vec<String> = stopped
         .iter()
         .map(|item| {
@@ -582,8 +602,16 @@ pub fn invocation_close_notice(reason: &str, stopped: &[Map<String, Value>], cle
                 .get("description")
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .or_else(|| item.get("kind").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
-                .or_else(|| item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
+                .or_else(|| {
+                    item.get("kind")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| {
+                    item.get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                })
                 .unwrap_or("background work")
                 .trim();
             s.chars().take(512).collect()
@@ -603,7 +631,9 @@ pub fn invocation_close_notice(reason: &str, stopped: &[Map<String, Value>], cle
     };
     let cleanup_line = match cleanup.unwrap_or("") {
         "survivors" => Some("Some processes didn't exit and may still be running."),
-        "unverified" => Some("Longhouse couldn't confirm all its processes exited, and left any that remain alone."),
+        "unverified" => Some(
+            "Longhouse couldn't confirm all its processes exited, and left any that remain alone.",
+        ),
         _ => None,
     };
     if let Some(line) = cleanup_line {
@@ -688,7 +718,11 @@ pub fn pause_runtime_request_key(event: &RuntimeEventInput) -> String {
     }
     let provider = {
         let p = event.provider.trim();
-        if p.is_empty() { "unknown" } else { p }
+        if p.is_empty() {
+            "unknown"
+        } else {
+            p
+        }
     };
     let runtime_key = event.runtime_key.trim();
     let provider_req_id = clean_opt_str(event.payload.get("provider_request_id"))
@@ -696,7 +730,11 @@ pub fn pause_runtime_request_key(event: &RuntimeEventInput) -> String {
     let suffix = provider_req_id
         .or_else(|| {
             let d = event.dedupe_key.trim();
-            if d.is_empty() { None } else { Some(d.to_string()) }
+            if d.is_empty() {
+                None
+            } else {
+                Some(d.to_string())
+            }
         })
         .unwrap_or_else(|| "request".to_string());
     format!("{provider}:{runtime_key}:{suffix}")
@@ -864,22 +902,41 @@ pub fn build_pause_runtime_projection(event: &RuntimeEventInput) -> Map<String, 
     m.insert("status".to_string(), json!("pending"));
     let provider = {
         let p = event.provider.trim();
-        if p.is_empty() { "unknown" } else { p }
+        if p.is_empty() {
+            "unknown"
+        } else {
+            p
+        }
     };
     m.insert("provider".to_string(), json!(provider));
     m.insert(
         "can_respond".to_string(),
         json!(parse_bool_loose(event.payload.get("can_respond"))),
     );
-    m.insert("title".to_string(), json!(clean_opt_str(event.payload.get("title"))));
-    m.insert("summary".to_string(), json!(clean_opt_str(event.payload.get("summary"))));
+    m.insert(
+        "title".to_string(),
+        json!(clean_opt_str(event.payload.get("title"))),
+    );
+    m.insert(
+        "summary".to_string(),
+        json!(clean_opt_str(event.payload.get("summary"))),
+    );
     m.insert(
         "tool_name".to_string(),
         json!(clean_opt_str(event.payload.get("tool_name")).or_else(|| event.tool_name.clone())),
     );
-    m.insert("questions".to_string(), json!(normalize_questions(&request_payload)));
-    m.insert("occurred_at".to_string(), json!(format_iso_utc(event.occurred_at)));
-    m.insert("last_seen_at".to_string(), json!(format_iso_utc(event.occurred_at)));
+    m.insert(
+        "questions".to_string(),
+        json!(normalize_questions(&request_payload)),
+    );
+    m.insert(
+        "occurred_at".to_string(),
+        json!(format_iso_utc(event.occurred_at)),
+    );
+    m.insert(
+        "last_seen_at".to_string(),
+        json!(format_iso_utc(event.occurred_at)),
+    );
     m.insert("resolved_at".to_string(), Value::Null);
     m.insert("expires_at".to_string(), json!(expires_at));
     m
@@ -924,7 +981,11 @@ pub fn bounded_tail(text: Option<&str>) -> Option<String> {
     let chars: Vec<char> = tail.chars().collect();
     let cstart = chars.len().saturating_sub(TOOL_TAIL_MAX_CHARS);
     let res: String = chars[cstart..].iter().collect();
-    if res.is_empty() { None } else { Some(res) }
+    if res.is_empty() {
+        None
+    } else {
+        Some(res)
+    }
 }
 
 pub fn build_provisional_key(
@@ -933,8 +994,14 @@ pub fn build_provisional_key(
     thread_id: Option<&str>,
     turn_id: Option<&str>,
 ) -> String {
-    let t = thread_id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("unknown-thread");
-    let u = turn_id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("unknown-turn");
+    let t = thread_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown-thread");
+    let u = turn_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown-turn");
     format!("{source}:{session_id}:{t}:{u}")
 }
 
@@ -947,10 +1014,16 @@ pub fn build_provisional_cursor(key: &str, seq: Option<i64>) -> String {
 
 pub fn item_scoped_turn_id(turn_id: Option<&str>, item_id: Option<&str>) -> Option<String> {
     match item_id.map(str::trim).filter(|s| !s.is_empty()) {
-        None => turn_id.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+        None => turn_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         Some(iid) => Some(format!(
             "{}#{}",
-            turn_id.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("unknown-turn"),
+            turn_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("unknown-turn"),
             iid
         )),
     }
@@ -966,7 +1039,10 @@ fn coerce_seq(v: Option<&Value>) -> Option<i64> {
 
 fn is_shell_command_tool(tool_name: Option<&str>) -> bool {
     let n = tool_name.unwrap_or("").trim().to_ascii_lowercase();
-    matches!(n.as_str(), "bash" | "exec" | "shell" | "sh" | "zsh" | "run_command" | "command")
+    matches!(
+        n.as_str(),
+        "bash" | "exec" | "shell" | "sh" | "zsh" | "run_command" | "command"
+    )
 }
 
 fn tool_call_state(value: Option<&Value>, completed: bool) -> String {
@@ -986,8 +1062,13 @@ pub fn is_claude_print_live_text_event(event: &RuntimeEventInput) -> bool {
     event.provider.trim().eq_ignore_ascii_case("claude")
         && event.kind == "progress_signal"
         && event.source.trim().eq_ignore_ascii_case("claude_print")
-        && event.payload.get("live_text").and_then(|v| v.as_str()).is_some()
-        && event.payload.get("progress_kind").and_then(|v| v.as_str()) == Some("claude_print_stream")
+        && event
+            .payload
+            .get("live_text")
+            .and_then(|v| v.as_str())
+            .is_some()
+        && event.payload.get("progress_kind").and_then(|v| v.as_str())
+            == Some("claude_print_stream")
 }
 
 pub fn is_pi_print_stream_event(event: &RuntimeEventInput) -> bool {
@@ -1079,12 +1160,18 @@ pub fn live_preview_candidate_from_runtime_event(
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let thread_id = clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
+        let thread_id =
+            clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
         let turn_id = item_scoped_turn_id(
             clean_opt_str(event.payload.get("turn_id")).as_deref(),
             clean_opt_str(event.payload.get("item_id")).as_deref(),
         );
-        let turn_key = build_provisional_key(&source_lc, session_id, thread_id.as_deref(), turn_id.as_deref());
+        let turn_key = build_provisional_key(
+            &source_lc,
+            session_id,
+            thread_id.as_deref(),
+            turn_id.as_deref(),
+        );
         let seq = coerce_seq(event.payload.get("seq"));
         return Some(LivePreviewCandidate {
             session_id: session_id.to_string(),
@@ -1122,12 +1209,18 @@ pub fn live_preview_candidate_from_runtime_event(
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())?;
-        let thread_id = clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
+        let thread_id =
+            clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
         let turn_id = item_scoped_turn_id(
             clean_opt_str(event.payload.get("turn_id")).as_deref(),
             clean_opt_str(event.payload.get("item_id")).as_deref(),
         );
-        let turn_key = build_provisional_key(&source_lc, session_id, thread_id.as_deref(), turn_id.as_deref());
+        let turn_key = build_provisional_key(
+            &source_lc,
+            session_id,
+            thread_id.as_deref(),
+            turn_id.as_deref(),
+        );
         let seq = coerce_seq(event.payload.get("seq"));
         return Some(LivePreviewCandidate {
             session_id: session_id.to_string(),
@@ -1188,11 +1281,13 @@ pub fn live_preview_candidate_from_runtime_event(
     if preview_text.is_empty() {
         return None;
     }
-    let thread_id = clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
+    let thread_id =
+        clean_opt_str(event.payload.get("thread_id")).or_else(|| event.thread_id.clone());
     let turn_id_raw = clean_opt_str(event.payload.get("turn_id"));
     let item_id_raw = clean_opt_str(event.payload.get("item_id"));
     let scoped = item_scoped_turn_id(turn_id_raw.as_deref(), item_id_raw.as_deref());
-    let turn_key = build_provisional_key(source, session_id, thread_id.as_deref(), scoped.as_deref());
+    let turn_key =
+        build_provisional_key(source, session_id, thread_id.as_deref(), scoped.as_deref());
     let seq = coerce_seq(event.payload.get("seq"));
     let tool_name = if is_tool {
         Some(clean_opt_str(event.payload.get("tool_name")).unwrap_or_else(|| "exec".to_string()))
@@ -1268,10 +1363,18 @@ pub fn sanitize_runtime_usage(raw: &Map<String, Value>) -> Option<Map<String, Va
     let mut out = Map::new();
     if let Some(raw_ctx) = raw.get("context").and_then(|v| v.as_object()) {
         let mut ctx = Map::new();
-        if let Some(t) = raw_ctx.get("tokens").and_then(|v| v.as_i64()).filter(|&n| n >= 0) {
+        if let Some(t) = raw_ctx
+            .get("tokens")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n >= 0)
+        {
             ctx.insert("tokens".to_string(), json!(t));
         }
-        if let Some(w) = raw_ctx.get("window").and_then(|v| v.as_i64()).filter(|&n| n > 0) {
+        if let Some(w) = raw_ctx
+            .get("window")
+            .and_then(|v| v.as_i64())
+            .filter(|&n| n > 0)
+        {
             ctx.insert("window".to_string(), json!(w));
         }
         if let Some(c) = raw_ctx
@@ -1298,7 +1401,11 @@ pub fn sanitize_runtime_usage(raw: &Map<String, Value>) -> Option<Map<String, Va
     if let Some(cost) = canonical_decimal_str(raw.get("cost_usd")) {
         out.insert("cost_usd".to_string(), json!(cost));
     }
-    if let Some(st) = raw.get("started_at").and_then(|v| v.as_i64()).filter(|&n| n >= 0) {
+    if let Some(st) = raw
+        .get("started_at")
+        .and_then(|v| v.as_i64())
+        .filter(|&n| n >= 0)
+    {
         out.insert("started_at".to_string(), json!(st));
     }
     if let Some(cd) = raw
@@ -1345,7 +1452,11 @@ pub fn sanitize_runtime_usage(raw: &Map<String, Value>) -> Option<Map<String, Va
             out.insert("rate_limits".to_string(), Value::Array(limits));
         }
     }
-    if out.is_empty() { None } else { Some(out) }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 pub fn sanitize_runtime_crons(raw_crons: &[Value]) -> Vec<Value> {
@@ -1376,7 +1487,10 @@ pub fn sanitize_runtime_crons(raw_crons: &[Value]) -> Vec<Value> {
         let mut item = Map::new();
         item.insert("id".to_string(), json!(cron_id));
         item.insert("schedule".to_string(), json!(schedule));
-        item.insert("recurring".to_string(), json!(parse_bool_loose(m.get("recurring"))));
+        item.insert(
+            "recurring".to_string(),
+            json!(parse_bool_loose(m.get("recurring"))),
+        );
         if let Some(prompt) = m
             .get("prompt")
             .and_then(|v| v.as_str())
@@ -1482,7 +1596,11 @@ pub fn delegation_active_summary(items: &[Map<String, Value>]) -> (i64, Map<Stri
             continue;
         }
         count += 1;
-        if let Some(kind) = item.get("kind").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(kind) = item
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             *kinds.entry(kind.to_string()).or_insert(0) += 1;
         }
     }
@@ -1525,7 +1643,14 @@ pub fn terminal_delegation_record(
         rec.insert("internal".to_string(), json!(true));
     }
     copy_delegation_item_metadata(&mut rec, item, None);
-    for key in ["parent_tool_call_id", "native_child_id", "native_child_source_path", "registered_at", "started_at", "native_progress"] {
+    for key in [
+        "parent_tool_call_id",
+        "native_child_id",
+        "native_child_source_path",
+        "registered_at",
+        "started_at",
+        "native_progress",
+    ] {
         if let Some(v) = item.get(key) {
             rec.insert(key.to_string(), v.clone());
         }
@@ -1533,14 +1658,16 @@ pub fn terminal_delegation_record(
     rec
 }
 
-pub fn merge_recent_delegation_items(
-    groups: &[&[Map<String, Value>]],
-) -> Option<Vec<Value>> {
+pub fn merge_recent_delegation_items(groups: &[&[Map<String, Value>]]) -> Option<Vec<Value>> {
     let mut by_id: HashMap<String, Map<String, Value>> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     for group in groups {
         for item in *group {
-            let Some(id) = item.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            let Some(id) = item
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
             if !by_id.contains_key(id) {
@@ -1613,9 +1740,13 @@ pub fn normalize_delegation_item(
         .map(str::to_string)
         .unwrap_or_else(|| format_iso_utc(occurred_at));
     item.insert("first_observed_at".to_string(), json!(first_obs));
-    item.insert("last_live_observed_at".to_string(), json!(format_iso_utc(live_at)));
+    item.insert(
+        "last_live_observed_at".to_string(),
+        json!(format_iso_utc(live_at)),
+    );
     let is_internal = raw.get("internal").and_then(|v| v.as_bool()) == Some(true)
-        || (raw.get("internal").is_none() && prev.get("internal").and_then(|v| v.as_bool()) == Some(true));
+        || (raw.get("internal").is_none()
+            && prev.get("internal").and_then(|v| v.as_bool()) == Some(true));
     if is_internal {
         item.insert("internal".to_string(), json!(true));
     }
@@ -1657,30 +1788,85 @@ pub fn normalize_delegation_item(
     {
         item.insert("started_at".to_string(), json!(format_iso_utc(started)));
     }
-    if let Some(progress) = raw.get("native_progress").and_then(|v| v.as_object()) {
-        item.insert(
-            "native_progress".to_string(),
-            Value::Object(sanitize_delegation_progress(progress)),
-        );
+    if let Some(progress_val) = raw.get("native_progress").filter(|v| !v.is_null()) {
+        let pm = progress_val.as_object()?;
+        let validated = validate_delegation_progress(pm)?;
+        item.insert("native_progress".to_string(), Value::Object(validated));
     } else if let Some(pp) = prev.get("native_progress").filter(|v| !v.is_null()) {
         item.insert("native_progress".to_string(), pp.clone());
     }
     Some(item)
 }
 
-pub fn sanitize_delegation_progress(raw: &Map<String, Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    for (k, max_len) in [("current_tool", 128usize), ("last_intent", 256), ("observed_at", 64)] {
-        if let Some(s) = raw.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            out.insert(k.to_string(), json!(s.chars().take(max_len).collect::<String>()));
+/// Strictly validate `native_progress` matching Python `SessionDelegationProgress`
+/// (`extra="forbid"`, valid ISO-8601 `observed_at`, non-negative integer counters,
+/// string fields). Returns `None` on invalid input so bad progress never poisons
+/// or renews an existing delegation registry.
+pub fn validate_delegation_progress(raw: &Map<String, Value>) -> Option<Map<String, Value>> {
+    const ALLOWED_KEYS: &[&str] = &[
+        "observed_at",
+        "status",
+        "current_tool",
+        "last_intent",
+        "tool_count",
+        "requests",
+        "tokens",
+        "context_tokens",
+        "context_window",
+        "duration_ms",
+        "step_label",
+    ];
+    for key in raw.keys() {
+        if !ALLOWED_KEYS.contains(&key.as_str()) {
+            return None;
         }
     }
-    for k in ["tool_count", "input_tokens", "output_tokens", "duration_ms"] {
-        if let Some(n) = raw.get(k).and_then(|v| v.as_i64()).filter(|&n| n >= 0) {
+    let mut out = Map::new();
+    if let Some(v) = raw.get("observed_at").filter(|v| !v.is_null()) {
+        let s = v.as_str()?;
+        let dt = parse_iso_utc(s)?;
+        out.insert("observed_at".to_string(), json!(format_iso_utc(dt)));
+    }
+    for (k, max_len) in [
+        ("status", 64usize),
+        ("current_tool", 128usize),
+        ("last_intent", 256usize),
+    ] {
+        if let Some(v) = raw.get(k).filter(|v| !v.is_null()) {
+            let s = v.as_str()?;
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.insert(
+                    k.to_string(),
+                    json!(trimmed.chars().take(max_len).collect::<String>()),
+                );
+            }
+        }
+    }
+    for k in [
+        "tool_count",
+        "requests",
+        "tokens",
+        "context_tokens",
+        "context_window",
+        "duration_ms",
+    ] {
+        if let Some(v) = raw.get(k).filter(|v| !v.is_null()) {
+            if v.is_boolean() {
+                return None;
+            }
+            let n = v.as_i64()?;
+            if n < 0 {
+                return None;
+            }
             out.insert(k.to_string(), json!(n));
         }
     }
-    out
+    Some(out)
+}
+
+pub fn sanitize_delegation_progress(raw: &Map<String, Value>) -> Map<String, Value> {
+    validate_delegation_progress(raw).unwrap_or_default()
 }
 
 pub fn normalize_task_notification_terminal_status(raw: Option<&str>) -> Option<&'static str> {
@@ -1708,7 +1894,9 @@ mod tests {
     #[test]
     fn test_classify_provider_failure_order() {
         assert_eq!(
-            classify_provider_failure(Some("Your computer went to sleep mid-response (server_error)")),
+            classify_provider_failure(Some(
+                "Your computer went to sleep mid-response (server_error)"
+            )),
             "machine_slept"
         );
         assert_eq!(
@@ -1773,9 +1961,18 @@ mod tests {
 
     #[test]
     fn test_canonical_decimal_str() {
-        assert_eq!(canonical_decimal_str(Some(&json!(0.0))).as_deref(), Some("0"));
-        assert_eq!(canonical_decimal_str(Some(&json!(12.50000))).as_deref(), Some("12.5"));
-        assert_eq!(canonical_decimal_str(Some(&json!(42))).as_deref(), Some("42"));
+        assert_eq!(
+            canonical_decimal_str(Some(&json!(0.0))).as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            canonical_decimal_str(Some(&json!(12.50000))).as_deref(),
+            Some("12.5")
+        );
+        assert_eq!(
+            canonical_decimal_str(Some(&json!(42))).as_deref(),
+            Some("42")
+        );
         assert_eq!(canonical_decimal_str(Some(&json!(true))), None);
     }
 }

@@ -244,28 +244,76 @@ fn load_catalog_map(
                 let sid: String = r.get(0)?;
                 let mut m = Map::new();
                 m.insert("session_id".into(), json!(sid));
-                m.insert("provider".into(), opt_trunc(row_opt_str(r, 1)?.as_deref(), 64));
-                m.insert("environment".into(), opt_trunc(row_opt_str(r, 2)?.as_deref(), 32));
-                m.insert("project".into(), opt_trunc(row_opt_str(r, 3)?.as_deref(), 255));
-                m.insert("device_id".into(), opt_trunc(row_opt_str(r, 4)?.as_deref(), 255));
-                m.insert("device_name".into(), opt_trunc(row_opt_str(r, 5)?.as_deref(), 255));
+                m.insert(
+                    "provider".into(),
+                    opt_trunc(row_opt_str(r, 1)?.as_deref(), 64),
+                );
+                m.insert(
+                    "environment".into(),
+                    opt_trunc(row_opt_str(r, 2)?.as_deref(), 32),
+                );
+                m.insert(
+                    "project".into(),
+                    opt_trunc(row_opt_str(r, 3)?.as_deref(), 255),
+                );
+                m.insert(
+                    "device_id".into(),
+                    opt_trunc(row_opt_str(r, 4)?.as_deref(), 255),
+                );
+                m.insert(
+                    "device_name".into(),
+                    opt_trunc(row_opt_str(r, 5)?.as_deref(), 255),
+                );
                 m.insert("cwd".into(), opt_trunc(row_opt_str(r, 6)?.as_deref(), 512));
-                m.insert("git_repo".into(), opt_trunc(row_opt_str(r, 7)?.as_deref(), 512));
-                m.insert("git_branch".into(), opt_trunc(row_opt_str(r, 8)?.as_deref(), 255));
-                m.insert("started_at".into(), encode_opt_dt(row_opt_str(r, 9)?.as_deref()));
-                m.insert("ended_at".into(), encode_opt_dt(row_opt_str(r, 10)?.as_deref()));
-                m.insert("closed_at".into(), encode_opt_dt(row_opt_str(r, 11)?.as_deref()));
+                m.insert(
+                    "git_repo".into(),
+                    opt_trunc(row_opt_str(r, 7)?.as_deref(), 512),
+                );
+                m.insert(
+                    "git_branch".into(),
+                    opt_trunc(row_opt_str(r, 8)?.as_deref(), 255),
+                );
+                m.insert(
+                    "started_at".into(),
+                    encode_opt_dt(row_opt_str(r, 9)?.as_deref()),
+                );
+                m.insert(
+                    "ended_at".into(),
+                    encode_opt_dt(row_opt_str(r, 10)?.as_deref()),
+                );
+                m.insert(
+                    "closed_at".into(),
+                    encode_opt_dt(row_opt_str(r, 11)?.as_deref()),
+                );
                 m.insert("close_reason".into(), json!(row_opt_str(r, 12)?));
-                m.insert("last_activity_at".into(), encode_opt_dt(row_opt_str(r, 13)?.as_deref()));
+                m.insert(
+                    "last_activity_at".into(),
+                    encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
+                );
                 m.insert("user_messages".into(), json!(row_i64_or(r, 14, 0)?));
                 m.insert("assistant_messages".into(), json!(row_i64_or(r, 15, 0)?));
                 m.insert("tool_calls".into(), json!(row_i64_or(r, 16, 0)?));
-                m.insert("summary".into(), opt_trunc(row_opt_str(r, 17)?.as_deref(), 768));
-                m.insert("summary_title".into(), opt_trunc(row_opt_str(r, 18)?.as_deref(), 255));
-                m.insert("anchor_title".into(), opt_trunc(row_opt_str(r, 19)?.as_deref(), 255));
+                m.insert(
+                    "summary".into(),
+                    opt_trunc(row_opt_str(r, 17)?.as_deref(), 768),
+                );
+                m.insert(
+                    "summary_title".into(),
+                    opt_trunc(row_opt_str(r, 18)?.as_deref(), 255),
+                );
+                m.insert(
+                    "anchor_title".into(),
+                    opt_trunc(row_opt_str(r, 19)?.as_deref(), 255),
+                );
                 m.insert("anchor_title_source".into(), json!(row_opt_str(r, 20)?));
-                m.insert("title_retry_at".into(), encode_opt_dt(row_opt_str(r, 21)?.as_deref()));
-                m.insert("title_last_error".into(), opt_trunc(row_opt_str(r, 22)?.as_deref(), 128));
+                m.insert(
+                    "title_retry_at".into(),
+                    encode_opt_dt(row_opt_str(r, 21)?.as_deref()),
+                );
+                m.insert(
+                    "title_last_error".into(),
+                    opt_trunc(row_opt_str(r, 22)?.as_deref(), 128),
+                );
                 m.insert(
                     "first_user_message_preview".into(),
                     opt_trunc(row_opt_str(r, 23)?.as_deref(), 384),
@@ -276,9 +324,18 @@ fn load_catalog_map(
                     "last_console_result_at".into(),
                     encode_opt_dt(row_opt_str(r, 26)?.as_deref()),
                 );
-                m.insert("last_console_result_outcome".into(), json!(row_opt_str(r, 27)?));
-                m.insert("last_read_at".into(), encode_opt_dt(row_opt_str(r, 28)?.as_deref()));
-                m.insert("done_at".into(), encode_opt_dt(row_opt_str(r, 29)?.as_deref()));
+                m.insert(
+                    "last_console_result_outcome".into(),
+                    json!(row_opt_str(r, 27)?),
+                );
+                m.insert(
+                    "last_read_at".into(),
+                    encode_opt_dt(row_opt_str(r, 28)?.as_deref()),
+                );
+                m.insert(
+                    "done_at".into(),
+                    encode_opt_dt(row_opt_str(r, 29)?.as_deref()),
+                );
                 m.insert(
                     "last_user_input_at".into(),
                     encode_opt_dt(row_opt_str(r, 30)?.as_deref()),
@@ -294,7 +351,10 @@ fn load_catalog_map(
                     "user_hidden_from_timeline".into(),
                     json!(row_i64_or(r, 35, 0)?),
                 );
-                m.insert("user_hidden_at".into(), encode_opt_dt(row_opt_str(r, 36)?.as_deref()));
+                m.insert(
+                    "user_hidden_at".into(),
+                    encode_opt_dt(row_opt_str(r, 36)?.as_deref()),
+                );
                 m.insert("launch_actor".into(), json!(row_opt_str(r, 37)?));
                 m.insert("launch_surface".into(), json!(row_opt_str(r, 38)?));
                 m.insert("permission_mode".into(), json!(row_opt_str(r, 39)?));
@@ -405,11 +465,17 @@ fn load_storage_map(
                 m.insert("assistant_messages".into(), json!(assistant_messages));
                 m.insert("tool_calls".into(), json!(tool_calls));
                 m.insert("summary".into(), Value::Null);
-                m.insert("summary_title".into(), opt_trunc(summary_title.as_deref(), 255));
+                m.insert(
+                    "summary_title".into(),
+                    opt_trunc(summary_title.as_deref(), 255),
+                );
                 m.insert("anchor_title".into(), opt_trunc(ai_title, 255));
                 m.insert("anchor_title_source".into(), json!(anchor_title_source));
                 m.insert("title_retry_at".into(), title_retry_at);
-                m.insert("title_last_error".into(), opt_trunc(title_last_error.as_deref(), 128));
+                m.insert(
+                    "title_last_error".into(),
+                    opt_trunc(title_last_error.as_deref(), 128),
+                );
                 m.insert(
                     "first_user_message_preview".into(),
                     opt_trunc(first_preview.as_deref(), 384),
@@ -421,7 +487,10 @@ fn load_storage_map(
                 m.insert("last_read_at".into(), Value::Null);
                 m.insert("done_at".into(), Value::Null);
                 m.insert("last_user_input_at".into(), last_user_input_at);
-                m.insert("turn_state".into(), opt_trunc(turn_state.as_deref(), 65_536));
+                m.insert(
+                    "turn_state".into(),
+                    opt_trunc(turn_state.as_deref(), 65_536),
+                );
                 m.insert("primary_thread_id".into(), Value::Null);
                 m.insert("notification_muted".into(), json!(notification_muted));
                 m.insert("origin_kind".into(), json!(origin_kind));
@@ -645,7 +714,9 @@ pub(crate) fn assemble_session_facts(
         }
         for (sid, oids) in launch_owners {
             if oids.len() == 1 {
-                owner_by_session.entry(sid).or_insert(*oids.iter().next().unwrap());
+                owner_by_session
+                    .entry(sid)
+                    .or_insert(*oids.iter().next().unwrap());
             }
         }
     }
@@ -1523,10 +1594,7 @@ pub(crate) fn assemble_session_facts(
             .map(|list| bound_connections(list, observed_at))
             .unwrap_or_default();
 
-        let dev_key = cat
-            .get("device_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let dev_key = cat.get("device_id").and_then(|v| v.as_str()).unwrap_or("");
         let rmeta = runtime_meta_by_sid.get(sid);
         let asserted = activity_asserted_by_sid.get(sid).and_then(|(arid, ts)| {
             if arid.is_none() || rid.is_none() || arid.as_deref() == rid {
@@ -1552,7 +1620,10 @@ pub(crate) fn assemble_session_facts(
         let mut item = Map::new();
         item.insert("owner_id".into(), json!(owner_by_session.get(sid).copied()));
         item.insert("catalog".into(), Value::Object(cat.clone()));
-        item.insert("card".into(), cards.get(sid).cloned().unwrap_or(Value::Null));
+        item.insert(
+            "card".into(),
+            cards.get(sid).cloned().unwrap_or(Value::Null),
+        );
         item.insert(
             "continuation_lineage".into(),
             lineages_by_sid.get(sid).cloned().unwrap_or(Value::Null),
@@ -1599,10 +1670,7 @@ pub(crate) fn assemble_session_facts(
         );
         item.insert(
             "latest_console_turn".into(),
-            console_turn_by_sid
-                .get(sid)
-                .cloned()
-                .unwrap_or(Value::Null),
+            console_turn_by_sid.get(sid).cloned().unwrap_or(Value::Null),
         );
         item.insert("runtime_meta".into(), rmeta.cloned().unwrap_or(Value::Null));
         item.insert(
@@ -1616,10 +1684,7 @@ pub(crate) fn assemble_session_facts(
             );
             item.insert(
                 "live_preview".into(),
-                live_preview_by_sid
-                    .get(sid)
-                    .cloned()
-                    .unwrap_or(Value::Null),
+                live_preview_by_sid.get(sid).cloned().unwrap_or(Value::Null),
             );
             item.insert("provider_facts".into(), Value::Array(all_pf));
         } else if !all_pf.is_empty() {
@@ -1651,8 +1716,9 @@ fn bound_connections(rows: &[Value], observed_at: DateTime<Utc>) -> Vec<Value> {
             let mut st = r["state"].as_str().unwrap_or("");
             let last_health = r["last_health_at"].as_str().and_then(parse_sqlite_utc);
             if matches!(st, "attached" | "degraded") {
-                let stale = last_health
-                    .map_or(true, |lh| observed_at - lh > Duration::seconds(CONTROL_LEASE_TTL_SECS));
+                let stale = last_health.map_or(true, |lh| {
+                    observed_at - lh > Duration::seconds(CONTROL_LEASE_TTL_SECS)
+                });
                 if stale {
                     st = "detached";
                 }
@@ -1665,10 +1731,15 @@ fn bound_connections(rows: &[Value], observed_at: DateTime<Utc>) -> Vec<Value> {
                 "ended" => 1,
                 _ => 0,
             };
-            let caps = ["can_send_input", "can_interrupt", "can_terminate", "can_tail_output"]
-                .iter()
-                .filter(|k| r[**k].as_i64().unwrap_or(0) != 0)
-                .count();
+            let caps = [
+                "can_send_input",
+                "can_interrupt",
+                "can_terminate",
+                "can_tail_output",
+            ]
+            .iter()
+            .filter(|k| r[**k].as_i64().unwrap_or(0) != 0)
+            .count();
             let lh_us = last_health
                 .map(|dt| dt.timestamp_micros())
                 .unwrap_or(i64::MIN);
@@ -2039,9 +2110,9 @@ impl CatalogReadStore {
                     "heads": [],
                 }));
             }
-            let facts =
+            let mut facts =
                 assemble_session_facts(conn, &[session_id.to_string()], observed_at, false)?;
-            let Some(fact) = facts.into_iter().next() else {
+            if facts.is_empty() {
                 let commit_seq = Self::current_commit_seq(conn)?;
                 return Ok(json!({
                     "commit_seq": commit_seq.to_string(),
@@ -2053,13 +2124,15 @@ impl CatalogReadStore {
                     "legacy_facts": Value::Null,
                     "heads": [],
                 }));
-            };
+            }
+            let (commit_seq, mut heads_map) =
+                read_typed_sessions_heads(conn, &[session_id.to_string()])?;
+            crate::store_timeline::attach_delegation_children(conn, &mut facts, &heads_map)?;
+            let fact = facts.into_iter().next().unwrap();
             let provider = fact["catalog"]["provider"]
                 .as_str()
                 .map(|s| s.trim().to_ascii_lowercase())
                 .filter(|s| !s.is_empty());
-            let (commit_seq, mut heads_map) =
-                read_typed_sessions_heads(conn, &[session_id.to_string()])?;
             let heads = heads_map.remove(session_id).unwrap_or_default();
             Ok(json!({
                 "commit_seq": commit_seq.to_string(),
@@ -2100,14 +2173,15 @@ impl CatalogReadStore {
                     }
                 }
             }
-            let facts = assemble_session_facts(conn, &owned_ids, observed_at, false)?;
+            let mut facts = assemble_session_facts(conn, &owned_ids, observed_at, false)?;
+            let (commit_seq, heads_by_sid) = read_typed_sessions_heads(conn, &owned_ids)?;
+            crate::store_timeline::attach_delegation_children(conn, &mut facts, &heads_by_sid)?;
             let mut facts_by_id: HashMap<String, Value> = HashMap::new();
             for item in facts {
                 if let Some(sid) = item["catalog"]["session_id"].as_str() {
                     facts_by_id.insert(sid.to_string(), item);
                 }
             }
-            let (commit_seq, heads_by_sid) = read_typed_sessions_heads(conn, &owned_ids)?;
             let mut sessions = Vec::with_capacity(session_ids.len());
             for sid in session_ids {
                 let sf = facts_by_id.get(sid);

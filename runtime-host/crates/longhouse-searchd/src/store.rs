@@ -1981,23 +1981,31 @@ impl SearchStore {
         let low_key = pack_event_key(window_start_us, 0);
         let high_key = pack_event_key(window_end_us, 0);
 
+        let worklog_msg_sql = format!(
+            "e.role IN ('user', 'assistant') AND {SEARCHABLE_INTERACTION_SQL} AND (e.role != 'user' OR {ELIGIBLE_USER_EVENT_SQL})"
+        );
         let sessions_sql = format!(
             "SELECT s.session_id, s.provider, s.project, s.environment, s.device_id,
                     s.cwd, s.git_repo, s.started_at, s.origin_kind,
-                    MIN(e.key >> {FAST_KEY_TIE_BITS}) AS first_order_us,
-                    MAX(e.key >> {FAST_KEY_TIE_BITS}) AS last_order_us,
-                    COUNT(*) AS window_event_count,
+                    s.user_messages, s.assistant_messages, s.tool_calls, s.is_sidechain,
+                    s.indexed_through,
+                    MIN(e.key >> {FAST_KEY_TIE_BITS}) AS first_event_us,
+                    MAX(e.key >> {FAST_KEY_TIE_BITS}) AS last_event_us,
+                    MIN(CASE WHEN {worklog_msg_sql} THEN e.key >> {FAST_KEY_TIE_BITS} ELSE NULL END) AS first_message_us,
+                    SUM(CASE WHEN {worklog_msg_sql} THEN 1 ELSE 0 END) AS message_count,
+                    COUNT(*) AS day_event_count,
                     SUM(CASE WHEN e.role = 'user' AND {ELIGIBLE_USER_EVENT_SQL} THEN 1 ELSE 0 END) AS window_user_messages
              FROM events e
              CROSS JOIN sessions s ON s.sid = e.sid
              CROSS JOIN objects o ON {EVENT_IS_PUBLISHED}
              WHERE e.key >= ?1 AND e.key < ?2
                AND s.owner_id = ?3
+               AND (?4 = 1 OR s.environment NOT IN ('test', 'e2e'))
                AND (COALESCE(s.hidden_from_default_timeline, 0) = 0 OR (?4 = 1 AND COALESCE(s.test_scope_visible, 0) = 1))
                AND COALESCE(s.user_hidden_from_timeline, 0) = 0
                AND COALESCE(s.tombstoned, 0) = 0
              GROUP BY s.sid
-             ORDER BY first_order_us ASC, s.started_at ASC, s.session_id ASC"
+             ORDER BY COALESCE(first_message_us, first_event_us) ASC, s.started_at ASC, s.session_id ASC"
         );
 
         let mut sessions = Vec::new();
@@ -2013,6 +2021,11 @@ impl SearchStore {
                         if include_test { 1i64 } else { 0i64 }
                     ],
                     |r| {
+                        let first_event_us = r.get::<_, i64>(14)?;
+                        let last_event_us = r.get::<_, i64>(15)?;
+                        let first_message_us = r.get::<_, Option<i64>>(16)?;
+                        let first_order_us = first_message_us.unwrap_or(first_event_us);
+                        let day_event_count = r.get::<_, i64>(18)?;
                         Ok(json!({
                             "session_id": r.get::<_, String>(0)?,
                             "provider": r.get::<_, String>(1)?,
@@ -2023,10 +2036,20 @@ impl SearchStore {
                             "git_repo": r.get::<_, Option<String>>(6)?,
                             "started_at": r.get::<_, String>(7)?,
                             "origin_kind": r.get::<_, Option<String>>(8)?,
-                            "first_order_us": r.get::<_, i64>(9)?,
-                            "last_order_us": r.get::<_, i64>(10)?,
-                            "window_event_count": r.get::<_, i64>(11)?,
-                            "window_user_messages": r.get::<_, i64>(12)?,
+                            "user_messages": r.get::<_, i64>(9)?,
+                            "assistant_messages": r.get::<_, i64>(10)?,
+                            "tool_calls": r.get::<_, i64>(11)?,
+                            "is_sidechain": r.get::<_, i64>(12)? != 0,
+                            "indexed_through": r.get::<_, i64>(13)?.to_string(),
+                            "first_event_us": first_event_us,
+                            "last_event_us": last_event_us,
+                            "first_message_us": first_message_us,
+                            "message_count": r.get::<_, i64>(17)?,
+                            "day_event_count": day_event_count,
+                            "first_order_us": first_order_us,
+                            "last_order_us": last_event_us,
+                            "window_event_count": day_event_count,
+                            "window_user_messages": r.get::<_, i64>(19)?,
                         }))
                     },
                 )

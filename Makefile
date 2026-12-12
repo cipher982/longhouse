@@ -60,7 +60,7 @@ BASELINE_ROOT ?= .provider-release-proofs
 PERF_PROOF_OUTPUT ?= artifacts/perf-proof/perf-proof.json
 
 .PHONY: ios-transcript-stability help check-push-readiness install-precommit-autofix dev dev-demo stop test test-backend-single test-session-state test-session-propagation-sla test-ios test-ios-perf test-ios-session-open profile-ios-live-cold benchmark-ios-transcript ios-marketing test-mobile-chat test-mobile-chat-stress test-mobile-chat-replay test-ios-helper test-frontend test-engine test-codex-console-warm-canary test-claude-console-live-canary test-cursor-console-live-canary test-omp-console-live-canary test-opencode-console-live-canary test-opencode-console-product-e2e test-console-served-state-e2e test-cursor-helm-gate0 test-cursor-helm-product-e2e test-e2e test-e2e-core qa-landing-live public-site hero-frames test-e2e-a11y test-e2e-single test-ci test-full install-engine install-cli validate validate-web-api-routes validate-web-layout validate-web-polls validate-dockerignore-copies validate-codemap validate-ios-transcript generate-ios-transcript validate-ws validate-sdk validate-ios-api validate-provider-brands validate-tool-tiers validate-makefile validate-build-identity validate-build-scripts validate-public-surface validate-managed-codex-contract validate-managed-session-contract validate-session-state-contract validate-phase-contract generate-phase-contract generate-managed-identity validate-managed-identity validate-qa-scripts validate-ops-scripts validate-managed-provider-contracts validate-coordination-contract validate-provider-capabilities generate-provider-capabilities validate-provider-census provider-parity validate-session-state-fault-matrix validate-session-state-deep-health validate-no-python-device-path validate-provider-cli-canaries validate-ship-monitor validate-ship-register prepush-gate provider-release-proof provider-release-proof-accept provider-release-proof-diff provider-release-proof-old-new provider-release-proof-staged-old-new provider-release-proof-universal-smoke provider-release-proof-status provider-release-proof-status-all regen-ws generate-sdk generate-ios-api generate-provider-brands generate-provider-census qa-live hosted-shipper-mixed-bench render-shadow-proof qa-unmanaged render-canary cold-open-probe session-propagation-sla transcript-latency managed-claude-truth-probe managed-claude-poc reprovision deploy-status launch-readiness funnel recall-eval ship-watch ship ci-sha prove release release-watch ui-capture ui-gallery ui-sweep test-ui-sweep test-transcript-stability test-ios-transcript-stability test-web-transcript-stability web-send-handoff test-web-send-handoff session-replay test-session-replay import-bench landing-screenshots demo-render qa-remote-scene qa-ui-workbench qa-ui-baseline qa-ui-baseline-update qa-ui-baseline-mobile qa-visual-compare test-shipper-e2e engine-compat test-engine-compat test-shipper-synthetic-bench test-shipper-premerge test-wheel-package test-managed-launch-lifecycle test-install test-hosted-instance test-runtime-packaging-macos test-e2e-onboarding test-readmes test-codex-bridge-e2e test-hooks onboarding-funnel launch-gate-local lint-test-patterns import-smoke ensure-js-deps ensure-playwright-browser demo-db menubar-harness qa-oss vibetest dogfood dogfood-refresh dogfood-check dogfood-autorefresh observability-up observability-down send-timeline
-.PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host runtime-host-test
+.PHONY: lint-frontend lint-engine validate-web-dead-code build-runtime-host ensure-runtime-host-test-bins runtime-host-test
 .PHONY: terminal-truth terminal-truth-selfcheck terminal-truth-mutations terminal-truth-all terminal-truth-engine web-paint
 .PHONY: test-opencode-console-steer-live-canary
 .PHONY: test-antigravity-conversation-reset test-claude-conversation-reset test-codex-conversation-reset test-cursor-conversation-reset test-opencode-conversation-reset
@@ -502,6 +502,16 @@ test-engine-focused: test-engine-single test-engine-projection-failure ## @inter
 build-runtime-host: ## Build Rust runtime-host binaries (longhouse-catalogd, longhouse-searchd, longhouse-runtime)
 	cd runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime
 
+ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries with ci-test profile if missing
+	@if [ -d /work/.build/runtime-host-target ] && [ "$(CURDIR)" = "/work" ]; then \
+		rh_target="/work/.build/runtime-host-target"; \
+	else \
+		rh_target="$(CURDIR)/runtime-host/target"; \
+	fi; \
+	if [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ] || [ ! -x "$$rh_target/ci-test/longhouse-runtime" ]; then \
+		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
+	fi
+
 runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and Python parity suite
 	cd runtime-host && cargo test --workspace --locked
 	cd server && TESTING=1 uv run --extra dev pytest tests_lite/test_rust_searchd_parity.py tests_lite/test_rust_catalog_reader_parity.py tests_lite/test_rust_runtime_inprocess.py -q
@@ -594,20 +604,20 @@ hero-frames: ## Render the landing hero demo frame by frame (STEP=1 VIEWPORT=des
 test-e2e-core: ## @internal Core E2E plus accessibility — no retries
 	@# The axe pages are read-only and cost seconds once the backend and
 	@# frontend are up; a separate lane paid a whole container and boot for them.
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
 		bunx playwright test --project=core --project=chromium --retries=0 --workers=1 \
 		tests/core/ tests/accessibility.spec.ts
 
 test-e2e-a11y: ## @internal Accessibility checks
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
 		bunx playwright test --project=chromium --workers=1 tests/accessibility.spec.ts
 
 test-e2e-single: ## @internal Run one E2E spec (TEST=tests/foo.spec.ts)
-	@$(MAKE) ensure-playwright-browser
+	@$(MAKE) ensure-playwright-browser ensure-runtime-host-test-bins
 	@test -n "$(TEST)" || (echo "Usage: make test-e2e-single TEST=<spec>" && exit 1)
 	cd e2e && BACKEND_PORT=$(E2E_BACKEND_PORT) FRONTEND_PORT=$(E2E_FRONTEND_PORT) \
 		LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
@@ -618,6 +628,7 @@ test-e2e-onboarding: ## @internal Onboarding browser ring
 
 test-shipper-e2e: ## Shipper pipeline E2E (engine → API → DB)
 	@python3 scripts/build/generate_build_identity.py
+	@$(MAKE) ensure-runtime-host-test-bins
 	$(CARGO_ENGINE) build --manifest-path engine/Cargo.toml --profile $(ENGINE_TEST_PROFILE) $(ENGINE_TEST_FEATURES)
 	cd server && CARGO_PROFILE=$(ENGINE_TEST_PROFILE) LONGHOUSE_HISTORICAL_MIN_FREE_BYTES=0 LONGHOUSE_HISTORICAL_MIN_FREE_RATIO=0 \
 		uv run --extra dev pytest tests/integration/test_shipper_e2e.py -m integration -v
@@ -632,6 +643,7 @@ engine-compat: ## Previous released engine and facade against the candidate serv
 	@python3 scripts/qa/engine_compat.py $(ARGS)
 
 test-engine-compat: ## @internal Guest half of engine-compat; run `make engine-compat`
+	@$(MAKE) ensure-runtime-host-test-bins
 	@./scripts/qa/engine-compat-suite.sh
 
 test-shipper-synthetic-bench: ## @internal Synthetic shipper bench fixture gate
@@ -702,6 +714,7 @@ test-managed-launch-lifecycle: ## @internal Real Runtime Host + real `longhouse 
 	@# installer smoke traps python/uv on purpose, so its fake Runtime Host
 	@# cannot refuse anything -- which is why five days of a dead
 	@# `longhouse cursor` looked identical to five working ones.
+	@$(MAKE) ensure-runtime-host-test-bins
 	@./scripts/ci/managed-launch-lifecycle-smoke.sh
 
 test-install: ## Installer syntax + first-run smoke

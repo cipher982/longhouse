@@ -22,7 +22,6 @@ database stay shut.
 
 from __future__ import annotations
 
-import functools
 import threading
 import time
 from contextlib import contextmanager
@@ -40,7 +39,6 @@ import zerg.database as database_module
 from tests_lite.live_catalog_harness import LiveCatalog
 from tests_lite.live_catalog_harness import apply_heartbeat
 from tests_lite.live_catalog_harness import provision_live_catalog
-from zerg.catalogd.store import CatalogStore
 
 OWNER_EMAIL = "owner@hot-path.test"
 DEVICE_ID = "cinder"
@@ -149,20 +147,17 @@ def _archive_database_use() -> Iterator[list[str]]:
 def _writer_held_by_bulk_ingest(live: LiveCatalog, *, owner_id: int) -> Iterator[None]:
     """Hold the single catalogd writer with a real transcript commit.
 
-    Nothing is faked away: the commit is the one the Machine Agent ships, it
-    runs on catalogd's writer thread, and it finishes for real once released.
-    The only instrumentation is where inside that commit the thread waits.
+    Acquires SQLite's write lock via `BEGIN IMMEDIATE` on a sibling connection so
+    the real Rust catalogd writer blocks inside its bulk commit while WAL
+    concurrent reads continue serving hot paths.
     """
+    import sqlite3
 
-    entered = threading.Event()
-    release = threading.Event()
-    original = CatalogStore.commit_raw_object
+    from zerg.services import catalogd_supervisor
 
-    @functools.wraps(original)
-    def _blocking_commit(self, **params):
-        entered.set()
-        assert release.wait(WRITER_HOLD_TIMEOUT_SECONDS), "the held catalog writer was never released"
-        return original(self, **params)
+    live_db_path, _ = catalogd_supervisor.catalogd_paths()
+    holder = sqlite3.connect(str(live_db_path), isolation_level=None, timeout=WRITER_HOLD_TIMEOUT_SECONDS)
+    holder.execute("BEGIN IMMEDIATE")
 
     committed: list[Any] = []
     failed: list[BaseException] = []
@@ -173,16 +168,19 @@ def _writer_held_by_bulk_ingest(live: LiveCatalog, *, owner_id: int) -> Iterator
         except BaseException as exc:
             failed.append(exc)
 
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(CatalogStore, "commit_raw_object", _blocking_commit)
-        worker = threading.Thread(target=_commit, name="bulk-ingest", daemon=True)
-        worker.start()
+    worker = threading.Thread(target=_commit, name="bulk-ingest", daemon=True)
+    worker.start()
+    try:
+        # Give the commit RPC a brief moment to enter catalogd's writer and block on SQLite's write lock.
+        time.sleep(0.15)
+        assert worker.is_alive(), "the bulk commit should be blocked on the held SQLite write lock"
+        yield
+    finally:
         try:
-            assert entered.wait(ROUTE_TIMEOUT_SECONDS), "the bulk commit never reached the catalog writer"
-            yield
+            holder.execute("ROLLBACK")
         finally:
-            release.set()
-            worker.join(timeout=WRITER_HOLD_TIMEOUT_SECONDS)
+            holder.close()
+        worker.join(timeout=WRITER_HOLD_TIMEOUT_SECONDS)
     assert not failed, failed[0]
     assert committed, "the held bulk commit never finished"
 
@@ -206,7 +204,7 @@ def test_hot_reads_answer_while_the_catalog_writer_is_held_by_bulk_ingest(live: 
 
     with _writer_held_by_bulk_ingest(live, owner_id=owner):
         held = _writer_admission(live)
-        assert held["active_label"] == "commit_raw_object"
+        assert held["active_label"] == "storage.raw_object.commit.v2"
         assert held["depth"] >= 1
 
         sessions = client.get("/agents/sessions", params={"limit": 20, "days_back": 7}, headers=headers)
@@ -215,7 +213,7 @@ def test_hot_reads_answer_while_the_catalog_writer_is_held_by_bulk_ingest(live: 
         # Logical rather than wall-clock: the writer that was held before the
         # reads is still the same held writer afterwards, so neither read can
         # have waited for it.
-        assert _writer_admission(live)["active_label"] == "commit_raw_object"
+        assert _writer_admission(live)["active_label"] == "storage.raw_object.commit.v2"
 
         assert sessions.status_code == 200, sessions.text
         assert str(seeded.session_id) in {row["id"] for row in sessions.json()["sessions"]}
@@ -230,7 +228,7 @@ def test_hot_reads_answer_while_the_catalog_writer_is_held_by_bulk_ingest(live: 
             otherwise="the hot heartbeat never queued behind the held writer",
         )
         queued = _writer_admission(live)
-        assert queued["active_label"] == "commit_raw_object"
+        assert queued["active_label"] == "storage.raw_object.commit.v2"
         assert queued["rejected_busy"] == 0
         assert not heartbeat.returned, "the hot write answered without reaching the writer it shares"
 
