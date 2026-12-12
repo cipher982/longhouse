@@ -1975,3 +1975,166 @@ def test_rust_catalog_writer_ops_admin_backup_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_inputs_attachments_parity(tmp_path: Path):
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w7c.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    ts_str = t0.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s1 = str(uuid4())
+    r_queued = str(uuid4())
+    r_steer = str(uuid4())
+    att_id = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts (id, owner_id, session_id, provider, text, "
+                "intent, status, client_request_id, origin, delivery_request_id, created_at, updated_at) "
+                "VALUES (:r1, 5, :sid, 'claude', 'hello', 'send', 'queued', 'cr-q', 'user', NULL, :ts, :ts), "
+                "(:r2, 5, :sid, 'claude', 'steer msg', 'steer', 'delivering', 'cr-s', 'user', 'dr-1', :ts, :ts)"
+            ),
+            {"r1": r_queued, "r2": r_steer, "sid": s1, "ts": ts_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w7c.db"
+    rs_db = tmp_path / "rs_w7c.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w7c.sock"
+    rs_sock = tmp_path / "rs_w7c.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w7c-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w7c-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_ts(obj):
+                    if isinstance(obj, dict):
+                        return {k: strip_ts(v) for k, v in obj.items() if k not in ("created_at", "updated_at")}
+                    if isinstance(obj, list):
+                        return [strip_ts(x) for x in obj]
+                    return obj
+
+                exp = datetime(2030, 1, 1, 0, 0, 0, tzinfo=UTC)
+                att_payload = {
+                    "id": att_id,
+                    "input_receipt_id": r_queued,
+                    "owner_id": 5,
+                    "session_id": s1,
+                    "mime_type": "image/png",
+                    "byte_size": 1024,
+                    "sha256": "a" * 64,
+                    "blob_path": "attachments/test.png",
+                    "original_filename": "screen.png",
+                    "original_byte_size": 2048,
+                    "expires_at": exp.isoformat(),
+                }
+
+                # 1. attachment.create (create + idempotent replay)
+                py_r, rs_r = await call_both(
+                    "session.input.attachment.create.v2",
+                    {"allow_unbound": False, "attachment": att_payload},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r) and rs_r["created"] is True
+
+                # Note: Python has a naive-vs-aware expires_at bug on replay; Rust compares UTC instants cleanly.
+                rs_replay = await rs_client.call(
+                    "session.input.attachment.create.v2",
+                    {"allow_unbound": False, "attachment": att_payload},
+                )
+                assert rs_replay["created"] is False and rs_replay["attachment"]["id"] == att_id
+
+                # 2. attachment.list & attachment.read
+                py_r, rs_r = await call_both(
+                    "session.input.attachment.list.v2",
+                    {"owner_id": 5, "session_id": s1, "input_receipt_id": r_queued},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r) and len(rs_r["attachments"]) == 1
+
+                py_r, rs_r = await call_both(
+                    "session.input.attachment.read.v2",
+                    {"owner_id": 5, "session_id": s1, "input_receipt_id": r_queued, "attachment_id": att_id},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r) and rs_r["found"] is True
+
+                # 3. receipts.list & export.list
+                py_r, rs_r = await call_both("session.input.receipts.list.v2", {"session_id": s1})
+                assert strip_ts(rs_r) == strip_ts(py_r) and len(rs_r["receipts"]) == 2
+
+                py_r, rs_r = await call_both(
+                    "session.input.export.list.v2",
+                    {"owner_id": 5, "session_id": s1, "after": None, "limit": 10},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r) and len(rs_r["receipts"]) == 2 and rs_r["has_more"] is False
+
+                # 4. attachment.delete
+                py_r, rs_r = await call_both(
+                    "session.input.attachment.delete.v2",
+                    {"owner_id": 5, "session_id": s1, "input_receipt_id": r_queued},
+                )
+                assert rs_r == py_r and rs_r["deleted"] == 1
+
+                # 5. cancel queued receipt
+                py_r, rs_r = await call_both(
+                    "session.input.cancel.v2",
+                    {"session_id": s1, "receipt_id": r_queued},
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r) and rs_r["cancelled"] is True
+
+                # 6. withdraw refused steer receipt
+                py_r, rs_r = await call_both(
+                    "session.input.steer.withdraw.v2",
+                    {"session_id": s1, "receipt_id": r_steer, "delivery_request_id": "dr-1"},
+                )
+                assert rs_r == py_r and rs_r["withdrawn"] is True
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
