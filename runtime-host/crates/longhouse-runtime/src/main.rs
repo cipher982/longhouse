@@ -14,6 +14,7 @@ mod auth;
 mod catalog_backend;
 mod host_guard;
 mod routes_agents;
+mod routes_read;
 mod search_backend;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
@@ -705,8 +706,36 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
         .route("/api/readyz", get(readyz_handler))
         .route("/api/timeline/sessions", get(timeline_sessions_handler))
         .route(
+            "/api/timeline/sessions/summary",
+            get(routes_read::timeline_sessions_summary_handler),
+        )
+        .route(
             "/api/timeline/sessions/{session_id}",
             get(timeline_session_detail_handler),
+        )
+        .route(
+            "/api/timeline/sessions/{session_id}/turn-index",
+            get(routes_read::timeline_turn_index_handler),
+        )
+        .route(
+            "/api/timeline/filters",
+            get(routes_read::timeline_filters_handler),
+        )
+        .route(
+            "/api/timeline/machines/{device_id}/workspaces",
+            get(routes_read::timeline_machine_workspaces_handler),
+        )
+        .route(
+            "/api/agents/machines/{device_id}/workspaces",
+            get(routes_read::agents_machine_workspaces_handler),
+        )
+        .route(
+            "/api/agents/sessions/archive-manifest",
+            get(routes_read::archive_manifest_handler),
+        )
+        .route(
+            "/api/agents/sessions/{session_id}/turn-index",
+            get(routes_read::agents_turn_index_handler),
         )
         .route(
             "/api/agents/sessions/{session_id}/subagents",

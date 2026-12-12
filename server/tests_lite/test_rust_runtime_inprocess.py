@@ -256,9 +256,9 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
         conn.execute(
             text(
                 "INSERT INTO sessions "
-                "(session_id, tenant_id, owner_id, provider, machine_id, cwd, "
-                "started_at, last_activity_at, commit_seq, created_at, updated_at) "
-                "VALUES (:sid, 'default', '1', 'claude', 'dev-auth', '/work', :now, :now, 1, :now, :now)"
+                "(session_id, tenant_id, owner_id, provider, environment, machine_id, cwd, "
+                "user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sid, 'default', '1', 'claude', 'dev', 'dev-auth', '/work', 1, :now, :now, 1, :now, :now)"
             ),
             {"sid": sid, "now": now_str},
         )
@@ -270,6 +270,15 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
                 "VALUES (:sid, 'claude', 'dev', 'dev-auth', '/work', :tid, 'managed', 1, :now, :now, :now, 0)"
             ),
             {"sid": sid, "tid": tid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_timeline_cards "
+                "(session_id, provider, environment, device_id, cwd, parser_revision, "
+                "user_messages, started_at, last_activity_at, updated_at) "
+                "VALUES (:sid, 'claude', 'dev', 'dev-auth', '/work', 'v1', 1, :now, :now, :now)"
+            ),
+            {"sid": sid, "now": now_str},
         )
         conn.execute(
             text(
@@ -374,6 +383,239 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
                 headers={"X-Agents-Token": raw_token},
             )
             assert ok2.status_code == 200
+            # Phase 3c: device-token authenticated workspaces & archive-manifest
+            ws = client.get(
+                "/api/agents/machines/dev-auth/workspaces",
+                headers={"X-Agents-Token": raw_token},
+            )
+            assert ws.status_code == 200
+            assert ws.json()["device_id"] == "dev-auth"
+            assert isinstance(ws.json()["workspaces"], list)
+
+            manifest = client.get(
+                "/api/agents/sessions/archive-manifest?include_test=true",
+                headers={"X-Agents-Token": raw_token},
+            )
+            assert manifest.status_code == 200
+            mbody = manifest.json()
+            assert mbody["total"] >= 1
+            assert any(s["id"] == sid for s in mbody["sessions"])
+
+            # Empty Console session (present in catalog, no storage render objects yet) -> 200 with 0 turns
+            ti = client.get(
+                f"/api/agents/sessions/{sid}/turn-index",
+                headers={"X-Agents-Token": raw_token},
+            )
+            assert ti.status_code == 200
+            assert ti.json()["total_turns"] == 0
+            assert ti.json()["turns"] == []
+            assert ti.json()["session_id"] == sid
+            # Unknown UUID -> 404
+            assert (
+                client.get(
+                    f"/api/agents/sessions/{uuid4()}/turn-index",
+                    headers={"X-Agents-Token": raw_token},
+                ).status_code
+                == 404
+            )
+            # Bad branch_mode -> 400
+            assert (
+                client.get(
+                    f"/api/agents/sessions/{sid}/turn-index?branch_mode=bogus",
+                    headers={"X-Agents-Token": raw_token},
+                ).status_code
+                == 400
+            )
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)
+
+
+def test_longhouse_runtime_phase3c_read_routes_parity(tmp_path: Path):
+    """Verify Phase 3c read routes (/filters, /sessions/summary, /workspaces, /archive-manifest, /turn-index)."""
+    if not RUST_RUNTIME_BIN.exists():
+        pytest.skip(f"longhouse-runtime binary missing at {RUST_RUNTIME_BIN}")
+
+    import json as _json
+    from zerg.services.storage_v2_turn_index import build_turns as py_build_turns
+    from zerg.storage_v2.row_identity import primary_source as py_primary_source
+
+    live_db = tmp_path / "live_3c.db"
+    search_db = tmp_path / "search_3c.db"
+    objects_root = tmp_path / "objects-v2"
+    objects_root.mkdir()
+
+    eng = create_catalog_engine(live_db)
+    initialize_catalog_schema(eng)
+    now = datetime.now(UTC).replace(microsecond=0)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S.000000")
+    sid, tid = str(uuid4()), str(uuid4())
+    gen_id = str(uuid4())
+    first_order_key = [1_700_000_000_000_000, "cinder", "claude", "src-a", "u1", 1, 0]
+    user_turns = [
+        {
+            "order_key": [1_700_000_000_000_000, "cinder", "claude", "src-a", "u1", 1, 0],
+            "event_id": "u1",
+            "parent_uuid": "root",
+            "turn": True,
+            "preview": "first draft",
+        },
+        {
+            "order_key": [1_700_000_001_000_000, "cinder", "claude", "src-a", "u2", 2, 0],
+            "event_id": "u2",
+            "parent_uuid": "root",
+            "turn": True,
+            "preview": "rewound prompt",
+        },
+        {
+            "order_key": [1_700_000_001_500_000, "cinder", "claude", "src-a", "u2-text-1", 3, 0],
+            "event_id": "u2-text-1",
+            "parent_uuid": "u2",
+            "turn": True,
+            "preview": "extra detail",
+        },
+    ]
+
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO sessions "
+                "(session_id, tenant_id, owner_id, provider, environment, machine_id, cwd, project, "
+                "user_messages, current_render_generation, started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sid, 'default', '1', 'claude', 'production', 'cinder', '/work/alpha', 'alpha', 2, :gid, :now, :now, 1, :now, :now)"
+            ),
+            {"sid": sid, "gid": gen_id, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, primary_thread_id, origin_kind, "
+                "user_messages, started_at, updated_at, last_activity_at, user_hidden_from_timeline) "
+                "VALUES (:sid, 'claude', 'production', 'alpha', 'cinder', '/work/alpha', :tid, 'managed', 2, :now, :now, :now, 0)"
+            ),
+            {"sid": sid, "tid": tid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_timeline_cards "
+                "(session_id, provider, environment, project, device_id, cwd, parser_revision, "
+                "user_messages, started_at, last_activity_at, updated_at) "
+                "VALUES (:sid, 'claude', 'production', 'alpha', 'cinder', '/work/alpha', 'v1', 2, :now, :now, :now)"
+            ),
+            {"sid": sid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_sessions "
+                "(session_id, owner_id, provider, device_id, state, started_at, last_seen_at, updated_at) "
+                "VALUES (:sid, '1', 'claude', 'cinder', 'idle', :now, :now, :now)"
+            ),
+            {"sid": sid, "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO render_generations "
+                "(generation_id, session_id, parser_revision, ordering_revision, state, source_chain_hash, "
+                "object_count, event_count, first_order_key, commit_seq, created_at, updated_at) "
+                "VALUES (:gid, :sid, 'p1', 'o1', 'active', 'chainhash', 1, 3, :fok, 1, :now, :now)"
+            ),
+            {"gid": gen_id, "sid": sid, "fok": _json.dumps(first_order_key), "now": now_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO render_objects "
+                "(object_id, generation_id, session_id, source_envelope_id, object_hash, payload_hash, "
+                "object_path, uncompressed_size, compressed_size, event_count, user_messages, "
+                "semantic_projection_version, user_turns, first_order_key, last_order_key, first_order_time_us, first_machine_id, "
+                "first_provider, first_opaque_source_id, first_source_position, first_event_subordinal, "
+                "commit_seq, created_at) "
+                "VALUES (:oid, :gid, :sid, 'env0', 'hash0', 'phash0', 'obj/0', 256, 128, 3, 2, "
+                "4, :ut, :fok, :fok, 1700000000000000, 'cinder', 'claude', 'src-a', 1, 0, 1, :now)"
+            ),
+            {
+                "oid": str(uuid4()),
+                "gid": gen_id,
+                "sid": sid,
+                "fok": _json.dumps(first_order_key),
+                "ut": _json.dumps(user_turns),
+                "now": now_str,
+            },
+        )
+    eng.dispose()
+
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            str(RUST_RUNTIME_BIN),
+            "--bind",
+            f"127.0.0.1:{port}",
+            "--database",
+            str(live_db),
+            "--search-database",
+            str(search_db),
+            "--objects-root",
+            str(objects_root),
+            "--auth-disabled",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10.0
+        with httpx.Client(base_url=base_url, timeout=2.0) as client:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"longhouse-runtime exited early: {proc.stderr.read()}")
+                try:
+                    if client.get("/api/readyz").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.02)
+
+            # 1. /api/timeline/filters
+            f = client.get("/api/timeline/filters")
+            assert f.status_code == 200
+            assert f.headers.get("cache-control") == "private, max-age=60"
+            assert f.json() == {"projects": ["alpha"], "providers": ["claude"], "machines": ["cinder"]}
+
+            # 2. /api/timeline/sessions/summary
+            s = client.get("/api/timeline/sessions/summary")
+            assert s.status_code == 200
+            assert s.headers.get("x-limit-cap") == "100"
+            sbody = s.json()
+            assert sbody["total"] == 1
+            assert sbody["sessions"][0]["id"] == sid
+            assert sbody["sessions"][0]["project"] == "alpha"
+            assert sbody["sessions"][0]["turn_count"] == 2
+
+            # 3. /api/timeline/machines/{device_id}/workspaces
+            w = client.get("/api/timeline/machines/cinder/workspaces")
+            assert w.status_code == 200
+            assert w.json()["device_id"] == "cinder"
+
+            # 4. /api/timeline/sessions/{id}/turn-index exact parity with Python build_turns()
+            for mode in ("head", "all"):
+                ti = client.get(f"/api/timeline/sessions/{sid}/turn-index?branch_mode={mode}")
+                assert ti.status_code == 200
+                body = ti.json()
+                expected = py_build_turns(
+                    user_turns,
+                    infer_parent_branches=True,
+                    branch_mode=mode,
+                    primary=py_primary_source(first_order_key),
+                )
+                assert body["turns"] == expected, f"mode={mode}: {body['turns']} != {expected}"
+                assert body["total_turns"] == len(expected)
+                assert body["generation_id"] == gen_id
+                assert body["objects_indexed"] == 1
+                assert body["objects_decoded"] == 0
     finally:
         proc.terminate()
         try:

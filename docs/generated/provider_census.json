@@ -998,6 +998,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/turn_index.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-catalogd/src/dispatch_interactions.rs",
       "providers": [
         "claude",
