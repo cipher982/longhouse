@@ -3309,3 +3309,317 @@ def test_rust_catalog_writer_console_branch_fallback_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_console_turns_parity(tmp_path: Path):
+    from datetime import timedelta
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w8g.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    ts_str = now.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s1 = str(uuid4())
+    th1 = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (5, 'u5@example.com', 1, 'user', :ts)"),
+            {"ts": ts_str},
+        )
+        conn.execute(
+            text("INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-5', 5, 'cinder', 'h5', :ts)"),
+            {"ts": ts_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8g.db"
+    rs_db = tmp_path / "rs_w8g.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8g.sock"
+    rs_sock = tmp_path / "rs_w8g.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8g-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8g-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def norm_turn(t: dict | None) -> dict | None:
+                    if t is None:
+                        return None
+                    out = dict(t)
+                    out.pop("turn_id", None)
+                    out.pop("run_id", None)
+                    out.pop("receipt_id", None)
+                    return out
+
+                # Seed Console session via session.console.create.v2
+                await call_both(
+                    "session.console.create.v2",
+                    {
+                        "session": {
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "owner_id": 5,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "cwd": "/Users/david/git/zerg",
+                            "project": "zerg",
+                            "provider_config": {"effort": "high", "model": "claude-opus"},
+                            "started_at": now.isoformat(),
+                        }
+                    },
+                )
+
+                # 1. Enqueue turn 1 on idle thread -> immediately starting
+                t1 = (now + timedelta(seconds=2)).isoformat()
+                q1 = {
+                    "turn": {
+                        "session_id": s1,
+                        "owner_id": 5,
+                        "message": "first turn",
+                        "client_request_id": "cr-t1",
+                        "created_at": t1,
+                    }
+                }
+                py_1, rs_1 = await call_both("session.console.turn.enqueue.v2", q1)
+                assert rs_1["found"] == py_1["found"] is True
+                assert rs_1["created"] == py_1["created"] is True
+                assert rs_1["commit_seq"] == py_1["commit_seq"]
+                assert norm_turn(rs_1["turn"]) == norm_turn(py_1["turn"])
+                assert rs_1["turn"]["state"] == "starting"
+
+                # Exact replay
+                py_rep, rs_rep = await call_both("session.console.turn.enqueue.v2", q1)
+                assert rs_rep["created"] == py_rep["created"] is False
+                assert rs_rep["idempotency_conflict"] == py_rep["idempotency_conflict"] is False
+                assert norm_turn(rs_rep["turn"]) == norm_turn(py_rep["turn"])
+
+                # Conflict replay
+                py_conf, rs_conf = await call_both(
+                    "session.console.turn.enqueue.v2",
+                    {"turn": {**q1["turn"], "message": "changed"}},
+                )
+                assert rs_conf == py_conf and rs_conf["idempotency_conflict"] is True
+
+                # 2. Enqueue turn 2 while turn 1 is starting -> queued
+                t2 = (now + timedelta(seconds=4)).isoformat()
+                py_2, rs_2 = await call_both(
+                    "session.console.turn.enqueue.v2",
+                    {
+                        "turn": {
+                            "session_id": s1,
+                            "owner_id": 5,
+                            "message": "second turn",
+                            "client_request_id": "cr-t2",
+                            "created_at": t2,
+                        }
+                    },
+                )
+                assert rs_2["created"] == py_2["created"] is True
+                assert rs_2["commit_seq"] == py_2["commit_seq"]
+                assert norm_turn(rs_2["turn"]) == norm_turn(py_2["turn"])
+                assert rs_2["turn"]["state"] == "queued"
+
+                # 3. Update turn 1: stale expected_state -> active -> completed (claims turn 2!)
+                t3 = (now + timedelta(seconds=6)).isoformat()
+                py_stale = await py_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": py_1["turn"]["turn_id"],
+                            "run_id": py_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "active",
+                            "expected_state": "active",
+                            "updated_at": t3,
+                        }
+                    },
+                )
+                rs_stale = await rs_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": rs_1["turn"]["turn_id"],
+                            "run_id": rs_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "active",
+                            "expected_state": "active",
+                            "updated_at": t3,
+                        }
+                    },
+                )
+                assert rs_stale["stale"] == py_stale["stale"] is True
+                assert rs_stale["applied"] == py_stale["applied"] is False
+                assert norm_turn(rs_stale["turn"]) == norm_turn(py_stale["turn"])
+
+                # Transition starting -> active
+                py_act = await py_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": py_1["turn"]["turn_id"],
+                            "run_id": py_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "active",
+                            "expected_state": "starting",
+                            "updated_at": t3,
+                        }
+                    },
+                )
+                rs_act = await rs_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": rs_1["turn"]["turn_id"],
+                            "run_id": rs_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "active",
+                            "expected_state": "starting",
+                            "updated_at": t3,
+                        }
+                    },
+                )
+                assert rs_act["applied"] == py_act["applied"] is True
+                assert rs_act["commit_seq"] == py_act["commit_seq"]
+                assert norm_turn(rs_act["turn"]) == norm_turn(py_act["turn"])
+
+                # Transition active -> completed (auto-claims turn 2 as next_turn!)
+                t4 = (now + timedelta(seconds=8)).isoformat()
+                py_done = await py_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": py_1["turn"]["turn_id"],
+                            "run_id": py_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "completed",
+                            "updated_at": t4,
+                        }
+                    },
+                )
+                rs_done = await rs_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": rs_1["turn"]["turn_id"],
+                            "run_id": rs_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "completed",
+                            "updated_at": t4,
+                        }
+                    },
+                )
+                assert rs_done["applied"] == py_done["applied"] is True
+                assert rs_done["commit_seq"] == py_done["commit_seq"]
+                assert norm_turn(rs_done["turn"]) == norm_turn(py_done["turn"])
+                assert norm_turn(rs_done["next_turn"]) == norm_turn(py_done["next_turn"])
+                assert rs_done["next_turn"]["state"] == "starting"
+                assert rs_done["next_turn"]["message"] == "second turn"
+
+                # Exact replay of completed -> returns next_turn
+                py_done_rep = await py_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": py_1["turn"]["turn_id"],
+                            "run_id": py_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "completed",
+                            "updated_at": t4,
+                        }
+                    },
+                )
+                rs_done_rep = await rs_client.call(
+                    "session.console.turn.update.v2",
+                    {
+                        "turn": {
+                            "turn_id": rs_1["turn"]["turn_id"],
+                            "run_id": rs_1["turn"]["run_id"],
+                            "session_id": s1,
+                            "thread_id": th1,
+                            "provider": "claude",
+                            "device_id": "cinder",
+                            "owner_id": 5,
+                            "state": "completed",
+                            "updated_at": t4,
+                        }
+                    },
+                )
+                assert rs_done_rep["exact_replay"] == py_done_rep["exact_replay"] is True
+                assert norm_turn(rs_done_rep["next_turn"]) == norm_turn(py_done_rep["next_turn"])
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

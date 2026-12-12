@@ -1,0 +1,1078 @@
+//! SQLite implementations for `session.console.turn.enqueue.v2` and
+//! `session.console.turn.update.v2`, plus reusable Helm ownership & Console turn
+//! settlement helpers.
+
+use chrono::{DateTime, Duration, Utc};
+use longhouse_catalog_core::inputs::CONTROL_LEASE_TTL_SECS;
+use longhouse_catalog_core::time::{format_sqlite_naive_utc, parse_sqlite_utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use uuid::Uuid;
+
+use crate::store::StoreError;
+use crate::store_console::live_thread_source_path;
+use crate::store_directed_prefs::session_explicitly_belongs_to_owner;
+use crate::store_inputs::{console_turns_with_reporting_run, TurnBrief};
+use crate::store_visibility_ws::{
+    console_turn_from_row, live_console_turn_dto, ConsoleTurnRow, CONSOLE_TURN_COLS,
+};
+use crate::writer_runtime::CatalogWriteStore;
+
+fn is_terminal_turn_state(state: &str) -> bool {
+    matches!(state, "completed" | "failed" | "cancelled")
+}
+
+fn receipt_error_code(error_json: Option<&str>) -> Option<String> {
+    let raw = error_json?;
+    let val: Value = serde_json::from_str(raw).ok()?;
+    let code = val.get("code")?.as_str()?.trim();
+    if code.is_empty() {
+        None
+    } else {
+        Some(code.to_string())
+    }
+}
+
+fn console_turn_attachments_digest(attachments_json: Option<&str>) -> Option<String> {
+    let raw = attachments_json?;
+    let val: Value = serde_json::from_str(raw).ok()?;
+    val.get("digest")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+/// Mirrors `zerg.services.helm_ownership.thread_has_active_helm_ownership`.
+pub(crate) fn thread_has_active_helm_ownership(
+    conn: &Connection,
+    thread_id: &str,
+) -> Result<bool, StoreError> {
+    let mut open_run_ids: Vec<String> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, launch_origin FROM live_session_runs \
+                 WHERE thread_id = ?1 AND ended_at IS NULL",
+            )
+            .map_err(StoreError::from)?;
+        let rows = stmt
+            .query_map([thread_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+            })
+            .map_err(StoreError::from)?;
+        for row in rows {
+            let (rid, origin) = row.map_err(StoreError::from)?;
+            let norm = origin.as_deref().unwrap_or("").trim();
+            if !norm.is_empty() && norm != "console_turn" {
+                return Ok(true);
+            }
+            open_run_ids.push(rid);
+        }
+    }
+    if open_run_ids.is_empty() {
+        return Ok(false);
+    }
+    for chunk in open_run_ids.chunks(500) {
+        let ph: String = (1..=chunk.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let q = format!(
+            "SELECT 1 FROM live_session_connections \
+             WHERE run_id IN ({ph}) AND released_at IS NULL \
+               AND acquisition_kind IN ('spawned_control', 'adopted_control') \
+               AND LOWER(COALESCE(state, '')) NOT IN ('released', 'ended') \
+             LIMIT 1"
+        );
+        let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
+        let found: Option<i64> = stmt
+            .query_row(rusqlite::params_from_iter(chunk.iter()), |r| r.get(0))
+            .optional()
+            .map_err(StoreError::from)?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn console_turn_dispatch_dto(
+    conn: &Connection,
+    turn: &ConsoleTurnRow,
+    observed_at: DateTime<Utc>,
+) -> Result<Value, StoreError> {
+    let rec: Option<(String, Option<String>, Option<String>)> = match &turn.receipt_id {
+        Some(rid) => conn
+            .query_row(
+                "SELECT text, client_request_id, error_json FROM live_session_input_receipts \
+                 WHERE id = ?1 LIMIT 1",
+                [rid],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(StoreError::from)?,
+        None => None,
+    };
+    let pconf: Option<String> = conn
+        .query_row(
+            "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
+            [&turn.thread_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?
+        .flatten();
+    let src_path = live_thread_source_path(conn, &turn.thread_id, &turn.provider)?;
+    let (msg, crid, err_code) = match rec {
+        Some((t, c, e)) => (Some(t), c, receipt_error_code(e.as_deref())),
+        None => (None, None, None),
+    };
+    let empty_reporting = HashSet::new();
+    Ok(live_console_turn_dto(
+        turn,
+        msg.as_deref(),
+        crid.as_deref(),
+        pconf.as_deref(),
+        src_path.as_deref(),
+        err_code.as_deref(),
+        observed_at,
+        &empty_reporting,
+    ))
+}
+
+pub(crate) fn starting_console_turn_dto(
+    conn: &Connection,
+    thread_id: &str,
+    observed_at: DateTime<Utc>,
+) -> Result<Option<Value>, StoreError> {
+    let tq = format!(
+        "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns \
+         WHERE thread_id = ?1 AND state = 'starting' \
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    );
+    let starting: Option<ConsoleTurnRow> = conn
+        .query_row(&tq, [thread_id], console_turn_from_row)
+        .optional()
+        .map_err(StoreError::from)?;
+    match starting {
+        Some(t) => Ok(Some(console_turn_dispatch_dto(conn, &t, observed_at)?)),
+        None => Ok(None),
+    }
+}
+
+/// Mirrors `zerg.catalogd.store_mixins._console_turns._settle_console_turn`.
+pub(crate) fn settle_console_turn(
+    conn: &Connection,
+    turn: &ConsoleTurnRow,
+    receipt_status: Option<&str>,
+    next_state: &str,
+    error: Option<&str>,
+    error_code: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<Option<Value>, StoreError> {
+    let now_ts = format_sqlite_naive_utc(now);
+    let observed_now = Utc::now();
+
+    if is_terminal_turn_state(next_state) {
+        conn.execute(
+            "UPDATE live_console_turns \
+             SET state = ?1, updated_at = ?2, error = ?3, terminal_at = ?2 \
+             WHERE id = ?4",
+            params![next_state, now_ts, error, turn.id],
+        )
+        .map_err(StoreError::from)?;
+    } else {
+        conn.execute(
+            "UPDATE live_console_turns \
+             SET state = ?1, updated_at = ?2, error = ?3 \
+             WHERE id = ?4",
+            params![next_state, now_ts, error, turn.id],
+        )
+        .map_err(StoreError::from)?;
+    }
+
+    if let Some(ref rid) = turn.receipt_id {
+        let stopped_after_delivery =
+            next_state == "cancelled" && receipt_status == Some("delivered");
+        let new_rec_status: Option<&str> = if matches!(next_state, "active" | "completed") {
+            Some("delivered")
+        } else if next_state == "failed" {
+            Some("failed")
+        } else if next_state == "cancelled" && !stopped_after_delivery {
+            Some("cancelled")
+        } else {
+            None
+        };
+        let err_json: Option<String> = match error {
+            Some(e) if !e.is_empty() && !stopped_after_delivery => {
+                serde_json::to_string(&json!({ "code": error_code, "message": e })).ok()
+            }
+            _ => None,
+        };
+        if let Some(st) = new_rec_status {
+            conn.execute(
+                "UPDATE live_session_input_receipts \
+                 SET status = ?1, error_json = ?2, updated_at = ?3 \
+                 WHERE id = ?4",
+                params![st, err_json, now_ts, rid],
+            )
+            .map_err(StoreError::from)?;
+        } else {
+            conn.execute(
+                "UPDATE live_session_input_receipts \
+                 SET error_json = ?1, updated_at = ?2 \
+                 WHERE id = ?3",
+                params![err_json, now_ts, rid],
+            )
+            .map_err(StoreError::from)?;
+        }
+    }
+
+    if !is_terminal_turn_state(next_state) {
+        return Ok(None);
+    }
+
+    conn.execute(
+        "UPDATE live_session_catalog \
+         SET last_console_result_at = ?1, last_console_result_outcome = ?2, updated_at = ?1 \
+         WHERE session_id = ?3",
+        params![now_ts, next_state, turn.session_id],
+    )
+    .map_err(StoreError::from)?;
+
+    if let Some(ref run_id) = turn.run_id {
+        let exit_status = error_code.filter(|s| !s.is_empty()).unwrap_or(next_state);
+        conn.execute(
+            "UPDATE live_session_runs \
+             SET ended_at = COALESCE(ended_at, ?1), \
+                 exit_status = CASE WHEN exit_status IS NULL OR exit_status = '' THEN ?2 ELSE exit_status END \
+             WHERE id = ?3",
+            params![now_ts, exit_status, run_id],
+        )
+        .map_err(StoreError::from)?;
+        conn.execute(
+            "UPDATE live_session_connections \
+             SET state = 'ended', released_at = ?1, last_health_at = ?1, \
+                 can_send_input = 0, can_interrupt = 0, can_terminate = 0, \
+                 can_tail_output = 0, can_resume = 0 \
+             WHERE run_id = ?2 AND released_at IS NULL",
+            params![now_ts, run_id],
+        )
+        .map_err(StoreError::from)?;
+    }
+
+    // Claim the next queued FIFO turn on this thread, if any.
+    let next_q = format!(
+        "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns \
+         WHERE thread_id = ?1 AND state = 'queued' \
+         ORDER BY created_at ASC, id ASC LIMIT 1"
+    );
+    let next_turn: Option<ConsoleTurnRow> = conn
+        .query_row(&next_q, [&turn.thread_id], console_turn_from_row)
+        .optional()
+        .map_err(StoreError::from)?;
+    let Some(next_turn) = next_turn else {
+        return Ok(None);
+    };
+
+    let resume_alias: Option<String> = conn
+        .query_row(
+            "SELECT alias_value FROM live_session_thread_aliases \
+             WHERE thread_id = ?1 AND provider = ?2 AND alias_kind = 'provider_session_id' \
+             ORDER BY last_seen_at DESC, first_seen_at DESC, id DESC LIMIT 1",
+            params![next_turn.thread_id, next_turn.provider],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?
+        .filter(|s: &String| !s.trim().is_empty());
+
+    let mut fork_prov_tid = next_turn.fork_from_provider_thread_id.clone();
+    let mut fork_sid = next_turn.fork_from_session_id.clone();
+    let mut prompt_prefix = next_turn.provider_prompt_prefix.clone();
+
+    if resume_alias.is_some() {
+        fork_prov_tid = None;
+        fork_sid = None;
+        prompt_prefix = None;
+    } else if fork_sid.is_none() && fork_prov_tid.is_none() && prompt_prefix.is_none() {
+        let branch_kind: Option<String> = conn
+            .query_row(
+                "SELECT branch_kind FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                [&next_turn.thread_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(StoreError::from)?
+            .flatten();
+        if branch_kind.as_deref() == Some("continuation") {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT state, fork_from_provider_thread_id, fork_from_session_id, \
+                            provider_prompt_prefix \
+                     FROM live_console_turns \
+                     WHERE thread_id = ?1 AND id != ?2 \
+                     ORDER BY created_at DESC, id DESC",
+                )
+                .map_err(StoreError::from)?;
+            let earlier: Vec<(String, Option<String>, Option<String>, Option<String>)> = stmt
+                .query_map(params![next_turn.thread_id, next_turn.id], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .map_err(StoreError::from)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::from)?;
+            if !earlier.is_empty()
+                && earlier
+                    .iter()
+                    .all(|(st, _, _, _)| matches!(st.as_str(), "failed" | "cancelled"))
+            {
+                fork_prov_tid = earlier[0].1.clone();
+                fork_sid = earlier[0].2.clone();
+                prompt_prefix = earlier[0].3.clone();
+            }
+        }
+    }
+
+    let next_run_id = Uuid::new_v4().to_string();
+    conn.execute(
+        "UPDATE live_console_turns \
+         SET run_id = ?1, state = 'starting', resume_provider_thread_id = ?2, \
+             fork_from_provider_thread_id = ?3, fork_from_session_id = ?4, \
+             provider_prompt_prefix = ?5, updated_at = ?6 \
+         WHERE id = ?7 AND state = 'queued'",
+        params![
+            next_run_id,
+            resume_alias,
+            fork_prov_tid,
+            fork_sid,
+            prompt_prefix,
+            now_ts,
+            next_turn.id,
+        ],
+    )
+    .map_err(StoreError::from)?;
+
+    if let Some(ref nrid) = next_turn.receipt_id {
+        conn.execute(
+            "UPDATE live_session_input_receipts \
+             SET status = 'delivering', delivery_request_id = ?1, updated_at = ?2 \
+             WHERE id = ?3",
+            params![next_run_id, now_ts, nrid],
+        )
+        .map_err(StoreError::from)?;
+    }
+
+    conn.execute(
+        "INSERT INTO live_session_runs (\
+            id, thread_id, provider, host_id, cwd, launch_origin, started_at\
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 'console_turn', ?6)",
+        params![
+            next_run_id,
+            next_turn.thread_id,
+            next_turn.provider,
+            next_turn.device_id,
+            next_turn.cwd,
+            now_ts,
+        ],
+    )
+    .map_err(StoreError::from)?;
+
+    let reload_q = format!(
+        "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
+    );
+    let updated_next = conn
+        .query_row(&reload_q, [&next_turn.id], console_turn_from_row)
+        .map_err(StoreError::from)?;
+    Ok(Some(console_turn_dispatch_dto(
+        conn,
+        &updated_next,
+        observed_now,
+    )?))
+}
+
+impl CatalogWriteStore {
+    pub fn enqueue_console_turn(
+        &mut self,
+        data: &Map<String, Value>,
+        created_at: DateTime<Utc>,
+    ) -> Result<Result<Value, (&'static str, String)>, StoreError> {
+        let session_id = data["session_id"].as_str().unwrap_or("");
+        let owner_id = data["owner_id"].as_i64().unwrap_or(0);
+        let message = data["message"].as_str().unwrap_or("");
+        let client_request_id = data["client_request_id"].as_str().unwrap_or("");
+        let intent = data
+            .get("intent")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("auto");
+
+        let report_id: Option<String> = match data.get("report_id") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str().and_then(|s| Uuid::parse_str(s).ok()) {
+                Some(u) => Some(u.to_string()),
+                None => return Ok(Err(("invalid_request", "invalid report_id".to_string()))),
+            },
+        };
+        let attachment_refs: Vec<Value> = match data.get("attachments") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(Value::Array(arr)) if arr.iter().all(|v| v.is_object()) => arr.clone(),
+            _ => return Ok(Err(("invalid_request", "invalid attachments".to_string()))),
+        };
+        let attachments_digest: Option<String> = data
+            .get("attachments_digest")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let requested_receipt_id: Option<String> = match data.get("receipt_id") {
+            None | Some(Value::Null) => None,
+            Some(v) => match v.as_str().and_then(|s| Uuid::parse_str(s).ok()) {
+                Some(u) => Some(u.to_string()),
+                None => return Ok(Err(("invalid_request", "invalid receipt_id".to_string()))),
+            },
+        };
+        let attachments_json: Option<String> =
+            if !attachment_refs.is_empty() || attachments_digest.is_some() {
+                serde_json::to_string(&json!({
+                    "digest": attachments_digest,
+                    "refs": attachment_refs,
+                }))
+                .ok()
+            } else {
+                None
+            };
+        let has_model_key = data.contains_key("model");
+        let explicit_model = data
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+
+        let now_ts = format_sqlite_naive_utc(created_at);
+        let lease_floor_ts =
+            format_sqlite_naive_utc(created_at - Duration::seconds(CONTROL_LEASE_TTL_SECS));
+        let observed_now = Utc::now();
+
+        self.with_write_tx(|conn| {
+            let sess_row: Option<(
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                String,
+            )> = conn
+                .query_row(
+                    "SELECT primary_thread_id, closed_at, origin_kind, provider \
+                     FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
+                    [session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let Some((Some(thread_id), closed_at, origin_kind, provider)) =
+                sess_row.filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
+            else {
+                return Ok(Ok(json!({ "found": false })));
+            };
+
+            if !session_explicitly_belongs_to_owner(conn, session_id, owner_id)? {
+                return Ok(Ok(json!({ "found": false })));
+            }
+            if closed_at.is_some() {
+                return Ok(Ok(json!({ "found": true, "unavailable": "session_closed" })));
+            }
+
+            let is_console_origin = origin_kind
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("console");
+            let thr_row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> =
+                conn.query_row(
+                    "SELECT device_id, cwd, provider_config_json, branch_kind \
+                     FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                    [&thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let Some((Some(device_id), Some(cwd), pconf_raw, branch_kind)) =
+                thr_row.filter(|(d, c, _, _)| {
+                    d.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+                        && c.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
+                })
+            else {
+                return Ok(Ok(json!({ "found": true, "unavailable": "execution_target_missing" })));
+            };
+
+            if !is_console_origin {
+                let latest_origin: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT launch_origin FROM live_session_runs \
+                         WHERE thread_id = ?1 \
+                         ORDER BY started_at DESC, (ended_at IS NULL) DESC, ended_at DESC, id DESC \
+                         LIMIT 1",
+                        [&thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                let is_managed = latest_origin
+                    .flatten()
+                    .map(|o| {
+                        matches!(
+                            o.as_str(),
+                            "longhouse_spawned" | "longhouse_continued" | "console_turn"
+                        )
+                    })
+                    .unwrap_or(false);
+                if !is_managed {
+                    return Ok(Ok(json!({ "found": true, "unavailable": "not_console_session" })));
+                }
+            }
+
+            let thread_model = pconf_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+            let turn_model = if has_model_key {
+                explicit_model.clone()
+            } else {
+                thread_model
+            };
+
+            // Idempotent replay by (owner_id, session_id, client_request_id).
+            let existing_rec: Option<(String, String, Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT id, text, client_request_id, error_json \
+                     FROM live_session_input_receipts \
+                     WHERE owner_id = ?1 AND session_id = ?2 AND client_request_id = ?3 LIMIT 1",
+                    params![owner_id, session_id, client_request_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            if let Some((rec_id, rec_text, rec_crid, rec_err)) = existing_rec {
+                let tq = format!(
+                    "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE receipt_id = ?1 LIMIT 1"
+                );
+                let turn = conn
+                    .query_row(&tq, [&rec_id], console_turn_from_row)
+                    .map_err(StoreError::from)?;
+                let stored_digest = console_turn_attachments_digest(turn.attachments_json.as_deref());
+                let digest_matches = stored_digest == attachments_digest;
+                let model_matches = !has_model_key || turn.model == turn_model;
+                let exact = rec_text == message
+                    && turn.report_id == report_id
+                    && digest_matches
+                    && model_matches;
+                let brief = TurnBrief {
+                    id: turn.id.clone(),
+                    thread_id: turn.thread_id.clone(),
+                    run_id: turn.run_id.clone(),
+                    state: turn.state.clone(),
+                    updated_at: turn.updated_at.as_deref().and_then(parse_sqlite_utc),
+                    terminal_at: turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+                };
+                let reporting = console_turns_with_reporting_run(
+                    conn,
+                    std::slice::from_ref(&brief),
+                    observed_now,
+                )?;
+                let src_path = live_thread_source_path(conn, &thread_id, &provider)?;
+                let err_code = receipt_error_code(rec_err.as_deref());
+                let replay_turn = if exact {
+                    live_console_turn_dto(
+                        &turn,
+                        Some(&rec_text),
+                        rec_crid.as_deref(),
+                        pconf_raw.as_deref(),
+                        src_path.as_deref(),
+                        err_code.as_deref(),
+                        observed_now,
+                        &reporting,
+                    )
+                } else {
+                    Value::Null
+                };
+                return Ok(Ok(json!({
+                    "found": true,
+                    "created": false,
+                    "idempotency_conflict": !exact,
+                    "turn": replay_turn,
+                })));
+            }
+
+            if let Some(ref rep_id) = report_id {
+                let rq = format!(
+                    "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
+                            t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
+                            t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
+                            t.fork_from_provider_thread_id, t.fork_from_session_id, \
+                            t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
+                            t.terminal_at \
+                     FROM live_console_turns t \
+                     JOIN live_session_input_receipts r ON r.id = t.receipt_id \
+                     WHERE r.owner_id = ?1 AND t.report_id = ?2 \
+                       AND t.state IN ('queued', 'starting', 'active', 'draining') \
+                     ORDER BY t.created_at ASC LIMIT 1"
+                );
+                let existing_rep: Option<ConsoleTurnRow> = conn
+                    .query_row(&rq, params![owner_id, rep_id], console_turn_from_row)
+                    .optional()
+                    .map_err(StoreError::from)?;
+                if let Some(rep_turn) = existing_rep {
+                    let brief = TurnBrief {
+                        id: rep_turn.id.clone(),
+                        thread_id: rep_turn.thread_id.clone(),
+                        run_id: rep_turn.run_id.clone(),
+                        state: rep_turn.state.clone(),
+                        updated_at: rep_turn.updated_at.as_deref().and_then(parse_sqlite_utc),
+                        terminal_at: rep_turn.terminal_at.as_deref().and_then(parse_sqlite_utc),
+                    };
+                    let reporting = console_turns_with_reporting_run(
+                        conn,
+                        std::slice::from_ref(&brief),
+                        observed_now,
+                    )?;
+                    let ex_rec: Option<(String, Option<String>, Option<String>)> = match &rep_turn.receipt_id {
+                        Some(rid) => conn
+                            .query_row(
+                                "SELECT text, client_request_id, error_json \
+                                 FROM live_session_input_receipts WHERE id = ?1 LIMIT 1",
+                                [rid],
+                                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                            )
+                            .optional()
+                            .map_err(StoreError::from)?,
+                        None => None,
+                    };
+                    let ex_pconf: Option<String> = conn
+                        .query_row(
+                            "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                            [&rep_turn.thread_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(StoreError::from)?
+                        .flatten();
+                    let ex_src =
+                        live_thread_source_path(conn, &rep_turn.thread_id, &rep_turn.provider)?;
+                    let (em, ec, ecode) = match ex_rec {
+                        Some((m, c, e)) => (Some(m), c, receipt_error_code(e.as_deref())),
+                        None => (None, None, None),
+                    };
+                    let dto = live_console_turn_dto(
+                        &rep_turn,
+                        em.as_deref(),
+                        ec.as_deref(),
+                        ex_pconf.as_deref(),
+                        ex_src.as_deref(),
+                        ecode.as_deref(),
+                        observed_now,
+                        &reporting,
+                    );
+                    return Ok(Ok(json!({
+                        "found": true,
+                        "created": false,
+                        "report_conflict": true,
+                        "turn": dto,
+                    })));
+                }
+            }
+
+            if thread_has_active_helm_ownership(conn, &thread_id)? {
+                return Ok(Ok(json!({ "found": true, "unavailable": "execution_owner_conflict" })));
+            }
+
+            let pending_helm_launch: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM live_session_launch_attempts \
+                     WHERE session_id = ?1 AND execution_lifetime = 'live_control' \
+                       AND state IN ('pending', 'dispatched') \
+                       AND ( \
+                           (expires_at IS NOT NULL AND expires_at > ?2) \
+                           OR (expires_at IS NULL AND created_at > ?3) \
+                       ) LIMIT 1",
+                    params![session_id, now_ts, lease_floor_ts],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            if pending_helm_launch.is_some() {
+                return Ok(Ok(json!({ "found": true, "unavailable": "execution_owner_conflict" })));
+            }
+
+            let src_path = live_thread_source_path(conn, &thread_id, &provider)?;
+            let resume_alias: Option<String> = conn
+                .query_row(
+                    "SELECT alias_value FROM live_session_thread_aliases \
+                     WHERE thread_id = ?1 AND provider = ?2 AND alias_kind = 'provider_session_id' \
+                     ORDER BY last_seen_at DESC, first_seen_at DESC, id DESC LIMIT 1",
+                    params![thread_id, provider],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?
+                .filter(|s: &String| !s.trim().is_empty());
+
+            if !is_console_origin {
+                if resume_alias.is_none() {
+                    return Ok(Ok(json!({ "found": true, "unavailable": "native_thread_missing" })));
+                }
+                if matches!(provider.trim().to_ascii_lowercase().as_str(), "pi" | "omp")
+                    && src_path.is_none()
+                {
+                    return Ok(Ok(json!({ "found": true, "unavailable": "native_thread_missing" })));
+                }
+                let cancel_err = serde_json::to_string(&json!({
+                    "code": "superseded_by_console_turn",
+                    "message": "Queued terminal input was cancelled when the conversation continued in Console.",
+                }))
+                .unwrap_or_default();
+                conn.execute(
+                    "UPDATE live_session_input_receipts \
+                     SET status = 'cancelled', error_json = ?1, updated_at = ?2 \
+                     WHERE session_id = ?3 AND status = 'queued' \
+                       AND id NOT IN ( \
+                           SELECT receipt_id FROM live_console_turns \
+                           WHERE session_id = ?3 AND receipt_id IS NOT NULL \
+                       )",
+                    params![cancel_err, now_ts, session_id],
+                )
+                .map_err(StoreError::from)?;
+            }
+
+            // Carry continuation fork/brief parameters if all prior turns failed/cancelled.
+            let mut carry_fork_prov: Option<String> = None;
+            let mut carry_fork_sid: Option<String> = None;
+            let mut carry_prefix: Option<String> = None;
+            if resume_alias.is_none() && branch_kind.as_deref() == Some("continuation") {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT state, fork_from_provider_thread_id, fork_from_session_id, \
+                                provider_prompt_prefix \
+                         FROM live_console_turns \
+                         WHERE thread_id = ?1 \
+                         ORDER BY created_at DESC, id DESC",
+                    )
+                    .map_err(StoreError::from)?;
+                let prior: Vec<(String, Option<String>, Option<String>, Option<String>)> = stmt
+                    .query_map([&thread_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map_err(StoreError::from)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(StoreError::from)?;
+                if !prior.is_empty()
+                    && prior
+                        .iter()
+                        .all(|(st, _, _, _)| matches!(st.as_str(), "failed" | "cancelled"))
+                {
+                    carry_fork_prov = prior[0].1.clone();
+                    carry_fork_sid = prior[0].2.clone();
+                    carry_prefix = prior[0].3.clone();
+                }
+            }
+
+            let active_owner: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM live_console_turns \
+                     WHERE thread_id = ?1 AND state IN ('starting', 'active', 'draining') \
+                     LIMIT 1",
+                    [&thread_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let receipt_id = requested_receipt_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let turn_id = Uuid::new_v4().to_string();
+            let (turn_state, run_id, rec_status, delivery_req_id) = if active_owner.is_none() {
+                let rid = Uuid::new_v4().to_string();
+                ("starting", Some(rid.clone()), "delivering", Some(rid))
+            } else {
+                ("queued", None, "queued", None)
+            };
+
+            conn.execute(
+                "INSERT INTO live_session_input_receipts (\
+                    id, owner_id, session_id, thread_id, provider, device_id, origin, \
+                    client_request_id, intent, status, text, delivery_request_id, \
+                    delivery_attempts, created_at, updated_at\
+                 ) VALUES (\
+                    ?1, ?2, ?3, ?4, ?5, ?6, 'user', \
+                    ?7, ?8, ?9, ?10, ?11, \
+                    0, ?12, ?12\
+                 )",
+                params![
+                    receipt_id,
+                    owner_id,
+                    session_id,
+                    thread_id,
+                    provider,
+                    device_id,
+                    client_request_id,
+                    intent,
+                    rec_status,
+                    message,
+                    delivery_req_id,
+                    now_ts,
+                ],
+            )
+            .map_err(StoreError::from)?;
+
+            conn.execute(
+                "INSERT INTO live_console_turns (\
+                    id, session_id, thread_id, receipt_id, run_id, origin, state, report_id, \
+                    attachments_json, provider, device_id, cwd, model, \
+                    resume_provider_thread_id, fork_from_provider_thread_id, \
+                    fork_from_session_id, provider_prompt_prefix, created_at, updated_at\
+                 ) VALUES (\
+                    ?1, ?2, ?3, ?4, ?5, 'user', ?6, ?7, \
+                    ?8, ?9, ?10, ?11, ?12, \
+                    ?13, ?14, \
+                    ?15, ?16, ?17, ?17\
+                 )",
+                params![
+                    turn_id,
+                    session_id,
+                    thread_id,
+                    receipt_id,
+                    run_id,
+                    turn_state,
+                    report_id,
+                    attachments_json,
+                    provider,
+                    device_id,
+                    cwd,
+                    turn_model,
+                    resume_alias,
+                    carry_fork_prov,
+                    carry_fork_sid,
+                    carry_prefix,
+                    now_ts,
+                ],
+            )
+            .map_err(StoreError::from)?;
+
+            if let Some(ref rid) = run_id {
+                conn.execute(
+                    "INSERT INTO live_session_runs (\
+                        id, thread_id, provider, host_id, cwd, launch_origin, started_at\
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, 'console_turn', ?6)",
+                    params![rid, thread_id, provider, device_id, cwd, now_ts],
+                )
+                .map_err(StoreError::from)?;
+            }
+
+            let tq = format!(
+                "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
+            );
+            let turn = conn
+                .query_row(&tq, [&turn_id], console_turn_from_row)
+                .map_err(StoreError::from)?;
+            let commit_seq = Self::advance_commit_seq(conn, created_at)?;
+            let empty_reporting = HashSet::new();
+            Ok(Ok(json!({
+                "found": true,
+                "created": true,
+                "idempotency_conflict": false,
+                "turn": live_console_turn_dto(
+                    &turn,
+                    Some(message),
+                    Some(client_request_id),
+                    pconf_raw.as_deref(),
+                    src_path.as_deref(),
+                    None,
+                    observed_now,
+                    &empty_reporting,
+                ),
+                "commit_seq": commit_seq.to_string(),
+            })))
+        })
+    }
+
+    pub fn update_console_turn(
+        &mut self,
+        data: &Map<String, Value>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<Value, StoreError> {
+        let run_id = data["run_id"].as_str().unwrap_or("");
+        let session_id = data["session_id"].as_str().unwrap_or("");
+        let thread_id = data["thread_id"].as_str().unwrap_or("");
+        let provider = data["provider"].as_str().unwrap_or("");
+        let device_id = data["device_id"].as_str().unwrap_or("");
+        let owner_id = data["owner_id"].as_i64().unwrap_or(0);
+        let turn_id_filter = data.get("turn_id").and_then(|v| v.as_str());
+        let expected_state = data.get("expected_state").and_then(|v| v.as_str());
+        let next_state = data["state"].as_str().unwrap_or("");
+        let error = data.get("error").and_then(|v| v.as_str());
+        let error_code = data.get("error_code").and_then(|v| v.as_str());
+        let observed_now = Utc::now();
+
+        self.with_write_tx(|conn| {
+            let q = "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
+                            t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
+                            t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
+                            t.fork_from_provider_thread_id, t.fork_from_session_id, \
+                            t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
+                            t.terminal_at, \
+                            r.text, r.client_request_id, r.status, r.error_json \
+                     FROM live_console_turns t \
+                     JOIN live_session_input_receipts r ON r.id = t.receipt_id \
+                     WHERE t.run_id = ?1 AND t.session_id = ?2 AND t.thread_id = ?3 \
+                       AND t.provider = ?4 AND t.device_id = ?5 AND r.owner_id = ?6 \
+                     LIMIT 1";
+            let found: Option<(
+                ConsoleTurnRow,
+                String,
+                Option<String>,
+                String,
+                Option<String>,
+            )> = conn
+                .query_row(
+                    q,
+                    params![run_id, session_id, thread_id, provider, device_id, owner_id],
+                    |r| {
+                        Ok((
+                            console_turn_from_row(r)?,
+                            r.get::<_, String>(23)?,
+                            r.get::<_, Option<String>>(24)?,
+                            r.get::<_, String>(25)?,
+                            r.get::<_, Option<String>>(26)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+
+            let Some((turn, rec_text, rec_crid, rec_status, rec_err_json)) = found else {
+                return Ok(json!({ "found": false }));
+            };
+            if let Some(tid_f) = turn_id_filter {
+                if !tid_f.is_empty() && turn.id != tid_f {
+                    return Ok(json!({ "found": false }));
+                }
+            }
+
+            let pconf: Option<String> = conn
+                .query_row(
+                    "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                    [&turn.thread_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?
+                .flatten();
+            let src_path = live_thread_source_path(conn, &turn.thread_id, &turn.provider)?;
+            let empty_reporting = HashSet::new();
+
+            if let Some(exp) = expected_state {
+                if turn.state != exp {
+                    let cseq = Self::current_commit_seq(conn)?;
+                    let ecode = receipt_error_code(rec_err_json.as_deref());
+                    return Ok(json!({
+                        "found": true,
+                        "applied": false,
+                        "stale": true,
+                        "turn": live_console_turn_dto(
+                            &turn,
+                            Some(&rec_text),
+                            rec_crid.as_deref(),
+                            pconf.as_deref(),
+                            src_path.as_deref(),
+                            ecode.as_deref(),
+                            observed_now,
+                            &empty_reporting,
+                        ),
+                        "next_turn": Value::Null,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+            }
+
+            if is_terminal_turn_state(&turn.state) {
+                let cseq = Self::current_commit_seq(conn)?;
+                let ecode = receipt_error_code(rec_err_json.as_deref());
+                let turn_dto = live_console_turn_dto(
+                    &turn,
+                    None,
+                    rec_crid.as_deref(),
+                    pconf.as_deref(),
+                    src_path.as_deref(),
+                    ecode.as_deref(),
+                    observed_now,
+                    &empty_reporting,
+                );
+                if next_state != turn.state {
+                    return Ok(json!({
+                        "found": true,
+                        "applied": false,
+                        "stale": true,
+                        "exact_replay": false,
+                        "turn": turn_dto,
+                        "next_turn": Value::Null,
+                        "commit_seq": cseq.to_string(),
+                    }));
+                }
+                let next_turn = starting_console_turn_dto(conn, &turn.thread_id, observed_now)?;
+                return Ok(json!({
+                    "found": true,
+                    "applied": false,
+                    "stale": false,
+                    "exact_replay": true,
+                    "turn": turn_dto,
+                    "next_turn": next_turn,
+                    "commit_seq": cseq.to_string(),
+                }));
+            }
+
+            let next_turn = settle_console_turn(
+                conn,
+                &turn,
+                Some(rec_status.as_str()),
+                next_state,
+                error,
+                error_code,
+                updated_at,
+            )?;
+
+            let reload_q = format!(
+                "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
+            );
+            let updated_turn = conn
+                .query_row(&reload_q, [&turn.id], console_turn_from_row)
+                .map_err(StoreError::from)?;
+            let updated_rec_err: Option<String> = match &updated_turn.receipt_id {
+                Some(rid) => conn
+                    .query_row(
+                        "SELECT error_json FROM live_session_input_receipts WHERE id = ?1 LIMIT 1",
+                        [rid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?
+                    .flatten(),
+                None => None,
+            };
+            let ecode = receipt_error_code(updated_rec_err.as_deref());
+            let commit_seq = Self::advance_commit_seq(conn, updated_at)?;
+            Ok(json!({
+                "found": true,
+                "applied": true,
+                "stale": false,
+                "exact_replay": false,
+                "turn": live_console_turn_dto(
+                    &updated_turn,
+                    None,
+                    rec_crid.as_deref(),
+                    pconf.as_deref(),
+                    src_path.as_deref(),
+                    ecode.as_deref(),
+                    observed_now,
+                    &empty_reporting,
+                ),
+                "next_turn": next_turn,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+}

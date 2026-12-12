@@ -40,6 +40,12 @@ pub async fn try_dispatch_console_request(
         "session.continuation.fallback_brief.v2" => {
             handle_fallback_continuation_to_brief(ctx, request, deadline_mono_ns).await
         }
+        "session.console.turn.enqueue.v2" => {
+            handle_enqueue_console_turn(ctx, request, deadline_mono_ns).await
+        }
+        "session.console.turn.update.v2" => {
+            handle_update_console_turn(ctx, request, deadline_mono_ns).await
+        }
         _ => return None,
     };
     Some(resp)
@@ -370,6 +376,269 @@ async fn handle_fallback_continuation_to_brief(
                     created_at,
                 )
             },
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_enqueue_console_turn(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["turn"],
+        "session.console.turn.enqueue.v2 requires turn",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let Some(obj) = params["turn"].as_object() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "session.console.turn.enqueue.v2 requires turn",
+            false,
+            None,
+        );
+    };
+    for req_key in ["session_id", "owner_id", "message", "client_request_id", "created_at"] {
+        if !obj.contains_key(req_key) {
+            return error_response(
+                id,
+                "invalid_request",
+                "console turn is missing required fields",
+                false,
+                None,
+            );
+        }
+    }
+    if let Some(model_val) = obj.get("model") {
+        if !model_val.is_null() {
+            match model_val.as_str() {
+                Some(s) if s.len() <= 255 => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console turn model must be a string of at most 255 characters or null",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    let intent = obj
+        .get("intent")
+        .and_then(|v| v.as_str())
+        .unwrap_or("auto");
+    if !matches!(intent, "auto" | "follow_up") {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn intent must be auto or follow_up",
+            false,
+            None,
+        );
+    }
+    let valid_sid = obj["session_id"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .is_some();
+    if !valid_sid {
+        return error_response(id, "invalid_request", "invalid session_id", false, None);
+    }
+    let created_at = match parse_dt(&obj["created_at"], "console turn.created_at") {
+        Ok(dt) => dt,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    if strict_i64(&obj["owner_id"]).map(|v| v <= 0).unwrap_or(true) {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn owner_id must be positive",
+            false,
+            None,
+        );
+    }
+    let data = obj.clone();
+
+    match ctx
+        .writer
+        .submit(
+            "enqueue_console_turn",
+            WriterLane::Interactive,
+            deadline_mono_ns,
+            move |store| store.enqueue_console_turn(&data, created_at),
+        )
+        .await
+    {
+        Ok(Ok(r)) => ok_response(id, r),
+        Ok(Err((code, msg))) => error_response(id, code, msg, false, None),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_update_console_turn(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["turn"],
+        "session.console.turn.update.v2 requires turn",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let Some(obj) = params["turn"].as_object() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "session.console.turn.update.v2 requires turn",
+            false,
+            None,
+        );
+    };
+    for req_key in [
+        "run_id",
+        "state",
+        "updated_at",
+        "owner_id",
+        "session_id",
+        "thread_id",
+        "provider",
+        "device_id",
+    ] {
+        if !obj.contains_key(req_key) {
+            return error_response(
+                id,
+                "invalid_request",
+                "console turn update is missing required fields",
+                false,
+                None,
+            );
+        }
+    }
+    let owner_id = match strict_i64(&obj["owner_id"]) {
+        Some(v) if v > 0 => v,
+        _ => {
+            return error_response(
+                id,
+                "invalid_request",
+                "console turn owner_id must be positive",
+                false,
+                None,
+            );
+        }
+    };
+    let _ = owner_id;
+    if let Some(tid_val) = obj.get("turn_id") {
+        if !tid_val.is_null()
+            && tid_val
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .is_none()
+        {
+            return error_response(id, "invalid_request", "invalid turn_id", false, None);
+        }
+    }
+    for uuid_field in ["session_id", "thread_id", "run_id"] {
+        if obj[uuid_field]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .is_none()
+        {
+            return error_response(
+                id,
+                "invalid_request",
+                format!("invalid {uuid_field}"),
+                false,
+                None,
+            );
+        }
+    }
+    let updated_at = match parse_dt(&obj["updated_at"], "console turn.updated_at") {
+        Ok(dt) => dt,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    if is_bounded_nonempty_str(&obj["provider"], 64).is_none() {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn provider is invalid",
+            false,
+            None,
+        );
+    }
+    if is_bounded_nonempty_str(&obj["device_id"], 255).is_none() {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn device_id is invalid",
+            false,
+            None,
+        );
+    }
+    let state = obj["state"].as_str().unwrap_or("");
+    if !matches!(state, "starting" | "active" | "completed" | "failed" | "cancelled") {
+        return error_response(
+            id,
+            "invalid_request",
+            "console turn state is invalid",
+            false,
+            None,
+        );
+    }
+    if let Some(exp) = obj.get("expected_state") {
+        if !exp.is_null() {
+            match exp.as_str() {
+                Some("starting" | "active" | "draining") => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console turn expected_state is invalid",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(ec) = obj.get("error_code") {
+        if !ec.is_null() {
+            match ec.as_str() {
+                Some(s) if !s.trim().is_empty() && s.len() <= 64 => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console turn error_code is invalid",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    let data = obj.clone();
+    match ctx
+        .writer
+        .submit(
+            "update_console_turn",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.update_console_turn(&data, updated_at),
         )
         .await
     {

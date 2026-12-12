@@ -19,6 +19,7 @@ pub mod dto;
 pub mod store;
 pub mod store_accounts;
 pub mod store_console;
+pub mod store_console_turns;
 pub mod store_control;
 pub mod store_control_ops;
 pub mod store_directed_prefs;

@@ -958,6 +958,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-catalogd/src/store_console_turns.rs",
+      "providers": [
+        "omp",
+        "pi"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-core/src/state_projector.rs",
       "providers": [
         "antigravity",
