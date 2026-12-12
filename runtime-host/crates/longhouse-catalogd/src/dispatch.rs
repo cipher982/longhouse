@@ -2357,6 +2357,36 @@ pub fn dispatch_reader_request(
             )
         }
 
+        "session.console.turn.starting_for_device.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["device_id", "owner_id"],
+                "session.console.turn.starting_for_device.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "console turn device identity is invalid",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "console turn device identity is invalid",
+                    false,
+                    None,
+                );
+            };
+            store.list_starting_console_turns_for_device(owner_id, device_id, deadline_mono_ns)
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

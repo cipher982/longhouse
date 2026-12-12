@@ -80,5 +80,6 @@ READER_METHODS = frozenset(
         "control.grant.read.v2",
         "machine.workspace.list.v2",
         "session.continuation.lookup.v2",
+        "session.console.turn.starting_for_device.v2",
     }
 )

@@ -261,6 +261,10 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
                 "message": "hello",
             }
         },
+        "session.console.turn.starting_for_device.v2": {
+            "owner_id": 42,
+            "device_id": "mac",
+        },
     }
 
 

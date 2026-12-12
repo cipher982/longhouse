@@ -22,6 +22,7 @@ use crate::dispatch::{
     dispatch_reader_request, error_response, error_response_with_details, ok_response,
 };
 use crate::dispatch_accounts::try_dispatch_accounts_request;
+use crate::dispatch_console::try_dispatch_console_request;
 use crate::dispatch_control_ops::try_dispatch_control_ops_request;
 use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
 use crate::dispatch_inputs::try_dispatch_inputs_request;
@@ -326,6 +327,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_visibility_ws_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_console_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }

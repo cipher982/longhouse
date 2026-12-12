@@ -3130,3 +3130,182 @@ def test_rust_catalog_writer_visibility_workspaces_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_console_branch_fallback_parity(tmp_path: Path):
+    from datetime import timedelta
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w8f.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    ts_str = now.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    s_parent = str(uuid4())
+    th_parent = str(uuid4())
+    s_branch = str(uuid4())
+    th_branch = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (5, 'u5@example.com', 1, 'user', :ts)"),
+            {"ts": ts_str},
+        )
+        conn.execute(
+            text("INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-5', 5, 'cinder', 'h5', :ts)"),
+            {"ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_thread_aliases "
+                "(thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at) "
+                "VALUES (:th, 'claude', 'provider_session_id', 'prov-parent-1', :ts, :ts)"
+            ),
+            {"th": th_parent, "ts": ts_str},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8f.db"
+    rs_db = tmp_path / "rs_w8f.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8f.sock"
+    rs_sock = tmp_path / "rs_w8f.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8f-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8f-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def norm_turn(t: dict | None) -> dict | None:
+                    if t is None:
+                        return None
+                    out = dict(t)
+                    out.pop("turn_id", None)
+                    out.pop("run_id", None)
+                    out.pop("receipt_id", None)
+                    return out
+
+                # 1. session.console.create.v2 (create + exact replay + conflict)
+                create_params = {
+                    "session": {
+                        "session_id": s_parent,
+                        "thread_id": th_parent,
+                        "owner_id": 5,
+                        "provider": "claude",
+                        "device_id": "cinder",
+                        "cwd": "/Users/david/git/zerg",
+                        "project": "zerg",
+                        "provider_config": {"effort": "high", "model": "claude-opus", "permission_mode": "ask"},
+                        "started_at": now.isoformat(),
+                    }
+                }
+                py_r, rs_r = await call_both("session.console.create.v2", create_params)
+                assert rs_r == py_r and rs_r["created"] is True
+
+                py_r, rs_r = await call_both("session.console.create.v2", create_params)
+                assert rs_r == py_r and rs_r["created"] is False and rs_r["exact_replay"] is True
+
+                bad_create = {
+                    "session": {**create_params["session"], "cwd": "/other"},
+                }
+                py_r, rs_r = await call_both("session.console.create.v2", bad_create)
+                assert rs_r == py_r and rs_r["idempotency_conflict"] is True
+
+                # 2. session.branch.create.v2 (create + replay + conflict)
+                t_br = (now + timedelta(seconds=5)).isoformat()
+                br_params = {
+                    "branch": {
+                        "parent_session_id": s_parent,
+                        "session_id": s_branch,
+                        "thread_id": th_branch,
+                        "owner_id": 5,
+                        "message": "fork this branch",
+                        "client_request_id": "cr-br-1",
+                        "created_at": t_br,
+                    }
+                }
+                py_r, rs_r = await call_both("session.branch.create.v2", br_params)
+                assert rs_r["found"] == py_r["found"] is True
+                assert rs_r["created"] == py_r["created"] is True
+                assert norm_turn(rs_r["turn"]) == norm_turn(py_r["turn"])
+                assert rs_r["turn"]["fork_from_provider_thread_id"] == "prov-parent-1"
+
+                # Replay exact
+                py_r, rs_r = await call_both("session.branch.create.v2", br_params)
+                assert rs_r["created"] == py_r["created"] is False
+                assert rs_r["idempotency_conflict"] == py_r["idempotency_conflict"] is False
+                assert norm_turn(rs_r["turn"]) == norm_turn(py_r["turn"])
+
+                # 3. session.console.turn.starting_for_device.v2
+                py_r, rs_r = await call_both(
+                    "session.console.turn.starting_for_device.v2",
+                    {"owner_id": 5, "device_id": "cinder"},
+                )
+                assert rs_r["commit_seq"] == py_r["commit_seq"]
+                assert [norm_turn(t) for t in rs_r["turns"]] == [norm_turn(t) for t in py_r["turns"]]
+                assert len(rs_r["turns"]) == 1
+
+                # 4. session.continuation.fallback_brief.v2
+                t_fb = (now + timedelta(seconds=10)).isoformat()
+                py_r, rs_r = await call_both(
+                    "session.continuation.fallback_brief.v2",
+                    {
+                        "fallback": {
+                            "session_id": s_branch,
+                            "owner_id": 5,
+                            "message": "continue with brief",
+                            "provider_prompt_prefix": "## Handoff Brief\nContext here.",
+                            "client_request_id": "cr-fb-1",
+                            "created_at": t_fb,
+                        }
+                    },
+                )
+                assert rs_r["found"] == py_r["found"] is True
+                assert norm_turn(rs_r["turn"]) == norm_turn(py_r["turn"])
+                assert rs_r["turn"]["provider_prompt_prefix"] == "## Handoff Brief\nContext here."
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
