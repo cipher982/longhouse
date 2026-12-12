@@ -626,6 +626,68 @@ class ProofRun:
             shutil.rmtree(old, ignore_errors=True)
         return cache / "longhouse-engine", cache / "longhouse"
 
+    def runtime_host(self) -> Path:
+        """Build or reuse cached Rust runtime-host daemons (longhouse-catalogd, longhouse-searchd, longhouse-runtime)."""
+
+        bins = ("longhouse-catalogd", "longhouse-searchd", "longhouse-runtime")
+        rustc = sh("rustc", "--version").strip()
+        tree_listing = sh("git", "-C", str(self.repo), "ls-tree", "-r", self.sha, "--", "runtime-host")
+        digest = hashlib.sha256(f"{tree_listing}\n{rustc}\nci\nruntime-host".encode()).hexdigest()[:24]
+        cache = self.base / "runtime-host-cache" / digest
+        if all((cache / b).is_file() for b in bins):
+            os.utime(cache)
+            self.env_base["PATH"] = f"{cache}:{self.env_base['PATH']}"
+            return cache
+        with file_lock(self.base / "build.lock"):
+            if all((cache / b).is_file() for b in bins):
+                self.env_base["PATH"] = f"{cache}:{self.env_base['PATH']}"
+                return cache
+            build_tree = self.base / "trees" / "engine-build"
+            if not (build_tree / ".git").exists():
+                sh("git", "-C", str(self.repo), "worktree", "prune")
+                sh("git", "-C", str(self.repo), "worktree", "add", "--detach", "-q", "-f", str(build_tree), self.sha)
+            else:
+                sh("git", "-C", str(build_tree), "checkout", "-q", "-f", "--detach", self.sha)
+                sh("git", "-C", str(build_tree), "clean", "-fdq")
+            target_dir = self.base / "runtime-host-target"
+            env = {
+                "PATH": os.environ.get("PATH", ""),
+                "HOME": str(Path.home()),
+                "LANG": "C.UTF-8",
+                "CARGO_TARGET_DIR": str(target_dir),
+            }
+            log_path = self.out / "runtime-host-build.log"
+            cmd = [
+                "cargo",
+                "build",
+                "--locked",
+                "--profile",
+                "ci",
+                "--bin",
+                "longhouse-catalogd",
+                "--bin",
+                "longhouse-searchd",
+                "--bin",
+                "longhouse-runtime",
+            ]
+            if self.run(cmd, cwd=build_tree / "runtime-host", env=env, log_path=log_path, timeout=900, label="runtime-host build") != 0:
+                raise StepFailed(f"runtime-host build failed; log {log_path}")
+            staging = self.base / "runtime-host-cache" / f".{digest}.{os.getpid()}"
+            shutil.rmtree(staging, ignore_errors=True)
+            staging.mkdir(parents=True)
+            for name in bins:
+                shutil.copy2(target_dir / "ci" / name, staging / name)
+            shutil.rmtree(cache, ignore_errors=True)
+            staging.rename(cache)
+        entries = sorted(
+            (p for p in (self.base / "runtime-host-cache").iterdir() if p.is_dir() and not p.name.startswith(".")),
+            key=lambda p: p.stat().st_mtime,
+        )
+        for old in entries[:-6]:
+            shutil.rmtree(old, ignore_errors=True)
+        self.env_base["PATH"] = f"{cache}:{self.env_base['PATH']}"
+        return cache
+
     # -- cells
     def run_tt_group(self, scenario: str, warm: bool, cells: list[dict], engine: Path, cli: Path, verdicts: dict[str, dict]) -> None:
         # The gate's own options (terminal_truth_parallel.standard_options): a Helm live-kinds cell opens its session first.
@@ -1089,6 +1151,8 @@ def on_host(args: argparse.Namespace) -> int:
                     pins = run.provider_bins(providers)
                 with run.phase("engine"):
                     engine, cli = run.engine()
+                with run.phase("runtime-host"):
+                    run.runtime_host()
                 browsers = None
                 if web:
                     with run.phase("web bundle and browser"):
