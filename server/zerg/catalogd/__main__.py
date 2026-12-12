@@ -131,12 +131,24 @@ def _operator_parser() -> argparse.ArgumentParser:
         type=Path,
         help="deployed catalog database path inside --destination (for example /data/longhouse-live.db)",
     )
+    init_schema = commands.add_parser("init-schema", help="initialize or upgrade catalog SQLite schema")
+    init_schema.add_argument("--database", type=Path, required=True)
     return parser
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] in {"backup", "verify", "restore-rehearsal"}:
+    if len(sys.argv) > 1 and sys.argv[1] in {"backup", "verify", "restore-rehearsal", "init-schema"}:
         args = _operator_parser().parse_args()
+        if args.command == "init-schema":
+            from zerg.catalogd.schema import create_catalog_engine
+            from zerg.catalogd.schema import initialize_catalog_schema
+
+            engine = create_catalog_engine(args.database)
+            try:
+                initialize_catalog_schema(engine)
+            finally:
+                engine.dispose()
+            return 0
         from zerg.catalogd.backup import restore_rehearsal
         from zerg.catalogd.backup import verify_restore_point
 
