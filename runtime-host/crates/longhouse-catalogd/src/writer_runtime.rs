@@ -157,6 +157,77 @@ impl CatalogWriteStore {
         )
         .map_err(|e| StoreError::Sqlite(e.to_string()))
     }
+
+    /// Periodic maintenance: prune old heartbeat stamps in bounded batches.
+    /// Mirrors `MachinesMixin.prune_heartbeat_stamps`.
+    pub fn prune_heartbeat_stamps(
+        &mut self,
+        now: DateTime<Utc>,
+        batch_size: i64,
+    ) -> Result<bool, StoreError> {
+        let retention_ts =
+            longhouse_catalog_core::time::format_sqlite_naive_utc(now - chrono::Duration::days(7));
+        let raw_cutoff = now - chrono::Duration::hours(1);
+        let raw_floor = raw_cutoff - chrono::Duration::minutes(20);
+        let res_cutoff = now - chrono::Duration::hours(24);
+        let res_floor = res_cutoff - chrono::Duration::minutes(20);
+        let raw_cutoff_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(raw_cutoff);
+        let raw_floor_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(raw_floor);
+        let res_cutoff_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(res_cutoff);
+        let res_floor_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(res_floor);
+
+        self.with_write_tx(|conn| {
+            let deleted = conn
+                .execute(
+                    "DELETE FROM live_heartbeat_stamps WHERE id IN ( \
+                        SELECT id FROM live_heartbeat_stamps WHERE received_at < ?1 LIMIT ?2 \
+                     )",
+                    rusqlite::params![retention_ts, batch_size],
+                )
+                .map_err(StoreError::from)? as i64;
+            let raw_cleared = conn
+                .execute(
+                    "UPDATE live_heartbeat_stamps SET raw_json = NULL WHERE id IN ( \
+                        SELECT id FROM live_heartbeat_stamps \
+                        WHERE received_at >= ?1 AND received_at < ?2 AND raw_json IS NOT NULL \
+                        LIMIT ?3 \
+                     )",
+                    rusqlite::params![raw_floor_ts, raw_cutoff_ts, batch_size],
+                )
+                .map_err(StoreError::from)? as i64;
+            let res_cleared = conn
+                .execute(
+                    "UPDATE live_heartbeat_stamps SET catalog_result_json = NULL WHERE id IN ( \
+                        SELECT id FROM live_heartbeat_stamps \
+                        WHERE received_at >= ?1 AND received_at < ?2 AND catalog_result_json IS NOT NULL \
+                        LIMIT ?3 \
+                     )",
+                    rusqlite::params![res_floor_ts, res_cutoff_ts, batch_size],
+                )
+                .map_err(StoreError::from)? as i64;
+            Ok(deleted >= batch_size || raw_cleared >= batch_size || res_cleared >= batch_size)
+        })
+    }
+
+    /// Periodic maintenance: expire stale machine-control operations.
+    /// Mirrors `LaunchMixin.reap_stale_control_operations`.
+    pub fn reap_stale_control_operations(&mut self, now: DateTime<Utc>) -> Result<usize, StoreError> {
+        let now_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(now);
+        let err_json = r#"{"code":"machine_control_operation_timeout","message":"Machine Agent did not report back before the operation lease expired"}"#;
+        self.with_write_tx(|conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE live_machine_control_operations \
+                     SET status = 'timed_out', error_json = ?1, \
+                         finished_at = COALESCE(expires_at, ?2), updated_at = ?2, expires_at = NULL \
+                     WHERE status IN ('queued', 'running') \
+                       AND expires_at IS NOT NULL AND expires_at <= ?2",
+                    rusqlite::params![err_json, now_ts],
+                )
+                .map_err(StoreError::from)?;
+            Ok(updated)
+        })
+    }
 }
 
 #[derive(Debug)]

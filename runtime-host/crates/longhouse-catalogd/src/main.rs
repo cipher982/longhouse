@@ -73,6 +73,10 @@ struct Args {
     /// Slow writer warning threshold in ms (--writer mode)
     #[arg(long, default_value_t = 250.0)]
     writer_slow_ms: f64,
+
+    /// Periodic passive WAL checkpoint and maintenance interval in seconds (--writer mode; 0 disables)
+    #[arg(long, default_value_t = 30.0)]
+    checkpoint_interval_seconds: f64,
 }
 
 struct ReaderState {
@@ -222,6 +226,73 @@ async fn run_writer(args: Args) {
         "longhouse-catalogd --writer listening"
     );
 
+    // Spawn periodic passive WAL checkpoint + maintenance loop (off the writer thread for WAL).
+    let maint_handle = if args.checkpoint_interval_seconds > 0.0 {
+        let maint_ctx = Arc::clone(&ctx);
+        let maint_db = args.database.clone();
+        let interval_s = args.checkpoint_interval_seconds;
+        let wal_trim_s = interval_s.min(5.0);
+        Some(tokio::spawn(async move {
+            let mut wal_tick = tokio::time::interval(Duration::from_secs_f64(wal_trim_s));
+            wal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            wal_tick.tick().await;
+            let mut full_tick = tokio::time::interval(Duration::from_secs_f64(interval_s));
+            full_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            full_tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = wal_tick.tick() => {
+                        let db_path = maint_db.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            if let Ok(conn) = rusqlite::Connection::open(&db_path) {
+                                let _ = conn.busy_timeout(Duration::from_millis(250));
+                                let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+                            }
+                        }).await;
+                    }
+                    _ = full_tick.tick() => {
+                        let now = chrono::Utc::now();
+                        let _ = maint_ctx
+                            .writer
+                            .submit(
+                                "maintenance.expire_interactions",
+                                longhouse_catalog_core::writer_policy::WriterLane::Derived,
+                                None,
+                                move |store| store.expire_due_interactions(now, None, false),
+                            )
+                            .await;
+                        let _ = maint_ctx
+                            .writer
+                            .submit(
+                                "maintenance.reap_control_ops",
+                                longhouse_catalog_core::writer_policy::WriterLane::Derived,
+                                None,
+                                move |store| store.reap_stale_control_operations(now),
+                            )
+                            .await;
+                        for _ in 0..10 {
+                            let res = maint_ctx
+                                .writer
+                                .submit(
+                                    "maintenance.prune_heartbeats",
+                                    longhouse_catalog_core::writer_policy::WriterLane::Derived,
+                                    None,
+                                    move |store| store.prune_heartbeat_stamps(now, 500),
+                                )
+                                .await;
+                            match res {
+                                Ok(true) => tokio::task::yield_now().await,
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+            }
+        }))
+    } else {
+        None
+    };
+
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
@@ -249,6 +320,9 @@ async fn run_writer(args: Args) {
                 }
             } => {
                 info!("SIGTERM received, shutting down catalogd writer");
+                if let Some(h) = maint_handle {
+                    h.abort();
+                }
                 cleanup_socket(&args.socket);
                 break;
             }
@@ -260,6 +334,9 @@ async fn run_writer(args: Args) {
                 }
             } => {
                 info!("SIGINT received, shutting down catalogd writer");
+                if let Some(h) = maint_handle {
+                    h.abort();
+                }
                 cleanup_socket(&args.socket);
                 break;
             }

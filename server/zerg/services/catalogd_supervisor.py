@@ -107,6 +107,22 @@ def _resolve_rust_catalogd_bin() -> str | None:
     impl = os.getenv("LONGHOUSE_CATALOG_READER_IMPL", "auto").strip().lower()
     if impl == "python":
         return None
+    return _find_rust_catalogd_binary()
+
+
+def _resolve_rust_catalogd_writer_bin() -> str | None:
+    """Resolve the compiled Rust `longhouse-catalogd` binary for the writer lane.
+
+    Set ``LONGHOUSE_CATALOGD_IMPL=python`` for instant rollback to the Python
+    catalogd writer subprocess.
+    """
+    impl = os.getenv("LONGHOUSE_CATALOGD_IMPL", "auto").strip().lower()
+    if impl == "python":
+        return None
+    return _find_rust_catalogd_binary()
+
+
+def _find_rust_catalogd_binary() -> str | None:
     override = os.getenv("LONGHOUSE_CATALOGD_BIN", "").strip()
     if override and os.access(override, os.X_OK):
         return override
@@ -121,6 +137,43 @@ def _resolve_rust_catalogd_bin() -> str | None:
     if found:
         return found
     return None
+
+
+def _ensure_catalog_schema_ready(database_path: Path) -> None:
+    """Ensure ``database_path`` exists and is at the current catalog schema.
+
+    Fast path: a single SQLite read of ``catalog_meta`` (<1 ms on warm boots).
+    Cold/upgrade path: runs ``initialize_catalog_schema`` and one-time startup
+    data migrations before handing ownership to the Rust writer binary.
+    """
+    import sqlite3
+
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    if database_path.is_file() and database_path.stat().st_size > 0:
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = sqlite3.connect(str(database_path), timeout=5.0)
+            row = conn.execute("SELECT schema_version FROM catalog_meta WHERE singleton = 1").fetchone()
+            if row is not None and int(row[0]) == CATALOG_SCHEMA_VERSION:
+                return
+        except sqlite3.OperationalError:
+            pass
+        finally:
+            if conn is not None:
+                conn.close()
+
+    from zerg.catalogd.schema import create_catalog_engine
+    from zerg.catalogd.schema import initialize_catalog_schema
+    from zerg.catalogd.store_mixins._storage_render import adopt_orphan_subagents_once
+    from zerg.catalogd.store_mixins._storage_render import release_human_roots_from_worker_flag_once
+
+    engine = create_catalog_engine(database_path)
+    try:
+        initialize_catalog_schema(engine)
+        adopt_orphan_subagents_once(engine)
+        release_human_roots_from_worker_flag_once(engine)
+    finally:
+        engine.dispose()
 
 
 def _catalog_reader_enabled(*, inprocess: bool) -> bool:
@@ -531,17 +584,32 @@ class CatalogdSupervisor:
                     self._restart_count += 1
                     self._write_status("degraded", ownership="none", restart_count=self._restart_count)
                 else:
-                    process = await asyncio.create_subprocess_exec(
-                        sys.executable,
-                        "-m",
-                        "zerg.catalogd",
-                        "--database",
-                        str(self.database_path),
-                        "--socket",
-                        str(self.socket_path),
-                        "--runtime-boot-id",
-                        RUNTIME_BOOT_ID,
-                    )
+                    rust_bin = _resolve_rust_catalogd_writer_bin()
+                    if rust_bin is not None:
+                        await asyncio.to_thread(_ensure_catalog_schema_ready, self.database_path)
+                        cmd = [
+                            rust_bin,
+                            "--writer",
+                            "--database",
+                            str(self.database_path),
+                            "--socket",
+                            str(self.socket_path),
+                            "--runtime-boot-id",
+                            RUNTIME_BOOT_ID,
+                        ]
+                    else:
+                        cmd = [
+                            sys.executable,
+                            "-m",
+                            "zerg.catalogd",
+                            "--database",
+                            str(self.database_path),
+                            "--socket",
+                            str(self.socket_path),
+                            "--runtime-boot-id",
+                            RUNTIME_BOOT_ID,
+                        ]
+                    process = await asyncio.create_subprocess_exec(*cmd)
                     self._process = process
                     self._write_status("starting", ownership="owned", pid=process.pid)
                     returncode = await self._monitor_owned_process(process)
