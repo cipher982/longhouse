@@ -76,8 +76,10 @@ export PLAYWRIGHT_BACKEND_URL="$API_URL"
 export FRONTEND_URL="$FRONTEND_URL"
 export API_URL="$API_URL"
 export RUN_LIVE_E2E="1"
-# Browser fixtures receive the same owner-bound device credential in every
-# mode. Canonical hosted wrappers mint and revoke it; never pass bootstrap auth.
+# Device-token fixtures receive the ephemeral owner-bound device credential.
+# When SMOKE_BROWSER_SESSION_TOKEN (an RS256 __Host-lh_session cookie minted by
+# the canary control plane) is also present, keep it intact so Playwright's
+# browser context exercises real hosted RS256 cookie auth.
 export SMOKE_RUNTIME_TOKEN="$LONGHOUSE_DEVICE_TOKEN"
 
 cd "$ROOT_DIR/e2e"

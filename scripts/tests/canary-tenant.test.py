@@ -233,6 +233,45 @@ class MintTests(unittest.TestCase):
             self.assertIn("::add-mask::zdt_secret", written)
             self.assertEqual(env_file.read_text(encoding="utf-8").splitlines(), ["SMOKE_RUNTIME_TOKEN=zdt_secret", "SMOKE_RUNTIME_TOKEN_ID=tok-1"])
 
+    def test_mint_browser_session_posts_to_ci_route_and_masks_jwt(self) -> None:
+        calls = []
+        jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjcC0xIn0.sig"
+
+        def fake_api(method, path, body=None, timeout=60):
+            calls.append((method, path, body))
+            return 200, {"cookie_name": "__Host-lh_session", "token": jwt, "expires_in": 600}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "env"
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": str(env_file), "CONTROL_PLANE_URL": "https://canary.example", "CONTROL_PLANE_ADMIN_TOKEN": "x"}), \
+                 mock.patch.object(ct, "api", fake_api):
+                with mock.patch("sys.stdout") as out:
+                    code = ct.main(["mint-browser-session", "--subdomain", "release-canary-a", "--github-env", "SMOKE_BROWSER_SESSION_TOKEN"])
+            self.assertEqual(code, 0)
+            written = "".join(call.args[0] for call in out.write.call_args_list)
+            self.assertIn(f"::add-mask::{jwt}", written)
+            self.assertEqual(env_file.read_text(encoding="utf-8").splitlines(), [f"SMOKE_BROWSER_SESSION_TOKEN={jwt}"])
+        self.assertEqual(calls, [("POST", "/api/ci/browser-session", {"subdomain": "release-canary-a"})])
+
+    def test_mint_browser_session_skips_cleanly_on_unrolled_404_and_fails_on_refusal(self) -> None:
+        with mock.patch.object(ct, "api", side_effect=AssertionError("must not call")):
+            with self.assertRaises(ct.ToolError):
+                ct.mint_browser_session("david010")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "env"
+            with mock.patch.dict(os.environ, {"GITHUB_ENV": str(env_file)}), \
+                 mock.patch.object(ct, "api", lambda *a, **k: (404, {"detail": "Not Found"})), \
+                 mock.patch("sys.stderr"):
+                code = ct.main(["mint-browser-session", "--subdomain", "release-canary-a", "--github-env", "SMOKE_BROWSER_SESSION_TOKEN"])
+            self.assertEqual(code, 0)
+            self.assertFalse(env_file.exists())
+
+        for status, detail in ((404, "CI device tokens are not enabled on this control plane"), (403, "refused")):
+            with mock.patch.object(ct, "api", lambda *a, s=status, d=detail, **k: (s, {"detail": d})):
+                with self.assertRaises(ct.ToolError):
+                    ct.mint_browser_session("release-canary-a")
+
 
 
 class ApiRetryTests(unittest.TestCase):

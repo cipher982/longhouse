@@ -612,22 +612,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn hosted_rs256_browser_cookie_delegates_workspace_route_to_upstream() {
-        let upstream = Router::new().route(
-            "/api/timeline/machines/{device_id}/workspaces",
-            get(|headers: HeaderMap| async move {
+    async fn hosted_rs256_browser_cookie_delegates_all_intercepted_browser_routes_to_upstream() {
+        let echo_cookie = |route: &'static str| {
+            move |headers: HeaderMap| async move {
                 let cookie = headers
                     .get("cookie")
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or("")
                     .to_string();
                 Json(json!({
-                    "device_id": "cube-ws",
-                    "workspaces": [{"path": "/Users/demo/git/zerg", "label": "~/git/zerg"}],
+                    "route": route,
                     "saw_cookie": cookie.contains("__Host-lh_session="),
                 }))
-            }),
-        );
+            }
+        };
+        let upstream = Router::new()
+            .route(
+                "/api/timeline/machines/{device_id}/workspaces",
+                get(echo_cookie("workspaces")),
+            )
+            .route("/api/timeline/filters", get(echo_cookie("filters")))
+            .route(
+                "/api/timeline/sessions/summary",
+                get(echo_cookie("summary")),
+            )
+            .route(
+                "/api/timeline/sessions/{session_id}/turn-index",
+                get(echo_cookie("turn-index")),
+            );
         let up_addr = spawn_router(upstream).await;
         let mut front_state = test_strangler_state(format!("http://{up_addr}"));
         front_state.auth.auth_disabled = false;
@@ -637,28 +649,44 @@ mod tests {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let rs256_tok = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjcC0xIiwiZXhwIjo5OTk5OTk5OTk5fQ.sig";
 
-        // Hosted RS256 browser cookie must proxy to upstream (not fail with 401 unsupported_alg).
-        let resp = client
-            .get(format!(
-                "http://{front_addr}/api/timeline/machines/cube-ws/workspaces?limit=12"
-            ))
-            .header("cookie", format!("__Host-lh_session={rs256_tok}"))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let body: serde_json::Value = resp.json().await.unwrap();
-        assert_eq!(body["saw_cookie"], true);
-        assert_eq!(body["workspaces"][0]["path"], "/Users/demo/git/zerg");
+        let routes = [
+            ("/api/timeline/machines/cube-ws/workspaces?limit=12", "workspaces"),
+            ("/api/timeline/filters", "filters"),
+            ("/api/timeline/sessions/summary", "summary"),
+            ("/api/timeline/sessions/sess-1/turn-index", "turn-index"),
+        ];
 
-        // Missing cookie still fails closed with 401 without calling upstream.
-        let unauth = client
-            .get(format!(
-                "http://{front_addr}/api/timeline/machines/cube-ws/workspaces?limit=12"
-            ))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        for (path, expected_route) in routes {
+            // Hosted RS256 browser cookie must proxy to upstream (never 401 unsupported_alg).
+            let resp = client
+                .get(format!("http://{front_addr}{path}"))
+                .header("cookie", format!("__Host-lh_session={rs256_tok}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "RS256 cookie failed on {path}");
+            assert_eq!(
+                resp.headers()
+                    .get("x-longhouse-runtime")
+                    .and_then(|v| v.to_str().ok()),
+                Some("proxy"),
+                "expected upstream proxy header on {path}"
+            );
+            let body: serde_json::Value = resp.json().await.unwrap();
+            assert_eq!(body["route"], expected_route, "wrong route on {path}");
+            assert_eq!(body["saw_cookie"], true, "cookie not forwarded on {path}");
+
+            // Missing cookie must still fail closed with 401 without calling upstream.
+            let unauth = client
+                .get(format!("http://{front_addr}{path}"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                unauth.status(),
+                StatusCode::UNAUTHORIZED,
+                "unauthenticated request did not 401 on {path}"
+            );
+        }
     }
 }

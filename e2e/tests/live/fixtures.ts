@@ -156,6 +156,13 @@ export function readDeviceToken(): string {
   return normalizeToken(process.env.LONGHOUSE_DEVICE_TOKEN) ?? "";
 }
 
+export function readBrowserSessionToken(): string | undefined {
+  return (
+    normalizeToken(process.env.SMOKE_BROWSER_SESSION_TOKEN) ||
+    normalizeToken(process.env.SMOKE_RUNTIME_TOKEN)
+  );
+}
+
 export function buildRuntimeTokenStorageState(
   baseUrl: string,
   runtimeToken: string,
@@ -449,14 +456,19 @@ export const test = base.extend<LiveFixtures, LiveWorkerFixtures>({
 
   browserStorageState: [
     async ({ apiBaseUrl, playwright }, use) => {
-      const runtimeToken = normalizeToken(process.env.SMOKE_RUNTIME_TOKEN);
-      if (runtimeToken) {
+      // Prefer the Control Plane RS256 browser session cookie when available so
+      // browser-cookie tests exercise the exact same auth path real humans hit,
+      // including Rust strangler delegation; fall back to SMOKE_RUNTIME_TOKEN.
+      const browserToken = readBrowserSessionToken();
+      if (browserToken) {
         await waitForHealthy(playwright.request, apiBaseUrl);
-        await use(buildRuntimeTokenStorageState(apiBaseUrl, runtimeToken));
+        await use(buildRuntimeTokenStorageState(apiBaseUrl, browserToken));
         return;
       }
 
-      throw new Error("The hosted QA runner must supply SMOKE_RUNTIME_TOKEN");
+      throw new Error(
+        "The hosted QA runner must supply SMOKE_BROWSER_SESSION_TOKEN or SMOKE_RUNTIME_TOKEN",
+      );
     },
     { scope: "worker" },
   ],

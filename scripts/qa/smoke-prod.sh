@@ -5,16 +5,18 @@
 # Usage:
 #   ./scripts/smoke-prod.sh           # default: hosted instance + auth + basic LLM
 #   ./scripts/smoke-prod.sh --quick   # public health only
-#   ./scripts/smoke-prod.sh --fast    # deploy-blocking health/config/auth-gate checks; no hosted login
+#   ./scripts/smoke-prod.sh --fast    # deploy-blocking health/config/assets/auth-gate + browser-cookie & device-token checks
 #   ./scripts/smoke-prod.sh --full    # default + CRUD + infra
 #   ./scripts/smoke-prod.sh --no-llm  # skip LLM capability check
 #   ./scripts/smoke-prod.sh --wait    # wait 90s then test (post-deploy)
 #
 # Environment:
-#   INSTANCE_SUBDOMAIN        - Hosted instance subdomain (defaults to $LONGHOUSE_DEFAULT_SUBDOMAIN or demo when control-plane auth is configured)
-#   CONTROL_PLANE_URL         - Control-plane base URL for hosted instance resolution
-#   CONTROL_PLANE_ADMIN_TOKEN - Admin token for hosted control-plane resolution (or set direct FRONTEND_URL/API_URL instead)
-#   FRONTEND_URL / API_URL    - Optional direct URL overrides when not resolving via control plane
+#   INSTANCE_SUBDOMAIN          - Hosted instance subdomain (defaults to $LONGHOUSE_DEFAULT_SUBDOMAIN or demo when control-plane auth is configured)
+#   CONTROL_PLANE_URL           - Control-plane base URL for hosted instance resolution
+#   CONTROL_PLANE_ADMIN_TOKEN   - Admin token for hosted control-plane resolution (or set direct FRONTEND_URL/API_URL instead)
+#   FRONTEND_URL / API_URL      - Optional direct URL overrides when not resolving via control plane
+#   SMOKE_BROWSER_SESSION_TOKEN - Short-lived RS256 __Host-lh_session cookie minted by canary_tenant.py mint-browser-session
+#   SMOKE_RUNTIME_TOKEN         - Short-lived zdt_ device token minted by canary_tenant.py mint
 
 set -e
 
@@ -233,6 +235,123 @@ test_http_bearer() {
     fi
 }
 
+smoke_cookie_name() {
+    if [[ "$API_URL" == https://* ]]; then
+        printf '%s' "__Host-lh_session"
+    else
+        printf '%s' "longhouse_session"
+    fi
+}
+
+# Test HTTP with a named header (e.g. Cookie or X-Agents-Token) and optional jq assertion.
+# If out_var is given, stores the response body path? No, prints compact failure details and removes the tempfile.
+test_http_header_json() {
+    local name="$1"
+    local url="$2"
+    local expected="$3"
+    local header="$4"
+    local jq_expr="${5:-}"
+    local out_file="${6:-}"
+
+    local body_file status snippet
+    body_file=$(mktemp)
+    if ! status=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" \
+        -H "$header" -o "$body_file" -w '%{http_code}' "$url" 2>/dev/null); then
+        status="000"
+    fi
+
+    if [[ "$status" != "$expected" ]]; then
+        snippet=$(head -c 160 "$body_file" | tr '\r\n' ' ')
+        rm -f "$body_file"
+        fail "$name (expected $expected, got $status${snippet:+: $snippet})"
+        return 1
+    fi
+
+    if [[ -n "$jq_expr" ]]; then
+        if ! jq -e "$jq_expr" "$body_file" >/dev/null 2>&1; then
+            snippet=$(head -c 160 "$body_file" | tr '\r\n' ' ')
+            rm -f "$body_file"
+            fail "$name ($status, JSON shape check '$jq_expr' failed${snippet:+: $snippet})"
+            return 1
+        fi
+    fi
+
+    if [[ -n "$out_file" ]]; then
+        cp "$body_file" "$out_file"
+    fi
+    rm -f "$body_file"
+    pass "$name ($status)"
+    return 0
+}
+
+# Bounded SSE header probe: expects HTTP 200 + text/event-stream within 3s.
+test_http_sse_cookie() {
+    local name="$1"
+    local url="$2"
+    local token="$3"
+    local cookie_name hdr_file status_line content_type
+    cookie_name="$(smoke_cookie_name)"
+    hdr_file=$(mktemp)
+
+    # Call command curl directly so the expected 3s SSE read timeout (exit 28) is not retried.
+    command curl -s --connect-timeout 5 --max-time 3 \
+        -H "Cookie: ${cookie_name}=${token}" \
+        -H "Accept: text/event-stream" \
+        -D "$hdr_file" -o /dev/null "$url" 2>/dev/null || true
+
+    status_line=$(head -n 1 "$hdr_file" | tr -d '\r')
+    content_type=$(grep -i '^content-type:' "$hdr_file" | head -n 1 | tr -d '\r')
+    rm -f "$hdr_file"
+
+    if [[ "$status_line" =~ ^HTTP/[0-9.]+\ 200 ]] && echo "$content_type" | grep -qi 'text/event-stream'; then
+        pass "$name (200 text/event-stream)"
+        return 0
+    else
+        fail "$name (expected 200 text/event-stream, got '${status_line:-no response}' '${content_type:-no content-type}')"
+        return 1
+    fi
+}
+
+# Verify that hashed JS/CSS bundles referenced by index.html actually serve 200.
+test_frontend_assets() {
+    local html_file assets asset_count asset status
+    html_file=$(mktemp)
+    if ! status=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" \
+        -o "$html_file" -w '%{http_code}' "$FRONTEND_URL/" 2>/dev/null); then
+        status="000"
+    fi
+    if [[ "$status" != "200" ]]; then
+        rm -f "$html_file"
+        fail "Frontend index HTML fetch for asset check (got $status)"
+        return 1
+    fi
+
+    assets=$(grep -oE '/assets/[^"'\'' <>]+\.(js|css)' "$html_file" | sort -u || true)
+    rm -f "$html_file"
+
+    if [[ -z "$assets" ]] || ! echo "$assets" | grep -q '\.js$'; then
+        fail "Frontend index HTML missing hashed /assets/*.js bundle reference"
+        return 1
+    fi
+
+    asset_count=0
+    while IFS= read -r asset; do
+        [[ -z "$asset" ]] && continue
+        asset_count=$((asset_count + 1))
+        if ! status=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" \
+            -o /dev/null -w '%{http_code}' "${FRONTEND_URL%/}${asset}" 2>/dev/null); then
+            status="000"
+        fi
+        if [[ "$status" != "200" ]]; then
+            fail "Frontend asset ${asset} (expected 200, got $status)"
+            return 1
+        fi
+    done <<< "$assets"
+
+    pass "Frontend bundles ($asset_count hashed assets served 200)"
+    return 0
+}
+
 # Test JSON field
 test_json() {
     local name="$1"
@@ -440,9 +559,10 @@ run_health_checks() {
 
 run_frontend_checks() {
     run_test test_http "Landing page" "$FRONTEND_URL" "200"
-    run_test test_http "Chat page" "$FRONTEND_URL/chat" "200"
-    run_test test_http "Dashboard" "$FRONTEND_URL/dashboard" "200"
-    run_test test_http "Swarm Ops" "$FRONTEND_URL/swarm" "200"
+    run_test test_http "Timeline page" "$FRONTEND_URL/timeline" "200"
+    run_test test_http "New session page" "$FRONTEND_URL/timeline/new" "200"
+    run_test test_http "Machines page" "$FRONTEND_URL/machines" "200"
+    run_test test_frontend_assets
     run_test test_config
 }
 
@@ -471,9 +591,72 @@ run_auth_gate_checks() {
     run_test test_http "Auth verify (no session)" "$API_URL/api/auth/verify" "401"
     run_test test_http "Users/me (no auth)" "$API_URL/api/users/me" "401"
 
-    # Core loop and machine search auth checks
+    # Core browser timeline routes (including Rust-intercepted routes) and agent search must fail closed.
     run_test test_http "Timeline sessions (no auth)" "$API_URL/api/timeline/sessions" "401"
+    run_test test_http "Timeline summary (no auth)" "$API_URL/api/timeline/sessions/summary" "401"
+    run_test test_http "Timeline filters (no auth)" "$API_URL/api/timeline/filters" "401"
+    run_test test_http "Timeline workspaces (no auth)" "$API_URL/api/timeline/machines/unauth-probe/workspaces" "401"
     run_test test_http "Agents semantic search (no auth)" "$API_URL/api/agents/sessions/semantic" "401"
+}
+
+PROBE_DEVICE_ID="smoke-probe"
+
+# Exercise the exact hosted RS256 browser cookie (__Host-lh_session) across Python and
+# Rust-intercepted browser routes, including SSE.
+run_hosted_browser_cookie_checks() {
+    local token="${SMOKE_BROWSER_SESSION_TOKEN:-}"
+    if [[ -z "$token" ]]; then
+        info "SMOKE_BROWSER_SESSION_TOKEN not set - skipping hosted RS256 browser-cookie checks"
+        return 0
+    fi
+
+    local cookie_header sessions_file machines_file first_session_id first_device_id
+    cookie_header="Cookie: $(smoke_cookie_name)=${token}"
+    sessions_file=$(mktemp)
+    machines_file=$(mktemp)
+
+    run_test test_http_header_json "Browser auth verify (RS256 cookie)" "$API_URL/api/auth/verify" "200" "$cookie_header"
+    run_test test_http_header_json "Browser users/me (RS256 cookie)" "$API_URL/api/users/me" "200" "$cookie_header" '.id != null'
+    run_test test_http_header_json "Browser timeline sessions (RS256 cookie)" "$API_URL/api/timeline/sessions?limit=5" "200" "$cookie_header" '(.sessions | type == "array")' "$sessions_file"
+    run_test test_http_header_json "Browser timeline summary (RS256 cookie)" "$API_URL/api/timeline/sessions/summary" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_header_json "Browser timeline filters (RS256 cookie)" "$API_URL/api/timeline/filters" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_header_json "Browser machines list (RS256 cookie)" "$API_URL/api/timeline/machines" "200" "$cookie_header" '(.machines | type == "array")' "$machines_file"
+
+    first_device_id=$(jq -r '.machines[0].device_id // empty' "$machines_file" 2>/dev/null || true)
+    if [[ -n "$first_device_id" ]]; then
+        PROBE_DEVICE_ID="$first_device_id"
+    fi
+    run_test test_http_header_json "Browser machine workspaces (RS256 cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/workspaces?limit=12" "200" "$cookie_header" '(.workspaces | type == "array")'
+    run_test test_http_header_json "Browser machine models (RS256 cookie)" "$API_URL/api/timeline/machines/${PROBE_DEVICE_ID}/models" "200" "$cookie_header" '(.providers | type == "array")'
+    run_test test_http_header_json "Browser recall lexical (RS256 cookie)" "$API_URL/api/timeline/recall?query=smoke&max_results=3&mode=lexical" "200" "$cookie_header" '(type == "object")'
+    run_test test_http_sse_cookie "Browser timeline SSE stream (RS256 cookie)" "$API_URL/api/timeline/sessions/stream" "$token"
+
+    first_session_id=$(jq -r '.sessions[0].id // empty' "$sessions_file" 2>/dev/null || true)
+    if [[ -n "$first_session_id" ]]; then
+        run_test test_http_header_json "Browser session workspace (RS256 cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/workspace?limit=5" "200" "$cookie_header" '(type == "object")'
+        run_test test_http_header_json "Browser session turn-index (RS256 cookie)" "$API_URL/api/timeline/sessions/${first_session_id}/turn-index" "200" "$cookie_header" '(type == "object")'
+    fi
+
+    rm -f "$sessions_file" "$machines_file"
+}
+
+# Exercise machine/device-token (X-Agents-Token) routes across Python and Rust handlers.
+run_device_token_checks() {
+    local token="${SMOKE_RUNTIME_TOKEN:-}"
+    if [[ -z "$token" ]]; then
+        info "SMOKE_RUNTIME_TOKEN not set - skipping device-token checks"
+        return 0
+    fi
+
+    local agent_header today
+    agent_header="X-Agents-Token: ${token}"
+    today="$(date -u +%Y-%m-%d)"
+
+    run_test test_http_header_json "Agents sessions (device token)" "$API_URL/api/agents/sessions?limit=5" "200" "$agent_header" '(.sessions | type == "array")'
+    run_test test_http_header_json "Agents machine workspaces (device token)" "$API_URL/api/agents/machines/${PROBE_DEVICE_ID}/workspaces?limit=12" "200" "$agent_header" '(.workspaces | type == "array")'
+    run_test test_http_header_json "Agents search coverage (device token)" "$API_URL/api/agents/search/coverage" "200" "$agent_header" '(type == "object")'
+    run_test test_http_header_json "Agents recall lexical (device token)" "$API_URL/api/agents/recall?query=smoke&max_results=2&mode=lexical" "200" "$agent_header" '(type == "object")'
+    run_test test_http_header_json "Agents worklog day (device token)" "$API_URL/api/agents/worklog/day?date=${today}" "200" "$agent_header" '(type == "object")'
 }
 
 # Parse args
@@ -579,6 +762,12 @@ if [[ "$MODE" == "fast" ]]; then
     if [[ "$INSTANCE_AUTH_ENABLED" != "false" ]]; then
         section "Auth gates (unauthenticated)"
         run_auth_gate_checks
+
+        if [[ -n "${SMOKE_BROWSER_SESSION_TOKEN:-}" || -n "${SMOKE_RUNTIME_TOKEN:-}" ]]; then
+            section "Authenticated (browser cookie + device token)"
+            run_hosted_browser_cookie_checks
+            run_device_token_checks
+        fi
     else
         info "Unauthenticated auth-gate checks skipped (auth_enabled=$INSTANCE_AUTH_ENABLED)"
     fi
@@ -619,11 +808,19 @@ if [[ "$INSTANCE_AUTH_ENABLED" == "true" ]]; then
     else
         section "Authenticated"
 
+        if [[ -n "${SMOKE_BROWSER_SESSION_TOKEN:-}" ]]; then
+            pass "Hosted RS256 browser session cookie configured"
+            run_hosted_browser_cookie_checks
+        else
+            info "SMOKE_BROWSER_SESSION_TOKEN unavailable - skipping hosted RS256 browser-cookie checks"
+        fi
+
         if [[ -n "${SMOKE_RUNTIME_TOKEN:-}" ]]; then
             pass "Hosted runtime token configured"
             run_test test_http_bearer "User profile (authed)" "$API_URL/api/users/me" "200" "$SMOKE_RUNTIME_TOKEN"
             # Browser-auth smoke must stay on the browser-owned timeline API.
             run_test test_http_bearer "Timeline sessions (authed)" "$API_URL$BROWSER_TIMELINE_SESSIONS_PATH" "200" "$SMOKE_RUNTIME_TOKEN"
+            run_device_token_checks
 
             if [[ $RUN_LLM -eq 1 ]]; then
                 llm_available=$(curl -s --connect-timeout 5 --max-time "$SMOKE_CURL_MAX_TIME" "$API_URL/api/system/capabilities" 2>/dev/null | jq -r '.llm_available // "unknown"' 2>/dev/null)

@@ -654,6 +654,7 @@ def load_credentials(path: Path) -> dict[str, str]:
         "LONGHOUSE_MACHINE_TOKEN",
         "CONTROL_PLANE_ADMIN_TOKEN",
         "SMOKE_RUNTIME_TOKEN",
+        "SMOKE_BROWSER_SESSION_TOKEN",
         "LONGHOUSE_CANARY_TOKEN",
         "LONGHOUSE_JOURNEY_LEXICAL_QUERY",
         "LONGHOUSE_JOURNEY_RECALL_QUERY",

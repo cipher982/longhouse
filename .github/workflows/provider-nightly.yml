@@ -176,6 +176,7 @@ jobs:
             echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
           } >> "$GITHUB_ENV"
           python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN
+          python3 .qa-tools/scripts/ops/canary_tenant.py mint-browser-session --subdomain "$sub" --github-env SMOKE_BROWSER_SESSION_TOKEN
           echo "Nightly Hosted Live QA tenant: $sub" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.qa-tools/.github/actions/hosted-live-qa
         with:
@@ -201,6 +202,7 @@ jobs:
           sub="$(python3 scripts/ops/canary_tenant.py resolve --default '${{ vars.HOSTED_CANARY_SUBDOMAIN }}')"
           echo "INSTANCE_SUBDOMAIN=$sub" >> "$GITHUB_ENV"
           python3 scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-nightly-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN
+          python3 scripts/ops/canary_tenant.py mint-browser-session --subdomain "$sub" --github-env SMOKE_BROWSER_SESSION_TOKEN
       - name: Resolve hosted instance
         run: ./scripts/ci/export-hosted-instance-env.sh
       - name: Wait for the instance

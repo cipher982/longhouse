@@ -8,6 +8,12 @@
                                                                mint a device token (printed as "<id><TAB><token>"; with
                                                                --github-env it is masked and exported to the NEXT step as
                                                                NAME (and each --also name) and NAME_ID)
+  canary_tenant.py mint-browser-session --subdomain S [--github-env NAME]
+                                                               mint a short-lived RS256 __Host-lh_session cookie for the
+                                                               tenant owner (printed as "<cookie_name><TAB><token>"; with
+                                                               --github-env it is masked and exported to the NEXT step as
+                                                               NAME). Exits 0 without exporting if the canary control plane
+                                                               does not serve /api/ci/browser-session yet (404 Not Found).
   canary_tenant.py revoke --subdomain S --token-id ID
   canary_tenant.py heal --subdomain S --log FILE [--run-url URL]
                                                                the canary deploy failed: record the evidence, raise an
@@ -238,6 +244,41 @@ def mint(subdomain: str, device_id: str) -> tuple[str, str]:
     raise ToolError(f"mint a device token for {name}: {last}")
 
 
+def mint_browser_session(subdomain: str) -> tuple[str, str] | None:
+    """Mint a short-lived RS256 browser session cookie for a CI test tenant.
+
+    Returns ``(cookie_name, token)``. During rollout before the canary control plane serves
+    ``POST /api/ci/browser-session``, FastAPI's missing-route 404 (``{"detail": "Not Found"}``)
+    logs a warning and returns ``None`` so releases stay green until the control plane updates.
+    Any explicit refusal (403, disabled route 404, missing tenant 404, 5xx) still fails hard.
+    """
+    name = refuse_unless_test_tenant(subdomain)
+    last, waited, attempt = "", 0.0, 0
+    while True:
+        status, body = api("POST", "/api/ci/browser-session", {"subdomain": name}, timeout=90)
+        token = str(body.get("token", "")) if isinstance(body, dict) else ""
+        cookie_name = str(body.get("cookie_name", "__Host-lh_session")) if isinstance(body, dict) else "__Host-lh_session"
+        if status == 200 and token.count(".") == 2:
+            return cookie_name, token
+        if status == 404 and isinstance(body, dict) and body.get("detail") == "Not Found":
+            print(
+                "canary_tenant: POST /api/ci/browser-session returned 404 Not Found "
+                "(canary control plane does not serve this route yet); skipping browser-session mint",
+                file=sys.stderr,
+            )
+            return None
+        last = f"HTTP {status} {body.get('detail', body) if isinstance(body, dict) else body}"
+        attempt += 1
+        if status in (403, 404):
+            break
+        if (attempt >= 3 and status not in CONTROL_PLANE_UNAVAILABLE) or waited >= READ_RETRY_SECONDS:
+            break
+        delay = min(5.0 * attempt, READ_RETRY_DELAY_MAX)
+        time.sleep(delay)
+        waited += delay
+    raise ToolError(f"mint a browser session for {name}: {last}")
+
+
 def revoke(subdomain: str, token_id: str) -> None:
     name = refuse_unless_test_tenant(subdomain)
     status, body = api("DELETE", f"/api/ci/device-tokens/{urllib.parse.quote(token_id)}?subdomain={name}", timeout=90)
@@ -343,6 +384,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--device-id", required=True)
     p.add_argument("--github-env", default="")
     p.add_argument("--also", action="append", default=[])
+    p = sub.add_parser("mint-browser-session")
+    p.add_argument("--subdomain", required=True)
+    p.add_argument("--github-env", default="")
     p = sub.add_parser("revoke")
     p.add_argument("--subdomain", required=True)
     p.add_argument("--token-id", required=True)
@@ -365,6 +409,15 @@ def main(argv: list[str] | None = None) -> int:
                 export_env({args.github_env: token, f"{args.github_env}_ID": token_id, **{name: token for name in args.also}})
             else:
                 print(f"{token_id}\t{token}")
+        elif args.command == "mint-browser-session":
+            minted = mint_browser_session(args.subdomain)
+            if minted is not None:
+                cookie_name, token = minted
+                if args.github_env:
+                    print(f"::add-mask::{token}")
+                    export_env({args.github_env: token})
+                else:
+                    print(f"{cookie_name}\t{token}")
         elif args.command == "revoke":
             revoke(args.subdomain, args.token_id)
         elif args.command == "heal":

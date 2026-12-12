@@ -216,6 +216,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIsNotNone(m, kind)
             self.assertTrue(m.group(1).strip('"').endswith("/receipt.json"), m.group(1))
 
+    def test_canary_qa_and_nightly_mint_rs256_browser_sessions(self) -> None:
+        self.assertIn("canary_tenant.py mint-browser-session", job("canary"))
+        self.assertIn("SMOKE_BROWSER_SESSION_TOKEN", job("canary"))
+        self.assertIn("canary_tenant.py mint-browser-session", QA)
+        self.assertIn("SMOKE_BROWSER_SESSION_TOKEN", ACTION)
+        nightly = (ROOT / ".github" / "workflows" / "provider-nightly.yml").read_text(encoding="utf-8")
+        self.assertIn("canary_tenant.py mint-browser-session", nightly)
+        self.assertIn("SMOKE_BROWSER_SESSION_TOKEN", nightly)
+
 
 if __name__ == "__main__":
     unittest.main()

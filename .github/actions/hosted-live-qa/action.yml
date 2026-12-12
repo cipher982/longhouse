@@ -128,8 +128,12 @@ runs:
       run: |
         log="$RUNNER_TEMP/qa-live.log"
         : > "$log"
+        cred_keys="CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN LONGHOUSE_MACHINE_TOKEN"
+        if grep -q '"SMOKE_BROWSER_SESSION_TOKEN"' scripts/qa/test-isolation.py 2>/dev/null; then
+          cred_keys="$cred_keys SMOKE_BROWSER_SESSION_TOKEN"
+        fi
         attempts=0
-        until .qa-tools/scripts/qa/run-hosted-target.sh qa-live "CONTROL_PLANE_ADMIN_TOKEN SMOKE_RUNTIME_TOKEN LONGHOUSE_MACHINE_TOKEN" 2>&1 | tee -a "$log"; do
+        until .qa-tools/scripts/qa/run-hosted-target.sh qa-live "$cred_keys" 2>&1 | tee -a "$log"; do
           attempts=$((attempts + 1))
           [[ "$attempts" -lt 2 ]] || exit 1
           echo "qa-live failed; retrying once after 5s..." >&2

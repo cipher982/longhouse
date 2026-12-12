@@ -387,10 +387,13 @@ jobs:
         env:
           RUNTIME_DEPLOYMENT_IDEMPOTENCY_KEY: release-${{ github.run_id }}-${{ github.run_attempt }}-canary-healed
         run: ./scripts/ops/runtime-deploy.sh "$INSTANCE_SUBDOMAIN" --docker-ref "${{ needs.build.outputs.ref }}"
-      # Each job mints its own device token for the tenant and revokes it at the end: no tenant credential is a secret.
+      # Each job mints its own device token and short-lived RS256 browser cookie: no tenant credential is a secret.
       - name: Mint a device token for the smoke
         if: steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'
         run: python3 scripts/ops/canary_tenant.py mint --subdomain "$INSTANCE_SUBDOMAIN" --device-id "ci-canary-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env SMOKE_RUNTIME_TOKEN
+      - name: Mint a hosted browser session cookie for the smoke
+        if: steps.deploy.outcome == 'success' || steps.redeploy.outcome == 'success'
+        run: python3 scripts/ops/canary_tenant.py mint-browser-session --subdomain "$INSTANCE_SUBDOMAIN" --github-env SMOKE_BROWSER_SESSION_TOKEN
       - name: Smoke
         run: ./scripts/qa/smoke-prod.sh --fast --no-llm
       - name: Canary serves the commit
@@ -482,6 +485,7 @@ jobs:
             echo "QA_ARGS_BASE=https://$sub.longhouse.ai"
           } >> "$GITHUB_ENV"
           python3 .qa-tools/scripts/ops/canary_tenant.py mint --subdomain "$sub" --device-id "ci-qa-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" --github-env LONGHOUSE_MACHINE_TOKEN --also SMOKE_RUNTIME_TOKEN
+          python3 .qa-tools/scripts/ops/canary_tenant.py mint-browser-session --subdomain "$sub" --github-env SMOKE_BROWSER_SESSION_TOKEN
       - name: Hosted Live QA of the image under test
         id: qa
         uses: ./.qa-tools/.github/actions/hosted-live-qa

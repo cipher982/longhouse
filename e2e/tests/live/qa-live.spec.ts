@@ -12,7 +12,7 @@ import {
   test,
   expect,
   isIgnorablePlaywrightArtifactError,
-  normalizeToken,
+  readBrowserSessionToken,
   buildRuntimeTokenStorageState,
 } from "./fixtures";
 import type { Page } from "@playwright/test";
@@ -65,12 +65,12 @@ function attachErrorCollectors(
     const url = response.url();
     const status = response.status();
     const owned = ownedOrigins.has(new URL(url).origin);
-    // Catch all owned 5xx responses, including static assets, and owned API
-    // 4xx responses. Authentication checks retain their more specific errors.
+    // Catch all owned 5xx responses, including static assets, and ALL owned API
+    // 4xx responses (including 401: an authenticated browser page must never
+    // receive an unexpected 401 on any owned /api/ endpoint).
     if (
       owned &&
-      (status >= 500 ||
-        (url.includes("/api/") && status >= 400 && status !== 401))
+      (status >= 500 || (url.includes("/api/") && status >= 400))
     ) {
       serverErrors.push(`${status} ${url}`);
     }
@@ -242,9 +242,9 @@ test("removed route auth fallback resolves to timeline", async ({
 }) => {
   test.setTimeout(30_000);
 
-  const runtimeToken = normalizeToken(process.env.SMOKE_RUNTIME_TOKEN);
-  if (!runtimeToken) {
-    test.skip(true, "SMOKE_RUNTIME_TOKEN not set");
+  const browserToken = readBrowserSessionToken();
+  if (!browserToken) {
+    test.skip(true, "SMOKE_BROWSER_SESSION_TOKEN / SMOKE_RUNTIME_TOKEN not set");
     return;
   }
   const baseOrigin = new URL(frontendBaseUrl).origin;
@@ -303,7 +303,7 @@ test("removed route auth fallback resolves to timeline", async ({
     }
 
     // --- Part 2: authenticated removed /loop route lands on the supported home route ---
-    const state = buildRuntimeTokenStorageState(baseOrigin, runtimeToken);
+    const state = buildRuntimeTokenStorageState(baseOrigin, browserToken);
     await context.addCookies(state.cookies);
     await gotoAllowingExpectedAuthRedirect(`${baseOrigin}/loop`);
     await expect(page).toHaveURL(
@@ -616,34 +616,52 @@ test("owned imported transcript never exposes live composer", async ({
 // or auth-surface regression fails the deploy instead of landing on a human.
 // ---------------------------------------------------------------------------
 
-test("launch picker: workspaces load via browser-cookie surface", async ({
+test("launch picker: workspaces, models, and browser-cookie surfaces load cleanly", async ({
   context,
 }) => {
   test.setTimeout(20_000);
 
-  // Discover an enrolled machine through the same cookie-authed directory the
-  // launch sheet uses.
-  const machinesResponse = await context.request.get("/api/timeline/machines");
+  // Exercise the browser-cookie surface on Rust-intercepted routes even on a
+  // fresh canary tenant with zero enrolled machines.
+  const [filtersResponse, summaryResponse, machinesResponse] = await Promise.all([
+    context.request.get("/api/timeline/filters"),
+    context.request.get("/api/timeline/sessions/summary"),
+    context.request.get("/api/timeline/machines"),
+  ]);
+  expect(
+    filtersResponse.ok(),
+    `GET /api/timeline/filters returned ${filtersResponse.status()}: browser cookie auth may be broken`,
+  ).toBe(true);
+  expect(
+    summaryResponse.ok(),
+    `GET /api/timeline/sessions/summary returned ${summaryResponse.status()}: browser cookie auth may be broken`,
+  ).toBe(true);
   expect(
     machinesResponse.ok(),
-    `GET /api/timeline/machines returned ${machinesResponse.status()} — browser auth may be broken`,
+    `GET /api/timeline/machines returned ${machinesResponse.status()}: browser cookie auth may be broken`,
   ).toBe(true);
   const machines = (await machinesResponse.json())?.machines ?? [];
   expect(Array.isArray(machines), "machines should be an array").toBe(true);
 
-  if (machines.length === 0) {
-    test.skip(true, "No enrolled machines on this instance");
-    return;
-  }
-
-  const deviceId: string = machines[0].device_id;
-  const workspacesResponse = await context.request.get(
-    `/api/timeline/machines/${encodeURIComponent(deviceId)}/workspaces?limit=12`,
-  );
+  const deviceId: string =
+    machines.length > 0 ? String(machines[0].device_id) : "qa-probe";
+  const [workspacesResponse, modelsResponse] = await Promise.all([
+    context.request.get(
+      `/api/timeline/machines/${encodeURIComponent(deviceId)}/workspaces?limit=12`,
+    ),
+    context.request.get(
+      `/api/timeline/machines/${encodeURIComponent(deviceId)}/models`,
+    ),
+  ]);
   expect(
     workspacesResponse.ok(),
-    `GET /api/timeline/machines/${deviceId}/workspaces returned ${workspacesResponse.status()} ` +
-      `— launch picker is broken for the browser/iOS auth surface`,
+    `GET /api/timeline/machines/${deviceId}/workspaces returned ${workspacesResponse.status()}: ` +
+      `launch picker is broken for the browser/iOS auth surface`,
+  ).toBe(true);
+  expect(
+    modelsResponse.ok(),
+    `GET /api/timeline/machines/${deviceId}/models returned ${modelsResponse.status()}: ` +
+      `model picker is broken for the browser/iOS auth surface`,
   ).toBe(true);
 
   const body = await workspacesResponse.json();
@@ -651,6 +669,14 @@ test("launch picker: workspaces load via browser-cookie surface", async ({
     deviceId,
   );
   expect(Array.isArray(body.workspaces), "workspaces should be an array").toBe(
+    true,
+  );
+
+  const modelsBody = await modelsResponse.json();
+  expect(modelsBody.device_id, "models response echoes the requested device_id").toBe(
+    deviceId,
+  );
+  expect(Array.isArray(modelsBody.providers), "providers should be an array").toBe(
     true,
   );
 
@@ -672,6 +698,72 @@ test("launch picker: workspaces load via browser-cookie surface", async ({
     ).toBe(true);
     previousScore = workspace.score;
   }
+});
+
+test("new session page (/timeline/new) loads cleanly without auth or API errors", async ({
+  context,
+  frontendBaseUrl,
+  apiBaseUrl,
+}) => {
+  test.setTimeout(25_000);
+
+  const page = await context.newPage();
+  const { consoleErrors, serverErrors } = attachErrorCollectors(
+    page,
+    frontendBaseUrl,
+    apiBaseUrl,
+  );
+
+  const machinesPromise = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/timeline/machines",
+    { timeout: 15_000 },
+  );
+
+  await page.goto("/timeline/new", { waitUntil: "domcontentloaded" });
+  await waitForLivePageReady(
+    page,
+    "new-session-not-ready",
+    "New session page (/timeline/new) never reached data-ready=true.",
+  );
+
+  const machinesResponse = await machinesPromise;
+  expect(
+    machinesResponse.ok(),
+    `GET /api/timeline/machines returned ${machinesResponse.status()} on /timeline/new`,
+  ).toBe(true);
+
+  // Wait briefly for follow-on /workspaces and /models calls if a machine was auto-selected.
+  await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+
+  const workspaceError = await page
+    .getByText("Couldn't load recent workspaces")
+    .isVisible()
+    .catch(() => false);
+  if (workspaceError) {
+    await failWithScreenshot(
+      page,
+      "new-session-workspaces-error",
+      "New session page rendered the workspace fetch error note.",
+    );
+  }
+
+  if (serverErrors.length > 0) {
+    await failWithScreenshot(
+      page,
+      "new-session-api-errors",
+      `API/asset errors on /timeline/new: ${serverErrors.join(", ")}`,
+    );
+  }
+
+  if (consoleErrors.length > 0) {
+    await failWithScreenshot(
+      page,
+      "new-session-console",
+      `JS errors on /timeline/new: ${consoleErrors.join(" | ")}`,
+    );
+  }
+
+  await page.close();
 });
 
 // ---------------------------------------------------------------------------
