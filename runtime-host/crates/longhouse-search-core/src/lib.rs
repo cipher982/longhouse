@@ -13,4 +13,5 @@ pub mod fts_structure;
 pub mod key;
 pub mod publish;
 pub mod ranking;
+pub mod recall;
 pub mod visibility;

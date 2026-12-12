@@ -623,3 +623,206 @@ def test_longhouse_runtime_phase3c_read_routes_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2.0)
+
+
+def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: Path):
+    """Verify Phase 3d in-process /api/agents/worklog/day and /api/agents/recall/context against Pydantic models."""
+    if not RUST_RUNTIME_BIN.exists():
+        pytest.skip(f"longhouse-runtime binary missing at {RUST_RUNTIME_BIN}")
+
+    import base64 as _b64
+    import hashlib as _hashlib
+    from uuid import UUID as _UUID
+    from zerg.services.worklog_day_export import WorklogDayExportResponse
+    from zerg.searchd.store import SearchStore, object_set_hash, open_search_database
+
+    live_db = tmp_path / "live_3d.db"
+    search_db = tmp_path / "search_3d.db"
+    objects_root = tmp_path / "objects-v2"
+    objects_root.mkdir()
+
+    eng = create_catalog_engine(live_db)
+    initialize_catalog_schema(eng)
+    now = datetime(2026, 6, 15, 16, 0, 0, tzinfo=UTC)
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S.000000")
+    sid = str(uuid4())
+    gid = str(uuid4())
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO sessions "
+                "(session_id, tenant_id, owner_id, provider, environment, machine_id, cwd, project, "
+                "user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sid, 'default', '1', 'claude', 'production', 'cinder', '/work/demo', 'demo', 1, :now, :now, 5, :now, :now)"
+            ),
+            {"sid": sid, "now": now_str},
+        )
+    eng.dispose()
+
+    # Seed search.db via Python SearchStore so Rust opens the exact real schema & data
+    sconn = open_search_database(search_db)
+    store = SearchStore(sconn)
+    ts_us = int(now.timestamp() * 1_000_000)
+    obj_id = _hashlib.sha256(b"phase3d-obj-1").hexdigest()
+    source_epoch = str(uuid4())
+    store.index_object(
+        session_id=sid,
+        generation_id=gid,
+        object_id=obj_id,
+        desired_revision="5",
+        provider="claude",
+        machine_id="cinder",
+        project="demo",
+        environment="production",
+        cwd="/work/demo",
+        git_repo="github.com/cipher982/longhouse",
+        opaque_source_id="src-3d",
+        source_epoch=source_epoch,
+        records=[
+            {
+                "event_id": "ev-u1",
+                "record_ordinal": 0,
+                "order_time_us": ts_us,
+                "source_position": 0,
+                "event_subordinal": 0,
+                "role": "user",
+                "interaction_kind": None,
+                "content_text": "Investigate why catalogd WAL checkpoint stalled",
+                "tool_name": None,
+                "tool_input_text": None,
+                "tool_output_text": None,
+                "tool_call_id": None,
+                "thread_id": None,
+                "branch_kind": "primary",
+            },
+            {
+                "event_id": "ev-a1",
+                "record_ordinal": 1,
+                "order_time_us": ts_us + 1_000_000,
+                "source_position": 100,
+                "event_subordinal": 0,
+                "role": "assistant",
+                "interaction_kind": None,
+                "content_text": "Found a long-running reader snapshot holding the WAL frame.",
+                "tool_name": None,
+                "tool_input_text": None,
+                "tool_output_text": None,
+                "tool_call_id": None,
+                "thread_id": None,
+                "branch_kind": "primary",
+            },
+        ],
+    )
+    store.publish_generation(
+        session_id=sid,
+        generation_id=gid,
+        owner_id="1",
+        desired_revision="5",
+        object_count=1,
+        object_set_hash=object_set_hash([obj_id]),
+        event_count=2,
+        device_id="cinder",
+        project="demo",
+        provider="claude",
+        environment="production",
+        cwd="/work/demo",
+        git_repo="github.com/cipher982/longhouse",
+        started_at=now.isoformat(),
+        hidden_from_default_timeline=False,
+        origin_kind=None,
+    )
+    sconn.close()
+
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            str(RUST_RUNTIME_BIN),
+            "--bind",
+            f"127.0.0.1:{port}",
+            "--database",
+            str(live_db),
+            "--search-database",
+            str(search_db),
+            "--objects-root",
+            str(objects_root),
+            "--auth-disabled",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10.0
+        with httpx.Client(base_url=base_url, timeout=2.0) as client:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"longhouse-runtime exited early: {proc.stderr.read()}")
+                try:
+                    if client.get("/api/readyz").status_code == 200:
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.02)
+
+            # 1. /api/agents/worklog/day validates strictly against WorklogDayExportResponse
+            wl = client.get("/api/agents/worklog/day?date=2026-06-15&timezone=America/New_York&include_test=1")
+            assert wl.status_code == 200, wl.text
+            wl_json = wl.json()
+            assert wl_json["events"][0]["timestamp"].endswith("Z")
+            assert wl_json["sessions"][0]["first_event_at"].endswith("Z")
+            assert wl_json["sessions"][0]["last_event_at"].endswith("Z")
+            assert wl_json["sessions"][0]["first_message_at"].endswith("Z")
+            assert wl_json["sessions"][0]["started_at"].endswith("Z")
+            parsed = WorklogDayExportResponse.model_validate(wl_json)
+            assert parsed.date == "2026-06-15"
+            assert parsed.timezone == "America/New_York"
+            assert parsed.source == "longhouse-worklog-search-v2"
+            assert parsed.stats.session_count == 1
+            assert parsed.stats.message_count == 2
+            assert parsed.stats.event_count == 2
+            assert parsed.sessions[0].id == sid
+            assert parsed.sessions[0].event_count == 2
+            assert parsed.sessions[0].message_count == 2
+            assert isinstance(parsed.projection_lag, bool)
+
+            # DST spring-forward skipped midnight (America/Santiago 2024-09-08) must return 200
+            dst_wl = client.get("/api/agents/worklog/day?date=2024-09-08&timezone=America/Santiago")
+            assert dst_wl.status_code == 200, dst_wl.text
+
+            # Bad timezone -> 400; bad date (or non-padded date) -> 422
+            assert client.get("/api/agents/worklog/day?date=2026-06-15&timezone=Not/A_Zone").status_code == 400
+            assert client.get("/api/agents/worklog/day?date=not-a-date").status_code == 422
+            assert client.get("/api/agents/worklog/day?date=2026-6-5").status_code == 422
+
+            # 2. /api/agents/recall/context with rr1_ ref (kind=1 start_order_time_us)
+            payload = bytes([1]) + _UUID(sid).bytes + _UUID(gid).bytes + ts_us.to_bytes(8, "big")
+            rr1_ref = "rr1_" + _b64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+
+            # Unknown query param -> 422 unknown_query_parameters
+            bad_q = client.get(f"/api/agents/recall/context?ref={rr1_ref}&bogus=1")
+            assert bad_q.status_code == 422
+            assert bad_q.json()["detail"]["code"] == "unknown_query_parameters"
+
+            # Bad ref -> 422 invalid_recall_ref
+            bad_ref = client.get("/api/agents/recall/context?ref=bad_token")
+            assert bad_ref.status_code == 422
+            assert bad_ref.json()["detail"]["code"] == "invalid_recall_ref"
+
+            # Valid ref -> 200 validating strictly against RecallContextResponse
+            from zerg.routers.agents_search import RecallContextResponse
+
+            ctx = client.get(f"/api/agents/recall/context?ref={rr1_ref}&before=1&after=1")
+            assert ctx.status_code == 200, ctx.text
+            cbody = ctx.json()
+            parsed_ctx = RecallContextResponse.model_validate(cbody)
+            assert parsed_ctx.ref == rr1_ref
+            assert parsed_ctx.session_id == sid
+            assert parsed_ctx.total_events == 2
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2.0)

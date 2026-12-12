@@ -15,6 +15,7 @@ mod catalog_backend;
 mod host_guard;
 mod routes_agents;
 mod routes_read;
+mod routes_search;
 mod search_backend;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
@@ -744,6 +745,14 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
         .route(
             "/api/agents/search/coverage",
             get(routes_agents::search_coverage_handler),
+        )
+        .route(
+            "/api/agents/recall/context",
+            get(routes_search::recall_context_handler),
+        )
+        .route(
+            "/api/agents/worklog/day",
+            get(routes_search::worklog_day_handler),
         )
         .route(
             "/api/agents/runtime/events/batch",
