@@ -615,7 +615,7 @@ run_hosted_browser_cookie_checks() {
     sessions_file=$(mktemp)
     machines_file=$(mktemp)
 
-    run_test test_http_header_json "Browser auth verify (RS256 cookie)" "$API_URL/api/auth/verify" "200" "$cookie_header"
+    run_test test_http_header_json "Browser auth verify (RS256 cookie)" "$API_URL/api/auth/verify" "204" "$cookie_header"
     run_test test_http_header_json "Browser users/me (RS256 cookie)" "$API_URL/api/users/me" "200" "$cookie_header" '.id != null'
     run_test test_http_header_json "Browser timeline sessions (RS256 cookie)" "$API_URL/api/timeline/sessions?limit=5" "200" "$cookie_header" '(.sessions | type == "array")' "$sessions_file"
     run_test test_http_header_json "Browser timeline summary (RS256 cookie)" "$API_URL/api/timeline/sessions/summary" "200" "$cookie_header" '(type == "object")'
