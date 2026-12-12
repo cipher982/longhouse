@@ -2138,3 +2138,231 @@ def test_rust_catalog_writer_inputs_attachments_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_storage_maint_parity(tmp_path: Path):
+    from sqlalchemy import text
+
+    base_db = tmp_path / "base_w8a.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    t0 = datetime(2026, 5, 1, 10, 0, 0, tzinfo=UTC)
+    t1 = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
+    t_old = datetime(2026, 4, 1, 12, 0, 0, tzinfo=UTC)
+    ts0 = t0.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    ts1 = t1.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+    ts_old = t_old.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S")
+
+    run_id = str(uuid4())
+    s_cur = str(uuid4())
+    s_leg = str(uuid4())
+    s_twin = str(uuid4())
+    gen_leg = str(uuid4())
+    gen_twin = str(uuid4())
+    obj_retired = str(uuid4())
+    env_leg = "1" * 64
+    env_twin = "2" * 64
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO legacy_migration_runs (run_id, legacy_high_watermark, expected_session_count, "
+                "state, commit_seq, created_at, updated_at) "
+                "VALUES (:rid, 500, 2, 'running', 1, :ts, :ts)"
+            ),
+            {"rid": run_id, "ts": ts1},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO legacy_migration_sessions (run_id, session_id, state, source_expected, "
+                "source_covered, source_missing, media_expected, media_covered, media_missing, "
+                "commit_seq, created_at, updated_at) "
+                "VALUES (:rid, :s1, 'verified', 3, 3, 0, 1, 1, 0, 1, :ts, :ts), "
+                "(:rid, :s2, 'pending', 2, 0, 2, 0, 0, 0, 1, :ts, :ts)"
+            ),
+            {"rid": run_id, "s1": s_cur, "s2": s_leg, "ts": ts1},
+        )
+        # Cursor session for activity repair
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, "
+                "started_at, ended_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sid, 't1', '1', 'm1', 'cursor', 'mac', :ts1, :ts1, :ts1, 1, :ts1, :ts1)"
+            ),
+            {"sid": s_cur, "ts1": ts1},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog (session_id, provider, environment, started_at, last_activity_at, updated_at) "
+                "VALUES (:sid, 'cursor', 'mac', :ts1, :ts1, :ts1)"
+            ),
+            {"sid": s_cur, "ts1": ts1},
+        )
+        # Legacy + native twin pair + retired render object
+        for sid, gen_id, rstate in [(s_leg, gen_leg, "ready"), (s_twin, gen_twin, "ready")]:
+            conn.execute(
+                text(
+                    "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, environment, "
+                    "provider_session_id, render_state, current_render_generation, "
+                    "started_at, ended_at, last_activity_at, commit_seq, created_at, updated_at) "
+                    "VALUES (:sid, 't1', '1', 'm1', 'claude', 'mac', 'ps-1', :rs, :gid, :ts1, :ts1, :ts1, 1, :ts1, :ts1)"
+                ),
+                {"sid": sid, "rs": rstate, "gid": gen_id, "ts1": ts1},
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO render_generations (generation_id, session_id, parser_revision, ordering_revision, "
+                    "source_chain_hash, state, object_count, event_count, commit_seq, created_at, updated_at) "
+                    "VALUES (:gid, :sid, 'p1', 'o1', :h, 'current', 1, 1, 1, :ts1, :ts1)"
+                ),
+                {"gid": gen_id, "sid": sid, "h": "d" * 64, "ts1": ts1},
+            )
+        conn.execute(
+            text(
+                "INSERT INTO raw_objects (envelope_id, tenant_id, machine_id, provider, opaque_source_id, "
+                "source_epoch, range_kind, range_start, range_end, record_count, record_hashes_hash, "
+                "session_id, provenance_kind, render_state, object_path, object_hash, payload_hash, compressed_hash, "
+                "compressed_size, uncompressed_size, commit_seq, sealed_at, created_at) "
+                "VALUES (:e1, 't1', 'm1', 'claude', 'src-1', 'ep-1', 'byte_offset', 0, 10, 1, :h1, :s1, 'legacy_jsonl', 'ready', 'raw/1', :h1, :h1, :h1, 10, 20, 1, :ts1, :ts1), "
+                "(:e2, 't1', 'm1', 'claude', 'src-2', 'ep-2', 'byte_offset', 0, 10, 1, :h2, :s2, 'native', 'ready', 'raw/2', :h2, :h2, :h2, 10, 20, 1, :ts1, :ts1)"
+            ),
+            {"e1": env_leg, "e2": env_twin, "h1": "a" * 64, "h2": "b" * 64, "s1": s_leg, "s2": s_twin, "ts1": ts1},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO render_objects (object_id, session_id, generation_id, source_envelope_id, "
+                "object_path, object_hash, payload_hash, compressed_size, "
+                "uncompressed_size, event_count, commit_seq, retired_at, retirement_revision, created_at) "
+                "VALUES (:oid, :sid, :gid, :env, 'render/old', :h, :h, 50, 100, 1, 1, :ts_old, 2, :ts_old)"
+            ),
+            {"oid": obj_retired, "sid": s_twin, "gid": str(uuid4()), "env": env_twin, "h": "c" * 64, "ts_old": ts_old},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8a.db"
+    rs_db = tmp_path / "rs_w8a.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8a.sock"
+    rs_sock = tmp_path / "rs_w8a.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8a-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8a-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                # 1. migration.run.summary.v2
+                py_r, rs_r = await call_both("migration.run.summary.v2", {"run_id": run_id})
+                assert rs_r == py_r and rs_r["summary"]["registered_session_count"] == 2
+
+                # 2. storage.cursor.activity.repair.v2 (dry_run then apply)
+                t_now = datetime(2026, 6, 2, 0, 0, 0, tzinfo=UTC)
+                py_r, rs_r = await call_both(
+                    "storage.cursor.activity.repair.v2",
+                    {
+                        "session_id": s_cur,
+                        "expected_started_at": t1.isoformat(),
+                        "source_started_at": t0.isoformat(),
+                        "expected_last_activity_at": t1.isoformat(),
+                        "source_last_activity_at": t0.isoformat(),
+                        "now": t_now.isoformat(),
+                        "dry_run": True,
+                    },
+                )
+                assert rs_r == py_r and rs_r["dry_run"] is True and rs_r["repaired"] is False
+
+                py_r, rs_r = await call_both(
+                    "storage.cursor.activity.repair.v2",
+                    {
+                        "session_id": s_cur,
+                        "expected_started_at": t1.isoformat(),
+                        "source_started_at": t0.isoformat(),
+                        "expected_last_activity_at": t1.isoformat(),
+                        "source_last_activity_at": t0.isoformat(),
+                        "now": t_now.isoformat(),
+                        "dry_run": False,
+                    },
+                )
+                assert rs_r == py_r and rs_r["repaired"] is True
+
+                # 3. storage.render.retired.reclaim.v2
+                py_r, rs_r = await call_both(
+                    "storage.render.retired.reclaim.v2",
+                    {
+                        "retired_before": t1.isoformat(),
+                        "limit": 100,
+                        "after_revision": None,
+                        "after_rowid": None,
+                    },
+                )
+                assert rs_r == py_r and rs_r["deleted_rows"] == 1
+
+                # 4. storage.session.legacy_twin.retire.v2
+                py_r, rs_r = await call_both(
+                    "storage.session.legacy_twin.retire.v2",
+                    {
+                        "session_id": s_leg,
+                        "twin_session_id": s_twin,
+                        "window_seconds": 60,
+                        "observed_at": t_now.isoformat(),
+                    },
+                )
+                assert rs_r == py_r and rs_r["changed"] is True
+
+                # 5. storage.session.relinked_legacy.reconcile.v2 (conflict check)
+                with pytest.raises(CatalogRemoteError) as py_exc:
+                    await py_client.call(
+                        "storage.session.relinked_legacy.reconcile.v2",
+                        {"session_id": s_twin, "observed_at": t_now.isoformat()},
+                    )
+                with pytest.raises(CatalogRemoteError) as rs_exc:
+                    await rs_client.call(
+                        "storage.session.relinked_legacy.reconcile.v2",
+                        {"session_id": s_twin, "observed_at": t_now.isoformat()},
+                    )
+                assert py_exc.value.code == rs_exc.value.code == "conflict"
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

@@ -25,6 +25,7 @@ use crate::dispatch_accounts::try_dispatch_accounts_request;
 use crate::dispatch_directed_prefs::try_dispatch_directed_prefs_request;
 use crate::dispatch_inputs::try_dispatch_inputs_request;
 use crate::dispatch_ops_admin::try_dispatch_ops_admin_request;
+use crate::dispatch_storage_maint::try_dispatch_storage_maint_request;
 use crate::dispatch_storage_writes::try_dispatch_storage_writes_request;
 use crate::dispatch_title_dep::try_dispatch_title_dep_request;
 use crate::store::{CatalogReadStore, StoreError};
@@ -308,6 +309,11 @@ pub async fn dispatch_writer_request(
     }
     if let Some(resp) =
         try_dispatch_inputs_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
+    {
+        return resp;
+    }
+    if let Some(resp) =
+        try_dispatch_storage_maint_request(Arc::clone(&ctx), &request, deadline_mono_ns).await
     {
         return resp;
     }

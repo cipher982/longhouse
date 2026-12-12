@@ -2283,7 +2283,8 @@
       "path": "server/tests_lite/test_rust_catalog_writer_parity.py",
       "providers": [
         "claude",
-        "codex"
+        "codex",
+        "cursor"
       ]
     },
     {
