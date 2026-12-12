@@ -16,6 +16,7 @@ mod host_guard;
 mod routes_agents;
 mod routes_read;
 mod routes_search;
+mod routes_storage;
 mod search_backend;
 
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
@@ -757,6 +758,30 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
         .route(
             "/api/agents/runtime/events/batch",
             post(routes_agents::runtime_events_batch_handler),
+        )
+        .route(
+            "/api/agents/storage/v2/capabilities",
+            get(routes_storage::storage_v2_capabilities_handler),
+        )
+        .route(
+            "/api/agents/storage/v2/sources/resume",
+            post(routes_storage::storage_v2_source_resume_handler),
+        )
+        .route(
+            "/api/agents/storage/v2/source-epochs/{source_epoch}/manifest",
+            get(routes_storage::storage_v2_source_epoch_manifest_handler),
+        )
+        .route(
+            "/api/agents/machine-presence/policy",
+            get(routes_storage::machine_presence_policy_handler),
+        )
+        .route(
+            "/api/agents/machine-presence",
+            post(routes_storage::machine_presence_update_handler),
+        )
+        .route(
+            "/api/agents/machine-sleeps",
+            post(routes_storage::machine_sleeps_handler),
         )
         .route("/_rust/metrics", get(metrics_handler))
         .fallback(proxy_fallback)

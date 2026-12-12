@@ -819,6 +819,84 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             assert parsed_ctx.ref == rr1_ref
             assert parsed_ctx.session_id == sid
             assert parsed_ctx.total_events == 2
+
+            # Phase 3e: storage-v2 capabilities, source resume, source-epoch manifest, machine-presence & sleeps
+            from zerg.routers.agents_machine_presence import (
+                MachinePresencePolicyResponse,
+                MachinePresenceResponse,
+                MachineSleepsResponse,
+            )
+
+            caps = client.get("/api/agents/storage/v2/capabilities?machine_id=cinder")
+            assert caps.status_code == 200, caps.text
+            cjson = caps.json()
+            assert cjson["protocol_version"] == 2
+            assert cjson["cutover"] is True
+            assert cjson["machine_id"] == "cinder"
+            assert cjson["ingest_path"] == "/api/agents/storage/v2/envelopes"
+            assert cjson["max_source_resume_sources"] == 64
+
+            # Source resume (unknown source -> 200 with found=False, extra field -> 422)
+            res = client.post(
+                "/api/agents/storage/v2/sources/resume",
+                headers={"X-Longhouse-Machine-Id": "cinder"},
+                json={"sources": [{"provider": "claude", "opaque_source_id": "/tmp/s1.jsonl", "range_kind": "byte_offset"}]},
+            )
+            assert res.status_code == 200, res.text
+            rjson = res.json()
+            assert rjson["v"] == 1
+            assert len(rjson["sources"]) == 1
+            assert (
+                client.post(
+                    "/api/agents/storage/v2/sources/resume",
+                    headers={"X-Longhouse-Machine-Id": "cinder"},
+                    json={"sources": [], "extra_bad": 1},
+                ).status_code
+                == 422
+            )
+
+            # Source epoch manifest: missing UUID -> 404 source_epoch_not_found; bad UUID -> 422
+            mf_miss = client.get(
+                f"/api/agents/storage/v2/source-epochs/{uuid4()}/manifest",
+                headers={"X-Longhouse-Machine-Id": "cinder"},
+            )
+            assert mf_miss.status_code == 404
+            assert mf_miss.json()["detail"]["code"] == "source_epoch_not_found"
+            assert (
+                client.get(
+                    "/api/agents/storage/v2/source-epochs/not-a-uuid/manifest",
+                    headers={"X-Longhouse-Machine-Id": "cinder"},
+                ).status_code
+                == 422
+            )
+
+            # Machine presence policy + update (idle_seconds=360 buckets to idle_5m)
+            pol = client.get("/api/agents/machine-presence/policy")
+            assert pol.status_code == 200, pol.text
+            p_pol = MachinePresencePolicyResponse.model_validate(pol.json())
+            assert p_pol.enabled is True
+            assert p_pol.min_interval_seconds == 60
+
+            upd = client.post(
+                "/api/agents/machine-presence",
+                headers={"X-Longhouse-Machine-Id": "cinder"},
+                json={"state": "active", "source": "macos_iokit", "idle_seconds": 360},
+            )
+            assert upd.status_code == 200, upd.text
+            p_upd = MachinePresenceResponse.model_validate(upd.json())
+            assert p_upd.device_id == "cinder"
+            assert p_upd.state == "idle_5m"
+            assert p_upd.idle_seconds == 300
+
+            # Machine sleeps
+            slp = client.post(
+                "/api/agents/machine-sleeps",
+                headers={"X-Longhouse-Machine-Id": "cinder"},
+                json={"sleeps": [{"slept_at": "2026-06-15T10:00:00Z", "woke_at": "2026-06-15T11:00:00Z"}]},
+            )
+            assert slp.status_code == 200, slp.text
+            p_slp = MachineSleepsResponse.model_validate(slp.json())
+            assert p_slp.recorded == 1
     finally:
         proc.terminate()
         try:
