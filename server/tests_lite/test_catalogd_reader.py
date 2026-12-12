@@ -282,6 +282,19 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "session.shadow_state.health.v2": {
             "owner_id": 42,
         },
+        "session.subagents.list.v2": {
+            "session_id": str(session.session_id),
+            "owner_id": "42",
+            "limit": 50,
+        },
+        "session.console.turn.current.v2": {
+            "session_id": str(session.session_id),
+            "owner_id": 42,
+        },
+        "session.input.activity.read.v2": {
+            "session_id": str(session.session_id),
+            "owner_id": 42,
+        },
     }
 
 

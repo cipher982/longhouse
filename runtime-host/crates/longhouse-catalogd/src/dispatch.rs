@@ -122,6 +122,13 @@ pub fn dispatch_reader_request(
     ) {
         return resp;
     }
+    if let Some(resp) = crate::dispatch_session_views::try_dispatch_session_views_read(
+        store,
+        request,
+        deadline_mono_ns,
+    ) {
+        return resp;
+    }
 
     let result = match method {
         "session.input.queued.list.v2" => {

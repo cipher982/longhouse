@@ -87,5 +87,9 @@ READER_METHODS = frozenset(
         "session.shadow_state.read.v2",
         "session.shadow_state.read.batch.v2",
         "session.shadow_state.health.v2",
+        # Hot subagent, current console turn & input activity reads
+        "session.subagents.list.v2",
+        "session.console.turn.current.v2",
+        "session.input.activity.read.v2",
     }
 )

@@ -15,6 +15,7 @@ pub mod models;
 pub mod paging;
 pub mod provider_facts;
 pub mod schema_fence;
+pub mod session_views;
 pub mod time;
 pub mod title;
 pub mod validation;
@@ -45,7 +46,7 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (62 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (65 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.device.validate.v2",
@@ -66,8 +67,10 @@ pub const READER_METHODS: &[&str] = &[
     "render.shadow.summary.v2",
     "session.active.list.v2",
     "session.alias.resolve.v2",
+    "session.console.turn.current.v2",
     "session.console.turn.starting_for_device.v2",
     "session.continuation.lookup.v2",
+    "session.input.activity.read.v2",
     "session.input.queued.list.v2",
     "session.input.receipt.read.v2",
     "session.input.recent.list.v2",
@@ -80,6 +83,7 @@ pub const READER_METHODS: &[&str] = &[
     "session.shadow_state.health.v2",
     "session.shadow_state.read.batch.v2",
     "session.shadow_state.read.v2",
+    "session.subagents.list.v2",
     "storage.churn.health.v2",
     "storage.health.v2",
     "storage.media.exists.batch.v2",
@@ -153,7 +157,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 62);
+        assert_eq!(READER_METHODS.len(), 65);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

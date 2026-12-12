@@ -4454,3 +4454,496 @@ def test_rust_catalog_writer_session_facts_w8ja_parity(tmp_path: Path) -> None:
             rs_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             rs_proc.kill()
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_session_views_w8jb_parity(tmp_path: Path):
+    """Cross-language golden parity for Slice 2b-W8j-b (6 RPCs):
+    - session.input.activity.read.v2
+    - session.console.turn.current.v2
+    - session.subagents.list.v2
+    - session.input.claim.v2
+    - session.launch.local.resume.v2
+    - session.repair.codex_launch_visibility.v2
+    """
+    import json
+    import uuid
+
+    from sqlalchemy import text
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    t_past = (now - timedelta(seconds=30)).strftime("%Y-%m-%d %H:%M:%S")
+    t_future = (now + timedelta(minutes=10)).strftime("%Y-%m-%d %H:%M:%S")
+    t_start_iso = now.isoformat()
+    t_exp_iso = (now + timedelta(minutes=5)).isoformat()
+
+    sid_helm = str(uuid.uuid4())
+    th_helm = str(uuid.uuid4())
+    run_helm = str(uuid.uuid4())
+    rcpt_helm = str(uuid.uuid4())
+
+    sid_console = str(uuid.uuid4())
+    th_console = str(uuid.uuid4())
+    turn_console = str(uuid.uuid4())
+    rcpt_console = str(uuid.uuid4())
+
+    sid_parent = str(uuid.uuid4())
+    sid_child = str(uuid.uuid4())
+
+    sid_resume = str(uuid.uuid4())
+    th_resume = str(uuid.uuid4())
+    run_resume_old = str(uuid.uuid4())
+
+    sid_codex = str(uuid.uuid4())
+    th_codex = str(uuid.uuid4())
+    run_codex = str(uuid.uuid4())
+
+    base_db = tmp_path / "base_w8jb.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text("INSERT INTO users (id, email, is_active, role, created_at) VALUES (1, 'owner@test.local', 1, 'ADMIN', :t)"),
+            {"t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-w8jb', 1, 'dev-1', 'h-w8jb', :t)"
+            ),
+            {"t": t_past},
+        )
+        # 1. Helm session (idle + owned control -> quiescent + claimable)
+        conn.execute(
+            text(
+                "INSERT INTO live_sessions (session_id, owner_id, provider, device_id, machine_id, state, started_at, last_seen_at, updated_at) "
+                "VALUES (:s, '1', 'claude', 'dev-1', 'dev-1', 'active', :t, :t, :t)"
+            ),
+            {"s": sid_helm, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, primary_thread_id, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'claude', 'mac', 'zerg', 'dev-1', '/tmp/w', :th, 0, 0, :t, :t, :t)"
+            ),
+            {"s": sid_helm, "th": th_helm, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, branch_kind, created_at, updated_at) "
+                "VALUES (:th, :s, 'claude', 1, 'dev-1', '/tmp/w', 'root', :t, :t)"
+            ),
+            {"th": th_helm, "s": sid_helm, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_runs (id, thread_id, provider, host_id, cwd, launch_origin, started_at) "
+                "VALUES (:r, :th, 'claude', 'dev-1', '/tmp/w', 'longhouse_spawned', :t)"
+            ),
+            {"r": run_helm, "th": th_helm, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_connections "
+                "(id, run_id, control_plane, acquisition_kind, state, device_id, adapter_connection_id, lease_generation, "
+                "can_send_input, can_interrupt, can_terminate, can_tail_output, can_resume, "
+                "control_source, control_state, control_lease_ttl_ms, control_terminal_attached, control_granted_ops_json, control_observed_at, control_valid_until, "
+                "acquired_at, last_health_at) "
+                "VALUES (1, :r, 'claude_channel_bridge', 'spawned_control', 'attached', 'dev-1', 'ac-1', 'gen-1', "
+                "1, 1, 1, 1, 1, 'claude_channel', 'attached', 600000, 1, :ops, :t, :tf, :t, :t)"
+            ),
+            {"r": run_helm, "t": t_past, "tf": t_future, "ops": json.dumps(["interrupt", "send_input", "terminate"])},
+        )
+        act_sources_helm = json.dumps(
+            {
+                "hook": {
+                    "kind": "idle",
+                    "raw_kind": "idle",
+                    "observed_at": t_start_iso,
+                    "valid_until": t_exp_iso,
+                    "source_epoch": run_helm,
+                    "received_at": t_start_iso,
+                    "value": {
+                        "authority_class": "provider_runtime",
+                        "provider": "claude",
+                        "session_id": sid_helm,
+                        "run_id": run_helm,
+                        "kind": "idle",
+                        "raw_kind": "idle",
+                        "source": "hook",
+                        "observed_at": t_start_iso,
+                        "valid_until": t_exp_iso,
+                    },
+                }
+            }
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_state "
+                "(session_id, updated_commit_seq, activity_kind, activity_raw_kind, activity_run_id, "
+                "activity_observed_at, activity_valid_until, activity_sources_json, updated_at) "
+                "VALUES (:s, 0, 'idle', 'idle', :r, :t, :tf, :src, :t)"
+            ),
+            {"s": sid_helm, "r": run_helm, "t": t_past, "tf": t_future, "src": act_sources_helm},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, provider, device_id, text, intent, status, client_request_id, origin, created_at, updated_at) "
+                "VALUES (:rid, 1, :s, 'claude', 'dev-1', 'hello helm', 'auto', 'queued', 'cr-helm-1', 'user', :t, :t)"
+            ),
+            {"rid": rcpt_helm, "s": sid_helm, "t": t_past},
+        )
+
+        # 2. Console session with active turn
+        conn.execute(
+            text(
+                "INSERT INTO live_sessions (session_id, owner_id, provider, device_id, machine_id, state, started_at, last_seen_at, updated_at) "
+                "VALUES (:s, '1', 'claude', 'dev-1', 'dev-1', 'active', :t, :t, :t)"
+            ),
+            {"s": sid_console, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, primary_thread_id, origin_kind, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'claude', 'mac', 'zerg', 'dev-1', '/tmp/c', :th, 'console', 0, 0, :t, :t, :t)"
+            ),
+            {"s": sid_console, "th": th_console, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, branch_kind, created_at, updated_at) "
+                "VALUES (:th, :s, 'claude', 1, 'dev-1', '/tmp/c', 'root', :t, :t)"
+            ),
+            {"th": th_console, "s": sid_console, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, provider, device_id, text, intent, status, client_request_id, origin, created_at, updated_at) "
+                "VALUES (:rid, 1, :s, 'claude', 'dev-1', 'run console', 'auto', 'delivering', 'cr-con-1', 'user', :t, :t)"
+            ),
+            {"rid": rcpt_console, "s": sid_console, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_console_turns "
+                "(id, session_id, thread_id, receipt_id, state, provider, device_id, cwd, model, created_at, updated_at) "
+                "VALUES (:tid, :s, :th, :rid, 'active', 'claude', 'dev-1', '/tmp/c', 'claude-opus-4-6', :t, :t)"
+            ),
+            {"tid": turn_console, "s": sid_console, "th": th_console, "rid": rcpt_console, "t": t_past},
+        )
+
+        # 3. Subagent parent + child + provider facts
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, provider_session_id, "
+                "environment, project, cwd, started_at, last_activity_at, commit_seq, created_at, updated_at) "
+                "VALUES (:sp, 't1', '1', 'dev-1', 'claude', 'native-parent', 'mac', 'zerg', '/tmp/p', :t, :t, 1, :t, :t)"
+            ),
+            {"sp": sid_parent, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO sessions (session_id, tenant_id, owner_id, machine_id, provider, provider_session_id, "
+                "environment, project, cwd, is_subagent, subagent_parent_session_id, subagent_parent_tool_call_id, "
+                "user_messages, assistant_messages, tool_calls, summary_title, started_at, last_activity_at, ended_at, "
+                "commit_seq, created_at, updated_at) "
+                "VALUES (:sc, 't1', '1', 'dev-1', 'claude', 'agent-c1', 'mac', 'zerg', '/tmp/p', 1, :sp, 'tool-1', "
+                "1, 2, 3, 'Child Title', :t, :t, :t, 1, :t, :t)"
+            ),
+            {"sc": sid_child, "sp": sid_parent, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO session_provider_facts (session_id, kind, source_epoch, source_position, at, payload_json, commit_seq, created_at) "
+                "VALUES (:sc, 'step.usage', 'ep1', 1, :t, :p1, 1, :t), "
+                "(:sc, 'turn.duration', 'ep1', 2, :t, :p2, 1, :t), "
+                "(:sp, 'delegation.spawn', 'ep1', 1, :t, :p3, 1, :t)"
+            ),
+            {
+                "sc": sid_child,
+                "sp": sid_parent,
+                "t": t_past,
+                "p1": json.dumps({"input_tokens": 100, "output_tokens": 50, "model": "claude-opus-4-6"}),
+                "p2": json.dumps({"duration_ms": 1250}),
+                "p3": json.dumps(
+                    {
+                        "children": [
+                            {
+                                "provider_session_id": "c1",
+                                "parent_tool_call_id": "tool-1",
+                                "metadata": {"agent_type": "Explore", "description": "Check repo"},
+                            }
+                        ]
+                    }
+                ),
+            },
+        )
+
+        # 4. Ended managed local launch ready to resume
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, primary_thread_id, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'claude', 'mac', 'zerg', 'dev-1', '/tmp/r', :th, 0, 0, :t, :t, :t)"
+            ),
+            {"s": sid_resume, "th": th_resume, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, branch_kind, created_at, updated_at) "
+                "VALUES (:th, :s, 'claude', 1, 'dev-1', '/tmp/r', 'root', :t, :t)"
+            ),
+            {"th": th_resume, "s": sid_resume, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_thread_aliases (thread_id, provider, alias_kind, alias_value, first_seen_at, last_seen_at) "
+                "VALUES (:th, 'claude', 'provider_session_id', 'prov-thread-r1', :t, :t)"
+            ),
+            {"th": th_resume, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_runs (id, thread_id, provider, host_id, cwd, launch_origin, started_at, ended_at, exit_status) "
+                "VALUES (:r, :th, 'claude', 'dev-1', '/tmp/r', 'longhouse_spawned', :t, :t, 'completed')"
+            ),
+            {"r": run_resume_old, "th": th_resume, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_launch_attempts "
+                "(session_id, thread_id, run_id, provider, host_id, owner_id, execution_lifetime, "
+                "client_request_id, command_id, state, expires_at, created_at, updated_at) "
+                "VALUES (:s, :th, :r, 'claude', 'dev-1', 1, 'live_control', 'orig-req', 'cmd-orig', 'adopted', :tf, :t, :t)"
+            ),
+            {"s": sid_resume, "th": th_resume, "r": run_resume_old, "t": t_past, "tf": t_future},
+        )
+
+        # 5. Sticky-hidden legacy Codex Helm session eligible for visibility repair
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, project, device_id, cwd, primary_thread_id, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'codex', 'production', 'zerg', 'dev-1', '/tmp/x', :th, 1, 0, :t, :t, :t)"
+            ),
+            {"s": sid_codex, "th": th_codex, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_timeline_cards "
+                "(session_id, provider, environment, project, device_id, cwd, parser_revision, "
+                "hidden_from_default_timeline, user_hidden_from_timeline, started_at, last_activity_at, updated_at) "
+                "VALUES (:s, 'codex', 'production', 'zerg', 'dev-1', '/tmp/x', 'v1', 1, 0, :t, :t, :t)"
+            ),
+            {"s": sid_codex, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, branch_kind, hidden_from_default_timeline, created_at, updated_at) "
+                "VALUES (:th, :s, 'codex', 1, 'dev-1', '/tmp/x', 'root', 1, :t, :t)"
+            ),
+            {"th": th_codex, "s": sid_codex, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_runs (id, thread_id, provider, host_id, cwd, launch_origin, started_at) "
+                "VALUES (:r, :th, 'codex', 'dev-1', '/tmp/x', 'longhouse_spawned', :t)"
+            ),
+            {"r": run_codex, "th": th_codex, "t": t_past},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_connections "
+                "(id, run_id, control_plane, acquisition_kind, state, device_id, adapter_connection_id, lease_generation, "
+                "can_send_input, can_interrupt, can_terminate, can_tail_output, can_resume, "
+                "control_source, control_state, control_lease_ttl_ms, control_terminal_attached, control_granted_ops_json, control_observed_at, control_valid_until, "
+                "acquired_at, last_health_at) "
+                "VALUES (2, :r, 'codex_app_server', 'spawned_control', 'attached', 'dev-1', 'ac-2', 'gen-2', "
+                "1, 1, 1, 1, 1, 'codex_app_server', 'attached', 600000, 1, :ops, :t, :tf, :t, :t)"
+            ),
+            {"r": run_codex, "t": t_past, "tf": t_future, "ops": json.dumps(["interrupt", "send_input", "terminate"])},
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8jb.db"
+    rs_db = tmp_path / "rs_w8jb.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8jb.sock"
+    rs_sock = tmp_path / "rs_w8jb.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8jb-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8jb-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_ts(d: dict) -> dict:
+                    out = dict(d)
+                    out.pop("observed_at", None)
+                    if isinstance(out.get("receipt"), dict):
+                        out["receipt"] = {k: v for k, v in out["receipt"].items() if k != "updated_at"}
+                    return out
+
+                # 1. session.input.activity.read.v2
+                py_a, rs_a = await call_both(
+                    "session.input.activity.read.v2",
+                    {"session_id": sid_helm, "owner_id": 1},
+                )
+                assert strip_ts(py_a) == strip_ts(rs_a)
+                assert rs_a["found"] is True and rs_a["activity_state"] == "quiescent"
+
+                py_am, rs_am = await call_both(
+                    "session.input.activity.read.v2",
+                    {"session_id": sid_helm, "owner_id": 99},
+                )
+                assert strip_ts(py_am) == strip_ts(rs_am)
+                assert rs_am["found"] is False
+
+                # 2. session.console.turn.current.v2
+                py_ct, rs_ct = await call_both(
+                    "session.console.turn.current.v2",
+                    {"session_id": sid_console, "owner_id": 1},
+                )
+                assert py_ct == rs_ct
+                assert rs_ct["found"] is True and rs_ct["turn"]["turn_id"] == turn_console
+
+                # 3. session.subagents.list.v2
+                py_sub, rs_sub = await call_both(
+                    "session.subagents.list.v2",
+                    {"session_id": sid_parent, "owner_id": "1", "limit": 50},
+                )
+                assert py_sub == rs_sub
+                assert rs_sub["found"] is True and len(rs_sub["children"]) == 1
+                assert rs_sub["children"][0]["total_tokens"] == 150
+                assert rs_sub["children"][0]["duration_ms"] == 1250
+                assert rs_sub["children"][0]["context_window"] == 1_000_000
+                assert len(rs_sub["child_references"]) == 1
+
+                # 4. session.input.claim.v2 (claim + exact replay + queue empty)
+                py_c1, rs_c1 = await call_both(
+                    "session.input.claim.v2",
+                    {"session_id": sid_helm, "delivery_request_id": "deliv-1"},
+                )
+                assert strip_ts(py_c1) == strip_ts(rs_c1)
+                assert rs_c1["claimed"] is True and rs_c1["exact_replay"] is False, f"unexpected: {rs_c1}"
+
+                py_c2, rs_c2 = await call_both(
+                    "session.input.claim.v2",
+                    {"session_id": sid_helm, "delivery_request_id": "deliv-1"},
+                )
+                assert strip_ts(py_c2) == strip_ts(rs_c2)
+                assert rs_c2["claimed"] is True and rs_c2["exact_replay"] is True
+
+                py_c3, rs_c3 = await call_both(
+                    "session.input.claim.v2",
+                    {"session_id": sid_helm, "delivery_request_id": "deliv-2"},
+                )
+                assert py_c3 == rs_c3
+                assert rs_c3["claimed"] is False and rs_c3["reason"] == "queue_empty"
+
+                # 5. session.launch.local.resume.v2 (create + exact replay)
+                attempt_id = str(uuid.uuid4())
+                resume_params = {
+                    "resume": {
+                        "owner_id": 1,
+                        "session_id": sid_resume,
+                        "provider": "claude",
+                        "provider_thread_id": "prov-thread-r1",
+                        "device_id": "dev-1",
+                        "cwd": "/tmp/r",
+                        "launch_actor": "human_shell",
+                        "launch_surface": "terminal",
+                        "environment": "mac",
+                        "origin_kind": None,
+                        "hidden_from_default_timeline": 0,
+                        "resume_attempt_id": attempt_id,
+                        "started_at": t_start_iso,
+                        "expires_at": t_exp_iso,
+                    }
+                }
+                py_res1, rs_res1 = await call_both("session.launch.local.resume.v2", resume_params)
+                assert py_res1 == rs_res1
+                assert rs_res1["created"] is True and rs_res1["exact_replay"] is False
+
+                py_res2, rs_res2 = await call_both("session.launch.local.resume.v2", resume_params)
+                assert py_res2 == rs_res2
+                assert rs_res2["created"] is False and rs_res2["exact_replay"] is True
+
+                # 6. session.repair.codex_launch_visibility.v2 (dry_run -> bad fp -> apply -> re-check)
+                py_d1, rs_d1 = await call_both(
+                    "session.repair.codex_launch_visibility.v2",
+                    {"session_id": sid_codex, "dry_run": True, "expected_fingerprint": None},
+                )
+                assert py_d1 == rs_d1
+                assert rs_d1["eligible"] is True and rs_d1["applied"] is False
+                fp = rs_d1["expected_fingerprint"]
+
+                py_bad, rs_bad = await call_both(
+                    "session.repair.codex_launch_visibility.v2",
+                    {"session_id": sid_codex, "dry_run": False, "expected_fingerprint": "0" * 64},
+                )
+                assert py_bad == rs_bad
+                assert rs_bad["eligible"] is False and rs_bad["refusals"] == ["compare_and_set_failed"]
+
+                py_app, rs_app = await call_both(
+                    "session.repair.codex_launch_visibility.v2",
+                    {"session_id": sid_codex, "dry_run": False, "expected_fingerprint": fp},
+                )
+                assert py_app == rs_app
+                assert rs_app["applied"] is True and rs_app["eligible"] is True
+
+                py_d2, rs_d2 = await call_both(
+                    "session.repair.codex_launch_visibility.v2",
+                    {"session_id": sid_codex, "dry_run": True, "expected_fingerprint": None},
+                )
+                assert py_d2 == rs_d2
+                assert rs_d2["eligible"] is False
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
