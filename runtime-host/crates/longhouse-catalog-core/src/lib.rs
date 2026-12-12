@@ -36,7 +36,7 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (37 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (43 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.owner.get.v2",
@@ -52,6 +52,10 @@ pub const READER_METHODS: &[&str] = &[
     "session.active.list.v2",
     "session.alias.resolve.v2",
     "session.input.queued.list.v2",
+    "session.prefix.resolve.v2",
+    "session.provider_facts.list.v2",
+    "session.provider_recency.list.v2",
+    "session.provider_versions.summary.v2",
     "storage.churn.health.v2",
     "storage.media.exists.batch.v2",
     "storage.media.read.v2",
@@ -67,10 +71,12 @@ pub const READER_METHODS: &[&str] = &[
     "storage.session.raw_neighborhood.v2",
     "storage.session.rebuild_inputs.page.v2",
     "storage.session.rebuild_inputs.v2",
+    "storage.session.render_manifest.v2",
     "storage.session.render_objects.ids.v2",
     "storage.session.render_objects.list.v2",
     "storage.session.render_objects.read.v2",
     "storage.session.title.candidates.v2",
+    "storage.session.turn_index.v2",
     "storage.source_epoch.manifest.v2",
     "storage.source_epoch.precheck.v2",
     "storage.source_resume.read.v2",
@@ -119,7 +125,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 37);
+        assert_eq!(READER_METHODS.len(), 43);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

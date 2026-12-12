@@ -57,5 +57,12 @@ READER_METHODS = frozenset(
         "session.alias.resolve.v2",
         "storage.session.canary.lookup.v2",
         "storage.session.raw_neighborhood.v2",
+        # Hot transcript-page & provider-metadata reads
+        "storage.session.render_manifest.v2",
+        "storage.session.turn_index.v2",
+        "session.prefix.resolve.v2",
+        "session.provider_facts.list.v2",
+        "session.provider_recency.list.v2",
+        "session.provider_versions.summary.v2",
     }
 )

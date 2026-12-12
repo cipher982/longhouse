@@ -198,6 +198,20 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "session.alias.resolve.v2": {"owner_id": 42, "provider_session_id": "prov-sess-1"},
         "storage.session.canary.lookup.v2": {"observed_at": now_iso, "max_age_seconds": 300},
         "storage.session.raw_neighborhood.v2": {"session_id": session_id, "owner_id": "42", "envelope_id": dummy_hash},
+        "storage.session.render_manifest.v2": {
+            "session_id": session_id,
+            "owner_id": "42",
+            "generation_id": str(session.generation_id),
+            "anchor": "tail",
+            "after_order_key": None,
+            "before_order_key": None,
+            "limit": 50,
+        },
+        "storage.session.turn_index.v2": {"session_id": session_id, "owner_id": "42"},
+        "session.prefix.resolve.v2": {"owner_id": 42, "prefix": session_id[:8]},
+        "session.provider_facts.list.v2": {"session_id": session_id},
+        "session.provider_recency.list.v2": {"owner_id": 42, "days_back": 30},
+        "session.provider_versions.summary.v2": {"owner_id": 42, "days_back": 30},
     }
 
 

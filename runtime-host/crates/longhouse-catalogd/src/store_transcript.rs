@@ -1,0 +1,593 @@
+//! Hot interactive transcript-page and provider-metadata read methods (Phase 2b Cut 3: methods 38-43).
+
+use chrono::{Duration, Utc};
+use longhouse_catalog_core::paging::{select_turn_index_objects, TurnIndexOutlineRow};
+use longhouse_catalog_core::time::{
+    encode_sqlite_datetime, format_python_utc_iso, format_sqlite_naive_utc,
+};
+use longhouse_catalog_core::validation::{RenderObjectCursor, RenderOrderKey};
+use rusqlite::{params, params_from_iter, OptionalExtension, ToSql};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+
+use crate::dto::{
+    render_generation_dto, render_object_manifest_dto, RENDER_GENERATION_SELECT_COLS,
+    RENDER_OBJECT_SELECT_COLS,
+};
+use crate::store::{CatalogReadStore, StoreError};
+
+impl CatalogReadStore {
+    // -------------------------------------------------------------------------
+    // 38. storage.session.render_manifest.v2
+    // -------------------------------------------------------------------------
+    #[allow(clippy::too_many_arguments)]
+    pub fn read_storage_session_render_manifest(
+        &self,
+        session_id: &str,
+        owner_id: &str,
+        generation_id: Option<&str>,
+        anchor: &str,
+        after_order_key: Option<&RenderOrderKey>,
+        before_order_key: Option<&RenderOrderKey>,
+        limit: i64,
+        object_cursor: Option<&RenderObjectCursor>,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at_iso = format_python_utc_iso(Utc::now());
+        self.with_snapshot(deadline, |conn| {
+            let deleted: Option<i64> = conn
+                .query_row(
+                    "SELECT deletion_revision FROM session_tombstones WHERE session_id = ?1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let session_row: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT current_render_generation FROM sessions \
+                     WHERE session_id = ?1 AND owner_id = ?2",
+                    params![session_id, owner_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let current_generation: Option<String> = session_row.as_ref().and_then(|g| g.clone());
+            let requested_generation: Option<String> = match generation_id {
+                Some(g) => Some(g.to_string()),
+                None => current_generation.clone(),
+            };
+            let stale_generation =
+                generation_id.is_some() && requested_generation != current_generation;
+
+            let mut generation_dto: Option<Value> = None;
+            let mut abandoned_events: Option<i64> = None;
+            let mut objects: Vec<Value> = Vec::new();
+
+            if deleted.is_none() && !stale_generation {
+                if let Some(ref req_gen) = requested_generation {
+                    let gen_sql = format!(
+                        "SELECT {RENDER_GENERATION_SELECT_COLS} FROM render_generations \
+                         WHERE generation_id = ?1"
+                    );
+                    generation_dto = conn
+                        .query_row(&gen_sql, [req_gen], render_generation_dto)
+                        .optional()?;
+
+                    if object_cursor.is_none() {
+                        let (total_rows, non_null_abandoned, sum_abandoned): (i64, i64, i64) = conn
+                            .query_row(
+                                "SELECT COUNT(*), COUNT(abandoned_events), COALESCE(SUM(abandoned_events), 0) \
+                                 FROM render_objects \
+                                 WHERE generation_id = ?1 AND retired_at IS NULL AND event_count > 0",
+                                [req_gen],
+                                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                            )?;
+                        if total_rows == non_null_abandoned {
+                            abandoned_events = Some(sum_abandoned);
+                        }
+                    }
+
+                    let mut sql = format!(
+                        "SELECT {RENDER_OBJECT_SELECT_COLS} FROM render_objects \
+                         WHERE generation_id = ?1 AND retired_at IS NULL AND event_count > 0"
+                    );
+                    let mut binds: Vec<rusqlite::types::Value> =
+                        vec![rusqlite::types::Value::Text(req_gen.clone())];
+
+                    if let Some(after) = after_order_key {
+                        let base = binds.len() + 1;
+                        sql.push_str(&format!(
+                            " AND (last_order_time_us, last_machine_id, last_provider, \
+                                   last_opaque_source_id, last_source_epoch, \
+                                   last_source_position, last_event_subordinal) \
+                                  > (?{b0}, ?{b1}, ?{b2}, ?{b3}, ?{b4}, ?{b5}, ?{b6})",
+                            b0 = base,
+                            b1 = base + 1,
+                            b2 = base + 2,
+                            b3 = base + 3,
+                            b4 = base + 4,
+                            b5 = base + 5,
+                            b6 = base + 6,
+                        ));
+                        push_order_key(&mut binds, after);
+                    }
+                    if let Some(before) = before_order_key {
+                        let base = binds.len() + 1;
+                        sql.push_str(&format!(
+                            " AND (first_order_time_us, first_machine_id, first_provider, \
+                                   first_opaque_source_id, first_source_epoch, \
+                                   first_source_position, first_event_subordinal) \
+                                  < (?{b0}, ?{b1}, ?{b2}, ?{b3}, ?{b4}, ?{b5}, ?{b6})",
+                            b0 = base,
+                            b1 = base + 1,
+                            b2 = base + 2,
+                            b3 = base + 3,
+                            b4 = base + 4,
+                            b5 = base + 5,
+                            b6 = base + 6,
+                        ));
+                        push_order_key(&mut binds, before);
+                    }
+                    if let Some(cur) = object_cursor {
+                        let base = binds.len() + 1;
+                        let (edge, op) = if anchor == "tail" {
+                            ("last", "<")
+                        } else {
+                            ("first", ">")
+                        };
+                        sql.push_str(&format!(
+                            " AND ({e}_order_time_us, {e}_machine_id, {e}_provider, \
+                                   {e}_opaque_source_id, {e}_source_epoch, \
+                                   {e}_source_position, {e}_event_subordinal, object_id) \
+                                  {op} (?{b0}, ?{b1}, ?{b2}, ?{b3}, ?{b4}, ?{b5}, ?{b6}, ?{b7})",
+                            e = edge,
+                            op = op,
+                            b0 = base,
+                            b1 = base + 1,
+                            b2 = base + 2,
+                            b3 = base + 3,
+                            b4 = base + 4,
+                            b5 = base + 5,
+                            b6 = base + 6,
+                            b7 = base + 7,
+                        ));
+                        push_order_key(&mut binds, &cur.key);
+                        binds.push(rusqlite::types::Value::Text(cur.object_id.clone()));
+                    }
+
+                    let limit_idx = binds.len() + 1;
+                    binds.push(rusqlite::types::Value::Integer(limit + 1));
+                    if anchor == "tail" {
+                        sql.push_str(&format!(
+                            " ORDER BY last_order_time_us DESC, last_machine_id DESC, \
+                                       last_provider DESC, last_opaque_source_id DESC, \
+                                       last_source_epoch DESC, last_source_position DESC, \
+                                       last_event_subordinal DESC, object_id DESC \
+                              LIMIT ?{limit_idx}"
+                        ));
+                    } else {
+                        sql.push_str(&format!(
+                            " ORDER BY first_order_time_us ASC, first_machine_id ASC, \
+                                       first_provider ASC, first_opaque_source_id ASC, \
+                                       first_source_epoch ASC, first_source_position ASC, \
+                                       first_event_subordinal ASC, object_id ASC \
+                              LIMIT ?{limit_idx}"
+                        ));
+                    }
+
+                    let mut stmt = conn.prepare(&sql)?;
+                    let bind_refs: Vec<&dyn ToSql> = binds.iter().map(|v| v as &dyn ToSql).collect();
+                    let mapped = stmt.query_map(
+                        params_from_iter(bind_refs),
+                        render_object_manifest_dto,
+                    )?;
+                    for item in mapped {
+                        objects.push(item?);
+                    }
+                }
+            }
+
+            let objects_truncated = objects.len() > limit as usize;
+            objects.truncate(limit as usize);
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "found": session_row.is_some() && deleted.is_none(),
+                "deleted": deleted.is_some(),
+                "deletion_revision": deleted.map(|d| d.to_string()),
+                "stale_generation": stale_generation,
+                "current_generation_id": current_generation,
+                "generation": generation_dto,
+                "abandoned_events": abandoned_events,
+                "objects": objects,
+                "objects_truncated": objects_truncated,
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_at_iso,
+            }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 39. storage.session.turn_index.v2
+    // -------------------------------------------------------------------------
+    pub fn read_storage_session_turn_index(
+        &self,
+        session_id: &str,
+        owner_id: &str,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        self.with_snapshot(deadline, |conn| {
+            let deleted: Option<i64> = conn
+                .query_row(
+                    "SELECT deletion_revision FROM session_tombstones WHERE session_id = ?1",
+                    [session_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let session_row: Option<(Option<String>, String, String)> = conn
+                .query_row(
+                    "SELECT current_render_generation, raw_state, render_state \
+                     FROM sessions WHERE session_id = ?1 AND owner_id = ?2",
+                    params![session_id, owner_id],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .optional()?;
+
+            let generation_id: Option<String> = session_row.as_ref().and_then(|(g, _, _)| g.clone());
+            let retired = session_row
+                .as_ref()
+                .map(|(_, raw_st, ren_st)| raw_st == "retired" || ren_st == "retired")
+                .unwrap_or(false);
+
+            let mut first_order_key: Option<String> = None;
+            let mut objects: Vec<Value> = Vec::new();
+
+            if deleted.is_none() {
+                if let Some(ref gen_id) = generation_id {
+                    first_order_key = conn
+                        .query_row(
+                            "SELECT first_order_key FROM render_generations WHERE generation_id = ?1",
+                            [gen_id],
+                            |row| row.get(0),
+                        )
+                        .optional()?
+                        .flatten();
+
+                    let mut outline_stmt = conn.prepare_cached(
+                        "SELECT object_id, first_machine_id, first_provider, first_opaque_source_id, \
+                                first_source_epoch, event_count, user_messages, \
+                                semantic_projection_version, \
+                                (user_turns IS NULL) AS turns_missing, \
+                                (user_turns = '[]') AS turns_empty \
+                         FROM render_objects \
+                         WHERE generation_id = ?1 AND retired_at IS NULL \
+                         ORDER BY first_order_time_us ASC, first_source_position ASC, \
+                                  first_event_subordinal ASC, object_id ASC",
+                    )?;
+                    let outline: Vec<TurnIndexOutlineRow> = outline_stmt
+                        .query_map([gen_id], |row| {
+                            Ok(TurnIndexOutlineRow {
+                                object_id: row.get(0)?,
+                                first_machine_id: row.get(1)?,
+                                first_provider: row.get(2)?,
+                                first_opaque_source_id: row.get(3)?,
+                                first_source_epoch: row.get(4)?,
+                                event_count: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+                                user_messages: row.get::<_, Option<i64>>(6)?.unwrap_or(0),
+                                semantic_projection_version: row.get::<_, Option<i64>>(7)?.unwrap_or(0),
+                                turns_missing: row.get::<_, i64>(8)? != 0,
+                                turns_empty: row.get::<_, Option<i64>>(9)?.unwrap_or(0) != 0,
+                            })
+                        })?
+                        .collect::<Result<_, _>>()?;
+
+                    let (wanted, decode) = select_turn_index_objects(&outline);
+                    let mut fetched: HashMap<String, Value> = HashMap::with_capacity(wanted.len());
+                    for chunk in wanted.chunks(500) {
+                        let placeholders: Vec<String> = (1..=chunk.len())
+                            .map(|idx| format!("?{idx}"))
+                            .collect();
+                        let sql = format!(
+                            "SELECT object_id, object_hash, object_path, source_envelope_id, \
+                                    first_provider, semantic_projection_version, user_turns \
+                             FROM render_objects WHERE object_id IN ({})",
+                            placeholders.join(", ")
+                        );
+                        let mut stmt = conn.prepare(&sql)?;
+                        let bind_params: Vec<&dyn ToSql> =
+                            chunk.iter().map(|s| s as &dyn ToSql).collect();
+                        let mapped = stmt.query_map(params_from_iter(bind_params), |row| {
+                            let oid: String = row.get(0)?;
+                            let ohash: String = row.get(1)?;
+                            let opath: String = row.get(2)?;
+                            let senv: String = row.get(3)?;
+                            let provider: Option<String> = row.get(4)?;
+                            let user_turns_raw: Option<String> = row.get(6)?;
+                            let user_turns = if !decode.contains(&oid) {
+                                user_turns_raw
+                                    .as_deref()
+                                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                                    .unwrap_or(Value::Null)
+                            } else {
+                                Value::Null
+                            };
+                            Ok((
+                                oid.clone(),
+                                json!({
+                                    "object_id": oid,
+                                    "object_hash": ohash,
+                                    "object_path": opath,
+                                    "source_envelope_id": senv,
+                                    "provider": provider,
+                                    "user_turns": user_turns,
+                                }),
+                            ))
+                        })?;
+                        for item in mapped {
+                            let (oid, val) = item?;
+                            fetched.insert(oid, val);
+                        }
+                    }
+                    for oid in &wanted {
+                        if let Some(val) = fetched.remove(oid) {
+                            objects.push(val);
+                        }
+                    }
+                }
+            }
+
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "found": session_row.is_some() && deleted.is_none(),
+                "deleted": deleted.is_some(),
+                "retired": retired,
+                "generation_id": generation_id,
+                "first_order_key": first_order_key,
+                "objects": objects,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 40. session.prefix.resolve.v2
+    // -------------------------------------------------------------------------
+    pub fn resolve_session_prefix(
+        &self,
+        prefix: &str,
+        owner_id: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at_iso = format_python_utc_iso(Utc::now());
+        let like_pattern = format!("{prefix}%");
+        let owner_str = owner_id.to_string();
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT c.session_id, c.provider, c.device_name, c.started_at, c.ended_at \
+                 FROM live_session_catalog c \
+                 WHERE c.session_id LIKE ?1 \
+                   AND ( \
+                       EXISTS (SELECT 1 FROM live_sessions l WHERE l.session_id = c.session_id AND l.owner_id = ?2) \
+                       OR EXISTS (SELECT 1 FROM sessions s WHERE s.session_id = c.session_id AND s.owner_id = ?2) \
+                   ) \
+                 ORDER BY c.session_id ASC LIMIT 2",
+            )?;
+            let matches: Vec<(String, String, Option<String>, Option<String>, Option<String>)> =
+                stmt.query_map(params![&like_pattern, &owner_str], |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                })?
+                .collect::<Result<_, _>>()?;
+
+            let status = match matches.len() {
+                1 => "unique",
+                n if n > 1 => "ambiguous",
+                _ => "missing",
+            };
+
+            let mut session_preview: Option<Value> = None;
+            let mut owner_preview: Option<Value> = None;
+            let mut matched_sid: Option<String> = None;
+
+            if status == "unique" {
+                let (sid, provider, device_name, started_at, ended_at) = &matches[0];
+                matched_sid = Some(sid.clone());
+                session_preview = Some(json!({
+                    "session_id": sid,
+                    "provider": provider,
+                    "device_name": device_name,
+                    "started_at": encode_sqlite_datetime(started_at.as_deref()),
+                    "ended_at": encode_sqlite_datetime(ended_at.as_deref()),
+                }));
+                if let Some(owner_ref) = Self::resolve_session_owner_id(conn, sid)? {
+                    let owner_row: Option<(Option<String>, Option<String>)> = conn
+                        .query_row(
+                            "SELECT display_name, email FROM users WHERE id = ?1",
+                            [&owner_ref],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
+                    if let Some((disp, email_opt)) = owner_row {
+                        let display_name = disp
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        let email_local = email_opt
+                            .as_deref()
+                            .map(str::trim)
+                            .and_then(|e| e.split_once('@').map(|(local, _)| local))
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string);
+                        owner_preview = Some(json!({
+                            "display_name": display_name,
+                            "email_local": email_local,
+                        }));
+                    }
+                }
+            }
+
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_at_iso,
+                "status": status,
+                "session_id": matched_sid,
+                "session": session_preview,
+                "owner": owner_preview,
+            }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 41. session.provider_facts.list.v2
+    // -------------------------------------------------------------------------
+    pub fn list_session_provider_facts(
+        &self,
+        session_id: &str,
+        limit: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT kind, at, source_epoch, source_position, payload_json, commit_seq \
+                 FROM session_provider_facts \
+                 WHERE session_id = ?1 AND kind NOT LIKE 'capture.%' \
+                 ORDER BY at DESC, source_position DESC, id DESC \
+                 LIMIT ?2",
+            )?;
+            let facts: Vec<Value> = stmt
+                .query_map(params![session_id, limit], |row| {
+                    let at_raw: String = row.get(1)?;
+                    let cseq: i64 = row.get(5)?;
+                    Ok(json!({
+                        "kind": row.get::<_, String>(0)?,
+                        "at": encode_sqlite_datetime(Some(&at_raw)).unwrap_or(at_raw),
+                        "source_epoch": row.get::<_, Option<String>>(2)?,
+                        "source_position": row.get::<_, i64>(3)?,
+                        "payload": row.get::<_, String>(4)?,
+                        "commit_seq": cseq.to_string(),
+                    }))
+                })?
+                .collect::<Result<_, _>>()?;
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "facts": facts,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 42. session.provider_recency.list.v2
+    // -------------------------------------------------------------------------
+    pub fn list_provider_recency(
+        &self,
+        owner_id: i64,
+        days_back: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at = Utc::now();
+        let observed_at_iso = format_python_utc_iso(observed_at);
+        let cutoff = format_sqlite_naive_utc(observed_at - Duration::days(days_back));
+        let owner_str = owner_id.to_string();
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT provider, MAX(last_activity_at) AS last_used_at \
+                 FROM sessions \
+                 WHERE owner_id = ?1 \
+                   AND last_activity_at >= ?2 \
+                   AND environment NOT IN ('test', 'e2e') \
+                 GROUP BY provider \
+                 ORDER BY MAX(last_activity_at) DESC, provider ASC",
+            )?;
+            let providers: Vec<Value> = stmt
+                .query_map(params![&owner_str, &cutoff], |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                })?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .filter_map(|(prov, last_used)| {
+                    let prov = prov.filter(|s| !s.trim().is_empty())?;
+                    Some(json!({
+                        "provider": prov,
+                        "last_used_at": encode_sqlite_datetime(last_used.as_deref()),
+                    }))
+                })
+                .collect();
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_at_iso,
+                "days_back": days_back,
+                "providers": providers,
+            }))
+        })
+    }
+
+    // -------------------------------------------------------------------------
+    // 43. session.provider_versions.summary.v2
+    // -------------------------------------------------------------------------
+    pub fn summarize_provider_versions(
+        &self,
+        owner_id: i64,
+        days_back: i64,
+        deadline: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at = Utc::now();
+        let observed_at_iso = format_python_utc_iso(observed_at);
+        let window_start = format_sqlite_naive_utc(observed_at - Duration::days(days_back));
+        let owner_str = owner_id.to_string();
+        self.with_snapshot(deadline, |conn| {
+            let mut stmt = conn.prepare_cached(
+                "SELECT provider, provider_version, COUNT(*) AS sessions, \
+                        COUNT(DISTINCT machine_id) AS devices, \
+                        MIN(started_at) AS first_seen, MAX(last_activity_at) AS last_seen \
+                 FROM sessions \
+                 WHERE owner_id = ?1 \
+                   AND provider_version IS NOT NULL \
+                   AND started_at >= ?2 \
+                   AND environment NOT IN ('test', 'e2e') \
+                 GROUP BY provider, provider_version \
+                 ORDER BY provider ASC, MAX(last_activity_at) DESC, provider_version ASC",
+            )?;
+            let versions: Vec<Value> = stmt
+                .query_map(params![&owner_str, &window_start], |row| {
+                    let first_seen: Option<String> = row.get(4)?;
+                    let last_seen: Option<String> = row.get(5)?;
+                    Ok(json!({
+                        "provider": row.get::<_, String>(0)?,
+                        "provider_version": row.get::<_, String>(1)?,
+                        "sessions": row.get::<_, i64>(2)?,
+                        "devices": row.get::<_, i64>(3)?,
+                        "first_seen": encode_sqlite_datetime(first_seen.as_deref()),
+                        "last_seen": encode_sqlite_datetime(last_seen.as_deref()),
+                    }))
+                })?
+                .collect::<Result<_, _>>()?;
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "observed_at": observed_at_iso,
+                "window_days": days_back,
+                "versions": versions,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+}
+
+fn push_order_key(binds: &mut Vec<rusqlite::types::Value>, key: &RenderOrderKey) {
+    binds.push(rusqlite::types::Value::Integer(key.order_time_us));
+    binds.push(rusqlite::types::Value::Text(key.machine_id.clone()));
+    binds.push(rusqlite::types::Value::Text(key.provider.clone()));
+    binds.push(rusqlite::types::Value::Text(key.opaque_source_id.clone()));
+    binds.push(rusqlite::types::Value::Text(key.source_epoch.clone()));
+    binds.push(rusqlite::types::Value::Integer(key.source_position));
+    binds.push(rusqlite::types::Value::Integer(key.event_subordinal));
+}

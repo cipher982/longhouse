@@ -1387,7 +1387,7 @@ impl CatalogReadStore {
     // -------------------------------------------------------------------------
     // 13. storage.session.purge_manifest.v2
     // -------------------------------------------------------------------------
-    fn resolve_session_owner_id(
+    pub(crate) fn resolve_session_owner_id(
         conn: &Connection,
         session_id: &str,
     ) -> Result<Option<String>, StoreError> {

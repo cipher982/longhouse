@@ -255,30 +255,150 @@ pub fn validate_rebuild_section(value: &Value) -> Result<&'static str, Validatio
     )))
 }
 
-/// Validates a non-empty bounded list of lowercase SHA-256 hex strings (1..=1000).
+/// Validates a bounded list of unique lowercase SHA-256 hex strings (0..=1000).
 pub fn validate_hash_batch(value: &Value, field: &str) -> Result<Vec<String>, ValidationError> {
     let Some(arr) = value.as_array() else {
         return Err(ValidationError::invalid_request(format!(
-            "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+            "{field} must contain at most 1000 lowercase SHA-256 values"
         )));
     };
-    if arr.is_empty() || arr.len() > 1_000 {
+    if arr.len() > 1_000 {
         return Err(ValidationError::invalid_request(format!(
-            "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+            "{field} must contain at most 1000 lowercase SHA-256 values"
         )));
     }
     let mut out = Vec::with_capacity(arr.len());
+    let mut seen = std::collections::HashSet::with_capacity(arr.len());
     for item in arr {
         match item.as_str() {
-            Some(s) if is_lower_sha256(s) => out.push(s.to_string()),
+            Some(s) if is_lower_sha256(s) => {
+                if !seen.insert(s) {
+                    return Err(ValidationError::invalid_request(format!(
+                        "{field} must not contain duplicates"
+                    )));
+                }
+                out.push(s.to_string());
+            }
             _ => {
                 return Err(ValidationError::invalid_request(format!(
-                    "{field} must be a list of 1 through 1000 lowercase SHA-256 hex strings"
+                    "{field} must contain at most 1000 lowercase SHA-256 values"
                 )));
             }
         }
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderOrderKey {
+    pub order_time_us: i64,
+    pub machine_id: String,
+    pub provider: String,
+    pub opaque_source_id: String,
+    pub source_epoch: String,
+    pub source_position: i64,
+    pub event_subordinal: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenderObjectCursor {
+    pub key: RenderOrderKey,
+    pub object_id: String,
+}
+
+fn parse_render_order_key_slice(
+    arr: &[Value],
+    field: &str,
+) -> Result<RenderOrderKey, ValidationError> {
+    if arr.len() != 7 {
+        return Err(ValidationError::invalid_request(format!(
+            "render_manifest.{field} has invalid semantic order shape"
+        )));
+    }
+    let Some(order_time_us) = arr[0].as_i64() else {
+        return Err(ValidationError::invalid_request(format!(
+            "render_manifest.{field} has invalid semantic order shape"
+        )));
+    };
+    let (Some(machine_id), Some(provider), Some(opaque_source_id), Some(source_epoch)) = (
+        arr[1].as_str(),
+        arr[2].as_str(),
+        arr[3].as_str(),
+        arr[4].as_str(),
+    ) else {
+        return Err(ValidationError::invalid_request(format!(
+            "render_manifest.{field} has invalid semantic order shape"
+        )));
+    };
+    let (Some(source_position), Some(event_subordinal)) = (arr[5].as_i64(), arr[6].as_i64()) else {
+        return Err(ValidationError::invalid_request(format!(
+            "render_manifest.{field} has invalid semantic order shape"
+        )));
+    };
+    Ok(RenderOrderKey {
+        order_time_us,
+        machine_id: machine_id.to_string(),
+        provider: provider.to_string(),
+        opaque_source_id: opaque_source_id.to_string(),
+        source_epoch: source_epoch.to_string(),
+        source_position,
+        event_subordinal,
+    })
+}
+
+pub fn validate_render_order_key(
+    value: &Value,
+    field: &str,
+) -> Result<Option<RenderOrderKey>, ValidationError> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let raw = value.as_str().ok_or_else(|| {
+        ValidationError::invalid_request(format!("render_manifest.{field} is invalid JSON"))
+    })?;
+    let decoded: Value = serde_json::from_str(raw).map_err(|_| {
+        ValidationError::invalid_request(format!("render_manifest.{field} is invalid JSON"))
+    })?;
+    let Some(arr) = decoded.as_array() else {
+        return Err(ValidationError::invalid_request(format!(
+            "render_manifest.{field} has invalid semantic order shape"
+        )));
+    };
+    Ok(Some(parse_render_order_key_slice(arr, field)?))
+}
+
+pub fn validate_render_object_cursor(
+    value: Option<&Value>,
+) -> Result<Option<RenderObjectCursor>, ValidationError> {
+    let Some(val) = value else {
+        return Ok(None);
+    };
+    if val.is_null() {
+        return Ok(None);
+    }
+    let decoded: Option<Value> = val
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let Some(arr) = decoded.as_ref().and_then(Value::as_array) else {
+        return Err(ValidationError::invalid_request(
+            "object_cursor must be an order key followed by an object_id",
+        ));
+    };
+    if arr.len() != 8 {
+        return Err(ValidationError::invalid_request(
+            "object_cursor must be an order key followed by an object_id",
+        ));
+    }
+    let Some(object_id) = is_bounded_nonempty_str(&arr[7], 64) else {
+        return Err(ValidationError::invalid_request(
+            "object_cursor must be an order key followed by an object_id",
+        ));
+    };
+    let key = parse_render_order_key_slice(&arr[..7], "object_cursor")?;
+    Ok(Some(RenderObjectCursor {
+        key,
+        object_id: object_id.to_string(),
+    }))
 }
 
 /// Canonical lowercase ASCII provider identifier (`^[a-z0-9][a-z0-9._-]{0,63}$`).

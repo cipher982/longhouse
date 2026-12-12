@@ -170,6 +170,79 @@ pub fn select_rebuild_render_rows(
         .collect()
 }
 
+/// Outline row for `storage.session.turn_index.v2` selection.
+#[derive(Debug, Clone)]
+pub struct TurnIndexOutlineRow {
+    pub object_id: String,
+    pub first_machine_id: Option<String>,
+    pub first_provider: Option<String>,
+    pub first_opaque_source_id: Option<String>,
+    pub first_source_epoch: Option<String>,
+    pub event_count: i64,
+    pub user_messages: i64,
+    pub semantic_projection_version: i64,
+    pub turns_missing: bool,
+    pub turns_empty: bool,
+}
+
+pub const SEQUENCE_CONTEXT_NEIGHBOR_OBJECTS: usize = 2;
+
+/// Mirrors `zerg.catalogd.store_mixins.storage._turn_index_selection`.
+///
+/// Returns `(wanted_object_ids_in_order, decode_set)`.
+pub fn select_turn_index_objects(
+    outline: &[TurnIndexOutlineRow],
+) -> (Vec<String>, std::collections::HashSet<String>) {
+    use std::collections::{HashMap, HashSet};
+
+    type StreamKey<'a> = (
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+    );
+    let mut streams: HashMap<StreamKey<'_>, Vec<&TurnIndexOutlineRow>> = HashMap::new();
+    for row in outline {
+        let key = (
+            row.first_machine_id.as_deref(),
+            row.first_provider.as_deref(),
+            row.first_opaque_source_id.as_deref(),
+            row.first_source_epoch.as_deref(),
+        );
+        streams.entry(key).or_default().push(row);
+    }
+
+    let mut decode: HashSet<String> = HashSet::new();
+    for stream in streams.values() {
+        for (idx, row) in stream.iter().enumerate() {
+            if row.semantic_projection_version < 1 {
+                let start = idx.saturating_sub(SEQUENCE_CONTEXT_NEIGHBOR_OBJECTS);
+                let end = (idx + SEQUENCE_CONTEXT_NEIGHBOR_OBJECTS + 1).min(stream.len());
+                for item in &stream[start..end] {
+                    if item.event_count > 0 {
+                        decode.insert(item.object_id.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut wanted: Vec<String> = Vec::new();
+    for row in outline {
+        if row.event_count == 0 {
+            continue;
+        }
+        if row.turns_missing && row.user_messages > 0 {
+            decode.insert(row.object_id.clone());
+        }
+        if decode.contains(&row.object_id) || (!row.turns_missing && !row.turns_empty) {
+            wanted.push(row.object_id.clone());
+        }
+    }
+
+    (wanted, decode)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

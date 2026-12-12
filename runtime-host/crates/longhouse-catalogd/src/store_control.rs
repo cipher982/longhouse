@@ -469,30 +469,32 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let observed_at_iso = format_python_utc_iso(Utc::now());
         self.with_snapshot(deadline, |conn| {
-            let placeholders: Vec<String> = (1..=envelope_ids.len())
-                .map(|idx| format!("?{idx}"))
-                .collect();
-            let sql = format!(
-                "SELECT envelope_id, object_hash, commit_seq, render_state, media_state, \
-                        missing_media_hashes_json, retired_at \
-                 FROM raw_objects WHERE envelope_id IN ({})",
-                placeholders.join(", ")
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let bind_params: Vec<&dyn ToSql> =
-                envelope_ids.iter().map(|s| s as &dyn ToSql).collect();
             let mut by_id: HashMap<String, (bool, String, i64, Value)> = HashMap::new();
-            let rows = stmt.query_map(params_from_iter(bind_params), |row| {
-                let env_id: String = row.get("envelope_id")?;
-                let obj_hash: String = row.get("object_hash")?;
-                let commit_seq: i64 = row.get("commit_seq")?;
-                let retired_at: Option<String> = row.get("retired_at")?;
-                let receipt = raw_object_receipt_dto(row)?;
-                Ok((env_id, retired_at.is_some(), obj_hash, commit_seq, receipt))
-            })?;
-            for item in rows {
-                let (env_id, is_retired, obj_hash, commit_seq, receipt) = item?;
-                by_id.insert(env_id, (is_retired, obj_hash, commit_seq, receipt));
+            if !envelope_ids.is_empty() {
+                let placeholders: Vec<String> = (1..=envelope_ids.len())
+                    .map(|idx| format!("?{idx}"))
+                    .collect();
+                let sql = format!(
+                    "SELECT envelope_id, object_hash, commit_seq, render_state, media_state, \
+                            missing_media_hashes_json, retired_at \
+                     FROM raw_objects WHERE envelope_id IN ({})",
+                    placeholders.join(", ")
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let bind_params: Vec<&dyn ToSql> =
+                    envelope_ids.iter().map(|s| s as &dyn ToSql).collect();
+                let rows = stmt.query_map(params_from_iter(bind_params), |row| {
+                    let env_id: String = row.get("envelope_id")?;
+                    let obj_hash: String = row.get("object_hash")?;
+                    let commit_seq: i64 = row.get("commit_seq")?;
+                    let retired_at: Option<String> = row.get("retired_at")?;
+                    let receipt = raw_object_receipt_dto(row)?;
+                    Ok((env_id, retired_at.is_some(), obj_hash, commit_seq, receipt))
+                })?;
+                for item in rows {
+                    let (env_id, is_retired, obj_hash, commit_seq, receipt) = item?;
+                    by_id.insert(env_id, (is_retired, obj_hash, commit_seq, receipt));
+                }
             }
             let objects: Vec<Value> = envelope_ids
                 .iter()
@@ -532,6 +534,9 @@ impl CatalogReadStore {
         object_hashes: &[String],
         deadline: Option<u128>,
     ) -> Result<Value, StoreError> {
+        if object_hashes.is_empty() {
+            return Ok(json!({ "known": [] }));
+        }
         self.with_snapshot(deadline, |conn| {
             let placeholders: Vec<String> = (1..=object_hashes.len())
                 .map(|idx| format!("?{idx}"))
@@ -565,38 +570,42 @@ impl CatalogReadStore {
     ) -> Result<Value, StoreError> {
         let observed_at_iso = format_python_utc_iso(Utc::now());
         self.with_snapshot(deadline, |conn| {
-            let placeholders: Vec<String> = (2..=(media_hashes.len() + 1))
-                .map(|idx| format!("?{idx}"))
-                .collect();
-            let sql = format!(
-                "SELECT DISTINCT m.media_hash, m.state, m.byte_size, m.mime_type, m.object_path, m.commit_seq \
-                 FROM media_objects m \
-                 JOIN session_media_refs refs ON refs.media_hash = m.media_hash \
-                 JOIN sessions s ON s.session_id = refs.session_id \
-                 WHERE refs.state = 'active' AND s.owner_id = ?1 AND m.media_hash IN ({})",
-                placeholders.join(", ")
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let mut bind_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + media_hashes.len());
-            bind_params.push(&owner_id);
-            for h in media_hashes {
-                bind_params.push(h);
-            }
-            let mut by_hash: HashMap<String, (String, Option<i64>, Option<String>, Option<String>, i64)> =
-                HashMap::new();
-            let rows = stmt.query_map(params_from_iter(bind_params), |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            })?;
-            for item in rows {
-                let (h, st, sz, mime, path, seq) = item?;
-                by_hash.insert(h, (st, sz, mime, path, seq));
+            let mut by_hash: HashMap<
+                String,
+                (String, Option<i64>, Option<String>, Option<String>, i64),
+            > = HashMap::new();
+            if !media_hashes.is_empty() {
+                let placeholders: Vec<String> = (2..=(media_hashes.len() + 1))
+                    .map(|idx| format!("?{idx}"))
+                    .collect();
+                let sql = format!(
+                    "SELECT DISTINCT m.media_hash, m.state, m.byte_size, m.mime_type, m.object_path, m.commit_seq \
+                     FROM media_objects m \
+                     JOIN session_media_refs refs ON refs.media_hash = m.media_hash \
+                     JOIN sessions s ON s.session_id = refs.session_id \
+                     WHERE refs.state = 'active' AND s.owner_id = ?1 AND m.media_hash IN ({})",
+                    placeholders.join(", ")
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mut bind_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + media_hashes.len());
+                bind_params.push(&owner_id);
+                for h in media_hashes {
+                    bind_params.push(h);
+                }
+                let rows = stmt.query_map(params_from_iter(bind_params), |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, i64>(5)?,
+                    ))
+                })?;
+                for item in rows {
+                    let (h, st, sz, mime, path, seq) = item?;
+                    by_hash.insert(h, (st, sz, mime, path, seq));
+                }
             }
             let objects: Vec<Value> = media_hashes
                 .iter()

@@ -2,10 +2,11 @@
 
 use longhouse_catalog_core::time::parse_sqlite_utc;
 use longhouse_catalog_core::validation::{
-    bounded_int, canonical_text, canonical_uuid, is_bounded_nonempty_str, is_lower_sha256,
-    is_storage_provider, optional_canonical_uuid, require_empty_params, require_exact_keys,
-    revision_i64, validate_hash_batch, validate_purge_cursor, validate_raw_manifest_cursor,
-    validate_rebuild_section, ValidationError, RENDER_OBJECT_ID_PAGE_LIMIT,
+    as_object, bounded_int, canonical_text, canonical_uuid, is_bounded_nonempty_str,
+    is_lower_sha256, is_storage_provider, optional_canonical_uuid, require_empty_params,
+    require_exact_keys, revision_i64, validate_hash_batch, validate_purge_cursor,
+    validate_raw_manifest_cursor, validate_rebuild_section, validate_render_object_cursor,
+    validate_render_order_key, ValidationError, RENDER_OBJECT_ID_PAGE_LIMIT,
     RENDER_OBJECT_READ_LIMIT,
 };
 use longhouse_catalog_core::{is_reader_method, CATALOG_SCHEMA_GENERATION, CATALOG_SCHEMA_VERSION};
@@ -1435,6 +1436,260 @@ pub fn dispatch_reader_request(
                 envelope_id,
                 deadline_mono_ns,
             )
+        }
+
+        "storage.session.render_manifest.v2" => {
+            let map = match as_object(
+                &request.params,
+                "storage.session.render_manifest.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let required = [
+                "session_id",
+                "owner_id",
+                "generation_id",
+                "anchor",
+                "after_order_key",
+                "before_order_key",
+                "limit",
+            ];
+            let valid_keys = required.iter().all(|k| map.contains_key(*k))
+                && map
+                    .keys()
+                    .all(|k| required.contains(&k.as_str()) || k == "object_cursor");
+            if !valid_keys {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.session.render_manifest.v2 has invalid parameters",
+                    false,
+                    None,
+                );
+            }
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let generation_id =
+                match optional_canonical_uuid(&map["generation_id"], "generation_id", false) {
+                    Ok(v) => v,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            let owner_id = match is_bounded_nonempty_str(&map["owner_id"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let anchor = match map["anchor"].as_str() {
+                Some(a @ ("start" | "tail")) => a,
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "anchor must be start or tail",
+                        false,
+                        None,
+                    );
+                }
+            };
+            if !map["after_order_key"].is_null() && !map["before_order_key"].is_null() {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "only one render cursor direction may be set",
+                    false,
+                    None,
+                );
+            }
+            let after_order_key =
+                match validate_render_order_key(&map["after_order_key"], "after_order_key") {
+                    Ok(v) => v,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            let before_order_key =
+                match validate_render_order_key(&map["before_order_key"], "before_order_key") {
+                    Ok(v) => v,
+                    Err(e) => return map_validation_err(request.id.clone(), e),
+                };
+            let object_cursor = match validate_render_object_cursor(map.get("object_cursor")) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.read_storage_session_render_manifest(
+                &session_id,
+                owner_id,
+                generation_id.as_deref(),
+                anchor,
+                after_order_key.as_ref(),
+                before_order_key.as_ref(),
+                limit,
+                object_cursor.as_ref(),
+                deadline_mono_ns,
+            )
+        }
+
+        "storage.session.turn_index.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id", "session_id"],
+                "storage.session.turn_index.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match is_bounded_nonempty_str(&map["owner_id"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.read_storage_session_turn_index(&session_id, owner_id, deadline_mono_ns)
+        }
+
+        "session.prefix.resolve.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id", "prefix"],
+                "session.prefix.resolve.v2 requires prefix and owner_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let prefix = match map["prefix"].as_str() {
+                Some(s)
+                    if !s.is_empty()
+                        && s.len() <= 36
+                        && s == s.trim()
+                        && s.bytes().all(|b| {
+                            b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-'
+                        }) =>
+                {
+                    s
+                }
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "prefix must be 1 to 36 lowercase UUID characters",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.resolve_session_prefix(prefix, owner_id, deadline_mono_ns)
+        }
+
+        "session.provider_facts.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["session_id"],
+                "session.provider_facts.list.v2 requires a canonical session_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_session_provider_facts(&session_id, 200, deadline_mono_ns)
+        }
+
+        "session.provider_recency.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["days_back", "owner_id"],
+                "session.provider_recency.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let days_back = match bounded_int(
+                &map["days_back"],
+                1,
+                180,
+                "days_back must be an integer from 1 through 180",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_provider_recency(owner_id, days_back, deadline_mono_ns)
+        }
+
+        "session.provider_versions.summary.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["days_back", "owner_id"],
+                "session.provider_versions.summary.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let days_back = match bounded_int(
+                &map["days_back"],
+                1,
+                90,
+                "days_back must be an integer from 1 through 90",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.summarize_provider_versions(owner_id, days_back, deadline_mono_ns)
         }
 
         _ => unreachable!("is_reader_method checked above"),

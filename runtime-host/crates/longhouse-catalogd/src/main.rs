@@ -5,6 +5,7 @@ mod dto;
 mod store;
 mod store_control;
 mod store_reads_extra;
+mod store_transcript;
 
 use clap::Parser;
 use longhouse_catalog_core::is_projector_reader_method;
