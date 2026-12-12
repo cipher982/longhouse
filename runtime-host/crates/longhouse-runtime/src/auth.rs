@@ -23,6 +23,7 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthOutcome {
     Authenticated { owner_id: i64 },
+    DeviceToken(String),
     DelegateToUpstream,
     Unauthorized(&'static str),
 }
@@ -52,12 +53,17 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
         return AuthOutcome::DelegateToUpstream;
     }
 
-    let Some(secret) = cfg.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
-        return AuthOutcome::Unauthorized("jwt_secret_unconfigured");
-    };
-
     let Some(token) = extract_bearer_or_session_cookie(headers) else {
         return AuthOutcome::Unauthorized("missing_session_token");
+    };
+
+    // iOS and CLI authenticate browser/timeline routes with `Authorization: Bearer zdt_...`.
+    if token.starts_with("zdt_") {
+        return AuthOutcome::DeviceToken(token);
+    }
+
+    let Some(secret) = cfg.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
+        return AuthOutcome::Unauthorized("jwt_secret_unconfigured");
     };
 
     match verify_session_jwt(&token, secret, Utc::now().timestamp()) {
@@ -67,17 +73,19 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
 }
 
 fn extract_bearer_or_session_cookie(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        let trimmed = auth.trim();
-        if let Some(rest) = trimmed
+    // An Authorization header is terminal: malformed or empty bearer
+    // credentials must not fall through to a cookie from another auth context.
+    if let Some(auth_hdr) = headers.get("authorization") {
+        let auth = auth_hdr.to_str().ok()?.trim();
+        let rest = auth
             .strip_prefix("Bearer ")
-            .or_else(|| trimmed.strip_prefix("bearer "))
-        {
-            let tok = rest.trim();
-            if !tok.is_empty() {
-                return Some(tok.to_string());
-            }
-        }
+            .or_else(|| auth.strip_prefix("bearer "))?;
+        let tok = rest.trim();
+        return if tok.is_empty() {
+            None
+        } else {
+            Some(tok.to_string())
+        };
     }
 
     for cookie_hdr in headers.get_all("cookie") {
@@ -217,6 +225,36 @@ mod tests {
         assert_eq!(
             authenticate_headers(&headers, &cfg),
             AuthOutcome::DelegateToUpstream
+        );
+
+        let mut bearer_zdt = HeaderMap::new();
+        bearer_zdt.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer zdt_ios_123"),
+        );
+        assert_eq!(
+            authenticate_headers(&bearer_zdt, &cfg),
+            AuthOutcome::DeviceToken("zdt_ios_123".to_string())
+        );
+
+        // Malformed Authorization header must not fall through to a valid session cookie.
+        let now = Utc::now().timestamp();
+        let valid_tok = sign_test_jwt(
+            "secret",
+            &serde_json::json!({"sub": "42", "typ": "session", "exp": now + 300}),
+        );
+        let mut bad_auth_with_cookie = HeaderMap::new();
+        bad_auth_with_cookie.insert(
+            "authorization",
+            HeaderValue::from_static("Basic dXNlcjpwYXNz"),
+        );
+        bad_auth_with_cookie.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("__Host-lh_session={valid_tok}")).unwrap(),
+        );
+        assert_eq!(
+            authenticate_headers(&bad_auth_with_cookie, &cfg),
+            AuthOutcome::Unauthorized("missing_session_token")
         );
 
         let dev_cfg = AuthConfig {

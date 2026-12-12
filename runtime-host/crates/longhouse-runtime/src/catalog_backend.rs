@@ -16,7 +16,9 @@ use longhouse_catalog_core::writer_policy::{
 use longhouse_catalogd::dispatch_writer::{dispatch_writer_request, WriterContext};
 use longhouse_catalogd::store::CatalogReadStore;
 use longhouse_catalogd::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
-use longhouse_core::catalog_rpc::{monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION};
+use longhouse_core::catalog_rpc::{
+    monotonic_ns_now, CatalogClient, CatalogRpcRequest, PROTOCOL_VERSION,
+};
 use serde_json::Value;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -92,12 +94,8 @@ impl CatalogBackend {
             .and_then(|s| s.trim().parse::<usize>().ok())
             .unwrap_or(CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT)
             .max(1);
-        let writer = WriterExecutor::spawn(
-            write_store,
-            Some(max_depth),
-            Some(derived_max_depth),
-            250.0,
-        );
+        let writer =
+            WriterExecutor::spawn(write_store, Some(max_depth), Some(derived_max_depth), 250.0);
         let ctx = Arc::new(WriterContext {
             read_store,
             writer,
@@ -154,8 +152,8 @@ impl CatalogBackend {
                 ..
             } => {
                 let seq = req_seq.fetch_add(1, Ordering::Relaxed);
-                let deadline: u128 = u128::from(monotonic_ns_now())
-                    .saturating_add(default_timeout.as_nanos());
+                let deadline: u128 =
+                    u128::from(monotonic_ns_now()).saturating_add(default_timeout.as_nanos());
                 let req = CatalogRpcRequest {
                     v: PROTOCOL_VERSION,
                     id: format!("inproc-{seq}"),
@@ -170,19 +168,26 @@ impl CatalogBackend {
                         code: err.code,
                         message: err.message,
                         retryable: err.retryable,
-                        details: if err.details.is_null() { None } else { Some(err.details) },
+                        details: if err.details.is_null() {
+                            None
+                        } else {
+                            Some(err.details)
+                        },
                     });
                 }
                 Ok(resp.result.unwrap_or(Value::Null))
             }
-            Self::Uds { client } => client.call(method, params).await.map_err(|e| {
-                CatalogBackendError {
-                    code: "catalog_unavailable".to_string(),
-                    message: e.to_string(),
-                    retryable: true,
-                    details: None,
-                }
-            }),
+            Self::Uds { client } => {
+                client
+                    .call(method, params)
+                    .await
+                    .map_err(|e| CatalogBackendError {
+                        code: "catalog_unavailable".to_string(),
+                        message: e.to_string(),
+                        retryable: true,
+                        details: None,
+                    })
+            }
         }
     }
 }

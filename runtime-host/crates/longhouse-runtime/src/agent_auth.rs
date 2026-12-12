@@ -121,15 +121,21 @@ impl DeviceTokenCache {
 }
 
 fn env_is_false(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off"))
+    std::env::var(name).ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "0" | "false" | "no" | "off"
+        )
+    })
 }
 
 fn env_is_true(name: &str) -> bool {
-    std::env::var(name)
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+    std::env::var(name).ok().is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    })
 }
 
 /// Mirrors Python `require_single_tenant()` (501 in multi-tenant mode).
@@ -157,72 +163,108 @@ fn extract_agents_token(headers: &HeaderMap) -> Option<&str> {
         .filter(|s| !s.is_empty())
 }
 
+#[derive(Debug)]
+pub enum AgentAuthError {
+    DelegateToUpstream,
+    Http(StatusCode, Value),
+}
+
+/// Resolve a raw `zdt_` device token against the cache + catalogd (`auth.device.resolve.v2`).
+pub async fn resolve_device_token_raw(
+    raw_token: &str,
+    state: &AppState,
+) -> Result<AgentPrincipal, (StatusCode, Value)> {
+    let token_hash = sha256_hex(raw_token);
+    if let Some(cached) = state.device_token_cache.get(&token_hash).await {
+        return Ok(cached);
+    }
+    let resolved = state
+        .catalog
+        .call(
+            "auth.device.resolve.v2",
+            json!({
+                "token_hash": token_hash,
+                "touch_last_used": true,
+                "touch_interval_seconds": 300,
+            }),
+        )
+        .await
+        .map_err(|err| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({"detail": format!("device token validation unavailable: {}", err.message)}),
+            )
+        })?;
+    let valid = resolved
+        .get("valid")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let token_obj = resolved.get("token").and_then(Value::as_object);
+    let owner_id = token_obj
+        .and_then(|t| t.get("owner_id"))
+        .and_then(Value::as_i64);
+    if !valid || owner_id.is_none() {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            json!({"detail": "Invalid or revoked device token"}),
+        ));
+    }
+    let principal = AgentPrincipal {
+        owner_id: owner_id.unwrap(),
+        device_id: token_obj
+            .and_then(|t| t.get("device_id"))
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        token_hash: Some(token_hash.clone()),
+    };
+    state
+        .device_token_cache
+        .put(token_hash, principal.clone())
+        .await;
+    Ok(principal)
+}
+
 /// Verify an agent-only caller (`X-Agents-Token`, or `--auth-disabled` in dev/test).
 /// Browser session cookies/JWTs are intentionally NOT accepted here.
 pub async fn verify_agents_caller(
     headers: &HeaderMap,
     state: &AppState,
-) -> Result<AgentPrincipal, (StatusCode, Value)> {
-    require_single_tenant()?;
+) -> Result<AgentPrincipal, AgentAuthError> {
+    require_single_tenant().map_err(|(c, b)| AgentAuthError::Http(c, b))?;
     if let Some(raw_token) = extract_agents_token(headers) {
         if raw_token.starts_with("zst_") || raw_token.starts_with("zms_") {
-            return Err((
+            if state.upstream.is_some() {
+                return Err(AgentAuthError::DelegateToUpstream);
+            }
+            return Err(AgentAuthError::Http(
                 StatusCode::FORBIDDEN,
                 json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"}),
             ));
         }
-        let token_hash = sha256_hex(raw_token);
-        let principal = if let Some(cached) = state.device_token_cache.get(&token_hash).await {
-            cached
-        } else {
-            let resolved = state
-                .catalog
-                .call(
-                    "auth.device.resolve.v2",
-                    json!({
-                        "token_hash": token_hash,
-                        "touch_last_used": true,
-                        "touch_interval_seconds": 300,
-                    }),
-                )
-                .await
-                .map_err(|err| {
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        json!({"detail": format!("device token validation unavailable: {}", err.message)}),
-                    )
-                })?;
-            let valid = resolved
-                .get("valid")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let token_obj = resolved.get("token").and_then(Value::as_object);
-            let owner_id = token_obj.and_then(|t| t.get("owner_id")).and_then(Value::as_i64);
-            if !valid || owner_id.is_none() {
-                return Err((
-                    StatusCode::UNAUTHORIZED,
-                    json!({"detail": "Invalid or revoked X-Agents-Token"}),
-                ));
+        match resolve_device_token_raw(raw_token, state).await {
+            Ok(principal) => {
+                if let Some(ref token_hash) = principal.token_hash {
+                    let rate_key = format!("tok:{token_hash}:api");
+                    if let Err(retry_after) = state.rate_limiter.check(&rate_key).await {
+                        return Err(AgentAuthError::Http(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            json!({"detail": format!("Rate limit exceeded for agents API token (retry after {retry_after}s).")}),
+                        ));
+                    }
+                }
+                return Ok(principal);
             }
-            let p = AgentPrincipal {
-                owner_id: owner_id.unwrap(),
-                device_id: token_obj
-                    .and_then(|t| t.get("device_id"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                token_hash: Some(token_hash.clone()),
-            };
-            state.device_token_cache.put(token_hash.clone(), p.clone()).await;
-            p
-        };
-        let rate_key = format!("tok:{token_hash}:api");
-        if let Err(retry_after) = state.rate_limiter.check(&rate_key).await {
-            return Err((
-                StatusCode::TOO_MANY_REQUESTS,
-                json!({"detail": format!("Rate limit exceeded for agents API token (retry after {retry_after}s).")}),
-            ));
+            Err((StatusCode::UNAUTHORIZED, _)) if state.auth.auth_disabled => {
+                // Match Python agents_auth.py: in auth_disabled mode an unrecognized
+                // X-Agents-Token falls back to default_owner_id rather than 401.
+                return Ok(AgentPrincipal {
+                    owner_id: state.auth.default_owner_id,
+                    device_id: None,
+                    token_hash: None,
+                });
+            }
+            Err((code, body)) => return Err(AgentAuthError::Http(code, body)),
         }
-        return Ok(principal);
     }
 
     if state.auth.auth_disabled {
@@ -233,7 +275,7 @@ pub async fn verify_agents_caller(
         });
     }
 
-    Err((
+    Err(AgentAuthError::Http(
         StatusCode::UNAUTHORIZED,
         json!({"detail": "Missing X-Agents-Token"}),
     ))

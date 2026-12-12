@@ -10,7 +10,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::agent_auth::verify_agents_caller;
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::{proxy_fallback, AppState};
 
 #[derive(Debug, Deserialize)]
@@ -21,7 +21,12 @@ pub struct SubagentsQuery {
 fn is_lifecycle_kind(kind: &str) -> bool {
     matches!(
         kind,
-        "terminal_signal" | "binding_signal" | "pause_request" | "pause_resolution" | "wake_signal" | "invocation_closed"
+        "terminal_signal"
+            | "binding_signal"
+            | "pause_request"
+            | "pause_resolution"
+            | "wake_signal"
+            | "invocation_closed"
     )
 }
 
@@ -34,7 +39,8 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.admission.is_open() {
         return (
@@ -95,7 +101,11 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 .into_response();
         }
     }
-    match state.catalog.call("session.runtime.apply.v2", payload).await {
+    match state
+        .catalog
+        .call("session.runtime.apply.v2", payload)
+        .await
+    {
         Ok(val) => {
             let (Some(accepted), Some(duplicates), Some(updated_keys), Some(ignored)) = (
                 val.get("accepted"),
@@ -125,8 +135,10 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                     .or_else(|| v.as_i64().map(|n| n.to_string()))
             }) {
                 if let Ok(hv) = axum::http::HeaderValue::from_str(&seq) {
-                    resp.headers_mut()
-                        .insert(axum::http::header::HeaderName::from_static("x-catalog-commit-seq"), hv);
+                    resp.headers_mut().insert(
+                        axum::http::header::HeaderName::from_static("x-catalog-commit-seq"),
+                        hv,
+                    );
                 }
             }
             resp
@@ -154,12 +166,10 @@ pub async fn session_subagents_handler(
     Query(query): Query<SubagentsQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let owner_id = principal.owner_id;
     if longhouse_catalog_core::validation::is_canonical_uuid(&session_id) == false {
@@ -176,7 +186,11 @@ pub async fn session_subagents_handler(
     if let Some(lim) = query.limit {
         params["limit"] = json!(lim.clamp(1, 500));
     }
-    match state.catalog.call("session.subagents.list.v2", params).await {
+    match state
+        .catalog
+        .call("session.subagents.list.v2", params)
+        .await
+    {
         Ok(val) => {
             if val.get("found").and_then(Value::as_bool) != Some(true) {
                 return (
@@ -216,12 +230,16 @@ pub async fn search_coverage_handler(State(state): State<AppState>, req: Request
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let owner_id = principal.owner_id;
     match state
         .search
-        .call("search.coverage.v2", json!({"owner_id": owner_id.to_string()}))
+        .call(
+            "search.coverage.v2",
+            json!({"owner_id": owner_id.to_string()}),
+        )
         .await
     {
         Ok(val) => (StatusCode::OK, Json(val)).into_response(),

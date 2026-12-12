@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use longhouse_core::state_projector::project_catalog_session_facts;
 
-use crate::agent_auth::verify_agents_caller;
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::{proxy_fallback, AppState};
 
 const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
@@ -123,7 +123,8 @@ pub struct ConnectedMachine {
 pub struct ControlRegistry {
     channels: RwLock<HashMap<(i64, String), ConnectedMachine>>,
     /// Owner+device-scoped pending command results: `(owner_id, device_id, command_id)`.
-    pending_commands: RwLock<HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>>,
+    pending_commands:
+        RwLock<HashMap<(i64, String, String), oneshot::Sender<Result<Value, &'static str>>>>,
 }
 
 impl ControlRegistry {
@@ -167,12 +168,7 @@ impl ControlRegistry {
         Some((conn_id, rx))
     }
 
-    async fn fail_pending_for_machine(
-        &self,
-        owner_id: i64,
-        device_id: &str,
-        reason: &'static str,
-    ) {
+    async fn fail_pending_for_machine(&self, owner_id: i64, device_id: &str, reason: &'static str) {
         let mut pending = self.pending_commands.write().await;
         let keys: Vec<(i64, String, String)> = pending
             .keys()
@@ -291,7 +287,14 @@ pub async fn control_ws_handler(
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"})),
+            )
+                .into_response();
+        }
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.admission.is_open() {
         // Close with 1012 (Service Restart) so the Machine Agent treats this as a planned update.
@@ -522,7 +525,11 @@ async fn handle_control_socket(
 
 /// Machine-safe projection matching `project_machine_session_delta` and Desktop
 /// `SessionProjectionStream.swift` (`session_id` + `source: "runtime_host"` required).
-fn project_machine_delta_row(row: &Value, commit_seq: i64, observed_at: &str) -> Option<(String, Value)> {
+fn project_machine_delta_row(
+    row: &Value,
+    commit_seq: i64,
+    observed_at: &str,
+) -> Option<(String, Value)> {
     let cat = row.pointer("/facts/catalog")?;
     let sid = cat.get("session_id").and_then(Value::as_str)?.to_string();
     let card = row.pointer("/facts/card");
@@ -632,7 +639,14 @@ pub async fn agent_sessions_stream_handler(
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"})),
+            )
+                .into_response();
+        }
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let days_back = query.days_back.unwrap_or(14);
     if !(1..=90).contains(&days_back) {
@@ -663,7 +677,15 @@ pub async fn agent_sessions_stream_handler(
             .into_response();
     };
 
-    let stream = build_session_sse_stream(state, owner_id, device_id, days_back, limit, skip_initial, sse_guard);
+    let stream = build_session_sse_stream(
+        state,
+        owner_id,
+        device_id,
+        days_back,
+        limit,
+        skip_initial,
+        sse_guard,
+    );
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(30))
@@ -748,7 +770,11 @@ fn build_session_sse_stream(
                 "owner_id": owner_id,
                 "include_state_heads": true,
             });
-            if let Ok(snap) = state.catalog.call("session.timeline.list.v2", rpc_params).await {
+            if let Ok(snap) = state
+                .catalog
+                .call("session.timeline.list.v2", rpc_params)
+                .await
+            {
                 let seq = snap
                     .get("commit_seq")
                     .and_then(|v| {
@@ -769,7 +795,9 @@ fn build_session_sse_stream(
                 let mut next_seen: HashMap<String, Value> = HashMap::new();
                 if let Some(rows) = snap.get("rows").and_then(Value::as_array) {
                     for row in rows {
-                        if let Some((sid, delta)) = project_machine_delta_row(row, seq, &observed_at) {
+                        if let Some((sid, delta)) =
+                            project_machine_delta_row(row, seq, &observed_at)
+                        {
                             next_seen.insert(sid, delta);
                         }
                     }
@@ -789,9 +817,10 @@ fn build_session_sse_stream(
                     }
                     for old_sid in seen.keys() {
                         if !next_seen.contains_key(old_sid) {
-                            let ev = Event::default()
-                                .event("session_remove")
-                                .data(json!({"session_id": old_sid, "source": "runtime_host"}).to_string());
+                            let ev = Event::default().event("session_remove").data(
+                                json!({"session_id": old_sid, "source": "runtime_host"})
+                                    .to_string(),
+                            );
                             if tx.send(Ok(ev)).await.is_err() {
                                 return;
                             }

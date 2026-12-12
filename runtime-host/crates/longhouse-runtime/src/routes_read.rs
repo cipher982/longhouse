@@ -20,21 +20,39 @@ use longhouse_catalog_core::turn_index::{
 };
 use longhouse_core::state_projector::project_catalog_session_facts;
 
-use crate::agent_auth::verify_agents_caller;
+use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
 use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::{proxy_fallback, AppState};
 
-fn authorize_browser(headers: &axum::http::HeaderMap, state: &AppState) -> Result<i64, (StatusCode, Value)> {
+enum BrowserAuthResult {
+    Owner(i64),
+    DelegateToUpstream,
+    Http(StatusCode, Value),
+}
+
+async fn authorize_browser(headers: &axum::http::HeaderMap, state: &AppState) -> BrowserAuthResult {
     match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => Ok(owner_id),
-        AuthOutcome::DelegateToUpstream => Err((
-            StatusCode::UNAUTHORIZED,
-            json!({"detail": "Browser session authentication required"}),
-        )),
-        AuthOutcome::Unauthorized(reason) => Err((
+        AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Owner(owner_id),
+        AuthOutcome::DeviceToken(raw_token) => {
+            match resolve_device_token_raw(&raw_token, state).await {
+                Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
+                Err((code, body)) => BrowserAuthResult::Http(code, body),
+            }
+        }
+        AuthOutcome::DelegateToUpstream => {
+            if state.upstream.is_some() {
+                BrowserAuthResult::DelegateToUpstream
+            } else {
+                BrowserAuthResult::Http(
+                    StatusCode::UNAUTHORIZED,
+                    json!({"detail": "Browser session authentication required"}),
+                )
+            }
+        }
+        AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
             StatusCode::UNAUTHORIZED,
             json!({"detail": format!("Unauthorized: {reason}")}),
-        )),
+        ),
     }
 }
 
@@ -86,14 +104,14 @@ pub async fn timeline_filters_handler(
     Query(query): Query<FiltersQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-    let owner_id = match authorize_browser(req.headers(), &state) {
-        Ok(id) => id,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+    let owner_id = match authorize_browser(req.headers(), &state).await {
+        BrowserAuthResult::Owner(id) => id,
+        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
-    let days_back = query.days_back.unwrap_or_else(crate::default_list_days_back);
+    let days_back = query
+        .days_back
+        .unwrap_or_else(crate::default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -120,7 +138,11 @@ pub async fn timeline_filters_handler(
             "owner_id": owner_id,
             "include_state_heads": true,
         });
-        let snapshot = match state.catalog.call("session.timeline.list.v2", rpc_params).await {
+        let snapshot = match state
+            .catalog
+            .call("session.timeline.list.v2", rpc_params)
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 return (
@@ -212,12 +234,10 @@ pub async fn agents_machine_workspaces_handler(
     Query(query): Query<WorkspacesQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     workspaces_impl(state, principal.owner_id, device_id, query).await
 }
@@ -228,12 +248,10 @@ pub async fn timeline_machine_workspaces_handler(
     Query(query): Query<WorkspacesQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-    let owner_id = match authorize_browser(req.headers(), &state) {
-        Ok(id) => id,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+    let owner_id = match authorize_browser(req.headers(), &state).await {
+        BrowserAuthResult::Owner(id) => id,
+        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
     workspaces_impl(state, owner_id, device_id, query).await
 }
@@ -243,12 +261,10 @@ pub async fn archive_manifest_handler(
     Query(query): Query<ArchiveManifestQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let days_back = query.days_back.unwrap_or(90);
     if !(1..=3650).contains(&days_back) {
@@ -475,7 +491,9 @@ async fn turn_index_impl(
         }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"detail": "Multi-segment continuation turn index requires upstream decode"})),
+            Json(
+                json!({"detail": "Multi-segment continuation turn index requires upstream decode"}),
+            ),
         )
             .into_response();
     }
@@ -532,12 +550,10 @@ async fn turn_index_impl(
             entries.extend(arr.iter().cloned());
         }
     }
-    let infer_parent_branches = objects.iter().any(|o| {
-        infers_branches_from_parent_links(o.get("provider").and_then(Value::as_str))
-    });
-    let primary = index
-        .get("first_order_key")
-        .and_then(primary_source);
+    let infer_parent_branches = objects
+        .iter()
+        .any(|o| infers_branches_from_parent_links(o.get("provider").and_then(Value::as_str)));
+    let primary = index.get("first_order_key").and_then(primary_source);
     let turns = build_turns(
         &entries,
         infer_parent_branches,
@@ -576,12 +592,10 @@ pub async fn agents_turn_index_handler(
     Query(query): Query<TurnIndexQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     turn_index_impl(state, principal.owner_id, session_id, query, req).await
 }
@@ -592,18 +606,24 @@ pub async fn timeline_turn_index_handler(
     Query(query): Query<TurnIndexQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-    let owner_id = match authorize_browser(req.headers(), &state) {
-        Ok(id) => id,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+    let owner_id = match authorize_browser(req.headers(), &state).await {
+        BrowserAuthResult::Owner(id) => id,
+        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
     turn_index_impl(state, owner_id, session_id, query, req).await
 }
 
-fn duration_minutes(started: Option<&str>, ended: Option<&str>, last_activity: Option<&str>) -> i64 {
-    let parse = |s: &str| DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc));
+fn duration_minutes(
+    started: Option<&str>,
+    ended: Option<&str>,
+    last_activity: Option<&str>,
+) -> i64 {
+    let parse = |s: &str| {
+        DateTime::parse_from_rfc3339(s)
+            .ok()
+            .map(|d| d.with_timezone(&Utc))
+    };
     let Some(start_dt) = started.and_then(parse) else {
         return 0;
     };
@@ -620,14 +640,7 @@ pub async fn timeline_sessions_summary_handler(
     Query(query): Query<SessionsSummaryQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-    if query
-        .query
-        .as_deref()
-        .is_some_and(|q| !q.trim().is_empty())
-    {
+    if query.query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
         if state.upstream.is_some() {
             return proxy_fallback(State(state), req).await;
         }
@@ -637,11 +650,14 @@ pub async fn timeline_sessions_summary_handler(
         )
             .into_response();
     }
-    let owner_id = match authorize_browser(req.headers(), &state) {
-        Ok(id) => id,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+    let owner_id = match authorize_browser(req.headers(), &state).await {
+        BrowserAuthResult::Owner(id) => id,
+        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
-    let days_back = query.days_back.unwrap_or_else(crate::default_list_days_back);
+    let days_back = query
+        .days_back
+        .unwrap_or_else(crate::default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -718,7 +734,9 @@ pub async fn timeline_sessions_summary_handler(
         let proj = project_catalog_session_facts(row, commit_seq, &observed_at);
         let cat = row.pointer("/facts/catalog");
         let card = row.pointer("/facts/card");
-        let started_at = cat.and_then(|c| c.get("started_at")).and_then(Value::as_str);
+        let started_at = cat
+            .and_then(|c| c.get("started_at"))
+            .and_then(Value::as_str);
         let ended_at = cat.and_then(|c| c.get("ended_at")).and_then(Value::as_str);
         let last_activity_at = proj.last_activity_at.as_deref();
         let last_ai_message = card

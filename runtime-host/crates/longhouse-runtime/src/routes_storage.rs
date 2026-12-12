@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::agent_auth::{verify_agents_caller, AgentPrincipal};
+use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
 use crate::{proxy_fallback, AppState};
 
 const MAX_WIRE_BODY_BYTES: usize = 48 * 1024 * 1024;
@@ -156,26 +156,21 @@ pub async fn storage_v2_capabilities_handler(
     Query(query): Query<CapabilitiesQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "read").await {
         return resp;
     }
-    let machine_id = match resolve_storage_machine_id(
-        &principal,
-        req.headers(),
-        query.machine_id.as_deref(),
-    ) {
-        Ok(m) => m,
-        Err(msg) => {
-            return storage_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_machine", msg);
-        }
-    };
+    let machine_id =
+        match resolve_storage_machine_id(&principal, req.headers(), query.machine_id.as_deref()) {
+            Ok(m) => m,
+            Err(msg) => {
+                return storage_error(StatusCode::UNPROCESSABLE_ENTITY, "invalid_machine", msg);
+            }
+        };
     let host_render = host_renders_enabled();
     (
         StatusCode::OK,
@@ -224,12 +219,10 @@ pub async fn storage_v2_source_resume_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let machine_id = match resolve_storage_machine_id(&principal, req.headers(), None) {
         Ok(m) => m,
@@ -360,12 +353,10 @@ pub async fn storage_v2_source_epoch_manifest_handler(
     Query(query): Query<SourceEpochManifestQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !longhouse_catalog_core::validation::is_canonical_uuid(&source_epoch) {
         return (
@@ -482,12 +473,10 @@ pub async fn machine_presence_policy_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Err(msg) = resolve_presence_machine_id(&principal, req.headers()) {
         return (StatusCode::BAD_REQUEST, Json(json!({"detail": msg}))).into_response();
@@ -550,12 +539,10 @@ pub async fn machine_presence_update_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "lifecycle").await {
         return resp;
@@ -684,7 +671,8 @@ pub async fn machine_presence_update_handler(
                                 .unwrap_or(s)
                         })
                 };
-                let (Some(m_at), Some(r_at)) = (norm_dt("measured_at"), norm_dt("received_at")) else {
+                let (Some(m_at), Some(r_at)) = (norm_dt("measured_at"), norm_dt("received_at"))
+                else {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(json!({"detail": "Catalog presence response is invalid"})),
@@ -731,12 +719,10 @@ struct MachineSleepsIn {
 }
 
 pub async fn machine_sleeps_handler(State(state): State<AppState>, req: Request) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "lifecycle").await {
         return resp;

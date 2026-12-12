@@ -19,7 +19,7 @@ use longhouse_search_core::recall::{
     RECALL_CONTEXT_MAX_TURN_BYTES, RECALL_CONTEXT_TOTAL_BYTES, WORKLOG_DAY_V2_SOURCE,
 };
 
-use crate::agent_auth::verify_agents_caller;
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
 use crate::{proxy_fallback, AppState};
 
 const WORKLOG_MAX_PAGES: usize = 256;
@@ -69,12 +69,10 @@ pub async fn recall_context_handler(
     if !state.search.is_enabled() {
         return proxy_fallback(State(state), req).await;
     }
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
     const ALLOWED: &[&str] = &["ref", "before", "after", "max_content_bytes"];
@@ -396,12 +394,10 @@ pub async fn worklog_day_handler(
     Query(query): Query<WorklogDayQuery>,
     req: Request,
 ) -> Response {
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err((code, body)) => return (code, Json(body)).into_response(),
+        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
+        Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.search.is_enabled() {
         return (
@@ -418,9 +414,8 @@ pub async fn worklog_day_handler(
         )
             .into_response();
     };
-    let strict_date = date_str.len() == 10
-        && date_str.as_bytes()[4] == b'-'
-        && date_str.as_bytes()[7] == b'-';
+    let strict_date =
+        date_str.len() == 10 && date_str.as_bytes()[4] == b'-' && date_str.as_bytes()[7] == b'-';
     let day = match NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
         Ok(d) if strict_date && d.year() >= 1 => d,
         _ => {
@@ -505,7 +500,11 @@ pub async fn worklog_day_handler(
                 .into_response();
         }
     };
-    let Some(lag_count) = lag.get("lag_count").and_then(Value::as_i64).filter(|&n| n >= 0) else {
+    let Some(lag_count) = lag
+        .get("lag_count")
+        .and_then(Value::as_i64)
+        .filter(|&n| n >= 0)
+    else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"detail": {
@@ -596,7 +595,8 @@ pub async fn worklog_day_handler(
     for row in &session_rows {
         let sid_str = row.get("session_id").and_then(Value::as_str).unwrap_or("");
         let first_event_at = match optional_us_iso(
-            row.get("first_event_us").or_else(|| row.get("first_order_us")),
+            row.get("first_event_us")
+                .or_else(|| row.get("first_order_us")),
         ) {
             Ok(v) => v,
             Err(msg) => {
@@ -608,7 +608,8 @@ pub async fn worklog_day_handler(
             }
         };
         let last_event_at = match optional_us_iso(
-            row.get("last_event_us").or_else(|| row.get("last_order_us")),
+            row.get("last_event_us")
+                .or_else(|| row.get("last_order_us")),
         ) {
             Ok(v) => v,
             Err(msg) => {
@@ -620,16 +621,18 @@ pub async fn worklog_day_handler(
             }
         };
         let first_message_at = match row.get("first_message_us") {
-            Some(v) => match optional_us_iso(Some(v)) {
-                Ok(iso) => iso,
-                Err(msg) => {
-                    return (
+            Some(v) => {
+                match optional_us_iso(Some(v)) {
+                    Ok(iso) => iso,
+                    Err(msg) => {
+                        return (
                         StatusCode::SERVICE_UNAVAILABLE,
                         Json(json!({"detail": {"code": "invalid_search_response", "message": msg}})),
                     )
                         .into_response();
+                    }
                 }
-            },
+            }
             None => first_msg_us_by_sid
                 .get(sid_str)
                 .map(|&us| Value::String(format_utc_z(us)))
@@ -645,7 +648,10 @@ pub async fn worklog_day_handler(
             .and_then(Value::as_i64)
             .unwrap_or_else(|| msg_counts_by_sid.get(sid_str).copied().unwrap_or(0));
         total_event_count += ev_count;
-        let started_at = coerce_utc_z(row.get("started_at").and_then(Value::as_str), window_start_us);
+        let started_at = coerce_utc_z(
+            row.get("started_at").and_then(Value::as_str),
+            window_start_us,
+        );
         sessions.push(json!({
             "id": sid_str,
             "project": row.get("project").cloned().unwrap_or(Value::Null),

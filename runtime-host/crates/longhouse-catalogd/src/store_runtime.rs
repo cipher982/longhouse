@@ -362,7 +362,12 @@ fn reduce_runtime_event(
     let occurred_at = event.occurred_at;
     let mut pause_changed = false;
 
-    let existing_term = state.terminal_state.as_deref().unwrap_or("").trim().to_string();
+    let existing_term = state
+        .terminal_state
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_string();
     let incoming_term = event
         .payload
         .get("terminal_state")
@@ -429,9 +434,8 @@ fn reduce_runtime_event(
         state.terminal_at,
         state.pending_interaction_opened_at,
     ]);
-    let terminal_is_for_other_run = current_run_id.is_some()
-        && event.run_id.is_some()
-        && event.run_id != current_run_id;
+    let terminal_is_for_other_run =
+        current_run_id.is_some() && event.run_id.is_some() && event.run_id != current_run_id;
     let terminal_is_older = latest_terminal_related.is_some_and(|lt| occurred_at < lt);
 
     if event.kind == "terminal_signal"
@@ -473,11 +477,13 @@ fn reduce_runtime_event(
         && !stale_prior_terminal
     {
         if event.kind == "terminal_signal" && is_run_terminal(&incoming_term) {
-            return Ok(if apply_run_terminal_event(conn, event, &state, occurred_at)? {
-                "applied"
-            } else {
-                "protected_terminal"
-            });
+            return Ok(
+                if apply_run_terminal_event(conn, event, &state, occurred_at)? {
+                    "applied"
+                } else {
+                    "protected_terminal"
+                },
+            );
         }
         if !(event.kind == "terminal_signal" && is_explicit_closed_terminal(&incoming_term)) {
             return Ok("protected_terminal");
@@ -538,7 +544,11 @@ fn reduce_runtime_event(
             }
             let current_phase = {
                 let p = state.phase.trim();
-                if p.is_empty() { "idle" } else { p }
+                if p.is_empty() {
+                    "idle"
+                } else {
+                    p
+                }
             };
             if next_phase != current_phase {
                 return Ok("ignored");
@@ -583,7 +593,11 @@ fn reduce_runtime_event(
         }
         let previous_phase = {
             let p = state.phase.trim();
-            if p.is_empty() { "idle".to_string() } else { p.to_string() }
+            if p.is_empty() {
+                "idle".to_string()
+            } else {
+                p.to_string()
+            }
         };
         state.phase = next_phase.clone();
         let ev_src = event.source.trim();
@@ -638,9 +652,7 @@ fn reduce_runtime_event(
             state.phase_source = "progress".to_string();
             state.execution_started_at = None;
         }
-        if state.terminal_state.is_some()
-            && state.terminal_at.is_none_or(|ta| occurred_at >= ta)
-        {
+        if state.terminal_state.is_some() && state.terminal_at.is_none_or(|ta| occurred_at >= ta) {
             state.terminal_state = None;
             state.terminal_reason = None;
             state.terminal_source = None;
@@ -670,11 +682,13 @@ fn reduce_runtime_event(
             && (event.run_id.is_none() || event.run_id == current_run_id)
             && !terminal_from_prior_run;
         if same_run_replay {
-            return Ok(if apply_run_terminal_event(conn, event, &state, occurred_at)? {
-                "applied"
-            } else {
-                "ignored"
-            });
+            return Ok(
+                if apply_run_terminal_event(conn, event, &state, occurred_at)? {
+                    "applied"
+                } else {
+                    "ignored"
+                },
+            );
         }
         let mut terminal_reason = event
             .payload
@@ -700,7 +714,11 @@ fn reduce_runtime_event(
             .map(str::to_string)
             .or_else(|| {
                 let s = event.source.trim();
-                if s.is_empty() { None } else { Some(s.to_string()) }
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s.to_string())
+                }
             });
         state.phase = "finished".to_string();
         state.phase_source = "semantic".to_string();
@@ -921,7 +939,12 @@ fn record_console_invocation_closed_notice(
         };
         stopped.push(m.clone());
     }
-    let cat: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> = conn
+    let cat: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = conn
         .query_row(
             "SELECT closed_at, primary_thread_id, origin_kind, provider \
              FROM live_session_catalog WHERE session_id = ?1",
@@ -970,12 +993,16 @@ fn record_console_invocation_closed_notice(
     if t_sid != *sid
         || t_dev.as_deref() != Some(dev.as_str())
         || !matches!(provider.as_str(), "claude" | "codex" | "omp")
-        || provider != cat_provider.as_deref().unwrap_or("").trim().to_ascii_lowercase()
+        || provider
+            != cat_provider
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase()
     {
         return Ok(());
     }
-    let owner_id = resolve_session_owner_id(conn, sid)?
-        .and_then(|k| k.parse::<i64>().ok());
+    let owner_id = resolve_session_owner_id(conn, sid)?.and_then(|k| k.parse::<i64>().ok());
     let Some(oid) = owner_id else {
         return Ok(());
     };
@@ -1004,7 +1031,10 @@ fn record_console_invocation_closed_notice(
         )
         .optional()
         .map_err(StoreError::from)?;
-    if latest_run.as_ref().is_none_or(|(id, ended)| id != rid || ended.is_none()) {
+    if latest_run
+        .as_ref()
+        .is_none_or(|(id, ended)| id != rid || ended.is_none())
+    {
         return Ok(());
     }
     let turn_state: Option<String> = conn
@@ -1080,7 +1110,13 @@ fn enqueue_console_wake_turn(
     {
         return Ok(None);
     }
-    let cat: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = conn
+    let cat: Option<(
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = conn
         .query_row(
             "SELECT closed_at, primary_thread_id, origin_kind, provider, cwd \
              FROM live_session_catalog WHERE session_id = ?1",
@@ -1095,15 +1131,15 @@ fn enqueue_console_wake_turn(
     if closed_at.is_some() || primary_tid.as_deref() != Some(tid.as_str()) {
         return Ok(None);
     }
-    let thread_row: Option<(String, Option<String>, Option<String>, Option<String>)> = conn
+    let thread_row: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT session_id, device_id, cwd, model FROM live_session_threads WHERE id = ?1",
+            "SELECT session_id, device_id, cwd FROM live_session_threads WHERE id = ?1",
             [tid],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()
         .map_err(StoreError::from)?;
-    let Some((t_sid, t_dev, t_cwd, t_model)) = thread_row else {
+    let Some((t_sid, t_dev, t_cwd)) = thread_row else {
         return Ok(None);
     };
     if t_sid != *sid {
@@ -1130,7 +1166,13 @@ fn enqueue_console_wake_turn(
         }
     }
     let provider = event.provider.trim().to_ascii_lowercase();
-    if provider != cat_provider.as_deref().unwrap_or("").trim().to_ascii_lowercase() {
+    if provider
+        != cat_provider
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    {
         return Ok(None);
     }
     if let Some(ref dev) = event.device_id {
@@ -1253,7 +1295,7 @@ fn enqueue_console_wake_turn(
             provider,
             device_id,
             cwd,
-            t_model,
+            None::<String>,
             turn_state,
             resume_id,
             wake_id,
@@ -1319,7 +1361,11 @@ fn settle_console_turns_from_runtime(
                AND provider = ?4 AND device_id = ?5"
         );
         let turn: Option<ConsoleTurnRow> = conn
-            .query_row(&tq, params![rid, sid, tid, event.provider, dev], console_turn_from_row)
+            .query_row(
+                &tq,
+                params![rid, sid, tid, event.provider, dev],
+                console_turn_from_row,
+            )
             .optional()
             .map_err(StoreError::from)?;
         let Some(turn) = turn else {
@@ -1347,7 +1393,10 @@ fn settle_console_turns_from_runtime(
         } else {
             let (err_code, err_msg) = console_terminal_failure(
                 event.payload.get("terminal_state").and_then(|v| v.as_str()),
-                event.payload.get("terminal_reason").and_then(|v| v.as_str()),
+                event
+                    .payload
+                    .get("terminal_reason")
+                    .and_then(|v| v.as_str()),
                 event.payload.get("stderr_tail").and_then(|v| v.as_str()),
                 Some(event.provider.as_str()),
             );
@@ -1487,7 +1536,10 @@ fn build_runtime_activity_facts(
             .freshness_ms
             .or_else(|| phase_freshness_ms(Some(&phase)));
         let valid_phase = is_working_raw_phase(&phase)
-            || matches!(phase.as_str(), "blocked" | "stalled" | "needs_user" | "idle");
+            || matches!(
+                phase.as_str(),
+                "blocked" | "stalled" | "needs_user" | "idle"
+            );
         let Some(fms) = freshness_ms.filter(|_| valid_phase) else {
             continue;
         };
@@ -1496,7 +1548,11 @@ fn build_runtime_activity_facts(
         }
         let raw_source = {
             let s = event.source.trim();
-            if s.is_empty() { "runtime_event" } else { s }
+            if s.is_empty() {
+                "runtime_event"
+            } else {
+                s
+            }
         };
         let valid_until = event.occurred_at + Duration::milliseconds(fms);
         let value_map = match json!({
@@ -1566,7 +1622,10 @@ fn load_recent_terminal_task_notifications(
         .map_err(StoreError::from)?;
     let rows = stmt
         .query_map(params![session_id, since_ts], |r| {
-            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+            Ok((
+                r.get::<_, Option<String>>(0)?,
+                r.get::<_, Option<String>>(1)?,
+            ))
         })
         .map_err(StoreError::from)?;
     for row in rows {
@@ -1580,9 +1639,9 @@ fn load_recent_terminal_task_notifications(
         let Some(obj) = val.as_object() else {
             continue;
         };
-        let Some(norm_status) = normalize_task_notification_terminal_status(
-            obj.get("status").and_then(|v| v.as_str()),
-        ) else {
+        let Some(norm_status) =
+            normalize_task_notification_terminal_status(obj.get("status").and_then(|v| v.as_str()))
+        else {
             continue;
         };
         let summary = obj
@@ -1654,7 +1713,11 @@ fn build_runtime_delegation_facts(
             }
             let raw_source = {
                 let s = event.source.trim();
-                if s.is_empty() { "runtime_event".to_string() } else { s.to_string() }
+                if s.is_empty() {
+                    "runtime_event".to_string()
+                } else {
+                    s.to_string()
+                }
             };
             let coord = (raw_source.clone(), rid.clone());
             if !prior_by_run.contains_key(&coord) {
@@ -1676,7 +1739,9 @@ fn build_runtime_delegation_facts(
                 let mut prior_clip = Map::new();
                 if let Some((Some(d_rid), Some(sources_raw), _)) = st_row {
                     if d_rid == *rid {
-                        if let Ok(Value::Object(clips)) = serde_json::from_str::<Value>(&sources_raw) {
+                        if let Ok(Value::Object(clips)) =
+                            serde_json::from_str::<Value>(&sources_raw)
+                        {
                             if let Some(Value::Object(clip)) = clips.get(&raw_source) {
                                 prior_clip = clip.clone();
                             }
@@ -1691,12 +1756,19 @@ fn build_runtime_delegation_facts(
                 if event.provider != "claude" {
                     continue;
                 }
-                let operation = lane_obj.get("operation").and_then(|v| v.as_str()).unwrap_or("");
-                let source_event = lane_obj.get("source_event").and_then(|v| v.as_str()).unwrap_or("");
+                let operation = lane_obj
+                    .get("operation")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let source_event = lane_obj
+                    .get("source_event")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let raw_item = lane_obj.get("item").and_then(|v| v.as_object());
 
                 if source_event == "ClaudeModState" && operation == "sync_agents" {
-                    let Some(raw_agent_items) = lane_obj.get("items").and_then(|v| v.as_array()) else {
+                    let Some(raw_agent_items) = lane_obj.get("items").and_then(|v| v.as_array())
+                    else {
                         continue;
                     };
                     if raw_agent_items.len() > DELEGATION_COUNT_LIMIT {
@@ -1800,7 +1872,10 @@ fn build_runtime_delegation_facts(
                     }
                     let mut merged_items = preserved_non_agents;
                     merged_items.extend(incoming_agents);
-                    if merged_items.is_empty() && prior_items.is_empty() && retired_agents.is_empty() {
+                    if merged_items.is_empty()
+                        && prior_items.is_empty()
+                        && retired_agents.is_empty()
+                    {
                         continue;
                     }
                     let active_ids: HashSet<String> = merged_items
@@ -1893,9 +1968,21 @@ fn build_runtime_delegation_facts(
                     let Some(rm) = raw_item else {
                         continue;
                     };
-                    let tid_s = rm.get("id").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-                    let kind_s = rm.get("kind").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
-                    let st_s = rm.get("status").and_then(|v| v.as_str()).map(str::trim).unwrap_or("");
+                    let tid_s = rm
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let kind_s = rm
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
+                    let st_s = rm
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .unwrap_or("");
                     if tid_s.is_empty()
                         || tid_s.len() > 256
                         || kind_s.is_empty()
@@ -1905,7 +1992,10 @@ fn build_runtime_delegation_facts(
                     {
                         continue;
                     }
-                    let membership = lane_obj.get("membership").and_then(|v| v.as_str()).unwrap_or("");
+                    let membership = lane_obj
+                        .get("membership")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     if source_event == "TaskCreated"
                         && (operation != "observe"
                             || !matches!(membership, "upsert" | "existing_exact_link_only"))
@@ -1971,12 +2061,14 @@ fn build_runtime_delegation_facts(
                         );
                         if rm.get("internal").and_then(|v| v.as_bool()) == Some(true)
                             || (rm.get("internal").is_none()
-                                && prev_item.get("internal").and_then(|v| v.as_bool()) == Some(true))
+                                && prev_item.get("internal").and_then(|v| v.as_bool())
+                                    == Some(true))
                         {
                             upserted.insert("internal".to_string(), json!(true));
                         }
                         copy_delegation_item_metadata(&mut upserted, rm, Some(&prev_item));
-                        recent_items.retain(|it| it.get("id").and_then(|v| v.as_str()) != Some(tid_s));
+                        recent_items
+                            .retain(|it| it.get("id").and_then(|v| v.as_str()) != Some(tid_s));
                         if let Some(idx) = existing_idx {
                             current_items[idx] = upserted;
                         } else if current_items.len() < DELEGATION_COUNT_LIMIT {
@@ -2019,12 +2111,14 @@ fn build_runtime_delegation_facts(
                         terminal.insert("ended_at".to_string(), json!(format_iso_utc(occurred_at)));
                         if rm.get("internal").and_then(|v| v.as_bool()) == Some(true)
                             || (rm.get("internal").is_none()
-                                && prev_item.get("internal").and_then(|v| v.as_bool()) == Some(true))
+                                && prev_item.get("internal").and_then(|v| v.as_bool())
+                                    == Some(true))
                         {
                             terminal.insert("internal".to_string(), json!(true));
                         }
                         copy_delegation_item_metadata(&mut terminal, rm, Some(&prev_item));
-                        recent_items.retain(|it| it.get("id").and_then(|v| v.as_str()) != Some(tid_s));
+                        recent_items
+                            .retain(|it| it.get("id").and_then(|v| v.as_str()) != Some(tid_s));
                         recent_items.push(terminal);
                         if recent_items.len() > DELEGATION_COUNT_LIMIT {
                             let start = recent_items.len() - DELEGATION_COUNT_LIMIT;
@@ -2100,7 +2194,9 @@ fn build_runtime_delegation_facts(
                         source_event,
                         "SubagentStart" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure"
                     ) || (source_event == "SubagentStop"
-                        && raw_item.and_then(|m| m.get("status")).and_then(|v| v.as_str())
+                        && raw_item
+                            .and_then(|m| m.get("status"))
+                            .and_then(|v| v.as_str())
                             == Some("waiting"))
                 } else {
                     source_event == "SubagentStop"
@@ -2157,7 +2253,10 @@ fn build_runtime_delegation_facts(
                     removed_lifecycle.insert(agent_coord.clone(), Some(occurred_at));
                     let mut rem = Map::new();
                     rem.insert("operation".to_string(), json!("remove"));
-                    rem.insert("observed_at".to_string(), json!(format_iso_utc(occurred_at)));
+                    rem.insert(
+                        "observed_at".to_string(),
+                        json!(format_iso_utc(occurred_at)),
+                    );
                     lifecycle_by_agent.insert(agent_coord.clone(), rem);
                     facts.retain(|f| {
                         !(f.family == "delegation_lifecycle"
@@ -2167,15 +2266,23 @@ fn build_runtime_delegation_facts(
                             && f.value.get("operation").and_then(|v| v.as_str()) == Some("observe")
                             && matches!(
                                 f.value.get("source_event").and_then(|v| v.as_str()),
-                                Some("PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "SubagentStop")
+                                Some(
+                                    "PreToolUse"
+                                        | "PostToolUse"
+                                        | "PostToolUseFailure"
+                                        | "SubagentStop"
+                                )
                             ))
                     });
                 } else {
                     if !lifecycle_by_agent.contains_key(&agent_coord) {
                         let mut decoded = Map::new();
-                        if let Some(Some((Some(d_rid), _, Some(edges_raw)))) = state_cache.get(sid) {
+                        if let Some(Some((Some(d_rid), _, Some(edges_raw)))) = state_cache.get(sid)
+                        {
                             if d_rid == rid {
-                                if let Ok(Value::Object(edges)) = serde_json::from_str::<Value>(edges_raw) {
+                                if let Ok(Value::Object(edges)) =
+                                    serde_json::from_str::<Value>(edges_raw)
+                                {
                                     if let Some(Value::Object(cand)) = edges.get(agent_id) {
                                         let cand_src = cand
                                             .get("source")
@@ -2199,19 +2306,20 @@ fn build_runtime_delegation_facts(
                         "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "SubagentStop"
                     ) {
                         if !removed_lifecycle.contains_key(&agent_coord) {
-                            let rem_at = if existing_payload.get("operation").and_then(|v| v.as_str())
-                                == Some("remove")
-                            {
-                                Some(
-                                    existing_payload
-                                        .get("observed_at")
-                                        .and_then(|v| v.as_str())
-                                        .and_then(parse_iso_utc)
-                                        .unwrap_or(occurred_at),
-                                )
-                            } else {
-                                None
-                            };
+                            let rem_at =
+                                if existing_payload.get("operation").and_then(|v| v.as_str())
+                                    == Some("remove")
+                                {
+                                    Some(
+                                        existing_payload
+                                            .get("observed_at")
+                                            .and_then(|v| v.as_str())
+                                            .and_then(parse_iso_utc)
+                                            .unwrap_or(occurred_at),
+                                    )
+                                } else {
+                                    None
+                                };
                             removed_lifecycle.insert(agent_coord.clone(), rem_at);
                         }
                         if let Some(Some(rem_at)) = removed_lifecycle.get(&agent_coord) {
@@ -2224,19 +2332,18 @@ fn build_runtime_delegation_facts(
                             }
                         }
                     }
-                    let existing_item: Map<String, Value> = if existing_payload
-                        .get("operation")
-                        .and_then(|v| v.as_str())
-                        == Some("observe")
-                    {
-                        existing_payload
-                            .get("item")
-                            .and_then(|v| v.as_object())
-                            .cloned()
-                            .unwrap_or_default()
-                    } else {
-                        Map::new()
-                    };
+                    let existing_item: Map<String, Value> =
+                        if existing_payload.get("operation").and_then(|v| v.as_str())
+                            == Some("observe")
+                        {
+                            existing_payload
+                                .get("item")
+                                .and_then(|v| v.as_object())
+                                .cloned()
+                                .unwrap_or_default()
+                        } else {
+                            Map::new()
+                        };
                     let prior_item: Map<String, Value> = prior
                         .get("items")
                         .and_then(|v| v.as_array())
@@ -2321,15 +2428,18 @@ fn build_runtime_delegation_facts(
                             merged_progress.remove("current_tool");
                         }
                     }
-                    if let Some(incoming_prog) =
-                        clean_item.get("native_progress").and_then(|v| v.as_object())
+                    if let Some(incoming_prog) = clean_item
+                        .get("native_progress")
+                        .and_then(|v| v.as_object())
                     {
                         for (k, v) in incoming_prog {
                             merged_progress.insert(k.clone(), v.clone());
                         }
                     }
                     if source_event == "PreToolUse"
-                        && raw_progress.and_then(|rp| rp.get("tool_count")).is_none_or(Value::is_null)
+                        && raw_progress
+                            .and_then(|rp| rp.get("tool_count"))
+                            .is_none_or(Value::is_null)
                     {
                         let prev_count = merged_progress
                             .get("tool_count")
@@ -2429,7 +2539,8 @@ fn build_runtime_delegation_facts(
                         invalid = true;
                         break;
                     };
-                    let Some(it) = normalize_delegation_item(rm, occurred_at, &prev_map, None) else {
+                    let Some(it) = normalize_delegation_item(rm, occurred_at, &prev_map, None)
+                    else {
                         invalid = true;
                         break;
                     };
@@ -2482,7 +2593,10 @@ fn build_runtime_delegation_facts(
                 if let Some(rk) = lane_obj.get("kinds").and_then(|v| v.as_object()) {
                     for (k, v) in rk.iter().take(DELEGATION_KIND_LIMIT) {
                         if !k.is_empty() {
-                            if let Some(amt) = v.as_i64().filter(|&n| n > 0 && n <= DELEGATION_COUNT_LIMIT as i64) {
+                            if let Some(amt) = v
+                                .as_i64()
+                                .filter(|&n| n > 0 && n <= DELEGATION_COUNT_LIMIT as i64)
+                            {
                                 kinds.insert(k.clone(), json!(amt));
                                 sum += amt;
                             }
@@ -2508,7 +2622,11 @@ fn build_runtime_delegation_facts(
                         }
                         let id = rm.get("id").and_then(|v| v.as_str()).unwrap_or("");
                         let kind = rm.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-                        if id.trim().is_empty() || id.len() > 256 || kind.trim().is_empty() || kind.len() > 32 {
+                        if id.trim().is_empty()
+                            || id.len() > 256
+                            || kind.trim().is_empty()
+                            || kind.len() > 32
+                        {
                             continue;
                         }
                         let mut term = Map::new();
@@ -2524,14 +2642,21 @@ fn build_runtime_delegation_facts(
                         if let Some(reg) = rm.get("registered_at").and_then(|v| v.as_str()) {
                             term.insert("registered_at".to_string(), json!(reg));
                         }
-                        term.insert("first_observed_at".to_string(), json!(format_iso_utc(occurred_at)));
+                        term.insert(
+                            "first_observed_at".to_string(),
+                            json!(format_iso_utc(occurred_at)),
+                        );
                         copy_delegation_item_metadata(&mut term, rm, None);
                         for (k, bound) in [
                             ("parent_tool_call_id", 256usize),
                             ("native_child_id", 256),
                             ("native_child_source_path", 2048),
                         ] {
-                            if let Some(s) = rm.get(k).and_then(|v| v.as_str()).filter(|s| !s.is_empty() && s.len() <= bound) {
+                            if let Some(s) = rm
+                                .get(k)
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty() && s.len() <= bound)
+                            {
                                 term.insert(k.to_string(), json!(s));
                             }
                         }
@@ -2580,9 +2705,8 @@ fn build_runtime_delegation_facts(
             } else {
                 None
             };
-            let freshness = delegation_freshness_window(
-                lane_obj.get("freshness_ms").and_then(|v| v.as_i64()),
-            );
+            let freshness =
+                delegation_freshness_window(lane_obj.get("freshness_ms").and_then(|v| v.as_i64()));
             let valid_until = occurred_at + freshness;
             let mut val_map = Map::new();
             val_map.insert("authority_class".to_string(), json!("provider_runtime"));
@@ -2600,8 +2724,14 @@ fn build_runtime_delegation_facts(
             );
             val_map.insert("recent_items".to_string(), json!(recent_val));
             val_map.insert("source".to_string(), json!(raw_source));
-            val_map.insert("observed_at".to_string(), json!(format_iso_utc(occurred_at)));
-            val_map.insert("valid_until".to_string(), json!(format_iso_utc(valid_until)));
+            val_map.insert(
+                "observed_at".to_string(),
+                json!(format_iso_utc(occurred_at)),
+            );
+            val_map.insert(
+                "valid_until".to_string(),
+                json!(format_iso_utc(valid_until)),
+            );
             if lane_obj.get("blocks_parent").and_then(|v| v.as_bool()) == Some(true) && count > 0 {
                 val_map.insert("blocks_parent".to_string(), json!(true));
             }
@@ -2658,14 +2788,20 @@ fn build_runtime_meta_facts(
         let Some(ref sid) = ev.session_id else {
             continue;
         };
-        let has_usage = ev.payload.get("session_usage").is_some_and(Value::is_object);
+        let has_usage = ev
+            .payload
+            .get("session_usage")
+            .is_some_and(Value::is_object);
         let has_crons = ev.payload.get("session_crons").is_some_and(Value::is_array);
         let has_mode = ev
             .payload
             .get("permission_mode")
             .and_then(|v| v.as_str())
             .is_some_and(|s| !s.trim().is_empty());
-        let has_failure = ev.payload.get("provider_failure").is_some_and(Value::is_object);
+        let has_failure = ev
+            .payload
+            .get("provider_failure")
+            .is_some_and(Value::is_object);
         if has_usage || has_crons || has_mode || has_failure {
             candidates.push(ev);
             session_ids.insert(sid.clone());
@@ -2759,7 +2895,11 @@ fn build_runtime_meta_facts(
                 changed = true;
             }
         }
-        if let Some(raw_fail) = ev.payload.get("provider_failure").and_then(|v| v.as_object()) {
+        if let Some(raw_fail) = ev
+            .payload
+            .get("provider_failure")
+            .and_then(|v| v.as_object())
+        {
             if let Some(fail) = sanitize_runtime_failure(raw_fail, occurred_at) {
                 let mut known: Vec<Map<String, Value>> = st
                     .get("provider_failures")
@@ -2850,7 +2990,10 @@ fn build_runtime_meta_facts(
 
 impl CatalogWriteStore {
     /// Mirrors `LiveCatalogStore.apply_session_runtime`.
-    pub fn apply_session_runtime(&mut self, events: &[RuntimeEventInput]) -> Result<Value, StoreError> {
+    pub fn apply_session_runtime(
+        &mut self,
+        events: &[RuntimeEventInput],
+    ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         let now_ts = format_sqlite_naive_utc(observed_at);
 
@@ -2910,8 +3053,7 @@ impl CatalogWriteStore {
             touch_live_sessions_from_runtime_events(conn, &liveness_events, observed_at)?;
 
             upsert_binding_aliases(conn, events, observed_at)?;
-            let console_next_turns =
-                settle_console_turns_from_runtime(conn, events, observed_at)?;
+            let console_next_turns = settle_console_turns_from_runtime(conn, events, observed_at)?;
             apply_cwd_and_branch_updates(conn, events)?;
 
             let commit_seq = CatalogWriteStore::advance_commit_seq(conn, observed_at)?;

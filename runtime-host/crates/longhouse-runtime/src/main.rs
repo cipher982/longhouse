@@ -1,19 +1,19 @@
-//! Longhouse Rust Runtime Host front-end (Wave 4 strangler server).
+//! Longhouse Rust Runtime Host front-end.
 //!
-//! Speaks `catalogd` / `reader` over pooled `LHR2` Unix domain sockets with
-//! zero SQLite single-owner violations. Supports:
-//! - Direct fast-path read serving (`/api/health`, `/api/timeline/sessions`,
-//!   `/api/timeline/sessions/{session_id}`) using `longhouse_core::state_projector`
-//! - Live `--shadow-compare` mode against a Python `--upstream <url>` that diffs
-//!   Rust `session_state` & `timeline_anchor_at` against Python responses and
-//!   exposes live parity + latency telemetry at `GET /_rust/metrics`
-//! - Transparent fallback reverse proxy for all unmigrated routes
+//! Speaks `catalogd` / `reader` / `searchd` in-process (single-binary mode) or over
+//! pooled `LHR2` Unix domain sockets (strangler mode in front of Python upstream):
+//! - Direct native Rust serving for verified read, search, recall, worklog, and
+//!   storage-v2 / presence routes (`X-Longhouse-Runtime: rust`)
+//! - Transparent HTTP/SSE/WebSocket reverse proxy for all remaining routes
+//!   (`X-Longhouse-Runtime: proxy`)
+//! - Live telemetry at `GET /_rust/metrics`
 
 mod agent_auth;
 mod auth;
 mod catalog_backend;
 mod control_channel;
 mod host_guard;
+mod proxy;
 mod routes_agents;
 mod routes_read;
 mod routes_search;
@@ -23,21 +23,20 @@ mod search_backend;
 use agent_auth::{DeviceTokenCache, TokenRateLimiter};
 use anyhow::Result;
 use auth::{authenticate_headers, AuthConfig, AuthOutcome};
-use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::StatusCode;
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use catalog_backend::CatalogBackend;
 use chrono::Utc;
 use clap::Parser;
-use futures_util::TryStreamExt;
 use longhouse_core::state_projector::project_catalog_session_facts;
+pub use proxy::proxy_fallback;
 use search_backend::SearchBackend;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,13 +70,11 @@ struct Cli {
     runtime_boot_id: Option<String>,
     #[arg(long, env = "LONGHOUSE_UPSTREAM_URL")]
     upstream: Option<String>,
-    #[arg(long, env = "LONGHOUSE_SHADOW_COMPARE", default_value_t = false)]
-    shadow_compare: bool,
     #[arg(long, env = "LONGHOUSE_OWNER_ID", default_value_t = 1)]
     owner_id: i64,
-    #[arg(long, env = "AUTH_DISABLED", default_value_t = false)]
+    #[arg(long, env = "AUTH_DISABLED", default_value_t = false, value_parser = clap::builder::BoolishValueParser::new())]
     auth_disabled: bool,
-    #[arg(long, env = "LONGHOUSE_ALLOW_PUBLIC_NO_AUTH", default_value_t = false)]
+    #[arg(long, env = "LONGHOUSE_ALLOW_PUBLIC_NO_AUTH", default_value_t = false, value_parser = clap::builder::BoolishValueParser::new())]
     allow_public_no_auth: bool,
     #[arg(long, env = "JWT_SECRET")]
     jwt_secret: Option<String>,
@@ -89,14 +86,12 @@ struct CachedTitleHealth {
 }
 
 #[derive(Default)]
-struct ShadowMetrics {
-    compared_sessions: AtomicU64,
-    exact_session_matches: AtomicU64,
-    session_mismatches: AtomicU64,
-    skipped_console_sessions: AtomicU64,
-    rust_timeline_calls: AtomicU64,
-    rust_timeline_total_us: AtomicU64,
-    upstream_timeline_total_us: AtomicU64,
+pub struct RuntimeMetrics {
+    pub rust_requests_total: AtomicU64,
+    pub proxied_requests_total: AtomicU64,
+    pub proxied_ws_total: AtomicU64,
+    pub rust_timeline_calls: AtomicU64,
+    pub rust_timeline_total_us: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -104,7 +99,6 @@ pub struct AppState {
     pub catalog: CatalogBackend,
     pub search: SearchBackend,
     pub upstream: Option<String>,
-    pub shadow_compare: bool,
     pub auth: AuthConfig,
     pub device_token_cache: DeviceTokenCache,
     pub rate_limiter: TokenRateLimiter,
@@ -113,7 +107,7 @@ pub struct AppState {
     pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
     title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
-    metrics: Arc<ShadowMetrics>,
+    pub metrics: Arc<RuntimeMetrics>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -136,29 +130,33 @@ struct TimelineQuery {
 }
 
 pub fn default_list_days_back() -> i64 {
-    let demo = std::env::var("DEMO_MODE")
-        .ok()
-        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    if demo { 3650 } else { 14 }
+    let is_truthy = |name: &str| {
+        std::env::var(name).ok().is_some_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+    };
+    if is_truthy("DEMO_MODE") || is_truthy("LONGHOUSE_DEMO_CORPUS") {
+        3650
+    } else {
+        14
+    }
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
     let calls = state.metrics.rust_timeline_calls.load(Ordering::Relaxed);
     let rust_us = state.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
-    let py_us = state
-        .metrics
-        .upstream_timeline_total_us
-        .load(Ordering::Relaxed);
     Json(json!({
         "catalog_mode": state.catalog.mode_label(),
         "search_mode": state.search.mode_label(),
-        "compared_sessions": state.metrics.compared_sessions.load(Ordering::Relaxed),
-        "exact_session_matches": state.metrics.exact_session_matches.load(Ordering::Relaxed),
-        "session_mismatches": state.metrics.session_mismatches.load(Ordering::Relaxed),
-        "skipped_console_sessions": state.metrics.skipped_console_sessions.load(Ordering::Relaxed),
+        "strangler_mode": state.upstream.is_some(),
+        "rust_requests_total": state.metrics.rust_requests_total.load(Ordering::Relaxed),
+        "proxied_requests_total": state.metrics.proxied_requests_total.load(Ordering::Relaxed),
+        "proxied_ws_total": state.metrics.proxied_ws_total.load(Ordering::Relaxed),
         "rust_timeline_calls": calls,
         "rust_timeline_mean_ms": if calls > 0 { (rust_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
-        "upstream_timeline_mean_ms": if calls > 0 { (py_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
     }))
 }
 
@@ -419,13 +417,16 @@ async fn timeline_sessions_handler(
 ) -> Response {
     let owner_id = match authenticate_headers(req.headers(), &state.auth) {
         AuthOutcome::Authenticated { owner_id } => owner_id,
+        AuthOutcome::DeviceToken(raw_tok) => {
+            match agent_auth::resolve_device_token_raw(&raw_tok, &state).await {
+                Ok(p) => p.owner_id,
+                Err((code, body)) => return (code, Json(body)).into_response(),
+            }
+        }
         AuthOutcome::DelegateToUpstream => {
             return proxy_fallback(State(state), req).await;
         }
         AuthOutcome::Unauthorized(reason) => {
-            if state.shadow_compare && state.upstream.is_some() {
-                return proxy_fallback(State(state), req).await;
-            }
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"detail": format!("Not authenticated ({reason})")})),
@@ -434,52 +435,8 @@ async fn timeline_sessions_handler(
         }
     };
 
-    if state.shadow_compare && state.upstream.is_some() {
-        let up_started = Instant::now();
-        let up_res = forward_to_upstream_buffered(&state, req).await;
-        let up_us = up_started.elapsed().as_micros() as u64;
-        state
-            .metrics
-            .upstream_timeline_total_us
-            .fetch_add(up_us, Ordering::Relaxed);
-
-        if let Ok((status, headers, up_bytes)) = up_res {
-            // Run shadow projection & parity comparison off the client's critical path.
-            let bg_state = state.clone();
-            let bg_bytes = up_bytes.clone();
-            tokio::spawn(async move {
-                if let (Ok((rust_body, rust_us)), Ok(up_json)) = (
-                    project_timeline_page_rust(&bg_state, owner_id, &query).await,
-                    serde_json::from_slice::<Value>(&bg_bytes),
-                ) {
-                    compare_timeline_shadow(&bg_state, &rust_body, &up_json, rust_us, up_us);
-                }
-            });
-            let mut out = Response::builder().status(status);
-            for (k, v) in headers.iter() {
-                if !is_hop_by_hop(k.as_str()) {
-                    out = out.header(k, v);
-                }
-            }
-            return out
-                .body(Body::from(up_bytes))
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
-        }
-        return (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"detail": "shadow upstream failed"})),
-        )
-            .into_response();
-    }
-
-    if query
-        .query
-        .as_deref()
-        .is_some_and(|q| !q.trim().is_empty())
-        || query
-            .sort
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
+    if query.query.as_deref().is_some_and(|q| !q.trim().is_empty())
+        || query.sort.as_deref().is_some_and(|s| !s.trim().is_empty())
     {
         if state.upstream.is_some() {
             return proxy_fallback(State(state), req).await;
@@ -511,13 +468,16 @@ async fn timeline_session_detail_handler(
 ) -> Response {
     let owner_id = match authenticate_headers(req.headers(), &state.auth) {
         AuthOutcome::Authenticated { owner_id } => owner_id,
+        AuthOutcome::DeviceToken(raw_tok) => {
+            match agent_auth::resolve_device_token_raw(&raw_tok, &state).await {
+                Ok(p) => p.owner_id,
+                Err((code, body)) => return (code, Json(body)).into_response(),
+            }
+        }
         AuthOutcome::DelegateToUpstream => {
             return proxy_fallback(State(state), req).await;
         }
         AuthOutcome::Unauthorized(reason) => {
-            if state.shadow_compare && state.upstream.is_some() {
-                return proxy_fallback(State(state), req).await;
-            }
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({"detail": format!("Not authenticated ({reason})")})),
@@ -525,10 +485,6 @@ async fn timeline_session_detail_handler(
                 .into_response();
         }
     };
-
-    if state.shadow_compare && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
 
     let res = state
         .catalog
@@ -597,175 +553,20 @@ async fn timeline_session_detail_handler(
     }
 }
 
-fn compare_timeline_shadow(
-    state: &AppState,
-    rust_body: &Value,
-    up_body: &Value,
-    rust_us: u64,
-    up_us: u64,
-) {
-    let mut up_by_id: HashMap<&str, &Value> = HashMap::new();
-    if let Some(arr) = up_body.get("sessions").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(id) = item
-                .pointer("/head/id")
-                .or_else(|| item.get("id"))
-                .and_then(Value::as_str)
-            {
-                up_by_id.insert(id, item);
-            }
-        }
-    }
-    let mut compared = 0u64;
-    let mut matched = 0u64;
-    let mut mismatched = 0u64;
-    let mut skipped_console = 0u64;
-    if let Some(arr) = rust_body.get("sessions").and_then(Value::as_array) {
-        for r_item in arr {
-            let Some(id) = r_item
-                .pointer("/head/id")
-                .or_else(|| r_item.get("id"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let Some(u_item) = up_by_id.get(id) else {
-                continue;
-            };
-            // Console control action gates currently depend on Python's in-process
-            // MachineControlChannelRegistry; exclude console rows until those
-            // presence booleans are published into the catalog snapshot.
-            if r_item.pointer("/head/origin_kind").and_then(Value::as_str) == Some("console") {
-                skipped_console += 1;
-                continue;
-            }
-            compared += 1;
-            let r_state = r_item
-                .pointer("/head/session_state")
-                .or_else(|| r_item.get("session_state"));
-            let u_state = u_item
-                .pointer("/head/session_state")
-                .or_else(|| u_item.get("session_state"));
-            if r_state == u_state {
-                matched += 1;
-            } else {
-                mismatched += 1;
-                tracing::warn!(
-                    session_id = id,
-                    "shadow_compare session_state mismatch between Rust and Python"
-                );
-            }
-        }
-    }
-    state
-        .metrics
-        .compared_sessions
-        .fetch_add(compared, Ordering::Relaxed);
-    state
-        .metrics
-        .exact_session_matches
-        .fetch_add(matched, Ordering::Relaxed);
-    state
-        .metrics
-        .session_mismatches
-        .fetch_add(mismatched, Ordering::Relaxed);
-    state
-        .metrics
-        .skipped_console_sessions
-        .fetch_add(skipped_console, Ordering::Relaxed);
-    tracing::info!(
-        compared,
-        matched,
-        mismatched,
-        skipped_console,
-        rust_ms = (rust_us as f64) / 1000.0,
-        python_ms = (up_us as f64) / 1000.0,
-        "shadow_compare timeline batch"
-    );
-}
-
-fn is_hop_by_hop(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailers"
-            | "transfer-encoding"
-            | "upgrade"
-    )
-}
-
-async fn send_upstream_request(
-    state: &AppState,
+async fn runtime_header_middleware(
+    State(metrics): State<Arc<RuntimeMetrics>>,
     req: Request,
-) -> Result<reqwest::Response, String> {
-    let upstream = state
-        .upstream
-        .as_deref()
-        .ok_or_else(|| "no upstream configured".to_string())?;
-    let path_and_query = req
-        .uri()
-        .path_and_query()
-        .map(|pq| pq.as_str())
-        .unwrap_or("/");
-    let url = format!("{}{}", upstream.trim_end_matches('/'), path_and_query);
-    let method = req.method().clone();
-    let headers = req.headers().clone();
-    let body_bytes = axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024)
-        .await
-        .map_err(|err| err.to_string())?;
-    let mut builder = state.http.request(method, url).body(body_bytes);
-    for (name, value) in headers.iter() {
-        if name != axum::http::header::HOST && !is_hop_by_hop(name.as_str()) {
-            builder = builder.header(name, value);
-        }
+    next: Next,
+) -> Response {
+    let mut resp = next.run(req).await;
+    if !resp.headers().contains_key(&proxy::RUNTIME_HEADER_NAME) {
+        metrics.rust_requests_total.fetch_add(1, Ordering::Relaxed);
+        resp.headers_mut().insert(
+            proxy::RUNTIME_HEADER_NAME.clone(),
+            proxy::RUNTIME_HEADER_RUST.clone(),
+        );
     }
-    builder.send().await.map_err(|err| err.to_string())
-}
-
-async fn forward_to_upstream_buffered(
-    state: &AppState,
-    req: Request,
-) -> Result<(StatusCode, HeaderMap, axum::body::Bytes), String> {
-    let resp = send_upstream_request(state, req).await?;
-    let status = resp.status();
-    let resp_headers = resp.headers().clone();
-    let bytes = resp.bytes().await.map_err(|err| err.to_string())?;
-    Ok((status, resp_headers, bytes))
-}
-
-pub async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Response {
-    if state.upstream.is_none() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({"detail": "route not implemented and no upstream configured"})),
-        )
-            .into_response();
-    }
-    match send_upstream_request(&state, req).await {
-        Ok(resp) => {
-            let status = resp.status();
-            let headers = resp.headers().clone();
-            let stream = resp.bytes_stream().map_err(std::io::Error::other);
-            let mut out = Response::builder().status(status);
-            for (k, v) in headers.iter() {
-                if !is_hop_by_hop(k.as_str()) && !k.as_str().eq_ignore_ascii_case("content-length")
-                {
-                    out = out.header(k, v);
-                }
-            }
-            out.body(Body::from_stream(stream))
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
-        }
-        Err(err) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({"detail": format!("upstream error: {err}")})),
-        )
-            .into_response(),
-    }
+    resp
 }
 
 async fn shutdown_signal() {
@@ -790,18 +591,13 @@ async fn shutdown_signal() {
 
 fn build_router(state: AppState, enforce_local_host: bool) -> Router {
     let single_binary = state.upstream.is_none();
+    let metrics = state.metrics.clone();
+
+    // Wire-verified routes served natively by Rust in both strangler and single-binary modes.
     let mut router = Router::new()
-        .route("/api/health", get(health_handler))
-        .route("/api/health/served", get(health_served_handler))
-        .route("/api/readyz", get(readyz_handler))
-        .route("/api/timeline/sessions", get(timeline_sessions_handler))
         .route(
             "/api/timeline/sessions/summary",
             get(routes_read::timeline_sessions_summary_handler),
-        )
-        .route(
-            "/api/timeline/sessions/{session_id}",
-            get(timeline_session_detail_handler),
         )
         .route(
             "/api/timeline/sessions/{session_id}/turn-index",
@@ -844,10 +640,6 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             get(routes_search::worklog_day_handler),
         )
         .route(
-            "/api/agents/runtime/events/batch",
-            post(routes_agents::runtime_events_batch_handler),
-        )
-        .route(
             "/api/agents/storage/v2/capabilities",
             get(routes_storage::storage_v2_capabilities_handler),
         )
@@ -871,23 +663,48 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             "/api/agents/machine-sleeps",
             post(routes_storage::machine_sleeps_handler),
         )
-        .route(
-            "/api/agents/sessions/stream",
-            get(control_channel::agent_sessions_stream_handler),
-        )
         .route("/_rust/metrics", get(metrics_handler));
 
-    // Only own the machine control WebSocket in single-binary mode (no Python upstream).
+    // In single-binary mode (no Python upstream), Rust also owns health, timeline list/detail,
+    // runtime events, SSE stream, and machine control WebSocket. In strangler mode these fall
+    // through to `proxy_fallback` so Python preserves build/frontend_assets/health_served,
+    // full timeline card/detail fields, SSE pubsub, and MachineControlChannelRegistry.
     if single_binary {
-        router = router.route(
-            "/api/agents/control/ws",
-            get(control_channel::control_ws_handler),
-        );
+        router = router
+            .route("/api/health", get(health_handler))
+            .route("/api/health/served", get(health_served_handler))
+            .route("/api/readyz", get(readyz_handler))
+            .route("/api/timeline/sessions", get(timeline_sessions_handler))
+            .route(
+                "/api/timeline/sessions/{session_id}",
+                get(timeline_session_detail_handler),
+            )
+            .route(
+                "/api/agents/runtime/events/batch",
+                post(routes_agents::runtime_events_batch_handler),
+            )
+            .route(
+                "/api/agents/sessions/stream",
+                get(control_channel::agent_sessions_stream_handler),
+            )
+            .route(
+                "/api/agents/control/ws",
+                get(control_channel::control_ws_handler),
+            );
+    } else {
+        // Forward non-matching methods (e.g. OPTIONS CORS preflight, DELETE/PATCH on shared
+        // paths) cleanly to upstream instead of returning 405.
+        router = router.method_not_allowed_fallback(proxy_fallback);
     }
 
     router
         .fallback(proxy_fallback)
         .with_state(state)
+        .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn_with_state(
+            metrics,
+            runtime_header_middleware,
+        ))
         .layer(axum::middleware::from_fn_with_state(
             enforce_local_host,
             host_guard::host_guard,
@@ -902,11 +719,6 @@ async fn main() -> Result<()> {
         anyhow::bail!(
             "refusing to bind {} with AUTH_DISABLED=true without LONGHOUSE_ALLOW_PUBLIC_NO_AUTH=1",
             cli.bind
-        );
-    }
-    if cli.database.is_some() && cli.shadow_compare {
-        anyhow::bail!(
-            "cannot combine --database (in-process exclusive flock) with --shadow-compare; use --catalog-socket for shadow-compare"
         );
     }
     // With auth disabled, answer only localhost and IP-literal Host names
@@ -938,7 +750,6 @@ async fn main() -> Result<()> {
         catalog,
         search,
         upstream: cli.upstream,
-        shadow_compare: cli.shadow_compare,
         auth: AuthConfig {
             auth_disabled: cli.auth_disabled,
             jwt_secret: cli.jwt_secret,
@@ -952,9 +763,11 @@ async fn main() -> Result<()> {
         http: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .build()?,
         title_health_cache: Arc::new(RwLock::new(None)),
-        metrics: Arc::new(ShadowMetrics::default()),
+        metrics: Arc::new(RuntimeMetrics::default()),
     };
     let shutdown_state = state.clone();
     let post_shutdown_catalog = state.catalog.clone();

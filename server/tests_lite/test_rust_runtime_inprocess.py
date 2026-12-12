@@ -11,7 +11,9 @@ from __future__ import annotations
 import socket
 import subprocess
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC
+from datetime import datetime
+from datetime import timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -19,7 +21,8 @@ import httpx
 import pytest
 from sqlalchemy import text
 
-from zerg.catalogd.schema import create_catalog_engine, initialize_catalog_schema
+from zerg.catalogd.schema import create_catalog_engine
+from zerg.catalogd.schema import initialize_catalog_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUST_RUNTIME_BIN = REPO_ROOT / "runtime-host" / "target" / "release" / "longhouse-runtime"
@@ -441,6 +444,7 @@ def test_longhouse_runtime_phase3c_read_routes_parity(tmp_path: Path):
         pytest.skip(f"longhouse-runtime binary missing at {RUST_RUNTIME_BIN}")
 
     import json as _json
+
     from zerg.services.storage_v2_turn_index import build_turns as py_build_turns
     from zerg.storage_v2.row_identity import primary_source as py_primary_source
 
@@ -633,8 +637,11 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
     import base64 as _b64
     import hashlib as _hashlib
     from uuid import UUID as _UUID
+
+    from zerg.searchd.store import SearchStore
+    from zerg.searchd.store import object_set_hash
+    from zerg.searchd.store import open_search_database
     from zerg.services.worklog_day_export import WorklogDayExportResponse
-    from zerg.searchd.store import SearchStore, object_set_hash, open_search_database
 
     live_db = tmp_path / "live_3d.db"
     search_db = tmp_path / "search_3d.db"
@@ -821,11 +828,9 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             assert parsed_ctx.total_events == 2
 
             # Phase 3e: storage-v2 capabilities, source resume, source-epoch manifest, machine-presence & sleeps
-            from zerg.routers.agents_machine_presence import (
-                MachinePresencePolicyResponse,
-                MachinePresenceResponse,
-                MachineSleepsResponse,
-            )
+            from zerg.routers.agents_machine_presence import MachinePresencePolicyResponse
+            from zerg.routers.agents_machine_presence import MachinePresenceResponse
+            from zerg.routers.agents_machine_presence import MachineSleepsResponse
 
             caps = client.get("/api/agents/storage/v2/capabilities?machine_id=cinder")
             assert caps.status_code == 200, caps.text
@@ -933,6 +938,7 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
             # Control WS: reject Origin header, then connect natively and test hello/heartbeat/ping/yield
             import asyncio as _asyncio
             import json as _json
+
             import websockets as _ws
 
             async def _exercise_control_ws():
@@ -983,3 +989,189 @@ def test_longhouse_runtime_phase3d_worklog_and_recall_context_parity(tmp_path: P
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait(timeout=2.0)
+
+
+def test_runtime_server_fronts_uvicorn_with_rust_frontend(tmp_path: Path):
+    """End-to-end proof of `RuntimeServer` supervising `longhouse-runtime` in front of uvicorn."""
+    if not RUST_RUNTIME_BIN.exists():
+        pytest.skip(f"longhouse-runtime binary missing at {RUST_RUNTIME_BIN}")
+
+    import asyncio as _asyncio
+    import os
+    import signal
+    import sys
+    import textwrap
+
+    import websockets as _ws
+
+    live_db = tmp_path / "live.db"
+    port = _free_port()
+
+    harness = tmp_path / "run_strangler.py"
+    harness.write_text(
+        textwrap.dedent(
+            f"""
+            from contextlib import asynccontextmanager
+            from fastapi import FastAPI, WebSocket
+            from zerg.cli.runtime_server import run_runtime_server
+            from zerg.services.catalogd_supervisor import start_catalogd_supervisor, stop_catalogd_supervisor
+            from zerg.services.searchd_supervisor import start_searchd_supervisor, stop_searchd_supervisor
+
+            @asynccontextmanager
+            async def lifespan(_app: FastAPI):
+                await start_catalogd_supervisor()
+                await start_searchd_supervisor()
+                try:
+                    yield
+                finally:
+                    await stop_searchd_supervisor()
+                    await stop_catalogd_supervisor()
+
+            app = FastAPI(lifespan=lifespan)
+
+            @app.get("/api/health")
+            async def health():
+                return {{"status": "healthy", "source": "python-upstream"}}
+
+            @app.websocket("/api/ws-echo")
+            async def ws_echo(websocket: WebSocket):
+                await websocket.accept()
+                msg = await websocket.receive_text()
+                await websocket.send_text(f"up:{{msg}}")
+                await websocket.close()
+
+            if __name__ == "__main__":
+                run_runtime_server(app, reload=False, host="127.0.0.1", port={port}, log_level="warning")
+            """
+        )
+    )
+
+    env = dict(os.environ)
+    env["TESTING"] = "1"
+    env["AUTH_DISABLED"] = "1"
+    env["SINGLE_TENANT"] = "1"
+    env["DATABASE_URL"] = f"sqlite:///{live_db}"
+    env["FERNET_SECRET"] = "MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA="
+    env["JWT_SECRET"] = "test-strangler-jwt-secret-0123456789"
+    env["LONGHOUSE_RUNTIME_BIN"] = str(RUST_RUNTIME_BIN)
+    env["PATH"] = f"{RUST_RUNTIME_BIN.parent}:{env.get('PATH', '')}"
+
+    proc = subprocess.Popen(
+        [sys.executable, str(harness)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    base_url = f"http://127.0.0.1:{port}"
+    try:
+        deadline = time.monotonic() + 20.0
+        ready = False
+        with httpx.Client(base_url=base_url, timeout=3.0) as client:
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    raise RuntimeError(f"strangler server exited early ({proc.returncode}): {proc.stderr.read()}")
+                try:
+                    r = client.get("/api/health")
+                    if r.status_code == 200:
+                        ready = True
+                        break
+                except httpx.HTTPError:
+                    pass
+                time.sleep(0.1)
+            assert ready, "strangler server did not become ready"
+
+            # 1. Proxied route hits FastAPI upstream and stamps X-Longhouse-Runtime: proxy
+            health = client.get("/api/health")
+            assert health.status_code == 200
+            assert health.headers.get("x-longhouse-runtime") == "proxy"
+            assert health.json() == {"status": "healthy", "source": "python-upstream"}
+
+            # 2. Native Rust routes answer directly via catalogd UDS and stamp X-Longhouse-Runtime: rust
+            filters = client.get("/api/timeline/filters")
+            assert filters.status_code == 200
+            assert filters.headers.get("x-longhouse-runtime") == "rust"
+            assert "projects" in filters.json()
+
+            caps = client.get("/api/agents/storage/v2/capabilities", params={"machine_id": "dev-strangler"})
+            assert caps.status_code == 200
+            assert caps.headers.get("x-longhouse-runtime") == "rust"
+            assert caps.json()["machine_id"] == "dev-strangler"
+
+            # 3. WebSocket upgrade proxies cleanly through longhouse-runtime to FastAPI
+            async def _check_ws():
+                async with _ws.connect(f"ws://127.0.0.1:{port}/api/ws-echo") as sock:
+                    await sock.send("ping-strangler")
+                    return await _asyncio.wait_for(sock.recv(), timeout=3.0)
+
+            assert _asyncio.run(_check_ws()) == "up:ping-strangler"
+
+            # 4. /_rust/metrics reports live strangler counts
+            metrics = client.get("/_rust/metrics")
+            assert metrics.status_code == 200
+            assert metrics.headers.get("x-longhouse-runtime") == "rust"
+            m = metrics.json()
+            assert m["strangler_mode"] is True
+            assert m["rust_requests_total"] >= 2
+            assert m["proxied_requests_total"] >= 1
+            assert m["proxied_ws_total"] >= 1
+
+        # 5. SIGTERM cleanly stops both longhouse-runtime and uvicorn and frees the public port
+        proc.send_signal(signal.SIGTERM)
+        rc = proc.wait(timeout=10.0)
+        assert rc in (0, -signal.SIGTERM), f"unexpected exit code {rc}: {proc.stderr.read()}"
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.5)
+            assert probe.connect_ex(("127.0.0.1", port)) != 0, "public port still bound after shutdown"
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=3.0)
+
+
+def test_rust_catalogd_sql_statements_compile_against_live_schema(tmp_path: Path):
+    """Every static SQL statement in Rust longhouse-catalogd must reference real tables and columns."""
+    import re
+    import sqlite3
+
+    db = tmp_path / "schema_audit.db"
+    eng = create_catalog_engine(db)
+    initialize_catalog_schema(eng)
+    eng.dispose()
+
+    src_dir = REPO_ROOT / "runtime-host" / "crates" / "longhouse-catalogd" / "src"
+    str_re = re.compile(r'"((?:[^"\\]|\\.)*)"', re.S)
+    checked = 0
+    errors: list[tuple[str, int, str, str]] = []
+
+    conn = sqlite3.connect(str(db))
+    try:
+        for rs in sorted(src_dir.glob("*.rs")):
+            prod_text = rs.read_text().split("#[cfg(test)]")[0]
+            for match in str_re.finditer(prod_text):
+                raw = match.group(1)
+                sql = re.sub(r"\\\n[ \t]*", "", raw).strip()
+                sql = sql.replace('\\"', '"').replace("\\n", "\n")
+                if not re.match(r"^(SELECT|INSERT|UPDATE|DELETE|WITH)\s", sql, re.I):
+                    continue
+                sql_test = re.sub(r"\{[a-zA-Z0-9_]*ph[a-zA-Z0-9_]*\}", "?", sql)
+                sql_test = re.sub(r"\{placeholders\}", "?", sql_test)
+                if "{" in sql_test or "}" in sql_test:
+                    continue
+                if not re.search(r"\b(FROM|INTO|SET)\b", sql_test, re.I):
+                    continue
+                checked += 1
+                try:
+                    conn.execute("EXPLAIN QUERY PLAN " + sql_test)
+                except sqlite3.ProgrammingError:
+                    pass  # Prepare succeeded; only bind count differed.
+                except sqlite3.OperationalError as exc:
+                    msg = str(exc)
+                    if "no such table" in msg or "no such column" in msg or "has no column named" in msg:
+                        line = prod_text[: match.start()].count("\n") + 1
+                        errors.append((rs.name, line, msg, sql[:180]))
+    finally:
+        conn.close()
+
+    assert checked >= 500, f"expected >=500 SQL statements audited, saw {checked}"
+    assert errors == [], f"Rust catalogd SQL schema mismatches: {errors}"
