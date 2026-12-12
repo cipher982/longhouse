@@ -164,9 +164,94 @@ pub fn compute_telemetry_summary(
     })
 }
 
+pub const MACHINE_HEALTH_RAW_MAX_BYTES: usize = 32 * 1024;
+
+pub const MACHINE_HEALTH_RAW_FIELDS: &[&str] = &[
+    "archive_backlog",
+    "history_import",
+    "last_ship_error_kind",
+    "last_ship_error_message",
+    "managed_launch_recovery",
+    "resource_usage",
+    "runtime_event_outbox",
+    "ship_attempts_10m",
+    "ship_connect_errors_10m",
+    "ship_rate_limited_10m",
+    "ship_retryable_client_errors_10m",
+    "ship_server_errors_10m",
+    "ship_successes_10m",
+    "shipping_progress",
+    "storage_v2_outbox",
+    "update",
+];
+
+/// Project and cap a heartbeat's `raw_json` identically to `_machine_health_heartbeat_dto`.
+pub fn project_machine_health_raw_json(raw_json: Option<&str>) -> String {
+    let parsed = raw_json
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| match v {
+            Value::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
+
+    let mut projected = serde_json::Map::new();
+    for &key in MACHINE_HEALTH_RAW_FIELDS {
+        if let Some(val) = parsed.get(key) {
+            projected.insert(key.to_string(), val.clone());
+        }
+    }
+
+    let encode = |map: &serde_json::Map<String, Value>| -> String {
+        serde_json::to_string(&Value::Object(map.clone())).unwrap_or_else(|_| "{}".into())
+    };
+
+    let mut encoded = encode(&projected);
+    if encoded.len() > MACHINE_HEALTH_RAW_MAX_BYTES {
+        projected.remove("archive_backlog");
+        encoded = encode(&projected);
+    }
+    if encoded.len() > MACHINE_HEALTH_RAW_MAX_BYTES {
+        projected.insert("history_import".into(), json!({"state": "unavailable"}));
+        encoded = encode(&projected);
+    }
+    if encoded.len() > MACHINE_HEALTH_RAW_MAX_BYTES {
+        encoded = "{}".into();
+    }
+    encoded
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_health_raw_json_projects_and_caps_at_32k() {
+        assert_eq!(project_machine_health_raw_json(None), "{}");
+        let small = r#"{"update":{"ok":true},"ignored_field":123,"ship_attempts_10m":5}"#;
+        assert_eq!(
+            project_machine_health_raw_json(Some(small)),
+            r#"{"ship_attempts_10m":5,"update":{"ok":true}}"#
+        );
+        let huge_backlog = format!(
+            r#"{{"archive_backlog":"{}","update":{{"v":1}}}}"#,
+            "x".repeat(40_000)
+        );
+        assert_eq!(
+            project_machine_health_raw_json(Some(&huge_backlog)),
+            r#"{"update":{"v":1}}"#
+        );
+        let huge_history = format!(
+            r#"{{"history_import":"{}","update":{{"v":1}}}}"#,
+            "y".repeat(40_000)
+        );
+        assert_eq!(
+            project_machine_health_raw_json(Some(&huge_history)),
+            r#"{"history_import":{"state":"unavailable"},"update":{"v":1}}"#
+        );
+        let huge_other = format!(r#"{{"resource_usage":"{}"}}"#, "z".repeat(40_000));
+        assert_eq!(project_machine_health_raw_json(Some(&huge_other)), "{}");
+    }
 
     #[test]
     fn churn_health_flags_storm_and_byte_budget() {

@@ -675,4 +675,153 @@ impl CatalogReadStore {
             }))
         })
     }
+
+    pub fn read_storage_health(
+        &self,
+        owner_id: &str,
+        deadline_mono_ns: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at_iso = format_python_utc_iso(Utc::now());
+        self.with_snapshot(deadline_mono_ns, |conn| {
+            let (session_count, last_session_at, media_repair_refs): (i64, Option<String>, Option<i64>) =
+                conn.query_row(
+                    "SELECT COUNT(s.session_id), MAX(s.last_activity_at), \
+                            SUM(CASE WHEN s.media_state != 'complete' THEN 1 ELSE 0 END) \
+                     FROM sessions s \
+                     WHERE s.owner_id = ?1 \
+                       AND NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id = s.session_id)",
+                    [owner_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let last_heartbeat_at: Option<String> = conn
+                .query_row(
+                    "SELECT MAX(received_at) FROM live_heartbeat_stamps WHERE is_offline = 0",
+                    [],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "session_count": session_count,
+                "last_session_at": encode_sqlite_datetime(last_session_at.as_deref()),
+                "last_heartbeat_at": encode_sqlite_datetime(last_heartbeat_at.as_deref()),
+                "media_repair_refs": media_repair_refs.unwrap_or(0),
+                "media_repair_bytes": 0,
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_at_iso,
+            }))
+        })
+    }
+
+    pub fn list_machine_heartbeats(
+        &self,
+        owner_id: i64,
+        device_id: Option<&str>,
+        recent_after: Option<DateTime<Utc>>,
+        limit: i64,
+        include_tokenless: bool,
+        deadline_mono_ns: Option<u128>,
+    ) -> Result<Value, StoreError> {
+        let observed_at_iso = format_python_utc_iso(Utc::now());
+        let recent_ts = recent_after.map(format_sqlite_naive_utc);
+        let bounded_limit = limit.clamp(1, 100);
+        // Note: SQL below always references `?4` (`LIMIT ?4`), so SQLite's parameter count is
+        // always 4 even when `?2`/`?3` are omitted in the optional filter branches.
+        self.with_snapshot(deadline_mono_ns, |conn| {
+            let auth_cte = match (include_tokenless, device_id.is_some()) {
+                (false, false) => {
+                    "SELECT DISTINCT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL"
+                }
+                (false, true) => {
+                    "SELECT DISTINCT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL AND device_id = ?2"
+                }
+                (true, false) => {
+                    "SELECT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL \
+                     UNION SELECT device_id FROM live_heartbeat_stamps"
+                }
+                (true, true) => {
+                    "SELECT device_id FROM device_tokens WHERE owner_id = ?1 AND revoked_at IS NULL AND device_id = ?2 \
+                     UNION SELECT device_id FROM live_heartbeat_stamps WHERE device_id = ?2"
+                }
+            };
+
+            let recent_filter = if recent_ts.is_some() {
+                " AND l.received_at >= ?3"
+            } else {
+                ""
+            };
+
+            let sql = format!(
+                "WITH authorized_machine_devices AS ({auth_cte}) \
+                 SELECT h.device_id, h.received_at, h.version, h.last_ship_at, \
+                        h.last_ship_attempt_at, h.last_ship_result, h.last_ship_latency_ms, \
+                        h.last_ship_http_status, h.spool_pending, h.spool_dead, \
+                        h.parse_errors_1h, h.ship_attempts_1h, h.ship_successes_1h, \
+                        h.ship_rate_limited_1h, h.ship_server_errors_1h, \
+                        h.ship_payload_rejections_1h, h.ship_payload_too_large_1h, \
+                        h.ship_retryable_client_errors_1h, h.ship_connect_errors_1h, \
+                        h.ship_latency_p50_ms_1h, h.ship_latency_p95_ms_1h, \
+                        h.disk_free_bytes, h.is_offline, h.raw_json \
+                 FROM live_heartbeat_stamps h \
+                 INNER JOIN authorized_machine_devices a ON h.device_id = a.device_id \
+                 WHERE h.id = (\
+                     SELECT MAX(l.id) FROM live_heartbeat_stamps l \
+                     WHERE l.device_id = a.device_id{recent_filter}\
+                 ) \
+                 ORDER BY h.received_at DESC, h.device_id ASC \
+                 LIMIT ?4"
+            );
+
+            let mut stmt = conn.prepare(&sql)?;
+            let heartbeats: Vec<Value> = stmt
+                .query_map(
+                    params![owner_id, device_id, recent_ts.as_deref(), bounded_limit],
+                    |r| {
+                        let received_at: Option<String> = r.get("received_at")?;
+                        let last_ship_at: Option<String> = r.get("last_ship_at")?;
+                        let last_ship_attempt_at: Option<String> = r.get("last_ship_attempt_at")?;
+                        let raw_json: Option<String> = r.get("raw_json")?;
+                        let projected_raw =
+                            longhouse_catalog_core::health::project_machine_health_raw_json(
+                                raw_json.as_deref(),
+                            );
+                        Ok(json!({
+                            "device_id": r.get::<_, String>("device_id")?,
+                            "received_at": encode_sqlite_datetime(received_at.as_deref()),
+                            "version": r.get::<_, Option<String>>("version")?,
+                            "last_ship_at": encode_sqlite_datetime(last_ship_at.as_deref()),
+                            "last_ship_attempt_at": encode_sqlite_datetime(last_ship_attempt_at.as_deref()),
+                            "last_ship_result": r.get::<_, Option<String>>("last_ship_result")?,
+                            "last_ship_latency_ms": r.get::<_, Option<i64>>("last_ship_latency_ms")?,
+                            "last_ship_http_status": r.get::<_, Option<i64>>("last_ship_http_status")?,
+                            "spool_pending": r.get::<_, i64>("spool_pending")?,
+                            "spool_dead": r.get::<_, i64>("spool_dead")?,
+                            "parse_errors_1h": r.get::<_, i64>("parse_errors_1h")?,
+                            "ship_attempts_1h": r.get::<_, i64>("ship_attempts_1h")?,
+                            "ship_successes_1h": r.get::<_, i64>("ship_successes_1h")?,
+                            "ship_rate_limited_1h": r.get::<_, i64>("ship_rate_limited_1h")?,
+                            "ship_server_errors_1h": r.get::<_, i64>("ship_server_errors_1h")?,
+                            "ship_payload_rejections_1h": r.get::<_, i64>("ship_payload_rejections_1h")?,
+                            "ship_payload_too_large_1h": r.get::<_, i64>("ship_payload_too_large_1h")?,
+                            "ship_retryable_client_errors_1h": r.get::<_, i64>("ship_retryable_client_errors_1h")?,
+                            "ship_connect_errors_1h": r.get::<_, i64>("ship_connect_errors_1h")?,
+                            "ship_latency_p50_ms_1h": r.get::<_, Option<i64>>("ship_latency_p50_ms_1h")?,
+                            "ship_latency_p95_ms_1h": r.get::<_, Option<i64>>("ship_latency_p95_ms_1h")?,
+                            "disk_free_bytes": r.get::<_, i64>("disk_free_bytes")?,
+                            "is_offline": r.get::<_, i64>("is_offline")?,
+                            "raw_json": projected_raw,
+                        }))
+                    },
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+
+            let commit_seq = Self::current_commit_seq(conn)?;
+            Ok(json!({
+                "commit_seq": commit_seq.to_string(),
+                "observed_at": observed_at_iso,
+                "heartbeats": heartbeats,
+            }))
+        })
+    }
 }

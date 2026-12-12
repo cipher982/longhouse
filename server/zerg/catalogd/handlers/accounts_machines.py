@@ -474,7 +474,7 @@ class AccountsMachinesHandlersMixin(_DaemonHandlerBase):
         except ValueError as exc:
             return self._error(request, "invalid_request", str(exc))
         assert self._store is not None
-        result = await self._run_store(
+        result = await self._run_read_store(
             self._store.recent_visible_web_presence,
             owner_id=owner_id,
             threshold=threshold,

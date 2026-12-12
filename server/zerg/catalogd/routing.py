@@ -64,5 +64,10 @@ READER_METHODS = frozenset(
         "session.provider_facts.list.v2",
         "session.provider_recency.list.v2",
         "session.provider_versions.summary.v2",
+        # Auth validate, presence visibility, machine & storage health reads
+        "auth.device.validate.v2",
+        "machine.health.list.v2",
+        "notification.presence.visible.read.v2",
+        "storage.health.v2",
     }
 )

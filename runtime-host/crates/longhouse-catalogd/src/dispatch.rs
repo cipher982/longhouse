@@ -1692,6 +1692,179 @@ pub fn dispatch_reader_request(
             store.summarize_provider_versions(owner_id, days_back, deadline_mono_ns)
         }
 
+        "auth.device.validate.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["token_hash"],
+                "auth.device.validate.v2 requires token_hash",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(token_hash) = map["token_hash"].as_str() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "token_hash must be 64 lowercase hexadecimal characters",
+                    false,
+                    None,
+                );
+            };
+            if !is_lower_sha256(token_hash) {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "token_hash must be 64 lowercase hexadecimal characters",
+                    false,
+                    None,
+                );
+            }
+            store.authenticate_device(token_hash, deadline_mono_ns)
+        }
+
+        "notification.presence.visible.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id", "threshold"],
+                "notification.presence.visible.read.v2 requires owner_id and threshold",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(threshold) = map["threshold"]
+                .as_str()
+                .and_then(longhouse_catalog_core::time::parse_sqlite_utc)
+            else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "threshold must be a valid ISO 8601 timestamp",
+                    false,
+                    None,
+                );
+            };
+            store.recent_visible_web_presence(owner_id, threshold, deadline_mono_ns)
+        }
+
+        "storage.health.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id"],
+                "storage.health.v2 requires owner_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(owner_id) = is_bounded_nonempty_str(&map["owner_id"], 64) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.health.v2 requires owner_id",
+                    false,
+                    None,
+                );
+            };
+            store.read_storage_health(owner_id, deadline_mono_ns)
+        }
+
+        "machine.health.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &[
+                    "device_id",
+                    "include_tokenless",
+                    "limit",
+                    "owner_id",
+                    "recent_after",
+                ],
+                "machine.health.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(include_tokenless) = map["include_tokenless"].as_bool() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "include_tokenless must be a boolean",
+                    false,
+                    None,
+                );
+            };
+            let device_id = if map["device_id"].is_null() {
+                None
+            } else {
+                match map["device_id"].as_str() {
+                    Some(s) if !s.is_empty() && s.chars().count() <= 255 && s == s.trim() => {
+                        Some(s)
+                    }
+                    _ => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "device_id must be null or a bounded trimmed string",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let recent_after = if map["recent_after"].is_null() {
+                None
+            } else {
+                match map["recent_after"]
+                    .as_str()
+                    .and_then(longhouse_catalog_core::time::parse_sqlite_utc)
+                {
+                    Some(dt) => Some(dt),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "recent_after must be a valid ISO 8601 timestamp",
+                            false,
+                            None,
+                        );
+                    }
+                }
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                100,
+                "limit must be an integer from 1 through 100",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_machine_heartbeats(
+                owner_id,
+                device_id,
+                recent_after,
+                limit,
+                include_tokenless,
+                deadline_mono_ns,
+            )
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

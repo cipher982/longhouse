@@ -212,6 +212,16 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "session.provider_facts.list.v2": {"session_id": session_id},
         "session.provider_recency.list.v2": {"owner_id": 42, "days_back": 30},
         "session.provider_versions.summary.v2": {"owner_id": 42, "days_back": 30},
+        "auth.device.validate.v2": {"token_hash": dummy_hash},
+        "machine.health.list.v2": {
+            "owner_id": 42,
+            "device_id": None,
+            "recent_after": None,
+            "limit": 10,
+            "include_tokenless": True,
+        },
+        "notification.presence.visible.read.v2": {"owner_id": 42, "threshold": now_iso},
+        "storage.health.v2": {"owner_id": "42"},
     }
 
 
