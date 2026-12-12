@@ -732,8 +732,14 @@ test("new session page (/timeline/new) loads cleanly without auth or API errors"
     `GET /api/timeline/machines returned ${machinesResponse.status()} on /timeline/new`,
   ).toBe(true);
 
-  // Wait briefly for follow-on /workspaces and /models calls if a machine was auto-selected.
-  await page.waitForLoadState("networkidle", { timeout: 5_000 }).catch(() => {});
+  // If a machine was auto-selected, its recent-workspaces read follows; wait briefly for it
+  // (none comes when no machine is selected) so the error note below has had its chance to render.
+  await page
+    .waitForResponse(
+      (response) => /^\/api\/timeline\/machines\/[^/]+\/workspaces$/.test(new URL(response.url()).pathname),
+      { timeout: 5_000 },
+    )
+    .catch(() => {});
 
   const workspaceError = await page
     .getByText("Couldn't load recent workspaces")
