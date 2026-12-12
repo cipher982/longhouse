@@ -299,6 +299,24 @@ def _request_bodies() -> list[str]:
     return [path.read_text() for path in sorted(Path(dump).glob("*.json"))] if dump else []
 
 
+def _is_auxiliary_request(body: str) -> bool:
+    """True for sidecar calls (token counting, conversation title generation) that are not agent turns."""
+
+    with contextlib.suppress(ValueError, TypeError, AttributeError):
+        parsed = json.loads(body)
+        path = str(parsed.get("path") or "")
+        if path.endswith((":countTokens", "/messages/count_tokens")):
+            return True
+        payload = parsed.get("payload")
+        if isinstance(payload, dict):
+            sys_inst = payload.get("systemInstruction")
+            if isinstance(sys_inst, dict):
+                parts = sys_inst.get("parts") or []
+                if any(isinstance(p, dict) and "conversation title generator" in str(p.get("text") or "").lower() for p in parts):
+                    return True
+    return False
+
+
 def steer_joined_first(plan: SteerPlan) -> bool:
     """The first model request that carries the first message carries the steer too: the provider took the steer
     before it called the model, and sent both in one request. Every later request repeats the history, so only the
@@ -306,7 +324,7 @@ def steer_joined_first(plan: SteerPlan) -> bool:
 
     first = json.dumps(plan.first)[1:-1]
     steer = json.dumps(plan.steer)[1:-1]
-    earliest = next((body for body in _request_bodies() if first in body), None)
+    earliest = next((body for body in _request_bodies() if not _is_auxiliary_request(body) and first in body), None)
     return earliest is not None and steer in earliest
 
 

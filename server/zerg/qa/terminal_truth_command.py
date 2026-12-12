@@ -637,12 +637,16 @@ def late_repeat_checks(
 
 
 def _response_outcome(sent: dict[str, Any]) -> str | None:
+    if sent.get("outcome") is not None:
+        return str(sent["outcome"])
     with contextlib.suppress(ValueError, AttributeError, TypeError):
         return json.loads(str(sent.get("response") or "")).get("outcome")
     return None
 
 
 def _response_intent(sent: dict[str, Any]) -> str | None:
+    if sent.get("intent") is not None:
+        return str(sent["intent"])
     with contextlib.suppress(ValueError, AttributeError, TypeError):
         return json.loads(str(sent.get("response") or "")).get("intent")
     return None
@@ -781,8 +785,14 @@ def send_input(api: RuntimeApi, sid: str, text: str) -> dict[str, Any]:
         out["status"] = "rejected"
         return out
     with contextlib.suppress(ValueError, AttributeError, TypeError):
-        answered = [row for row in json.loads(body).get("queued") or [] if row.get("client_request_id") == request_id]
-        out["answered_event_id"] = answered[0].get("durable_event_id") if answered else None
+        parsed = json.loads(body)
+        if isinstance(parsed, dict):
+            if parsed.get("outcome") is not None:
+                out["outcome"] = parsed.get("outcome")
+            if parsed.get("intent") is not None:
+                out["intent"] = parsed.get("intent")
+            answered = [row for row in parsed.get("queued") or [] if row.get("client_request_id") == request_id]
+            out["answered_event_id"] = answered[0].get("durable_event_id") if answered else None
     deadline = time.monotonic() + CASE_WAIT_S
     receipt: dict[str, Any] = {}
     while time.monotonic() < deadline:
