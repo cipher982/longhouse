@@ -240,6 +240,12 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
             "client_request_id": "nonexistent-client-req",
         },
         "session.input.recent.list.v2": {"session_id": str(session.session_id)},
+        "control.grant.read.v2": {
+            "session_id": str(session.session_id),
+            "device_id": "mac",
+            "provider": "claude",
+            "capability": "send",
+        },
     }
 
 

@@ -2190,6 +2190,58 @@ pub fn dispatch_reader_request(
             store.list_recent_input_receipts(&session_id, deadline_mono_ns)
         }
 
+        "control.grant.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["capability", "device_id", "provider", "session_id"],
+                "control.grant.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "device_id must contain 1 to 255 characters",
+                    false,
+                    None,
+                );
+            };
+            let Some(provider) = map["provider"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "provider must contain 1 to 64 characters",
+                    false,
+                    None,
+                );
+            };
+            let Some(capability) = map["capability"].as_str() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "capability is not recognized",
+                    false,
+                    None,
+                );
+            };
+            if !matches!(capability, "send" | "interrupt" | "terminate") {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "capability is not recognized",
+                    false,
+                    None,
+                );
+            }
+            store.read_control_grant(&session_id, device_id, provider, capability, deadline_mono_ns)
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

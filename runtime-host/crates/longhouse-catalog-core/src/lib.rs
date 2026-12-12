@@ -5,6 +5,7 @@
 //! Zero SQLite, zero Tokio, zero filesystem or network I/O. Every rule here is
 //! deterministic and unit-tested without touching a socket or database.
 
+pub mod control;
 pub mod health;
 pub mod inputs;
 pub mod models;
@@ -39,12 +40,13 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (53 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (54 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.device.validate.v2",
     "auth.owner.get.v2",
     "auth.user.get_cp.v2",
+    "control.grant.read.v2",
     "deployment.read_consistency.v2",
     "machine.enrollment.list.v2",
     "machine.health.list.v2",
@@ -138,7 +140,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 53);
+        assert_eq!(READER_METHODS.len(), 54);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],

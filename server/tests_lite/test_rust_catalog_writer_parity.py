@@ -2649,3 +2649,283 @@ def test_rust_catalog_writer_inputs_lifecycle_parity(tmp_path: Path):
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_control_ops_parity(tmp_path: Path):
+    from datetime import timedelta
+    from sqlalchemy import text
+    from zerg.services.send_command_identity import SEND_TEXT_COMMAND
+    from zerg.services.send_command_identity import managed_control_command_id
+
+    base_db = tmp_path / "base_w8d.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+
+    now = datetime.now(UTC)
+    t_now = now.replace(microsecond=123456)
+    ts_str = t_now.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+    valid_until_str = (t_now + timedelta(minutes=10)).replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f")
+    s1 = str(uuid4())
+    th1 = str(uuid4())
+    run1 = str(uuid4())
+    r_late = str(uuid4())
+    i1 = str(uuid4())
+    op1 = str(uuid4())
+
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO live_session_catalog "
+                "(session_id, provider, environment, device_id, primary_thread_id, started_at, updated_at) "
+                "VALUES (:sid, 'claude', 'mac', 'dev-1', :th, :ts, :ts)"
+            ),
+            {"sid": s1, "th": th1, "ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_threads (id, session_id, provider, is_primary, device_id, cwd, created_at, updated_at) "
+                "VALUES (:th, :sid, 'claude', 1, 'dev-1', '/app', :ts, :ts)"
+            ),
+            {"th": th1, "sid": s1, "ts": ts_str},
+        )
+        conn.execute(
+            text("INSERT INTO live_session_runs (id, thread_id, provider, host_id, started_at) VALUES (:rid, :th, 'claude', 'dev-1', :ts)"),
+            {"rid": run1, "th": th1, "ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_connections "
+                "(run_id, adapter_connection_id, lease_generation, control_plane, acquisition_kind, state, "
+                "device_id, can_send_input, can_interrupt, can_terminate, can_tail_output, can_resume, "
+                "acquired_at, last_health_at, control_source, control_state, control_observed_at, "
+                "control_lease_ttl_ms, control_granted_ops_json, control_valid_until) VALUES "
+                "(:rid, 'conn-1', 'gen-1', 'managed', 'spawned_control', 'attached', "
+                "'dev-1', 1, 1, 0, 1, 1, :ts, :ts, 'provider_control', 'attached', :ts, "
+                '600000, \'["interrupt","send_input"]\', :vu)'
+            ),
+            {"rid": run1, "ts": ts_str, "vu": valid_until_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_session_input_receipts "
+                "(id, owner_id, session_id, provider, device_id, text, intent, status, client_request_id, "
+                "origin, delivery_request_id, delivery_attempts, created_at, updated_at) VALUES "
+                "(:rec, 5, :sid, 'claude', 'dev-1', 'late send', 'send', 'delivering', 'cr-late', "
+                "'user', 'dr-late', 0, :ts, :ts)"
+            ),
+            {"rec": r_late, "sid": s1, "ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_runtime_state "
+                "(runtime_key, session_id, thread_id, run_id, provider, device_id, phase, phase_source, "
+                "timeline_anchor_at, pending_interaction_id, pending_interaction_kind, pending_interaction_can_respond, "
+                "runtime_version, updated_at) VALUES "
+                "('rt-1', :sid, :th, :rid, 'claude', 'dev-1', 'blocked', 'hook', :ts, 'rk-1', 'permission_prompt', 1, 2, :ts)"
+            ),
+            {"sid": s1, "th": th1, "rid": run1, "ts": ts_str},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO live_interaction_requests "
+                "(id, session_id, runtime_key, run_id, provider, request_key, source, reply_transport, "
+                "kind, status, can_respond, projection_json, occurred_at, last_seen_at, created_at, updated_at) VALUES "
+                "(:iid, :sid, 'rt-1', :rid, 'claude', 'rk-1', 'claude_permission_gate', 'claude_pretooluse_pull', "
+                "'permission_prompt', 'pending', 1, :proj, "
+                ":ts, :ts, :ts, :ts)"
+            ),
+            {
+                "iid": i1,
+                "sid": s1,
+                "rid": run1,
+                "proj": '{"id":"p1","title":"Approve","can_respond":true}',
+                "ts": ts_str,
+            },
+        )
+    engine.dispose()
+
+    py_db = tmp_path / "py_w8d.db"
+    rs_db = tmp_path / "rs_w8d.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8d.sock"
+    rs_sock = tmp_path / "rs_w8d.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8d-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8d-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                # 1. control.grant.read.v2 (allowed, not_granted, identity_diverged)
+                py_r, rs_r = await call_both(
+                    "control.grant.read.v2",
+                    {"session_id": s1, "device_id": "dev-1", "provider": "claude", "capability": "send"},
+                )
+                assert rs_r == py_r and rs_r["allowed"] is True
+                assert rs_r["grant"]["connection_id"] == "conn-1"
+
+                py_r, rs_r = await call_both(
+                    "control.grant.read.v2",
+                    {"session_id": s1, "device_id": "dev-1", "provider": "claude", "capability": "terminate"},
+                )
+                assert rs_r == py_r and rs_r["allowed"] is False and rs_r["reason"] == "not_granted"
+
+                py_r, rs_r = await call_both(
+                    "control.grant.read.v2",
+                    {"session_id": s1, "device_id": "other-dev", "provider": "claude", "capability": "send"},
+                )
+                assert rs_r == py_r and rs_r["allowed"] is False and rs_r["reason"] == "identity_diverged"
+
+                # 2. control.command.prepare.v2 (create, exact replay, conflict)
+                prep_params = {
+                    "operation_id": op1,
+                    "owner_id": 5,
+                    "session_id": s1,
+                    "device_id": "dev-1",
+                    "provider": "claude",
+                    "command_type": "session.interrupt",
+                    "command_id": "cmd-int-1",
+                    "capability": "interrupt",
+                    "request_payload": {"reason": "user"},
+                    "timeout_secs": 30,
+                }
+                py_r, rs_r = await call_both("control.command.prepare.v2", prep_params)
+                assert rs_r == py_r and rs_r["allowed"] is True and rs_r["exact_replay"] is False
+
+                # Exact replay while still running
+                py_r, rs_r = await call_both("control.command.prepare.v2", prep_params)
+                assert rs_r == py_r and rs_r["allowed"] is True and rs_r["exact_replay"] is True
+
+                # Idempotency conflict on different payload
+                bad_prep = {**prep_params, "request_payload": {"reason": "different"}}
+                with pytest.raises(CatalogRemoteError) as py_exc:
+                    await py_client.call("control.command.prepare.v2", bad_prep)
+                with pytest.raises(CatalogRemoteError) as rs_exc:
+                    await rs_client.call("control.command.prepare.v2", bad_prep)
+                assert py_exc.value.code == rs_exc.value.code == "conflict"
+
+                # 3. control.command_result.apply.v2 (operation match + late input receipt match)
+                py_r, rs_r = await call_both(
+                    "control.command_result.apply.v2",
+                    {
+                        "owner_id": 5,
+                        "device_id": "dev-1",
+                        "message": {
+                            "type": "command_result",
+                            "command_id": "cmd-int-1",
+                            "ok": True,
+                            "result": {"interrupted": True},
+                            "error": None,
+                            "session_id": s1,
+                        },
+                    },
+                )
+                assert rs_r == py_r and rs_r["matched"] is True and rs_r["match_kind"] == "operation"
+
+                # Late reply for r_late via managed_control_command_id
+                late_cmd_id = managed_control_command_id(s1, SEND_TEXT_COMMAND, "dr-late")
+                py_r, rs_r = await call_both(
+                    "control.command_result.apply.v2",
+                    {
+                        "owner_id": 5,
+                        "device_id": "dev-1",
+                        "message": {
+                            "type": "command_result",
+                            "command_id": late_cmd_id,
+                            "ok": True,
+                            "result": {"exit_code": 0, "transcript_event_id": "evt-late-1"},
+                            "error": None,
+                            "session_id": s1,
+                        },
+                    },
+                )
+                assert rs_r == py_r and rs_r["matched"] is True and rs_r["match_kind"] == "input_receipt"
+
+                # 4. interaction.repair.expire.v2 (dry_run + apply + CAS miss)
+                t_repair = (t_now + timedelta(seconds=30)).isoformat()
+                py_r, rs_r = await call_both(
+                    "interaction.repair.expire.v2",
+                    {
+                        "session_id": s1,
+                        "interaction_id": i1,
+                        "expected_updated_at": t_now.isoformat(),
+                        "expected_source": "claude_permission_gate",
+                        "expected_reply_transport": "claude_pretooluse_pull",
+                        "now": t_repair,
+                        "dry_run": True,
+                    },
+                )
+                assert rs_r == py_r and rs_r["dry_run"] is True and rs_r["repaired"] is False
+
+                py_r, rs_r = await call_both(
+                    "interaction.repair.expire.v2",
+                    {
+                        "session_id": s1,
+                        "interaction_id": i1,
+                        "expected_updated_at": t_now.isoformat(),
+                        "expected_source": "claude_permission_gate",
+                        "expected_reply_transport": "claude_pretooluse_pull",
+                        "now": t_repair,
+                        "dry_run": False,
+                    },
+                )
+                assert rs_r == py_r and rs_r["repaired"] is True and rs_r["interaction"]["status"] == "expired"
+
+                # Second call -> CAS miss
+                py_r, rs_r = await call_both(
+                    "interaction.repair.expire.v2",
+                    {
+                        "session_id": s1,
+                        "interaction_id": i1,
+                        "expected_updated_at": t_now.isoformat(),
+                        "expected_source": "claude_permission_gate",
+                        "expected_reply_transport": "claude_pretooluse_pull",
+                        "now": t_repair,
+                        "dry_run": False,
+                    },
+                )
+                assert rs_r == py_r and rs_r["repaired"] is False and rs_r["reason"] == "compare_and_set_failed"
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)

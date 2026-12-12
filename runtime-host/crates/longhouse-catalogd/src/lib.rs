@@ -5,6 +5,7 @@
 
 pub mod dispatch;
 pub mod dispatch_accounts;
+pub mod dispatch_control_ops;
 pub mod dispatch_directed_prefs;
 pub mod dispatch_inputs;
 pub mod dispatch_ops_admin;
@@ -16,6 +17,7 @@ pub mod dto;
 pub mod store;
 pub mod store_accounts;
 pub mod store_control;
+pub mod store_control_ops;
 pub mod store_directed_prefs;
 pub mod store_inputs;
 pub mod store_ops_admin;
