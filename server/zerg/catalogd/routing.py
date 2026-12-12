@@ -46,5 +46,16 @@ READER_METHODS = frozenset(
         "storage.media.exists.batch.v2",
         "storage.media.read.v2",
         "storage.session.raw_manifest.v2",
+        # Machine, device-list, projector-lag/coverage, canary & session-lookup reads
+        "auth.device.list.v2",
+        "machine.enrollment.list.v2",
+        "machine.presence.policy.v2",
+        "machine.sleeps.read.v2",
+        "projector.coverage.read.v2",
+        "projector.state.list_lag.v2",
+        "session.active.list.v2",
+        "session.alias.resolve.v2",
+        "storage.session.canary.lookup.v2",
+        "storage.session.raw_neighborhood.v2",
     }
 )

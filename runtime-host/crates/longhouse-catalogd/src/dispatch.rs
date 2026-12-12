@@ -1079,6 +1079,364 @@ pub fn dispatch_reader_request(
             )
         }
 
+        "auth.device.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["include_revoked", "owner_id"],
+                "auth.device.list.v2 requires owner_id and include_revoked",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(include_revoked) = map["include_revoked"].as_bool() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "include_revoked must be a boolean",
+                    false,
+                    None,
+                );
+            };
+            store.list_devices(owner_id, include_revoked, deadline_mono_ns)
+        }
+
+        "machine.presence.policy.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id"],
+                "machine.presence.policy.v2 requires owner_id",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.read_machine_presence_policy(owner_id, deadline_mono_ns)
+        }
+
+        "machine.sleeps.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["device_id", "limit", "owner_id", "since"],
+                "machine.sleeps.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let device_id = match is_bounded_nonempty_str(&map["device_id"], 255) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "device_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let since = match map["since"].as_str().and_then(parse_sqlite_utc) {
+                Some(dt) => dt,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "since must be an ISO 8601 timestamp",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.read_machine_sleeps(owner_id, device_id, since, limit, deadline_mono_ns)
+        }
+
+        "machine.enrollment.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["include_tokenless", "owner_id"],
+                "machine.enrollment.list.v2 requires owner_id and include_tokenless",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let Some(include_tokenless) = map["include_tokenless"].as_bool() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "include_tokenless must be a boolean",
+                    false,
+                    None,
+                );
+            };
+            store.list_machine_enrollments(owner_id, include_tokenless, deadline_mono_ns)
+        }
+
+        "projector.state.list_lag.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["after_session_id", "limit", "projector"],
+                "projector.state.list_lag.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let projector = match is_bounded_nonempty_str(&map["projector"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "projector must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let after_session_id = match optional_canonical_uuid(
+                &map["after_session_id"],
+                "after_session_id",
+                false,
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.list_projector_lag(
+                projector,
+                after_session_id.as_deref(),
+                limit,
+                deadline_mono_ns,
+            )
+        }
+
+        "projector.coverage.read.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["projector"],
+                "projector.coverage.read.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let projector = match is_bounded_nonempty_str(&map["projector"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "projector must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.read_projector_coverage(projector, deadline_mono_ns)
+        }
+
+        "session.active.list.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["days_back", "limit", "observed_at"],
+                "session.active.list.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let limit = match bounded_int(
+                &map["limit"],
+                1,
+                1_000,
+                "limit must be an integer from 1 through 1000",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let days_back = match bounded_int(
+                &map["days_back"],
+                1,
+                90,
+                "days_back must be an integer from 1 through 90",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let observed_at = match map["observed_at"].as_str().and_then(parse_sqlite_utc) {
+                Some(dt) => dt,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "observed_at must be an ISO 8601 timestamp",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.list_active_session_ids(limit, days_back, observed_at, deadline_mono_ns)
+        }
+
+        "session.alias.resolve.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["owner_id", "provider_session_id"],
+                "session.alias.resolve.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let provider_session_id = match map["provider_session_id"].as_str() {
+                Some(s) if !s.is_empty() && s.chars().count() <= 256 && s == s.trim() => s,
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "provider_session_id must be a trimmed string of 1 to 256 characters",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let owner_id = match bounded_int(
+                &map["owner_id"],
+                1,
+                i64::MAX,
+                "owner_id must be a positive integer",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            store.resolve_session_alias(provider_session_id, owner_id, deadline_mono_ns)
+        }
+
+        "storage.session.canary.lookup.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["max_age_seconds", "observed_at"],
+                "storage.session.canary.lookup.v2 requires observed_at and max_age_seconds",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let max_age_seconds = match bounded_int(
+                &map["max_age_seconds"],
+                1,
+                3_600,
+                "max_age_seconds must be an integer from 1 through 3600",
+            ) {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let observed_at = match map["observed_at"].as_str().and_then(parse_sqlite_utc) {
+                Some(dt) => dt,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "observed_at must be an ISO 8601 timestamp",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.lookup_storage_canary_session(observed_at, max_age_seconds, deadline_mono_ns)
+        }
+
+        "storage.session.raw_neighborhood.v2" => {
+            let map = match require_exact_keys(
+                &request.params,
+                &["envelope_id", "owner_id", "session_id"],
+                "storage.session.raw_neighborhood.v2 has invalid parameters",
+            ) {
+                Ok(m) => m,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let session_id = match canonical_uuid(&map["session_id"], "session_id") {
+                Ok(v) => v,
+                Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id = match is_bounded_nonempty_str(&map["owner_id"], 64) {
+                Some(v) => v,
+                None => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a bounded non-empty string",
+                        false,
+                        None,
+                    );
+                }
+            };
+            let envelope_id = match map["envelope_id"].as_str() {
+                Some(s) if is_lower_sha256(s) => s,
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "envelope_id must be lowercase SHA-256 hex",
+                        false,
+                        None,
+                    );
+                }
+            };
+            store.read_storage_session_raw_neighborhood(
+                &session_id,
+                owner_id,
+                envelope_id,
+                deadline_mono_ns,
+            )
+        }
+
         _ => unreachable!("is_reader_method checked above"),
     };
 

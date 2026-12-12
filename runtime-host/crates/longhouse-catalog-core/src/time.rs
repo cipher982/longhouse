@@ -62,6 +62,29 @@ pub fn format_rfc3339_micros(dt: DateTime<Utc>) -> String {
     dt.to_rfc3339_opts(SecondsFormat::Micros, false)
 }
 
+/// Mirrors `zerg.auth.device_token_policy.device_token_expired`.
+///
+/// Epoch: 2026-12-06T00:00:00Z, max idle: 90 days.
+pub fn device_token_expired(
+    created_at: Option<DateTime<Utc>>,
+    last_used_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> bool {
+    let epoch = DateTime::<Utc>::from_timestamp(1_796_515_200, 0).expect("2026-12-06 UTC");
+    let mut idle_since = epoch;
+    if let Some(c) = created_at {
+        if c > idle_since {
+            idle_since = c;
+        }
+    }
+    if let Some(u) = last_used_at {
+        if u > idle_since {
+            idle_since = u;
+        }
+    }
+    (now - idle_since) > chrono::Duration::days(90)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

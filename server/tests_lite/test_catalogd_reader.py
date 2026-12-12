@@ -188,6 +188,16 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
         "storage.render.objects.known.batch.v2": {"object_hashes": [dummy_hash]},
         "storage.media.exists.batch.v2": {"media_hashes": [dummy_hash], "owner_id": "42"},
         "storage.media.read.v2": {"media_hash": dummy_hash, "session_id": session_id, "owner_id": "42", "limit": 10},
+        "auth.device.list.v2": {"owner_id": 1, "include_revoked": False},
+        "machine.enrollment.list.v2": {"owner_id": 1, "include_tokenless": False},
+        "machine.presence.policy.v2": {"owner_id": 1},
+        "machine.sleeps.read.v2": {"owner_id": 1, "device_id": "machine-1", "since": now_iso, "limit": 10},
+        "projector.coverage.read.v2": {"projector": "search-v2"},
+        "projector.state.list_lag.v2": {"projector": "search-v2", "after_session_id": None, "limit": 10},
+        "session.active.list.v2": {"limit": 10, "days_back": 1, "observed_at": now_iso},
+        "session.alias.resolve.v2": {"owner_id": 42, "provider_session_id": "prov-sess-1"},
+        "storage.session.canary.lookup.v2": {"observed_at": now_iso, "max_age_seconds": 300},
+        "storage.session.raw_neighborhood.v2": {"session_id": session_id, "owner_id": "42", "envelope_id": dummy_hash},
     }
 
 
@@ -216,6 +226,11 @@ async def test_reader_answers_every_routed_method_exactly_as_catalogd(root):
             # A read stamps the clock it read at; everything else is the data.
             from_catalogd.pop("observed_at", None)
             from_reader.pop("observed_at", None)
+            if "oldest_lag_seconds" in from_catalogd and "oldest_lag_seconds" in from_reader:
+                c_lag = from_catalogd.pop("oldest_lag_seconds")
+                r_lag = from_reader.pop("oldest_lag_seconds")
+                if c_lag is not None or r_lag is not None:
+                    assert c_lag is not None and r_lag is not None and abs(r_lag - c_lag) < 2.0
             assert from_reader == from_catalogd, method
 
         # The reader serves nothing else: not a write, not an interactive read.

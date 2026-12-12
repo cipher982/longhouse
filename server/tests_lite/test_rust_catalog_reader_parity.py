@@ -83,6 +83,7 @@ async def _wait_for_ping(client: CatalogClient, timeout: float = 5.0) -> dict:
 def _strip_volatile(payload: dict) -> dict:
     copied = dict(payload)
     copied.pop("observed_at", None)
+    copied.pop("oldest_lag_seconds", None)
     return copied
 
 

@@ -510,3 +510,35 @@ pub fn raw_object_receipt_dto(row: &Row<'_>) -> SqlResult<Value> {
         "missing_media_hashes": missing,
     }))
 }
+
+pub const PROJECTOR_STATE_SELECT_COLS: &str = "\
+    projector, session_id, desired_revision, completed_revision, claimed_revision, \
+    claim_token, worker_id, claim_expires_at, status, failure_count, \
+    last_error_code, last_error_message, retry_at, commit_seq, updated_at";
+
+pub fn projector_state_dto(row: &Row<'_>) -> SqlResult<Value> {
+    let desired_revision: i64 = row.get("desired_revision")?;
+    let completed_revision: i64 = row.get("completed_revision")?;
+    let claimed_revision: Option<i64> = row.get("claimed_revision")?;
+    let commit_seq: i64 = row.get("commit_seq")?;
+    let claim_expires_at: Option<String> = row.get("claim_expires_at")?;
+    let retry_at: Option<String> = row.get("retry_at")?;
+    let updated_at: Option<String> = row.get("updated_at")?;
+    Ok(json!({
+        "projector": row.get::<_, String>("projector")?,
+        "session_id": row.get::<_, String>("session_id")?,
+        "desired_revision": desired_revision.to_string(),
+        "completed_revision": completed_revision.to_string(),
+        "claimed_revision": claimed_revision.map(|r| r.to_string()),
+        "claim_token": row.get::<_, Option<String>>("claim_token")?,
+        "worker_id": row.get::<_, Option<String>>("worker_id")?,
+        "claim_expires_at": encode_sqlite_datetime(claim_expires_at.as_deref()),
+        "status": row.get::<_, String>("status")?,
+        "failure_count": row.get::<_, i64>("failure_count")?,
+        "last_error_code": row.get::<_, Option<String>>("last_error_code")?,
+        "last_error_message": row.get::<_, Option<String>>("last_error_message")?,
+        "retry_at": encode_sqlite_datetime(retry_at.as_deref()),
+        "commit_seq": commit_seq.to_string(),
+        "updated_at": encode_sqlite_datetime(updated_at.as_deref()),
+    }))
+}

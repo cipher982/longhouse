@@ -36,13 +36,21 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (27 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (37 read-only methods).
 pub const READER_METHODS: &[&str] = &[
+    "auth.device.list.v2",
     "auth.owner.get.v2",
     "auth.user.get_cp.v2",
     "deployment.read_consistency.v2",
+    "machine.enrollment.list.v2",
+    "machine.presence.policy.v2",
+    "machine.sleeps.read.v2",
+    "projector.coverage.read.v2",
+    "projector.state.list_lag.v2",
     "render.shadow.candidates.v2",
     "render.shadow.summary.v2",
+    "session.active.list.v2",
+    "session.alias.resolve.v2",
     "session.input.queued.list.v2",
     "storage.churn.health.v2",
     "storage.media.exists.batch.v2",
@@ -50,11 +58,13 @@ pub const READER_METHODS: &[&str] = &[
     "storage.raw_object.exists.batch.v2",
     "storage.render.objects.known.batch.v2",
     "storage.render.unserved.health.v2",
+    "storage.session.canary.lookup.v2",
     "storage.session.owned.list.v2",
     "storage.session.projector.raw_manifest.v2",
     "storage.session.projector.read.v2",
     "storage.session.purge_manifest.v2",
     "storage.session.raw_manifest.v2",
+    "storage.session.raw_neighborhood.v2",
     "storage.session.rebuild_inputs.page.v2",
     "storage.session.rebuild_inputs.v2",
     "storage.session.render_objects.ids.v2",
@@ -109,7 +119,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 27);
+        assert_eq!(READER_METHODS.len(), 37);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],
