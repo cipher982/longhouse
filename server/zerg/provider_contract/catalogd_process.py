@@ -128,6 +128,29 @@ def _ready(handle: CatalogdHandle) -> bool:
     return True
 
 
+def _find_rust_catalogd_binary(server_root: Path) -> Path:
+    explicit = os.getenv("LONGHOUSE_CATALOGD_BIN", "").strip()
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    repo_root = server_root.parent
+    candidates = [
+        Path("/work/.build/runtime-host-target/ci-test/longhouse-catalogd"),
+        repo_root / "runtime-host" / "target" / "ci-test" / "longhouse-catalogd",
+        repo_root / "runtime-host" / "target" / "release" / "longhouse-catalogd",
+        repo_root / "runtime-host" / "target" / "debug" / "longhouse-catalogd",
+        Path("/usr/local/bin/longhouse-catalogd"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    on_path = shutil.which("longhouse-catalogd")
+    if on_path:
+        return Path(on_path)
+    raise RuntimeError("Rust longhouse-catalogd binary not found; build runtime-host or set LONGHOUSE_CATALOGD_BIN")
+
+
 @contextmanager
 def run_catalogd(
     *,
@@ -144,9 +167,30 @@ def run_catalogd(
     scratch = Path(tempfile.mkdtemp(prefix="lh-catalogd-", dir="/tmp"))
     handle = CatalogdHandle(database_path=database_path or scratch / "live.db", socket_path=scratch / "catalogd.sock")
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(server_root), os.environ.get("PYTHONPATH", "")]))}
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "zerg.catalogd",
+            "init-schema",
+            "--database",
+            str(handle.database_path),
+        ],
+        cwd=server_root,
+        env=environment,
+        check=True,
+    )
+    catalogd_bin = _find_rust_catalogd_binary(server_root)
     log = (scratch / "catalogd.log").open("ab")
     process = subprocess.Popen(
-        [sys.executable, "-m", "zerg.catalogd", "--database", str(handle.database_path), "--socket", str(handle.socket_path)],
+        [
+            str(catalogd_bin),
+            "--writer",
+            "--database",
+            str(handle.database_path),
+            "--socket",
+            str(handle.socket_path),
+        ],
         cwd=server_root,
         env=environment,
         stdin=subprocess.DEVNULL,
