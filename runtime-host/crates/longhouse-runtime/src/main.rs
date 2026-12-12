@@ -110,6 +110,7 @@ pub struct AppState {
     pub rate_limiter: TokenRateLimiter,
     pub admission: Arc<control_channel::RuntimeAdmission>,
     pub control_registry: Arc<control_channel::ControlRegistry>,
+    pub sse_limiter: Arc<control_channel::SseStreamLimiter>,
     pub http: reqwest::Client,
     title_health_cache: Arc<RwLock<Option<CachedTitleHealth>>>,
     metrics: Arc<ShadowMetrics>,
@@ -868,6 +869,7 @@ async fn main() -> Result<()> {
         rate_limiter: TokenRateLimiter::default(),
         admission: Arc::new(control_channel::RuntimeAdmission::new()),
         control_registry: Arc::new(control_channel::ControlRegistry::default()),
+        sse_limiter: Arc::new(control_channel::SseStreamLimiter::default()),
         http: reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(5))
             .pool_idle_timeout(Duration::from_secs(60))
@@ -876,6 +878,7 @@ async fn main() -> Result<()> {
         metrics: Arc::new(ShadowMetrics::default()),
     };
     let shutdown_state = state.clone();
+    let post_shutdown_catalog = state.catalog.clone();
     let app = build_router(state, enforce_local_host);
 
     let listener = tokio::net::TcpListener::bind(cli.bind).await?;
@@ -890,5 +893,6 @@ async fn main() -> Result<()> {
                 .await;
         })
         .await?;
+    post_shutdown_catalog.shutdown();
     Ok(())
 }

@@ -139,6 +139,12 @@ impl CatalogBackend {
         }
     }
 
+    pub fn shutdown(&self) {
+        if let Self::InProcess { ctx, .. } = self {
+            ctx.writer.shutdown();
+        }
+    }
+
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, CatalogBackendError> {
         match self {
             Self::InProcess {

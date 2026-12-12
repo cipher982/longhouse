@@ -10,7 +10,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::agent_auth::{verify_agents_caller, verify_user_or_agent};
+use crate::agent_auth::verify_agents_caller;
 use crate::{proxy_fallback, AppState};
 
 #[derive(Debug, Deserialize)]
@@ -145,10 +145,11 @@ pub async fn session_subagents_handler(
     if state.shadow_compare && state.upstream.is_some() {
         return proxy_fallback(State(state), req).await;
     }
-    let owner_id = match verify_user_or_agent(req.headers(), &state).await {
-        Ok(oid) => oid,
+    let principal = match verify_agents_caller(req.headers(), &state).await {
+        Ok(p) => p,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
+    let owner_id = principal.owner_id;
     if longhouse_catalog_core::validation::is_canonical_uuid(&session_id) == false {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -201,10 +202,11 @@ pub async fn search_coverage_handler(State(state): State<AppState>, req: Request
     if !state.search.is_enabled() {
         return proxy_fallback(State(state), req).await;
     }
-    let owner_id = match verify_user_or_agent(req.headers(), &state).await {
-        Ok(oid) => oid,
+    let principal = match verify_agents_caller(req.headers(), &state).await {
+        Ok(p) => p,
         Err((code, body)) => return (code, Json(body)).into_response(),
     };
+    let owner_id = principal.owner_id;
     match state
         .search
         .call("search.coverage.v2", json!({"owner_id": owner_id.to_string()}))

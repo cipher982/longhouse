@@ -259,7 +259,7 @@ pub struct WriterExecutor {
     origin: Instant,
     max_depth: usize,
     derived_max_depth: usize,
-    _thread: Option<JoinHandle<()>>,
+    _thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl WriterExecutor {
@@ -362,7 +362,7 @@ impl WriterExecutor {
             origin,
             max_depth: max_d,
             derived_max_depth: derived_d,
-            _thread: Some(handle),
+            _thread: Mutex::new(Some(handle)),
         }
     }
 
@@ -446,14 +446,14 @@ impl WriterExecutor {
         (snap, hist)
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn shutdown(&self) {
         {
             let (lock, cvar) = &*self.queue;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.closed = true;
             cvar.notify_all();
         }
-        if let Some(handle) = self._thread.take() {
+        if let Some(handle) = self._thread.lock().ok().and_then(|mut g| g.take()) {
             let _ = handle.join();
         }
     }
@@ -506,7 +506,7 @@ mod tests {
     #[tokio::test]
     async fn panic_recovery_keeps_writer_alive_and_rolls_back() {
         let (dir, store) = temp_store("panic");
-        let mut exec = WriterExecutor::spawn(store, Some(16), Some(4), 250.0);
+        let exec = WriterExecutor::spawn(store, Some(16), Some(4), 250.0);
 
         let err: Result<(), _> = exec
             .submit("panicker", WriterLane::Primary, None, |st| {
@@ -540,7 +540,7 @@ mod tests {
     #[tokio::test]
     async fn failed_tx_and_shutdown_drain_leave_no_hung_callers() {
         let (dir, store) = temp_store("drain");
-        let mut exec = WriterExecutor::spawn(store, Some(16), Some(4), 250.0);
+        let exec = WriterExecutor::spawn(store, Some(16), Some(4), 250.0);
 
         // Trigger a constraint failure inside with_write_tx, then verify next tx succeeds.
         exec.submit("seed", WriterLane::Primary, None, |st| {

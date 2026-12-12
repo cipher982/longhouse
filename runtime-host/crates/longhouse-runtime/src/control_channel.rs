@@ -433,9 +433,17 @@ async fn handle_control_socket(
         return;
     }
 
+    let mut drain_rx = state.admission.subscribe_drain();
     let heartbeat_timeout = Duration::from_secs(CONTROL_HEARTBEAT_TIMEOUT_SECS);
     loop {
         tokio::select! {
+            _ = drain_rx.changed() => {
+                if *drain_rx.borrow() {
+                    let _ = socket.send(Message::Text(state.admission.host_lifecycle_frame().to_string().into())).await;
+                    close_ws(&mut socket, CLOSE_SERVICE_RESTART, "host.lifecycle").await;
+                    break;
+                }
+            }
             outbound = outbound_rx.recv() => {
                 match outbound {
                     Some(ControlOutbound::Text(frame)) => {
@@ -541,6 +549,49 @@ fn project_machine_delta_row(row: &Value, commit_seq: i64, observed_at: &str) ->
     Some((sid, delta))
 }
 
+const MAX_SSE_STREAMS_GLOBAL: usize = 64;
+const MAX_SSE_STREAMS_PER_OWNER: usize = 16;
+
+#[derive(Debug, Default)]
+pub struct SseStreamLimiter {
+    counts: std::sync::Mutex<(usize, HashMap<i64, usize>)>,
+}
+
+struct SseStreamGuard {
+    limiter: std::sync::Arc<SseStreamLimiter>,
+    owner_id: i64,
+}
+
+impl Drop for SseStreamGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.limiter.counts.lock() {
+            guard.0 = guard.0.saturating_sub(1);
+            if let Some(c) = guard.1.get_mut(&self.owner_id) {
+                *c = c.saturating_sub(1);
+                if *c == 0 {
+                    guard.1.remove(&self.owner_id);
+                }
+            }
+        }
+    }
+}
+
+impl SseStreamLimiter {
+    fn try_acquire(self: &std::sync::Arc<Self>, owner_id: i64) -> Option<SseStreamGuard> {
+        let mut guard = self.counts.lock().ok()?;
+        let owner_count = guard.1.get(&owner_id).copied().unwrap_or(0);
+        if guard.0 >= MAX_SSE_STREAMS_GLOBAL || owner_count >= MAX_SSE_STREAMS_PER_OWNER {
+            return None;
+        }
+        guard.0 += 1;
+        *guard.1.entry(owner_id).or_insert(0) += 1;
+        Some(SseStreamGuard {
+            limiter: std::sync::Arc::clone(self),
+            owner_id,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SessionStreamQuery {
     pub device_id: Option<String>,
@@ -581,7 +632,16 @@ pub async fn agent_sessions_stream_handler(
     let device_id = query.device_id;
     let owner_id = principal.owner_id;
 
-    let stream = build_session_sse_stream(state, owner_id, device_id, days_back, limit, skip_initial);
+    let Some(sse_guard) = state.sse_limiter.try_acquire(owner_id) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [("Retry-After", "5")],
+            Json(json!({"detail": "Too many concurrent session SSE streams"})),
+        )
+            .into_response();
+    };
+
+    let stream = build_session_sse_stream(state, owner_id, device_id, days_back, limit, skip_initial, sse_guard);
     let sse = Sse::new(stream).keep_alive(
         KeepAlive::new()
             .interval(Duration::from_secs(30))
@@ -602,9 +662,11 @@ fn build_session_sse_stream(
     days_back: i64,
     limit: i64,
     skip_initial: bool,
+    sse_guard: SseStreamGuard,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
+        let _guard = sse_guard;
         let stream_epoch = Uuid::new_v4().simple().to_string();
         let connected = Event::default().event("connected").data(
             json!({
