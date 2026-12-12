@@ -16,7 +16,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 use tracing::warn;
 
@@ -74,6 +74,7 @@ impl CatalogWriteStore {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
+             PRAGMA wal_autocheckpoint = 0;
              PRAGMA busy_timeout = 5000;
              PRAGMA foreign_keys = ON;
              PRAGMA temp_store = MEMORY;",
@@ -578,4 +579,153 @@ mod tests {
         assert!(matches!(after_shutdown, Err(WriterExecError::Shutdown)));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn writer_disables_wal_autocheckpoint_and_reclaim_truncates_wal() {
+        let dir = std::env::temp_dir().join(format!("lh_wal_reclaim_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("live.db");
+        drop(Connection::open(&db_path).unwrap());
+
+        let store = CatalogWriteStore::open(&db_path, None).unwrap();
+        let auto_ckpt: i64 = store
+            .conn
+            .query_row("PRAGMA wal_autocheckpoint;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(auto_ckpt, 0, "wal_autocheckpoint must be disabled on writer");
+
+        store
+            .conn
+            .execute_batch("CREATE TABLE t (x TEXT); INSERT INTO t VALUES ('hello-wal');")
+            .unwrap();
+        let maint_conn = Connection::open(&db_path).unwrap();
+        let (before, after) = checkpoint_and_reclaim_wal(&maint_conn, &db_path, 1);
+        assert!(before > 0, "expected non-empty WAL before truncate");
+        assert_eq!(after, 0, "expected WAL truncated to 0 bytes after reclaim");
+
+        drop(maint_conn);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Default WAL size threshold above which maintenance runs `PRAGMA wal_checkpoint(TRUNCATE)`
+/// (matches `server/zerg/catalogd/server.py::CATALOGD_WAL_RECLAIM_BYTES` = 256 MiB).
+pub const DEFAULT_WAL_RECLAIM_BYTES: u64 = 256 * 1024 * 1024;
+
+pub fn wal_reclaim_bytes_from_env() -> u64 {
+    std::env::var("CATALOGD_WAL_RECLAIM_BYTES")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(DEFAULT_WAL_RECLAIM_BYTES)
+}
+
+fn wal_sidecar_path(db_path: &Path) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push("-wal");
+    PathBuf::from(os)
+}
+
+/// Run a passive WAL checkpoint, and if the `-wal` file still meets or exceeds
+/// `reclaim_bytes`, run `PRAGMA wal_checkpoint(TRUNCATE)` to shrink it on disk.
+pub fn checkpoint_and_reclaim_wal(
+    conn: &Connection,
+    db_path: &Path,
+    reclaim_bytes: u64,
+) -> (u64, u64) {
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
+    let wal_path = wal_sidecar_path(db_path);
+    let before = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    if before < reclaim_bytes {
+        return (before, before);
+    }
+    let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let after = std::fs::metadata(&wal_path).map(|m| m.len()).unwrap_or(0);
+    tracing::info!(
+        wal_before_bytes = before,
+        wal_after_bytes = after,
+        reclaim_threshold_bytes = reclaim_bytes,
+        "catalogd WAL TRUNCATE reclaim completed"
+    );
+    (before, after)
+}
+
+/// Spawn the shared periodic WAL checkpoint/reclaim + catalog maintenance loop.
+/// Reuses a single dedicated SQLite connection for WAL checkpoints instead of
+/// opening a new connection every 5 seconds.
+pub fn spawn_catalog_maintenance_loop(
+    ctx: Arc<crate::dispatch_writer::WriterContext>,
+    db_path: PathBuf,
+    interval_s: f64,
+) -> tokio::task::JoinHandle<()> {
+    let wal_trim_s = interval_s.min(5.0);
+    let reclaim_bytes = wal_reclaim_bytes_from_env();
+    let wal_conn: Arc<std::sync::Mutex<Option<Connection>>> = Arc::new(std::sync::Mutex::new(None));
+    tokio::spawn(async move {
+        let mut wal_tick = tokio::time::interval(Duration::from_secs_f64(wal_trim_s));
+        wal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        wal_tick.tick().await;
+        let mut full_tick = tokio::time::interval(Duration::from_secs_f64(interval_s));
+        full_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        full_tick.tick().await;
+        loop {
+            tokio::select! {
+                _ = wal_tick.tick() => {
+                    let db_p = db_path.clone();
+                    let conn_slot = Arc::clone(&wal_conn);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let Ok(mut guard) = conn_slot.lock() else {
+                            return;
+                        };
+                        if guard.is_none() {
+                            if let Ok(c) = Connection::open(&db_p) {
+                                let _ = c.busy_timeout(Duration::from_millis(250));
+                                *guard = Some(c);
+                            }
+                        }
+                        if let Some(ref c) = *guard {
+                            checkpoint_and_reclaim_wal(c, &db_p, reclaim_bytes);
+                        }
+                    }).await;
+                }
+                _ = full_tick.tick() => {
+                    let now = chrono::Utc::now();
+                    let _ = ctx
+                        .writer
+                        .submit(
+                            "maintenance.expire_interactions",
+                            WriterLane::Derived,
+                            None,
+                            move |store| store.expire_due_interactions(now, None, false),
+                        )
+                        .await;
+                    let _ = ctx
+                        .writer
+                        .submit(
+                            "maintenance.reap_control_ops",
+                            WriterLane::Derived,
+                            None,
+                            move |store| store.reap_stale_control_operations(now),
+                        )
+                        .await;
+                    for _ in 0..10 {
+                        let res = ctx
+                            .writer
+                            .submit(
+                                "maintenance.prune_heartbeats",
+                                WriterLane::Derived,
+                                None,
+                                move |store| store.prune_heartbeat_stamps(now, 500),
+                            )
+                            .await;
+                        match res {
+                            Ok(true) => tokio::task::yield_now().await,
+                            _ => break,
+                        }
+                    }
+                }
+            }
+        }
+    })
 }

@@ -76,9 +76,18 @@ struct ShadowCandidateCache {
     session_count_at_scan: i64,
 }
 
+const MAX_CONCURRENT_READ_CONNS: usize = 32;
+const MAX_IDLE_READ_CONNS: usize = 16;
+
+struct ReadPoolState {
+    idle: Vec<Connection>,
+    active: usize,
+}
+
 pub struct CatalogReadStore {
     db_path: PathBuf,
-    pool: Mutex<Vec<Connection>>,
+    pool: Mutex<ReadPoolState>,
+    pool_cv: std::sync::Condvar,
     shadow_cache: Mutex<Option<ShadowCandidateCache>>,
 }
 
@@ -93,7 +102,11 @@ impl CatalogReadStore {
         let conn = Self::new_readonly_connection(&db_path)?;
         Ok(Self {
             db_path,
-            pool: Mutex::new(vec![conn]),
+            pool: Mutex::new(ReadPoolState {
+                idle: vec![conn],
+                active: 0,
+            }),
+            pool_cv: std::sync::Condvar::new(),
             shadow_cache: Mutex::new(None),
         })
     }
@@ -109,20 +122,57 @@ impl CatalogReadStore {
         Ok(conn)
     }
 
-    fn checkout(&self) -> Result<Connection, StoreError> {
-        if let Ok(mut guard) = self.pool.lock() {
-            if let Some(conn) = guard.pop() {
+    fn checkout(&self, deadline_mono_ns: Option<u128>) -> Result<Connection, StoreError> {
+        let mut guard = self
+            .pool
+            .lock()
+            .map_err(|_| StoreError::Sqlite("read pool mutex poisoned".to_string()))?;
+        loop {
+            if let Some(conn) = guard.idle.pop() {
+                guard.active += 1;
                 return Ok(conn);
             }
+            if guard.active < MAX_CONCURRENT_READ_CONNS {
+                guard.active += 1;
+                drop(guard);
+                match Self::new_readonly_connection(&self.db_path) {
+                    Ok(conn) => return Ok(conn),
+                    Err(e) => {
+                        if let Ok(mut g) = self.pool.lock() {
+                            g.active = g.active.saturating_sub(1);
+                            self.pool_cv.notify_one();
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            if let Some(deadline) = deadline_mono_ns {
+                let now = u128::from(monotonic_ns_now());
+                if now >= deadline {
+                    return Err(StoreError::DeadlineExceeded);
+                }
+                let wait_ns = (deadline - now).min(50_000_000) as u64;
+                let (g, _) = self
+                    .pool_cv
+                    .wait_timeout(guard, std::time::Duration::from_nanos(wait_ns))
+                    .map_err(|_| StoreError::Sqlite("read pool condvar poisoned".to_string()))?;
+                guard = g;
+            } else {
+                guard = self
+                    .pool_cv
+                    .wait(guard)
+                    .map_err(|_| StoreError::Sqlite("read pool condvar poisoned".to_string()))?;
+            }
         }
-        Self::new_readonly_connection(&self.db_path)
     }
 
     fn checkin(&self, conn: Connection) {
         if let Ok(mut guard) = self.pool.lock() {
-            if guard.len() < 16 {
-                guard.push(conn);
+            guard.active = guard.active.saturating_sub(1);
+            if guard.idle.len() < MAX_IDLE_READ_CONNS {
+                guard.idle.push(conn);
             }
+            self.pool_cv.notify_one();
         }
     }
 
@@ -137,7 +187,7 @@ impl CatalogReadStore {
                 return Err(StoreError::DeadlineExceeded);
             }
         }
-        let conn = self.checkout()?;
+        let conn = self.checkout(deadline_mono_ns)?;
         if let Some(deadline) = deadline_mono_ns {
             let _ = conn.progress_handler(
                 PROGRESS_HANDLER_INSTRUCTIONS,

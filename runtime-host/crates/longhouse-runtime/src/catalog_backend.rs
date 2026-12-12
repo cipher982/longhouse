@@ -105,66 +105,12 @@ impl CatalogBackend {
             embedding_projector_id: emb_id,
         });
 
-        // Spawn periodic passive WAL checkpoint + maintenance loop (matching longhouse-catalogd --writer).
-        let maint_ctx = Arc::clone(&ctx);
-        let maint_db = database_path.clone();
-        tokio::spawn(async move {
-            let mut wal_tick = tokio::time::interval(Duration::from_secs(5));
-            wal_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            wal_tick.tick().await;
-            let mut full_tick = tokio::time::interval(Duration::from_secs(30));
-            full_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            full_tick.tick().await;
-            loop {
-                tokio::select! {
-                    _ = wal_tick.tick() => {
-                        let db_p = maint_db.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            if let Ok(conn) = rusqlite::Connection::open(&db_p) {
-                                let _ = conn.busy_timeout(Duration::from_millis(250));
-                                let _ = conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE);");
-                            }
-                        }).await;
-                    }
-                    _ = full_tick.tick() => {
-                        let now = chrono::Utc::now();
-                        let _ = maint_ctx
-                            .writer
-                            .submit(
-                                "maintenance.expire_interactions",
-                                longhouse_catalog_core::writer_policy::WriterLane::Derived,
-                                None,
-                                move |store| store.expire_due_interactions(now, None, false),
-                            )
-                            .await;
-                        let _ = maint_ctx
-                            .writer
-                            .submit(
-                                "maintenance.reap_control_ops",
-                                longhouse_catalog_core::writer_policy::WriterLane::Derived,
-                                None,
-                                move |store| store.reap_stale_control_operations(now),
-                            )
-                            .await;
-                        for _ in 0..10 {
-                            let res = maint_ctx
-                                .writer
-                                .submit(
-                                    "maintenance.prune_heartbeats",
-                                    longhouse_catalog_core::writer_policy::WriterLane::Derived,
-                                    None,
-                                    move |store| store.prune_heartbeat_stamps(now, 500),
-                                )
-                                .await;
-                            match res {
-                                Ok(true) => tokio::task::yield_now().await,
-                                _ => break,
-                            }
-                        }
-                    }
-                }
-            }
-        });
+        // Spawn shared periodic WAL checkpoint/reclaim + catalog maintenance loop.
+        longhouse_catalogd::writer_runtime::spawn_catalog_maintenance_loop(
+            Arc::clone(&ctx),
+            database_path.clone(),
+            30.0,
+        );
 
         tracing::info!(
             database = %database_path.display(),

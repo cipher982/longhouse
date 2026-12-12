@@ -941,6 +941,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "libc",
+ "longhouse-catalog-core",
  "serde",
  "serde_json",
  "sha2",
