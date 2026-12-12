@@ -2,6 +2,7 @@
 
 mod dispatch;
 mod dispatch_accounts;
+mod dispatch_storage_writes;
 mod dispatch_writer;
 mod dto;
 mod store;
@@ -9,6 +10,7 @@ mod store_accounts;
 mod store_control;
 mod store_projectors;
 mod store_reads_extra;
+mod store_storage_writes;
 mod store_transcript;
 mod writer_runtime;
 

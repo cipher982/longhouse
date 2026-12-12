@@ -854,3 +854,254 @@ def test_rust_catalog_writer_accounts_devices_presence_apns_parity(tmp_path: Pat
         except subprocess.TimeoutExpired:
             rs_proc.kill()
             rs_proc.wait(timeout=2.0)
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd debug binary not built")
+def test_rust_catalog_writer_storage_writes_parity(tmp_path: Path):
+    base_db = tmp_path / "base_sw.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    py_db = tmp_path / "py_sw.db"
+    rs_db = tmp_path / "rs_sw.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_sw.sock"
+    rs_sock = tmp_path / "rs_sw.sock"
+
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-sw-1",
+            "--embedding-projector-id",
+            EMBEDDING_PROJECTOR_ID,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-sw-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                def strip_ts(obj):
+                    if isinstance(obj, dict):
+                        return {k: strip_ts(v) for k, v in obj.items() if k not in ("created_at", "updated_at")}
+                    if isinstance(obj, list):
+                        return [strip_ts(x) for x in obj]
+                    return obj
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                async def assert_both_error(method: str, params: dict, expected_code: str):
+                    with pytest.raises(CatalogRemoteError) as py_exc:
+                        await py_client.call(method, params)
+                    with pytest.raises(CatalogRemoteError) as rs_exc:
+                        await rs_client.call(method, params)
+                    assert py_exc.value.code == expected_code
+                    assert rs_exc.value.code == expected_code
+
+                t0 = datetime(2026, 12, 12, 12, 0, 0, tzinfo=UTC)
+                t1 = t0 + timedelta(seconds=10)
+                ep1 = str(uuid4())
+                ep2 = str(uuid4())
+
+                # 1. storage.source_epoch.open.v2 (open + replay + conflict + replace)
+                base_ep = {
+                    "tenant_id": "tenant-1",
+                    "machine_id": "cinder",
+                    "provider": "claude",
+                    "opaque_source_id": "src/a.jsonl",
+                    "source_epoch": ep1,
+                    "range_kind": "byte_offset",
+                    "predecessor_source_epoch": None,
+                    "opened_at": t0.isoformat(),
+                }
+                py_r, rs_r = await call_both("storage.source_epoch.open.v2", base_ep)
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["created"] is True
+
+                py_r, rs_r = await call_both("storage.source_epoch.open.v2", base_ep)
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["exact_replay"] is True
+
+                # Opening second epoch without predecessor -> source_epoch_conflict
+                await assert_both_error(
+                    "storage.source_epoch.open.v2",
+                    {**base_ep, "source_epoch": ep2, "opened_at": t1.isoformat()},
+                    "source_epoch_conflict",
+                )
+
+                # Opening second epoch with predecessor -> replaces ep1
+                py_r, rs_r = await call_both(
+                    "storage.source_epoch.open.v2",
+                    {
+                        **base_ep,
+                        "source_epoch": ep2,
+                        "predecessor_source_epoch": ep1,
+                        "opened_at": t1.isoformat(),
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["created"] is True
+
+                # 2. storage.media.commit.v2 (missing -> present + replay + delete conflict)
+                mhash = "e" * 64
+                sid = str(uuid4())
+                py_r, rs_r = await call_both(
+                    "storage.media.commit.v2",
+                    {
+                        "media_hash": mhash,
+                        "state": "missing",
+                        "mime_type": "image/png",
+                        "byte_size": None,
+                        "object_path": None,
+                        "session_refs": [{"session_id": sid, "envelope_id": None, "ref_key": "img-1"}],
+                        "observed_at": t0.isoformat(),
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["created"] is True
+
+                py_r, rs_r = await call_both(
+                    "storage.media.commit.v2",
+                    {
+                        "media_hash": mhash,
+                        "state": "present",
+                        "mime_type": "image/png",
+                        "byte_size": 1024,
+                        "object_path": f"media/{mhash}.png",
+                        "session_refs": [{"session_id": sid, "envelope_id": None, "ref_key": "img-1"}],
+                        "observed_at": t1.isoformat(),
+                        "width": 640,
+                        "height": 480,
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["changed"] is True
+
+                # Deleting media while active ref exists -> conflict
+                await assert_both_error(
+                    "storage.media.commit.v2",
+                    {
+                        "media_hash": mhash,
+                        "state": "deleted",
+                        "mime_type": None,
+                        "byte_size": None,
+                        "object_path": None,
+                        "session_refs": [],
+                        "observed_at": t1.isoformat(),
+                    },
+                    "conflict",
+                )
+
+                # 3. storage.session.delete.v2 (retires media ref + replay)
+                del_id = str(uuid4())
+                py_r, rs_r = await call_both(
+                    "storage.session.delete.v2",
+                    {
+                        "session_id": sid,
+                        "deletion_id": del_id,
+                        "reason": "user_delete",
+                        "deleted_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["changed"] is True
+                assert rs_r["retired_media_refs"] == 1
+
+                # Exact replay
+                py_r, rs_r = await call_both(
+                    "storage.session.delete.v2",
+                    {
+                        "session_id": sid,
+                        "deletion_id": del_id,
+                        "reason": "user_delete",
+                        "deleted_at": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["exact_replay"] is True
+
+                # Media commit against deleted session -> session_deleted
+                await assert_both_error(
+                    "storage.media.commit.v2",
+                    {
+                        "media_hash": "f" * 64,
+                        "state": "missing",
+                        "mime_type": "image/png",
+                        "byte_size": None,
+                        "object_path": None,
+                        "session_refs": [{"session_id": sid, "envelope_id": None, "ref_key": "img-2"}],
+                        "observed_at": t1.isoformat(),
+                    },
+                    "session_deleted",
+                )
+
+                # Now media has no active refs -> deleting media succeeds
+                py_r, rs_r = await call_both(
+                    "storage.media.commit.v2",
+                    {
+                        "media_hash": mhash,
+                        "state": "deleted",
+                        "mime_type": None,
+                        "byte_size": None,
+                        "object_path": None,
+                        "session_refs": [],
+                        "observed_at": t1.isoformat(),
+                    },
+                )
+                assert strip_ts(rs_r) == strip_ts(py_r)
+                assert rs_r["media"]["state"] == "deleted"
+
+                # 4. storage.raw.reclaim.plan.v2 & storage.raw.reclaim.mark.v2
+                py_r, rs_r = await call_both(
+                    "storage.raw.reclaim.plan.v2",
+                    {"retired_before": t1.isoformat(), "after_source": None, "max_objects": 100},
+                )
+                assert rs_r == py_r
+
+                py_r, rs_r = await call_both(
+                    "storage.raw.reclaim.mark.v2",
+                    {
+                        "envelope_ids": ["a" * 64],
+                        "proof_envelope_ids": ["b" * 64],
+                        "retired_before": t1.isoformat(),
+                    },
+                )
+                assert rs_r == py_r
+                assert rs_r["stale_proof"] is True
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()
+            rs_proc.wait(timeout=2.0)
