@@ -37,6 +37,26 @@ import {
   type TurnEndedDraft,
 } from "./inputOutboxStorage";
 
+// Failures the provider reported before it could read the message. A Console
+// turn that fails after it started also fails its receipt, and its prompt may
+// already be in the transcript, so only these codes make a retry safe.
+const PRE_DELIVERY_FAILURE_CODES: Record<string, true> = {
+  provider_auth_required: true,
+  provider_auth_missing: true,
+  provider_auth_invalid: true,
+  provider_auth_helper_failed: true,
+  provider_launch_failed: true,
+  provider_model_unavailable: true,
+  provider_not_found: true,
+  model_not_found: true,
+  cwd_not_found: true,
+  send_failed: true,
+  pi_native_send_failed: true,
+  omp_native_send_failed: true,
+  steer_failed: true,
+  steer_not_accepted: true,
+};
+
 export interface OutboxActionHandlers {
   retry: (
     message: string,
@@ -48,6 +68,8 @@ export interface OutboxActionHandlers {
   followUpInstead: () => Promise<void>;
   edit: (pending: PendingManagedLocalInput) => void;
   discard: (clientRequestId: string) => void;
+  retryReceipt: (row: QueuedInputSummary) => Promise<void>;
+  retryFailedPending: (pending: PendingManagedLocalInput) => Promise<void>;
 }
 
 interface BuildOutboxEntriesOptions {
@@ -288,7 +310,30 @@ export function buildOutboxEntries({
       row.status === "failed" ||
       (row.status === "cancelled" && row.last_error)
     ) {
+      // A failed receipt the provider reported before it could read the
+      // message. A delivery-unknown receipt may have landed, and a turn that
+      // failed after it started may have taken the prompt already.
+      const failureCode =
+        row.last_error_code ??
+        (row.last_error
+          ? row.last_error.split(":", 1)[0].trim().toLowerCase()
+          : null);
+      const retrySafe =
+        row.status === "failed" &&
+        !isComposerDisabled &&
+        failureCode !== null &&
+        PRE_DELIVERY_FAILURE_CODES[failureCode] === true;
       const failedReceiptActions = [
+        ...(retrySafe && clientRequestId
+          ? [
+              {
+                label: "Retry",
+                disabled: isSubmitting,
+                onClick: () =>
+                  void outboxActionsRef.current.retryReceipt(row),
+              },
+            ]
+          : []),
         ...(!canEditInComposer && row.text.trim().length > 0
           ? [copyAction(row.text)]
           : []),
@@ -400,7 +445,21 @@ export function buildOutboxEntries({
                     ),
                 },
               ]
-            : []),
+            : pending.deliveryStatus === "failed" &&
+                !pending.attachmentsLost &&
+                !isComposerDisabled &&
+                PRE_DELIVERY_FAILURE_CODES[pending.failureCode ?? ""] === true
+              ? [
+                  {
+                    label: "Retry",
+                    disabled: isSubmitting,
+                    onClick: () =>
+                      void outboxActionsRef.current.retryFailedPending(
+                        pending,
+                      ),
+                  },
+                ]
+              : []),
           ...(canEditInComposer
             ? [
                 {

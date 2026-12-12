@@ -291,6 +291,11 @@ export async function sendManagedLocalInput(
                 serverLiveInputId:
                   receipt.live_input_id ?? pending.serverLiveInputId,
                 deliveryStatus: receipt.status ?? turnState,
+                failureCode:
+                  receipt.last_error_code ??
+                  (receipt.last_error
+                    ? receipt.last_error.split(":", 1)[0].trim().toLowerCase()
+                    : null),
                 detail,
               }
             : pending,
@@ -662,6 +667,7 @@ export async function sendManagedLocalInput(
                     structured.live_input_id ?? pending.serverLiveInputId,
                   deliveryStatus:
                     structured.delivery_status ?? errorTurnState,
+                  failureCode: structured.error_code ?? null,
                   detail: messageFromServer,
                 }
               : pending,

@@ -2694,8 +2694,8 @@ async def _dispatch_provider_native_send(
             error_code=failure_code,
         )
         await session_lock_manager.release(lock_scope_id, delivery_request_id)
-        if attachments:
-            await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
+        # A failed send keeps its images until the attachment TTL: the Retry
+        # offered on its receipt re-uploads them.
         raise HTTPException(
             status_code=INPUT_FAILED_STATUS,
             detail=_input_error_detail(
@@ -3052,8 +3052,6 @@ async def _steer_console_session_input(
     await _finish_catalog_input_receipt(
         receipt_id=receipt_id, delivery_request_id=delivery_request_id, error=f"{stored_code}: {message}"[:500]
     )
-    if attachments:
-        await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
         detail=_input_error_detail(
@@ -3233,8 +3231,6 @@ async def _enqueue_console_turn_input(
         "turn_start_outcome_unknown",
         "attachment_stage_outcome_unknown",
     }:
-        if getattr(turn, "created", True):
-            await discard_group()
         raise _console_turn_failure(turn, client_request_id=client_request_id, code_key="code")
     return SessionInputResponse(
         outcome=_console_turn_outcome(turn.state),
@@ -3518,10 +3514,6 @@ async def _create_catalog_session_input_response(
         send_lock=(lock_scope_id, delivery_request_id) if send_lock_held else None,
     )
 
-    async def discard_images() -> None:
-        if attachments:
-            await delete_input_uploads(owner_id=owner_id, session_id=source_session.id, receipt_id=receipt_id)
-
     async def _dispatch_and_settle_input() -> SessionInputResponse:
         lock_needs_cleanup = send_lock_held
         receipt_settled = False
@@ -3640,7 +3632,6 @@ async def _create_catalog_session_input_response(
                         error_code=_steer_refusal_code(result),
                     )
                     receipt_settled = True
-                    await discard_images()
                     raise HTTPException(
                         status_code=409,
                         detail=_input_error_detail(
@@ -3677,7 +3668,6 @@ async def _create_catalog_session_input_response(
                         receipt_id=receipt_id, delivery_request_id=delivery_request_id, error="send_failed: dispatch rejected"
                     )
                     receipt_settled = True
-                    await discard_images()
                     raise HTTPException(
                         status_code=exc.status_code,
                         detail=_augment_receipt_error(
@@ -3811,7 +3801,6 @@ async def _create_catalog_session_input_response(
                         error_code=str(payload.get("error_code") or "send_failed"),
                     )
                     receipt_settled = True
-                    await discard_images()
                     raise HTTPException(
                         status_code=dispatch_response.status_code,
                         detail=_augment_receipt_error(

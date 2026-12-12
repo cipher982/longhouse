@@ -809,7 +809,7 @@ async def test_console_multipart_keeps_group_when_catalog_reply_is_ambiguous(mon
 
 
 @pytest.mark.asyncio
-async def test_console_multipart_cleans_group_after_definite_dispatch_rejection(monkeypatch, tmp_path):
+async def test_console_multipart_keeps_group_after_definite_dispatch_rejection(monkeypatch, tmp_path):
     import zerg.routers.session_inputs_attachments as route
 
     _set_blob_root(monkeypatch, tmp_path)
@@ -882,7 +882,8 @@ async def test_console_multipart_cleans_group_after_definite_dispatch_rejection(
         )
 
     assert excinfo.value.status_code == 424
-    assert calls["deleted_group"] == calls["group_id"]
+    # The receipt's Retry re-reads these images; their 24 h TTL deletes them.
+    assert "deleted_group" not in calls
 
 
 @pytest.mark.asyncio
@@ -1896,7 +1897,7 @@ async def test_helm_steer_with_an_image_and_no_running_turn_is_refused_and_store
 
 
 @pytest.mark.asyncio
-async def test_console_steer_with_an_image_passes_refs_and_a_refused_steer_deletes_them(monkeypatch, tmp_path):
+async def test_console_steer_with_an_image_passes_refs_and_a_refused_steer_keeps_them(monkeypatch, tmp_path):
     import zerg.services.console_turns as console_turns
 
     session = SimpleNamespace(
@@ -1932,12 +1933,11 @@ async def test_console_steer_with_an_image_passes_refs_and_a_refused_steer_delet
     assert caught.value.status_code == 409
     assert caught.value.detail["error_code"] == "turn_ended"
     assert caught.value.detail["retry_with_intent"] == "follow_up"
-    # A definite refusal: the receipt fails and its images are deleted.
+    # A definite refusal: the receipt fails and keeps its images for Retry.
     assert log["events"] == [
         ("record", INPUT_STATUS_DELIVERING),
         ("store", receipt_id),
         ("finish", "failed"),
-        ("delete", receipt_id),
     ]
 
 
@@ -2213,7 +2213,7 @@ def test_startup_reconciliation_fails_stuck_attachment_rows(monkeypatch, tmp_pat
         assert refreshed.delivery_request_id == "crash-attachment-delivery"
 
 
-async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None, intent="auto"):
+async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None, intent="auto", calls=None):
     """Drive one Helm image send; return (response, calls)."""
 
     import zerg.routers.session_inputs_attachments as route
@@ -2228,7 +2228,10 @@ async def _multipart_mid_turn(monkeypatch, tmp_path, *, dispatch_payload=None, i
         primary_thread_id=uuid4(),
         catalog_facts={"connections": [{"control_plane": "codex_bridge", "state": "attached", "released_at": None}]},
     )
-    calls: dict[str, object] = {"finishes": [], "released": []}
+    if calls is None:
+        calls = {}
+    calls.setdefault("finishes", [])
+    calls.setdefault("released", [])
 
     monkeypatch.setattr(route, "_load_session_for_continuation", lambda db, sid, *, owner_id: source_session)
     monkeypatch.setattr("zerg.routers.session_chat._assert_live_session_send_available", lambda *args, **kwargs: None)
@@ -2327,6 +2330,29 @@ async def test_a_turn_active_refusal_requeues_the_image_send_with_its_images(mon
     assert response.outcome == "queued"
     assert "cleaned" not in calls
     assert calls["finishes"][-1]["status_value"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_a_definite_dispatch_failure_keeps_its_images_for_retry(monkeypatch, tmp_path):
+    """The receipt's Retry re-uploads the images, so a failed send keeps them."""
+
+    _set_activity(monkeypatch, "quiescent")
+    calls: dict[str, object] = {}
+    with pytest.raises(HTTPException) as excinfo:
+        await _multipart_mid_turn(
+            monkeypatch,
+            tmp_path,
+            dispatch_payload={
+                "error_code": "provider_auth_required",
+                "error": "Cursor needs you to sign in again",
+            },
+            calls=calls,
+        )
+
+    assert excinfo.value.status_code == 409
+    # `_multipart_mid_turn` records the cleanup call when it happens; the
+    # images stay until their 24 h TTL so the retry can read them back.
+    assert "cleaned" not in calls
 
 
 @pytest.mark.asyncio

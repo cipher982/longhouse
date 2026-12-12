@@ -28,6 +28,8 @@ export interface PendingManagedLocalInput {
     | "failed"
     | "delivered";
   deliveryStatus?: string | null;
+  /** The receipt's failure code, for deciding whether a retry is safe. */
+  failureCode?: string | null;
   detail?: string | null;
   /** When this page's last request for it ended (client clock, ms). */
   attemptEndedAt?: number;

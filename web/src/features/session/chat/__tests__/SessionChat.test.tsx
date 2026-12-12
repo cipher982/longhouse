@@ -2282,6 +2282,7 @@ describe("SessionChat", () => {
       });
       expect(entries[0].detail).toContain("cwd_not_found");
       expect(entries[0].actions?.map((action) => action.label)).toEqual([
+        "Retry",
         "Edit",
         "Discard",
       ]);
@@ -2400,7 +2401,11 @@ describe("SessionChat", () => {
         text: "keep the accepted failure",
         state: "failed",
         detail: "OMP has no OpenAI credential; run `omp /login` on the selected machine.",
-        actions: [{ label: "Edit" }, { label: "Discard" }],
+        actions: [
+          { label: "Retry" },
+          { label: "Edit" },
+          { label: "Discard" },
+        ],
       });
     });
     expect(
@@ -3552,6 +3557,146 @@ describe("SessionChat", () => {
       });
     });
 
+    it("does not offer Retry for a failure after the agent may have read the message", async () => {
+      const onOutboxChange = vi.fn();
+      requestMock.mockImplementation((path: string) => {
+        if (String(path).endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (String(path).endsWith("/inputs")) {
+          return Promise.resolve([
+            {
+              id: 47,
+              client_request_id: "server-quota",
+              text: "summarise the plan",
+              intent: "auto",
+              status: "failed",
+              last_error: "provider_quota_exceeded: out of credits",
+              last_error_code: "provider_quota_exceeded",
+              last_error_message:
+                "The provider is out of credits, so this turn stopped.",
+              created_at: null,
+            },
+          ]);
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+
+      renderSessionChat({
+        chatMode: "managed_local",
+        timelineItems: [],
+        onOutboxChange,
+      });
+      await waitFor(() => {
+        const [entry] = lastOutbox(onOutboxChange);
+        expect(entry).toMatchObject({ text: "summarise the plan", state: "failed" });
+        expect(entry.actions?.map((action) => action.label)).toEqual(["Discard"]);
+      });
+    });
+
+    it("retries a failed receipt as a fresh send, images included", async () => {
+      const onOutboxChange = vi.fn();
+      const oldClientRequestId = "server-failed-retry";
+      const imageUrl = `/api/sessions/sess-1/input-attachments/${oldClientRequestId}/0?token=t`;
+      const failedReceipt = {
+        id: 45,
+        live_input_id: "failed-live-retry",
+        client_request_id: oldClientRequestId,
+        text: "my zeta vpn keeps turning off",
+        intent: "auto",
+        status: "failed",
+        last_error: "provider_auth_required: Cursor needs you to sign in again",
+        last_error_code: "provider_auth_required",
+        last_error_message:
+          "Cursor needs you to sign in again on the machine running this session. Sign in there, then send again.",
+        created_at: null,
+        attachments: [
+          {
+            filename: "vpn.png",
+            mime_type: "image/png",
+            byte_size: 8,
+            url: imageUrl,
+          },
+        ],
+      };
+      const multipartCalls: FormData[] = [];
+      requestMock.mockImplementation((path: string, init?: RequestInit) => {
+        const requestPath = String(path);
+        if (requestPath.endsWith("/lock")) {
+          return Promise.resolve({ locked: false, fork_available: false });
+        }
+        if (requestPath.includes("/inputs?client_request_id=")) {
+          const requestedId = new URLSearchParams(
+            requestPath.split("?")[1] ?? "",
+          ).get("client_request_id");
+          return Promise.resolve(
+            requestedId === oldClientRequestId ? [failedReceipt] : [],
+          );
+        }
+        if (requestPath.endsWith("/inputs") && !init) {
+          return Promise.resolve([failedReceipt]);
+        }
+        if (requestPath.endsWith("/inputs-multipart") && init?.method === "POST") {
+          const form = init.body as FormData;
+          multipartCalls.push(form);
+          return Promise.resolve({
+            disposition: "accepted",
+            outcome: "sent",
+            input_id: 46,
+            intent: form.get("intent"),
+            client_request_id: form.get("client_request_id"),
+            queued: [],
+          });
+        }
+        return Promise.reject(new Error(`Unexpected request: ${path}`));
+      });
+      const imageBytes = new Uint8Array([137, 80, 78, 71]);
+      const fetchMock = vi.fn(async () => ({
+        ok: true,
+        blob: async () => new Blob([imageBytes], { type: "image/png" }),
+      }));
+      vi.stubGlobal("fetch", fetchMock);
+      try {
+        renderSessionChat({
+          chatMode: "managed_local",
+          canFollowUp: true,
+          timelineItems: [],
+          onOutboxChange,
+        });
+        await waitFor(() => {
+          const [entry] = lastOutbox(onOutboxChange);
+          expect(entry).toMatchObject({
+            text: "my zeta vpn keeps turning off",
+            state: "failed",
+          });
+          expect(entry.actions?.map((action) => action.label)).toEqual([
+            "Retry",
+            "Discard",
+          ]);
+        });
+
+        await act(async () => {
+          lastOutbox(onOutboxChange)[0].actions
+            ?.find((action) => action.label === "Retry")
+            ?.onClick();
+          await Promise.resolve();
+        });
+        await waitFor(() => expect(multipartCalls).toHaveLength(1));
+        const form = multipartCalls[0];
+        expect(form.get("text")).toBe("my zeta vpn keeps turning off");
+        expect(form.get("intent")).toBe("auto");
+        expect(form.get("client_request_id")).not.toBe(oldClientRequestId);
+        const sentImage = form.get("attachments");
+        expect(sentImage).toBeInstanceOf(File);
+        expect((sentImage as File).name).toBe("vpn.png");
+        expect(fetchMock).toHaveBeenCalledWith(imageUrl, {
+          credentials: "same-origin",
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
     it("keeps a dismissed recent failed receipt hidden after remount", async () => {
       const clientRequestId = "server-failed-1";
       const onOutboxChange = vi.fn();
@@ -3586,11 +3731,14 @@ describe("SessionChat", () => {
           state: "failed",
         });
         expect(entry.actions?.map((action) => action.label)).toEqual([
+          "Retry",
           "Discard",
         ]);
       });
 
-      lastOutbox(onOutboxChange)[0].actions?.[0].onClick();
+      lastOutbox(onOutboxChange)[0].actions
+        ?.find((action) => action.label === "Discard")
+        ?.onClick();
       await waitFor(() => expect(lastOutbox(onOutboxChange)).toEqual([]));
       firstView.unmount();
 
@@ -3619,6 +3767,7 @@ describe("SessionChat", () => {
         intent: "auto",
         status: "failed",
         last_error: "provider_launch_failed: provider did not start",
+        last_error_code: "provider_launch_failed",
         created_at: null,
       };
       const requestBodies: Record<string, unknown>[] = [];
@@ -3679,7 +3828,11 @@ describe("SessionChat", () => {
           { text: "keep this model", state: "failed" },
         ]),
       );
-      act(() => lastOutbox(onOutboxChange)[0].actions?.[0].onClick());
+      act(() =>
+        lastOutbox(onOutboxChange)[0].actions
+          ?.find((action) => action.label === "Edit")
+          ?.onClick(),
+      );
       expect(screen.getByRole("textbox")).toHaveValue("keep this model");
       await user.click(screen.getByRole("button", { name: /send/i }));
       await waitFor(() => expect(requestBodies).toHaveLength(1));
@@ -3792,6 +3945,7 @@ describe("SessionChat", () => {
         const [entry] = lastOutbox(onOutboxChange);
         expect(entry).toMatchObject({ text, state: "failed" });
         expect(entry.actions?.map((action) => action.label)).toEqual([
+          "Retry",
           "Edit",
           "Discard",
         ]);
@@ -4802,6 +4956,8 @@ describe("SessionChat", () => {
           { state: "failed", text: "keep bytes" },
         ]);
       });
+      // The receipt says delivered and only the turn failed: it may have
+      // reached the agent, so no Retry.
       expect(lastOutbox(onOutboxChange)[0].actions?.map((a) => a.label)).toEqual([
         "Edit",
         "Discard",
@@ -5673,7 +5829,10 @@ describe("SessionChat composer status", () => {
         state: "failed",
         text: "follow-up after disconnect",
       });
-      expect(failed?.actions?.map((a) => a.label)).toEqual(["Copy", "Discard"]);
+      expect(failed?.actions?.map((a) => a.label)).toEqual([
+        "Copy",
+        "Discard",
+      ]);
     });
 
     const latestEntries = (onOutboxChange.mock.calls.at(-1)?.[0] ?? []) as OutboxEntry[];

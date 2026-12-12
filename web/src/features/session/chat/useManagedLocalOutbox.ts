@@ -212,7 +212,10 @@ export function useManagedLocalOutbox({
     followUpInstead: async () => undefined,
     edit: () => undefined,
     discard: () => undefined,
+    retryReceipt: async () => undefined,
+    retryFailedPending: async () => undefined,
   });
+  const retryingIdsRef = useRef(new Set<string>());
 
   const queueSendUntilHostServes = useCallback(
     (
@@ -379,6 +382,100 @@ export function useManagedLocalOutbox({
     });
   }, [turnEndedDraft, handleManagedLocalSend, setError]);
 
+  // A failed receipt has no local pending row to read its bytes from (a
+  // reload, another tab or the new-session composer dropped them), so its
+  // images come back from the owner-authenticated URLs the receipt serves.
+  // A send under the old id would hit the server's terminal receipt instead
+  // of the provider, so this is a fresh send and the old row is dismissed.
+  const handleRetryFailedReceipt = useCallback(
+    async (row: QueuedInputSummary) => {
+      const clientRequestId = row.client_request_id;
+      if (!clientRequestId) return;
+      if (retryingIdsRef.current.has(clientRequestId)) return;
+      retryingIdsRef.current.add(clientRequestId);
+      setError(null);
+      try {
+        let attachments =
+          pendingManagedLocalInputs.find(
+            (pending) => pending.clientRequestId === clientRequestId,
+          )?.attachments ?? [];
+        const receiptAttachments = row.attachments ?? [];
+        if (attachments.length === 0 && receiptAttachments.length > 0) {
+          const recovered: { blob: Blob; filename: string }[] = [];
+          let recoverable = true;
+          for (const attachment of receiptAttachments) {
+            if (!attachment.url) {
+              recoverable = false;
+              break;
+            }
+            try {
+              const response = await fetch(attachment.url, {
+                credentials: "same-origin",
+              });
+              if (!response.ok) {
+                recoverable = false;
+                break;
+              }
+              recovered.push({
+                blob: await response.blob(),
+                filename: attachment.filename,
+              });
+            } catch {
+              recoverable = false;
+              break;
+            }
+          }
+          if (!recoverable) {
+            setError(
+              "The images on this message could not be restored, so it was not sent again. Send it again with its images attached.",
+            );
+            return;
+          }
+          attachments = recovered;
+        }
+        await handleManagedLocalSend(
+          row.text,
+          row.intent === "steer" ? "auto" : row.intent,
+          attachments,
+          { replacementClientRequestId: clientRequestId },
+        );
+      } finally {
+        retryingIdsRef.current.delete(clientRequestId);
+      }
+    },
+    [
+      handleManagedLocalSend,
+      pendingManagedLocalInputs,
+      setError,
+    ],
+  );
+
+  // The same fresh send as a failed receipt, with the bytes this tab still
+  // holds: the old request id already belongs to a terminal failure, so a
+  // same-id resend would be answered with that failure instead of delivered.
+  const handleRetryFailedPending = useCallback(
+    async (pending: PendingManagedLocalInput) => {
+      if (retryingIdsRef.current.has(pending.clientRequestId)) return;
+      retryingIdsRef.current.add(pending.clientRequestId);
+      setError(null);
+      try {
+        await handleManagedLocalSend(
+          pending.text,
+          pending.intent === "steer" ? "auto" : pending.intent,
+          pending.attachments,
+          {
+            replacementClientRequestId: pending.clientRequestId,
+            model: pending.model,
+            legacyModelMissing: pending.legacyModelMissing,
+          },
+        );
+      } finally {
+        retryingIdsRef.current.delete(pending.clientRequestId);
+      }
+    },
+    [handleManagedLocalSend, setError],
+  );
+
   const handleDiscardPending = useCallback(
     (clientRequestId: string) => {
       hostResumeRetryWaitersRef.current.get(clientRequestId)?.();
@@ -430,6 +527,8 @@ export function useManagedLocalOutbox({
     followUpInstead: handleFollowUpInsteadAfterTurnEnded,
     edit: handleEditPending,
     discard: handleDiscardPending,
+    retryReceipt: handleRetryFailedReceipt,
+    retryFailedPending: handleRetryFailedPending,
   };
 
   useEffect(() => {
