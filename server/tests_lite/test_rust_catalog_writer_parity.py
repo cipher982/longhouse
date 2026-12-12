@@ -4243,3 +4243,214 @@ def test_rust_catalog_writer_interactions_w8ia_parity(tmp_path: Path) -> None:
             rs_proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             rs_proc.kill()
+
+
+@pytest.mark.skipif(not RUST_CATALOGD_BIN.exists(), reason="Rust longhouse-catalogd binary not built")
+def test_rust_catalog_writer_session_facts_w8ja_parity(tmp_path: Path) -> None:
+    """Phase 2b-W8j-a: session.read.v2, session.read.batch.v2, session.shadow_state.read.v2,
+    session.shadow_state.read.batch.v2, session.shadow_state.health.v2."""
+    import json
+    import sqlite3
+
+    base_db = tmp_path / "base_w8ja.db"
+    engine = create_catalog_engine(base_db)
+    initialize_catalog_schema(engine)
+    engine.dispose()
+
+    now = datetime.now(UTC).replace(microsecond=0)
+    now_naive = now.replace(tzinfo=None)
+    now_iso = now.isoformat().replace("+00:00", "Z")
+    future_iso = (now + timedelta(minutes=10)).isoformat().replace("+00:00", "Z")
+
+    sid1 = "11111111-1111-4111-8111-111111111301"
+    tid1 = "11111111-1111-4111-8111-111111111302"
+    rid1 = "11111111-1111-4111-8111-111111111303"
+    sid2 = "22222222-2222-4222-8222-222222222301"
+
+    conn = sqlite3.connect(str(base_db))
+    try:
+        ts = now_naive.isoformat(sep=" ")
+        conn.execute(
+            "INSERT INTO users (id, email, is_active, role, created_at) VALUES (1, 'owner@example.com', 1, 'user', ?)",
+            (ts,),
+        )
+        conn.execute(
+            "INSERT INTO device_tokens (id, owner_id, device_id, token_hash, created_at) VALUES ('tok-w8ja', 1, 'mac-1', 'hw8ja', ?)",
+            (ts,),
+        )
+        conn.execute(
+            "INSERT INTO live_sessions (session_id, owner_id, provider, device_id, state, started_at, last_seen_at, updated_at) "
+            "VALUES (?, '1', 'claude', 'mac-1', 'observed', ?, ?, ?)",
+            (sid1, ts, ts, ts),
+        )
+        conn.execute(
+            """INSERT INTO live_session_catalog (
+                session_id, provider, environment, project, device_id, device_name,
+                cwd, started_at, last_activity_at, user_messages, assistant_messages, tool_calls,
+                summary_title, anchor_title, anchor_title_source, first_user_message_preview,
+                primary_thread_id, origin_kind, created_at, updated_at
+            ) VALUES (?, 'claude', 'development', 'zerg', 'mac-1', 'mac-1',
+                      '/repo/zerg', ?, ?, 3, 4, 2,
+                      'Session Title', 'Anchor Title', 'user', 'Hello world',
+                      ?, 'console', ?, ?)""",
+            (sid1, ts, ts, tid1, ts, ts),
+        )
+        conn.execute(
+            """INSERT INTO live_session_threads (
+                id, session_id, provider, device_id, cwd, provider_config_json,
+                branch_kind, is_primary, created_at, updated_at
+            ) VALUES (?, ?, 'claude', 'mac-1', '/repo/zerg', '{}', 'root', 1, ?, ?)""",
+            (tid1, sid1, ts, ts),
+        )
+        conn.execute(
+            """INSERT INTO live_session_runs (
+                id, thread_id, provider, host_id, cwd, launch_origin, started_at
+            ) VALUES (?, ?, 'claude', 'mac-1', '/repo/zerg', 'longhouse_spawned', ?)""",
+            (rid1, tid1, ts),
+        )
+        conn.execute(
+            """INSERT INTO live_session_connections (
+                run_id, adapter_connection_id, lease_generation, control_plane, acquisition_kind,
+                state, device_id, can_send_input, can_interrupt, can_terminate, can_tail_output,
+                can_resume, acquired_at, last_health_at, control_source, control_state,
+                control_observed_at, control_lease_ttl_ms, control_terminal_attached,
+                control_granted_ops_json, control_valid_until
+            ) VALUES (?, 'conn-1', 'gen-1', 'claude_channel_bridge', 'spawned_control',
+                      'attached', 'mac-1', 1, 1, 1, 1, 1, ?, ?, 'claude_channel', 'attached',
+                      ?, 60000, 1, '["interrupt","send_input"]', ?)""",
+            (rid1, ts, ts, ts, (now + timedelta(minutes=1)).replace(tzinfo=None).isoformat(sep=" ")),
+        )
+        act_sources = json.dumps(
+            {
+                "claude_hook": {
+                    "provider": "claude",
+                    "kind": "working",
+                    "observed_at": now_iso,
+                    "valid_until": future_iso,
+                    "received_at": now_iso,
+                }
+            }
+        )
+        conn.execute(
+            """INSERT INTO live_session_state (
+                session_id, updated_commit_seq, updated_at,
+                activity_run_id, activity_kind, activity_observed_at, activity_sources_json,
+                runtime_meta_json, runtime_meta_updated_at
+            ) VALUES (?, 5, ?, ?, 'working', ?, ?, '{"provider_failures":[{"at":"2026-12-12T00:00:00Z","error":"rate_limit"}]}', ?)""",
+            (sid1, ts, rid1, ts, act_sources, ts),
+        )
+        hb_res = json.dumps(
+            {
+                "shadow_reducer": {
+                    "status": "applied",
+                    "changed_heads": 2,
+                    "duplicates": 1,
+                    "stale": 0,
+                    "conflicts": 0,
+                    "identity_binding": {"bound": 1, "matched": 1, "unbound": 0, "mismatched": 0},
+                },
+                "shadow_parity": {"status": "disabled", "deltas": 0, "missing_heads": 0},
+            }
+        )
+        conn.execute(
+            """INSERT INTO live_heartbeat_stamps (
+                device_id, received_at, is_offline, catalog_result_json
+            ) VALUES ('mac-1', ?, 0, ?)""",
+            (ts, hb_res),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    py_db = tmp_path / "py_w8ja.db"
+    rs_db = tmp_path / "rs_w8ja.db"
+    shutil.copy2(base_db, py_db)
+    shutil.copy2(base_db, rs_db)
+
+    py_sock = tmp_path / "py_w8ja.sock"
+    rs_sock = tmp_path / "rs_w8ja.sock"
+    rs_proc = subprocess.Popen(
+        [
+            str(RUST_CATALOGD_BIN),
+            "--writer",
+            "--database",
+            str(rs_db),
+            "--socket",
+            str(rs_sock),
+            "--runtime-boot-id",
+            "boot-w8ja-1",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        _wait_for_socket(rs_sock, rs_proc)
+
+        async def run_scenario():
+            py_daemon = CatalogDaemon(
+                database_path=py_db,
+                socket_path=py_sock,
+                checkpoint_interval_seconds=0.0,
+                runtime_boot_id="boot-w8ja-1",
+            )
+            await py_daemon.start()
+            py_client = CatalogClient(py_sock)
+            rs_client = CatalogClient(rs_sock)
+            try:
+
+                async def call_both(method: str, params: dict):
+                    return (
+                        await py_client.call(method, params),
+                        await rs_client.call(method, params),
+                    )
+
+                def strip_obs(d: dict) -> dict:
+                    return {k: v for k, v in d.items() if k != "observed_at"}
+
+                # 1. session.read.v2
+                py_r1, rs_r1 = await call_both("session.read.v2", {"session_id": sid1, "owner_id": 1})
+                assert strip_obs(py_r1) == strip_obs(rs_r1)
+                assert rs_r1["found"] is True
+
+                # 2. session.read.batch.v2
+                py_rb, rs_rb = await call_both(
+                    "session.read.batch.v2",
+                    {"session_ids": [sid1, sid2], "owner_id": 1},
+                )
+                assert strip_obs(py_rb) == strip_obs(rs_rb)
+                assert len(rs_rb["facts"]) == 1
+
+                # 3. session.shadow_state.read.v2
+                py_ss1, rs_ss1 = await call_both(
+                    "session.shadow_state.read.v2",
+                    {"session_id": sid1, "owner_id": 1},
+                )
+                assert strip_obs(py_ss1) == strip_obs(rs_ss1)
+                assert rs_ss1["found"] is True and rs_ss1["head_count"] == 2
+
+                # 4. session.shadow_state.read.batch.v2
+                py_ssb, rs_ssb = await call_both(
+                    "session.shadow_state.read.batch.v2",
+                    {"session_ids": [sid1, sid2], "owner_id": 1},
+                )
+                assert strip_obs(py_ssb) == strip_obs(rs_ssb)
+                assert len(rs_ssb["sessions"]) == 2
+                assert rs_ssb["sessions"][0]["found"] is True
+                assert rs_ssb["sessions"][1]["found"] is False
+
+                # 5. session.shadow_state.health.v2
+                py_h, rs_h = await call_both("session.shadow_state.health.v2", {"owner_id": 1})
+                assert strip_obs(py_h) == strip_obs(rs_h)
+                assert rs_h["found"] is True
+                assert rs_h["recent_batches"]["sample_size"] == 1
+            finally:
+                await py_daemon.close()
+
+        asyncio.run(run_scenario())
+    finally:
+        rs_proc.terminate()
+        try:
+            rs_proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            rs_proc.kill()

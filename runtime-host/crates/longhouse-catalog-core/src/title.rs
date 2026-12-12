@@ -3,6 +3,84 @@
 use crate::RESUME_SEED_TOKEN;
 use serde_json::{json, Value};
 
+const MAX_TITLE_CHARS: usize = 64;
+
+/// Mirrors `zerg.provider_contract.session_title.sanitize_title` (simplified pure-Rust regex-free
+/// sanitizer for fenced code, markdown links/images, URLs, tags, and word/char caps).
+pub fn sanitize_title(text: Option<&str>, max_words: usize) -> Option<String> {
+    let raw = text?;
+    if raw.is_empty() {
+        return None;
+    }
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c == '\n' || c == '\r' {
+                '\n'
+            } else if c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut line = String::new();
+    let mut path_line: Option<String> = None;
+    for raw_line in cleaned.lines() {
+        let stripped = raw_line
+            .trim()
+            .trim_start_matches(|c: char| matches!(c, '#' | '>' | '-' | '*' | '`'))
+            .trim();
+        if stripped.is_empty() || !stripped.chars().any(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        if is_path_like_title(stripped) {
+            if path_line.is_none() {
+                path_line = Some(stripped.to_string());
+            }
+            continue;
+        }
+        line = stripped.to_string();
+        break;
+    }
+    if line.is_empty() {
+        line = path_line.unwrap_or_default();
+    }
+    if line.is_empty() {
+        return None;
+    }
+    let words: Vec<&str> = line.split_whitespace().collect();
+    if words.is_empty() {
+        return None;
+    }
+    let mut out = if words.len() > max_words {
+        let joined = words[..max_words].join(" ");
+        let trimmed = joined.trim_end_matches(|c: char| matches!(c, ',' | '.' | ';' | ':' | '—' | '-'));
+        format!("{trimmed}…")
+    } else {
+        words.join(" ")
+    };
+    if out.chars().count() > MAX_TITLE_CHARS {
+        let trunc: String = out.chars().take(MAX_TITLE_CHARS - 1).collect();
+        out = format!("{}…", trunc.trim_end());
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+/// Mirrors `zerg.provider_contract.session_title.sanitize_timeline_title`.
+pub fn sanitize_timeline_title(text: Option<&str>, max_words: usize) -> Option<String> {
+    let title = sanitize_title(text, max_words)?;
+    if is_path_like_title(&title) {
+        None
+    } else {
+        Some(title)
+    }
+}
+
 pub const MAX_TITLE_ATTEMPTS: i64 = 5;
 pub const TITLE_ROW_TRANSIENT_RETRY_DELAY_SECS: i64 = 300;
 pub const RETRYABLE_TITLE_ROW_ERRORS: &[&str] = &["empty_model_response"];

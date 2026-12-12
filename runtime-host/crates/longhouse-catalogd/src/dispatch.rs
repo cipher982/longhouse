@@ -115,6 +115,14 @@ pub fn dispatch_reader_request(
         );
     }
 
+    if let Some(resp) = crate::dispatch_session_facts::try_dispatch_session_facts_read(
+        store,
+        request,
+        deadline_mono_ns,
+    ) {
+        return resp;
+    }
+
     let result = match method {
         "session.input.queued.list.v2" => {
             let map = match require_exact_keys(

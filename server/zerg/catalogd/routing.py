@@ -81,5 +81,11 @@ READER_METHODS = frozenset(
         "machine.workspace.list.v2",
         "session.continuation.lookup.v2",
         "session.console.turn.starting_for_device.v2",
+        # Hot session detail & shadow-state reads
+        "session.read.v2",
+        "session.read.batch.v2",
+        "session.shadow_state.read.v2",
+        "session.shadow_state.read.batch.v2",
+        "session.shadow_state.health.v2",
     }
 )

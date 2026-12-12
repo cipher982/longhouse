@@ -265,6 +265,23 @@ def _reader_calls(session: _Session, revision: int, object_ids: list[str]) -> di
             "owner_id": 42,
             "device_id": "mac",
         },
+        "session.read.v2": {
+            "session_id": str(session.session_id),
+        },
+        "session.read.batch.v2": {
+            "session_ids": [str(session.session_id)],
+        },
+        "session.shadow_state.read.v2": {
+            "session_id": str(session.session_id),
+            "owner_id": 42,
+        },
+        "session.shadow_state.read.batch.v2": {
+            "session_ids": [str(session.session_id)],
+            "owner_id": 42,
+        },
+        "session.shadow_state.health.v2": {
+            "owner_id": 42,
+        },
     }
 
 
@@ -300,10 +317,10 @@ async def test_reader_answers_every_routed_method_exactly_as_catalogd(root):
                     assert c_lag is not None and r_lag is not None and abs(r_lag - c_lag) < 2.0
             assert from_reader == from_catalogd, method
 
-        # The reader serves nothing else: not a write, not an interactive read.
+        # The reader serves nothing else: not a write, not an unrouted method.
         for method, params in (
             ("storage.raw_object.commit.v2", session.commit_params()),
-            ("session.read.v2", {"session_id": str(session.session_id)}),
+            ("session.timeline.list.v2", {"limit": 10, "offset": 0}),
         ):
             with pytest.raises(CatalogRemoteError) as refused:
                 await direct.call(method, params)

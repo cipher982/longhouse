@@ -6,6 +6,7 @@
 //! deterministic and unit-tested without touching a socket or database.
 
 pub mod control;
+pub mod heads;
 pub mod health;
 pub mod inputs;
 pub mod interactions;
@@ -44,7 +45,7 @@ pub const SYNTHETIC_BENCH_PROJECTS: &[&str] = &["longhouse-bench"];
 /// Mirrors `zerg.provider_contract.session_title.RESUME_SEED_TOKEN`.
 pub const RESUME_SEED_TOKEN: &str = "_RESUME_SEED_";
 
-/// Mirrors `zerg.catalogd.routing.READER_METHODS` (57 read-only methods).
+/// Mirrors `zerg.catalogd.routing.READER_METHODS` (62 read-only methods).
 pub const READER_METHODS: &[&str] = &[
     "auth.device.list.v2",
     "auth.device.validate.v2",
@@ -74,6 +75,11 @@ pub const READER_METHODS: &[&str] = &[
     "session.provider_facts.list.v2",
     "session.provider_recency.list.v2",
     "session.provider_versions.summary.v2",
+    "session.read.batch.v2",
+    "session.read.v2",
+    "session.shadow_state.health.v2",
+    "session.shadow_state.read.batch.v2",
+    "session.shadow_state.read.v2",
     "storage.churn.health.v2",
     "storage.health.v2",
     "storage.media.exists.batch.v2",
@@ -147,7 +153,7 @@ mod tests {
 
     #[test]
     fn reader_methods_are_sorted_and_complete() {
-        assert_eq!(READER_METHODS.len(), 57);
+        assert_eq!(READER_METHODS.len(), 62);
         for window in READER_METHODS.windows(2) {
             assert!(
                 window[0] < window[1],
