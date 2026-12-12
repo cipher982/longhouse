@@ -889,6 +889,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "clap",
+ "libc",
  "longhouse-catalog-core",
  "longhouse-core",
  "rusqlite",

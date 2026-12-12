@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4", features = ["derive"] }
+libc = "0.2"
 longhouse-catalog-core = { path = "../longhouse-catalog-core" }
 longhouse-core = { path = "../longhouse-core" }
 rusqlite = { version = "0.40", features = ["bundled", "hooks"] }

@@ -11,6 +11,7 @@ pub mod schema_fence;
 pub mod time;
 pub mod title;
 pub mod validation;
+pub mod writer_policy;
 
 /// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_VERSION`.
 pub const CATALOG_SCHEMA_VERSION: i64 = 5;

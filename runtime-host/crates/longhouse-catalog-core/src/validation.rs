@@ -103,6 +103,20 @@ pub fn is_lower_sha256(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+/// Mirrors `zerg.catalogd.handlers.validators._PROJECTOR_RE`: `[a-z0-9][a-z0-9_.-]{0,63}`.
+pub fn is_projector_name(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !matches!(bytes[0], b'a'..=b'z' | b'0'..=b'9') {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|&b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-'))
+}
+
 pub fn is_bounded_nonempty_str(value: &Value, maximum: usize) -> Option<&str> {
     let text = value.as_str()?;
     let char_len = text.chars().count();

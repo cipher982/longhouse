@@ -1,15 +1,22 @@
-//! `longhouse-catalogd` — Rust catalog daemon (Phase 2a: `--reader` read-only UDS lane).
+//! `longhouse-catalogd` — Rust catalog daemon (`--reader` read-only lane and `--writer` single-writer lane).
 
 mod dispatch;
+mod dispatch_writer;
 mod dto;
 mod store;
 mod store_control;
+mod store_projectors;
 mod store_reads_extra;
 mod store_transcript;
+mod writer_runtime;
 
 use clap::Parser;
 use longhouse_catalog_core::is_projector_reader_method;
 use longhouse_catalog_core::schema_fence::{FenceVerdict, SchemaFenceState};
+use longhouse_catalog_core::writer_policy::{
+    CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT, CATALOG_WRITER_MAX_DEPTH_DEFAULT,
+    EMBEDDING_PROJECTOR_ID,
+};
 use longhouse_core::catalog_rpc::{
     monotonic_ns_now, read_request_frame, write_response_frame, CatalogRpcClientError,
 };
@@ -23,7 +30,9 @@ use tokio::sync::Semaphore;
 use tracing::{error, info, warn};
 
 use crate::dispatch::{dispatch_reader_request, error_response, handle_ping};
+use crate::dispatch_writer::{dispatch_writer_request, WriterContext};
 use crate::store::CatalogReadStore;
+use crate::writer_runtime::{CatalogFileLock, CatalogWriteStore, WriterExecutor};
 
 #[derive(Debug, Parser)]
 #[command(name = "longhouse-catalogd", about = "Longhouse Rust catalog daemon")]
@@ -44,7 +53,15 @@ struct Args {
     #[arg(long, default_value_t = false)]
     reader: bool,
 
-    /// How often (in seconds) to re-check schema_version and catalog_id
+    /// Run as the single-writer catalog daemon (catalogd.sock)
+    #[arg(long, default_value_t = false)]
+    writer: bool,
+
+    /// Active embedding projector ID (overrides default from longhouse-catalog-core)
+    #[arg(long)]
+    embedding_projector_id: Option<String>,
+
+    /// How often (in seconds) to re-check schema_version and catalog_id (--reader mode)
     #[arg(long, default_value_t = 1.0)]
     fence_poll_seconds: f64,
 
@@ -55,6 +72,18 @@ struct Args {
     /// Bounded concurrent control/interactive read workers
     #[arg(long, default_value_t = 16)]
     interactive_workers: usize,
+
+    /// Max primary writer queue depth (--writer mode)
+    #[arg(long)]
+    writer_max_depth: Option<usize>,
+
+    /// Max derived writer queue depth (--writer mode)
+    #[arg(long)]
+    writer_derived_max_depth: Option<usize>,
+
+    /// Slow writer warning threshold in ms (--writer mode)
+    #[arg(long, default_value_t = 250.0)]
+    writer_slow_ms: f64,
 }
 
 struct ReaderState {
@@ -71,6 +100,14 @@ fn cleanup_socket(path: &PathBuf) {
     let _ = std::fs::remove_file(path);
 }
 
+fn env_usize(name: &str, default: usize) -> usize {
+    std::env::var(name)
+        .ok()
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .unwrap_or(default)
+        .max(1)
+}
+
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
@@ -82,11 +119,235 @@ async fn main() {
         .init();
 
     let args = Args::parse();
-    if !args.reader {
-        error!("longhouse-catalogd currently supports --reader mode only (Phase 2a)");
+    if args.reader && args.writer {
+        error!("cannot pass both --reader and --writer");
         std::process::exit(2);
     }
+    if args.writer {
+        run_writer(args).await;
+    } else if args.reader {
+        run_reader(args).await;
+    } else {
+        error!("specify either --reader or --writer");
+        std::process::exit(2);
+    }
+}
 
+async fn run_writer(args: Args) {
+    let _file_lock = match CatalogFileLock::acquire(&args.database) {
+        Ok(lock) => lock,
+        Err(err) => {
+            error!("{err}");
+            std::process::exit(1);
+        }
+    };
+
+    let read_store = match CatalogReadStore::open_readonly(args.database.clone()) {
+        Ok(s) => s,
+        Err(err) => {
+            error!("failed to open catalog read pool: {:?}", err);
+            std::process::exit(1);
+        }
+    };
+
+    let fence = SchemaFenceState::default();
+    let initial_meta = match read_store.read_fence_meta() {
+        Ok(meta) => meta,
+        Err(err) => {
+            error!("catalog schema check failed at startup: {:?}", err);
+            std::process::exit(3);
+        }
+    };
+    match fence.evaluate(&initial_meta) {
+        FenceVerdict::Compatible => {}
+        FenceVerdict::SchemaMismatch { reason } => {
+            error!("catalog schema incompatible at startup: {reason}");
+            std::process::exit(3);
+        }
+        FenceVerdict::CatalogIdentityChanged { expected, observed } => {
+            error!("catalog identity changed at startup: {expected} -> {observed}");
+            std::process::exit(3);
+        }
+    }
+
+    let embedding_id = args
+        .embedding_projector_id
+        .clone()
+        .unwrap_or_else(|| EMBEDDING_PROJECTOR_ID.to_string());
+    let write_store = match CatalogWriteStore::open(&args.database, Some(embedding_id.clone())) {
+        Ok(s) => s,
+        Err(err) => {
+            error!("failed to open catalog write connection: {:?}", err);
+            std::process::exit(1);
+        }
+    };
+
+    let max_depth = args
+        .writer_max_depth
+        .unwrap_or_else(|| env_usize("CATALOGD_WRITER_MAX_DEPTH", CATALOG_WRITER_MAX_DEPTH_DEFAULT));
+    let derived_max_depth = args.writer_derived_max_depth.unwrap_or_else(|| {
+        env_usize(
+            "CATALOGD_WRITER_DERIVED_MAX_DEPTH",
+            CATALOG_WRITER_DERIVED_MAX_DEPTH_DEFAULT,
+        )
+    });
+    let writer = WriterExecutor::spawn(
+        write_store,
+        Some(max_depth),
+        Some(derived_max_depth),
+        args.writer_slow_ms,
+    );
+
+    if let Some(parent) = args.socket.parent() {
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            error!("failed to create socket parent dir: {err}");
+            std::process::exit(1);
+        }
+    }
+    cleanup_socket(&args.socket);
+    let listener = match UnixListener::bind(&args.socket) {
+        Ok(l) => l,
+        Err(err) => {
+            error!("failed to bind socket {}: {err}", args.socket.display());
+            std::process::exit(1);
+        }
+    };
+    let _ = std::fs::set_permissions(&args.socket, std::fs::Permissions::from_mode(0o600));
+
+    let runtime_boot_id = if args.runtime_boot_id.is_empty() {
+        None
+    } else {
+        Some(args.runtime_boot_id.clone())
+    };
+    let ctx = Arc::new(WriterContext {
+        read_store,
+        writer,
+        runtime_boot_id,
+        embedding_projector_id: embedding_id,
+    });
+
+    info!(
+        socket = %args.socket.display(),
+        database = %args.database.display(),
+        catalog_id = %initial_meta.catalog_id,
+        "longhouse-catalogd --writer listening"
+    );
+
+    let mut sigterm =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
+
+    loop {
+        tokio::select! {
+            accept_res = listener.accept() => {
+                match accept_res {
+                    Ok((stream, _)) => {
+                        let conn_ctx = Arc::clone(&ctx);
+                        tokio::spawn(async move {
+                            handle_writer_connection(stream, conn_ctx).await;
+                        });
+                    }
+                    Err(err) => {
+                        warn!("accept error: {err}");
+                    }
+                }
+            }
+            _ = async {
+                if let Some(ref mut s) = sigterm {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                info!("SIGTERM received, shutting down catalogd writer");
+                cleanup_socket(&args.socket);
+                break;
+            }
+            _ = async {
+                if let Some(ref mut s) = sigint {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                info!("SIGINT received, shutting down catalogd writer");
+                cleanup_socket(&args.socket);
+                break;
+            }
+        }
+    }
+}
+
+async fn handle_writer_connection(mut stream: UnixStream, ctx: Arc<WriterContext>) {
+    loop {
+        let request = match read_request_frame(&mut stream).await {
+            Ok(Some(req)) => req,
+            Ok(None) => break,
+            Err(CatalogRpcClientError::FrameTooLarge) => {
+                let resp = error_response(
+                    String::new(),
+                    "invalid_request",
+                    "request frame exceeds 8 MiB limit",
+                    false,
+                    None,
+                );
+                let _ = write_response_frame(&mut stream, &resp).await;
+                break;
+            }
+            Err(err) => {
+                let resp = error_response(
+                    String::new(),
+                    "invalid_request",
+                    err.to_string(),
+                    false,
+                    None,
+                );
+                let _ = write_response_frame(&mut stream, &resp).await;
+                break;
+            }
+        };
+
+        let deadline_mono_ns = match request.deadline_mono_ns.parse::<u128>() {
+            Ok(ns) => Some(ns),
+            Err(_) => {
+                let resp = error_response(
+                    request.id,
+                    "invalid_request",
+                    "deadline_mono_ns must be a non-negative integer string",
+                    false,
+                    None,
+                );
+                if write_response_frame(&mut stream, &resp).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        };
+
+        if let Some(dl) = deadline_mono_ns {
+            if u128::from(monotonic_ns_now()) >= dl {
+                let resp = error_response(
+                    request.id,
+                    "deadline_exceeded",
+                    "request deadline already expired",
+                    true,
+                    None,
+                );
+                if write_response_frame(&mut stream, &resp).await.is_err() {
+                    break;
+                }
+                continue;
+            }
+        }
+
+        let response = dispatch_writer_request(Arc::clone(&ctx), request, deadline_mono_ns).await;
+        if write_response_frame(&mut stream, &response).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn run_reader(args: Args) {
     let store = match CatalogReadStore::open_readonly(args.database.clone()) {
         Ok(s) => s,
         Err(err) => {
@@ -181,7 +442,6 @@ async fn main() {
         }
     });
 
-    // Accept loop + SIGINT/SIGTERM graceful shutdown
     let mut sigterm =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
@@ -193,7 +453,7 @@ async fn main() {
                     Ok((stream, _)) => {
                         let conn_state = Arc::clone(&state);
                         tokio::spawn(async move {
-                            handle_connection(stream, conn_state).await;
+                            handle_reader_connection(stream, conn_state).await;
                         });
                     }
                     Err(err) => {
@@ -227,7 +487,7 @@ async fn main() {
     }
 }
 
-async fn handle_connection(mut stream: UnixStream, state: Arc<ReaderState>) {
+async fn handle_reader_connection(mut stream: UnixStream, state: Arc<ReaderState>) {
     loop {
         let request = match read_request_frame(&mut stream).await {
             Ok(Some(req)) => req,
