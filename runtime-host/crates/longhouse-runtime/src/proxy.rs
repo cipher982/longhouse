@@ -383,6 +383,7 @@ mod tests {
                 auth_disabled: true,
                 jwt_secret: Some("test-secret-0123456789".to_string()),
                 default_owner_id: 1,
+                control_plane_auth: false,
             },
             device_token_cache: DeviceTokenCache::default(),
             rate_limiter: TokenRateLimiter::default(),
@@ -608,5 +609,56 @@ mod tests {
         assert_eq!(bin, TungMsg::Binary(vec![1, 2, 3, 4].into()));
 
         let _ = ws.close(None).await;
+    }
+
+    #[tokio::test]
+    async fn hosted_rs256_browser_cookie_delegates_workspace_route_to_upstream() {
+        let upstream = Router::new().route(
+            "/api/timeline/machines/{device_id}/workspaces",
+            get(|headers: HeaderMap| async move {
+                let cookie = headers
+                    .get("cookie")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                Json(json!({
+                    "device_id": "cube-ws",
+                    "workspaces": [{"path": "/Users/demo/git/zerg", "label": "~/git/zerg"}],
+                    "saw_cookie": cookie.contains("__Host-lh_session="),
+                }))
+            }),
+        );
+        let up_addr = spawn_router(upstream).await;
+        let mut front_state = test_strangler_state(format!("http://{up_addr}"));
+        front_state.auth.auth_disabled = false;
+        front_state.auth.control_plane_auth = true;
+        let front_addr = spawn_router(build_router(front_state, false)).await;
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let rs256_tok = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjcC0xIiwiZXhwIjo5OTk5OTk5OTk5fQ.sig";
+
+        // Hosted RS256 browser cookie must proxy to upstream (not fail with 401 unsupported_alg).
+        let resp = client
+            .get(format!(
+                "http://{front_addr}/api/timeline/machines/cube-ws/workspaces?limit=12"
+            ))
+            .header("cookie", format!("__Host-lh_session={rs256_tok}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["saw_cookie"], true);
+        assert_eq!(body["workspaces"][0]["path"], "/Users/demo/git/zerg");
+
+        // Missing cookie still fails closed with 401 without calling upstream.
+        let unauth = client
+            .get(format!(
+                "http://{front_addr}/api/timeline/machines/cube-ws/workspaces?limit=12"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
     }
 }

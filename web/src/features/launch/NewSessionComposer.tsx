@@ -373,6 +373,11 @@ export default function NewSessionComposer({
                       )}
                     </div>
                   )}
+                  {form.workspacesError && form.workspaces.length === 0 ? (
+                    <div className="launch-chip__empty">
+                      Couldn&apos;t load recent workspaces. You can still enter a path below.
+                    </div>
+                  ) : null}
                   <label className="launch-manual-path">
                     <span>Other path</span>
                     <input

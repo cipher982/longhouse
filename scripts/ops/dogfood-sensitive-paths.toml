@@ -27,6 +27,10 @@ paths = [
   "server/zerg/middleware/security_headers.py",
   "server/zerg/middleware/demo_guard.py",
   "engine/src/sign_in.rs",
+  "runtime-host/crates/longhouse-runtime/src/auth.rs",
+  "runtime-host/crates/longhouse-runtime/src/agent_auth.rs",
+  "runtime-host/crates/longhouse-runtime/src/main.rs",
+  "runtime-host/crates/longhouse-runtime/src/proxy.rs",
 
   # Billing, provisioning, deploy, promotion, and release controls.
   "scripts/lib/hosted-instance.sh",
@@ -81,6 +85,7 @@ paths = [
   "server/zerg/services/write_serializer.py",
   "server/zerg/services/write_backpressure.py",
   "server/zerg/catalogd/**",
+  "runtime-host/crates/longhouse-catalogd/**",
 
   # Binding, liveness, and control authority.
   "engine/src/*binding*.rs",

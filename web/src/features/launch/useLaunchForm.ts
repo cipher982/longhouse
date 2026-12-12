@@ -382,6 +382,7 @@ export function useLaunchForm({
     setPrompt,
     attachments,
     workspaces,
+    workspacesError: workspacesQuery.isError,
     filteredWorkspaces,
     workspaceSearch,
     setWorkspaceSearch,

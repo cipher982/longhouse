@@ -18,6 +18,10 @@ pub struct AuthConfig {
     pub auth_disabled: bool,
     pub jwt_secret: Option<String>,
     pub default_owner_id: i64,
+    /// True on hosted tenants (`CONTROL_PLANE_URL` configured) where browser
+    /// session cookies are RS256 Control-Plane JWKS tokens verified by Python's
+    /// `HostedAuthStrategy`.
+    pub control_plane_auth: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +64,14 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
     // iOS and CLI authenticate browser/timeline routes with `Authorization: Bearer zdt_...`.
     if token.starts_with("zdt_") {
         return AuthOutcome::DeviceToken(token);
+    }
+
+    // Hosted tenants verify RS256 Control-Plane JWKS session cookies (plus CP
+    // outage continuation grants) in Python's HostedAuthStrategy until JWKS
+    // verification lives in Rust. Defer browser JWTs to upstream so hosted
+    // browsers never fail with `unsupported_alg`.
+    if cfg.control_plane_auth {
+        return AuthOutcome::DelegateToUpstream;
     }
 
     let Some(secret) = cfg.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
@@ -181,6 +193,7 @@ mod tests {
             auth_disabled: false,
             jwt_secret: Some(secret.to_string()),
             default_owner_id: 1,
+            control_plane_auth: false,
         };
 
         let mut headers = HeaderMap::new();
@@ -219,6 +232,7 @@ mod tests {
             auth_disabled: false,
             jwt_secret: Some("secret".to_string()),
             default_owner_id: 1,
+            control_plane_auth: false,
         };
         let mut headers = HeaderMap::new();
         headers.insert("x-agents-token", HeaderValue::from_static("zdt_abc"));
@@ -261,10 +275,60 @@ mod tests {
             auth_disabled: true,
             jwt_secret: None,
             default_owner_id: 9,
+            control_plane_auth: false,
         };
         assert_eq!(
             authenticate_headers(&HeaderMap::new(), &dev_cfg),
             AuthOutcome::Authenticated { owner_id: 9 }
+        );
+    }
+
+    #[test]
+    fn hosted_control_plane_mode_delegates_rs256_browser_cookies_and_keeps_self_hosted_strict() {
+        let rs256_header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT","kid":"cp-1"}"#);
+        let rs256_payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"cp-user-1","exp":9999999999}"#);
+        let rs256_sig = URL_SAFE_NO_PAD.encode(b"fake-rsa-signature");
+        let rs256_tok = format!("{rs256_header}.{rs256_payload}.{rs256_sig}");
+
+        let mut cookie_headers = HeaderMap::new();
+        cookie_headers.insert(
+            "cookie",
+            HeaderValue::from_str(&format!("__Host-lh_session={rs256_tok}")).unwrap(),
+        );
+
+        let hosted_cfg = AuthConfig {
+            auth_disabled: false,
+            jwt_secret: Some("tenant-secret".to_string()),
+            default_owner_id: 1,
+            control_plane_auth: true,
+        };
+        assert_eq!(
+            authenticate_headers(&cookie_headers, &hosted_cfg),
+            AuthOutcome::DelegateToUpstream
+        );
+        // Missing cookie still fails closed with 401 in hosted mode.
+        assert_eq!(
+            authenticate_headers(&HeaderMap::new(), &hosted_cfg),
+            AuthOutcome::Unauthorized("missing_session_token")
+        );
+        // Device tokens still resolve directly in hosted mode.
+        let mut zdt_headers = HeaderMap::new();
+        zdt_headers.insert("authorization", HeaderValue::from_static("Bearer zdt_hosted_1"));
+        assert_eq!(
+            authenticate_headers(&zdt_headers, &hosted_cfg),
+            AuthOutcome::DeviceToken("zdt_hosted_1".to_string())
+        );
+
+        // Self-hosted mode must stay strictly HS256 and reject RS256.
+        let self_hosted_cfg = AuthConfig {
+            auth_disabled: false,
+            jwt_secret: Some("tenant-secret".to_string()),
+            default_owner_id: 1,
+            control_plane_auth: false,
+        };
+        assert_eq!(
+            authenticate_headers(&cookie_headers, &self_hosted_cfg),
+            AuthOutcome::Unauthorized("unsupported_alg")
         );
     }
 }

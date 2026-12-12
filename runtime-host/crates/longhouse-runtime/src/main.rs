@@ -78,6 +78,8 @@ struct Cli {
     allow_public_no_auth: bool,
     #[arg(long, env = "JWT_SECRET")]
     jwt_secret: Option<String>,
+    #[arg(long, env = "CONTROL_PLANE_URL")]
+    control_plane_url: Option<String>,
 }
 
 struct CachedTitleHealth {
@@ -754,6 +756,10 @@ async fn main() -> Result<()> {
             auth_disabled: cli.auth_disabled,
             jwt_secret: cli.jwt_secret,
             default_owner_id: cli.owner_id,
+            control_plane_auth: cli
+                .control_plane_url
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty()),
         },
         device_token_cache: DeviceTokenCache::default(),
         rate_limiter: TokenRateLimiter::default(),
