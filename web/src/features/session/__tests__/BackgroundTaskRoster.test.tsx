@@ -83,6 +83,13 @@ describe("summarizeRunningWork", () => {
 });
 
 describe("BackgroundWorkLine", () => {
+  it.each([["claude", "pending", true], ["claude", "unknown", false], ["codex", "pending", false]] as const)(
+    "scopes the wake hint to tracked Claude shells (%s, %s)", (provider, state, visible) => {
+      renderLine({ provider, delegation: delegation([shell], { state, kinds: { shell: 1 } }) });
+      fireEvent.click(screen.getByTestId("session-background-work-toggle"));
+      expect(Boolean(screen.queryByText(/can resume automatically/))).toBe(visible);
+    },
+  );
   it("renders nothing when nothing runs in the background", () => {
     const { container } = renderLine({ delegation: null, pendingBackgroundAgentCount: 0 });
     expect(container.firstChild).toBeNull();

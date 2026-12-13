@@ -2155,7 +2155,7 @@ describe("SessionDetailPage — header affordances", () => {
     expect(screen.getByTestId("session-hud-usage-panel")).not.toHaveTextContent("high");
   });
 
-  it("opens background shells from their line and suppresses redundant header, cwd, and model duplicates", () => {
+  it("keeps passive work in the header and opens the command roster from its line", () => {
     const originalMatchMedia = window.matchMedia;
     vi.stubGlobal(
       "matchMedia",
@@ -2221,7 +2221,7 @@ describe("SessionDetailPage — header affordances", () => {
 
       renderSessionDetailPageAt("/timeline/session-codex", { session });
 
-      expect(screen.queryByTestId("session-header-state")).not.toBeInTheDocument();
+      expect(screen.getByTestId("session-header-state")).toHaveTextContent("Background · 2 commands");
       expect(screen.getByTestId("session-git-context")).toHaveTextContent("git:(main)");
       expect(screen.getByTestId("session-git-context").textContent).not.toContain("g55");
       expect(screen.getByTestId("session-identity").textContent?.match(/fable 5\.2/g)).toHaveLength(1);

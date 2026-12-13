@@ -1958,6 +1958,18 @@ button.timeline-pane__status-chip:hover {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+.tl-turn-end details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.tl-turn-end summary {
+  cursor: pointer;
+  color: var(--color-text-primary);
+}
+.tl-turn-end summary::marker {
+  color: var(--color-intent-warning);
+}
 .tl-turn-end__icon {
   display: inline-flex;
   flex-shrink: 0;

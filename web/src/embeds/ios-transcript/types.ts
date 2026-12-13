@@ -51,6 +51,7 @@ export interface TurnEnd {
   doneAt: string;
   tone?: "completed" | "pending" | "stopped" | "error";
   pendingAgents?: number;
+  details?: string[];
 }
 
 export interface AttachmentSummary {

@@ -226,6 +226,15 @@ body {
   align-items: center;
   gap: 6px;
 }
+.turn-end details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.turn-end summary {
+  cursor: pointer;
+  padding-block: 6px;
+}
 .turn-end-dot {
   display: inline-block;
   width: 6px;

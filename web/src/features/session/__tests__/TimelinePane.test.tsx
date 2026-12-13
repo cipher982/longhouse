@@ -1669,7 +1669,7 @@ describe("TimelinePane turn footers", () => {
           outcome: "completed",
           source: "stop_hook_summary",
           // Sealed by catalogd from the transcript's agent starts when the end was written.
-          pending_background: { count: 2, kinds: { subagent: 2 }, summary: "2 agents" },
+          pending_background: { count: 2, kinds: { subagent: 2 }, summary: "2 agents", details: ["Completed · Review", "Failed · Audit"] },
         },
       },
     };
@@ -1735,6 +1735,11 @@ describe("TimelinePane turn footers", () => {
     const turnEnd = screen.getByTestId("session-turn-end");
     expect(turnEnd).toHaveAttribute("data-turn-tone", "pending");
     expect(turnEnd.textContent).toContain("2 agents kept running");
+    const details = turnEnd.querySelector("details")!;
+    expect(details.open).toBe(false);
+    details.querySelector("summary")!.click();
+    expect(details.open).toBe(true);
+    expect(details).toHaveTextContent("Failed · Audit");
     expect(turnEnd.textContent).not.toContain("Worked for 0s");
     // Live background work is the status strip's, never a card in the transcript.
     expect(screen.queryByTestId("session-timeline-background-work")).toBeNull();

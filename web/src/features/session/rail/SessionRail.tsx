@@ -450,7 +450,7 @@ function SessionRail({
                 )}
               </span>
               {detail ? (
-                <span className="session-rail__detail" data-state={dotState} data-testid="session-rail-detail">
+                <span className="session-rail__detail" data-state={row.hearth?.mode === "background" ? "background" : dotState} data-testid="session-rail-detail">
                   {detail}
                 </span>
               ) : null}

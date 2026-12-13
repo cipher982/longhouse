@@ -1209,6 +1209,8 @@ def _delegation_label(delegation: SessionDelegationFacts, *, blocked: bool = Fal
     makes a finished turn read as busy.
     """
     counted, note = _delegation_phrase(delegation)
+    if not blocked and delegation.kinds.get("shell") == delegation.count and delegation.count > 0 and not note:
+        return f"{delegation.count} background {'command' if delegation.count == 1 else 'commands'}"
     return f"Waiting on {counted}{note}" if blocked else f"{counted} still running{note}"
 
 

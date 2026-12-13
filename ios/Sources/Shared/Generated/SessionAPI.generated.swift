@@ -26,6 +26,7 @@ struct APIMachineSearchLaneFailure: Codable, Hashable, Sendable {
 }
 
 struct APITurnEndPendingBackgroundResponse: Codable, Hashable, Sendable {
+    let details: [String]?
     let count: Int
     let kinds: [String: Int]?
     let summary: String

@@ -356,7 +356,7 @@ button.status-strip-line:hover .status-strip-line__action {
 
 .status-strip-panel__empty {
   margin: 6px 6px 2px;
-  color: var(--color-text-muted);
+  color: var(--color-text-secondary);
   font-size: 12.5px;
 }
 

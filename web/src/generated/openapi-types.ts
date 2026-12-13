@@ -10533,6 +10533,11 @@ export interface components {
          */
         TurnEndPendingBackgroundResponse: {
             /**
+             * Details
+             * @description Task outcomes recorded after this turn, or the last known task identity
+             */
+            details?: string[] | null;
+            /**
              * Count
              * @description How many pieces of background work were still running
              */

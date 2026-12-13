@@ -555,7 +555,9 @@ extension APITurnEndResponse {
             outcome: outcome,
             stopHookContinued: stopHookContinued,
             stopHookSummary: stopHookSummary,
-            source: source
+            source: source,
+            pendingBackgroundAgents: pendingBackgroundAgents,
+            pendingBackground: pendingBackground
         )
     }
 }

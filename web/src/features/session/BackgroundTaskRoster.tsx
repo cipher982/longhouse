@@ -360,6 +360,7 @@ function BackgroundWorkRows({
  * transcript's own rows, and this line goes away when nothing is running.
  */
 export function BackgroundWorkLine({
+  provider,
   delegation,
   pendingBackgroundAgentCount,
   nowMs,
@@ -367,6 +368,7 @@ export function BackgroundWorkLine({
   stopping = false,
 }: {
   delegation: SessionStateFacts["delegation"] | null | undefined;
+  provider?: string | null;
   pendingBackgroundAgentCount?: number | null;
   nowMs: number;
   /** Present only when the provider's interrupt really stops this work. */
@@ -467,6 +469,9 @@ export function BackgroundWorkLine({
               Hide
             </button>
           </div>
+          {live && provider === "claude" && delegation?.state === "pending" && (delegation.kinds?.shell ?? 0) > 0 ? (
+            <p className="status-strip-panel__empty">When a command finishes, Claude can resume automatically if the session is still connected.</p>
+          ) : null}
           {active.length > 0 || finished.length > 0 ? (
             <BackgroundWorkRows
               delegation={delegation}

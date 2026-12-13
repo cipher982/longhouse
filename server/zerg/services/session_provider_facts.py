@@ -20,7 +20,10 @@ from typing import Any
 from uuid import UUID
 
 from zerg.catalogd.client import CatalogClient
+from zerg.services.background_tasks import TASK_STATUS_CALL_STATE
 from zerg.services.background_tasks import TURN_PENDING_BACKGROUND
+from zerg.services.background_tasks import count_by_kind
+from zerg.services.background_tasks import task_notification_entries
 from zerg.services.delegation_words import counted_kinds
 from zerg.services.model_identity import parse_model_ref
 from zerg.services.model_identity import short_model_name as _canonical_short_model_name
@@ -235,19 +238,62 @@ def _fact_position(fact: Mapping[str, Any]) -> tuple[object, object]:
     return (fact.get("source_epoch"), fact.get("source_position"))
 
 
-def _sealed_pending_by_position(facts: list[dict[str, Any]]) -> dict[tuple[object, object], dict[str, int]]:
-    """Each sealed `turn.pending_background`'s count by kind, by the position of the turn end it belongs to."""
-    sealed: dict[tuple[object, object], dict[str, int]] = {}
+_Seal = tuple[dict[str, int], list[str]]
+
+
+def _sealed_pending_by_position(facts: list[dict[str, Any]]) -> dict[tuple[object, object], _Seal]:
+    """Correct old seals with early notices. Later notices only annotate history."""
+    notices = {}
     for fact in facts:
-        if fact.get("kind") != TURN_PENDING_BACKGROUND:
+        if fact.get("kind") != "delegation.task_notification":
+            continue
+        epoch, position = _fact_position(fact)
+        if not isinstance(position, int):
+            continue
+        payload = fact["payload"]
+        for notice in task_notification_entries(payload):
+            status = str(notice.get("status") or "").lower()
+            if status in TASK_STATUS_CALL_STATE:
+                identity = (epoch, str(notice.get("task_id")), str(notice.get("tool_use_id") or ""))
+                if identity not in notices or position < notices[identity][0]:
+                    notices[identity] = (position, notice, status)
+
+    sealed = {}
+    starts = {}
+    timeline = (f for f in facts if f.get("kind") in {TURN_PENDING_BACKGROUND, "delegation.background"})
+    for fact in sorted(timeline, key=lambda f: int(f.get("source_position") or 0)):
+        key = _fact_position(fact)
+        epoch, position = key
+        if fact["kind"] == "delegation.background":
+            payload = fact["payload"]
+            starts[epoch, str(payload.get("task_id"))] = payload
             continue
         kinds = fact["payload"].get("kinds")
-        if isinstance(kinds, Mapping):
-            sealed[_fact_position(fact)] = {str(kind): int(count) for kind, count in kinds.items() if type(count) is int and count > 0}
+        tasks = fact["payload"].get("open")
+        if isinstance(tasks, dict) and isinstance(position, int):
+            remaining = {}
+            details = []
+            for task_id, kind in tasks.items():
+                start = starts.get((epoch, task_id), {})
+                call = str(start.get("tool_use_id") or "")
+                name = start.get("summary") or task_id
+                terminal = notices.get((epoch, task_id, call))
+                if terminal and terminal[0] < position:
+                    continue
+                remaining[task_id] = kind
+                if terminal:
+                    _, notice, status = terminal
+                    label = notice.get("stream_label") or name
+                    details.append(f"{status.replace('_', ' ').capitalize()} · {label}")
+                else:
+                    details.append(f"{name} · No outcome recorded")
+            sealed[key] = count_by_kind(remaining), details
+        elif isinstance(kinds, Mapping):
+            sealed[key] = {str(kind): int(count) for kind, count in kinds.items() if type(count) is int and count > 0}, []
     return sealed
 
 
-def _set_pending(entry: dict[str, Any], sealed_kinds: Mapping[str, int] | None, existing: Mapping[str, Any]) -> None:
+def _set_pending(entry: dict[str, Any], sealed_kinds: _Seal | None, existing: Mapping[str, Any]) -> None:
     """What the turn end left running: its seal, with the provider's own agent count in place of the sealed one."""
     if sealed_kinds is None and "pending_background" in existing:
         entry["pending_background"] = existing["pending_background"]
@@ -257,13 +303,17 @@ def _set_pending(entry: dict[str, Any], sealed_kinds: Mapping[str, int] | None, 
         entry["pending_background"] = pending
 
 
-def turn_pending(sealed_kinds: Mapping[str, int] | None, provider_agents: object) -> dict[str, Any] | None:
-    kinds = dict(sealed_kinds or {})
+def turn_pending(sealed_kinds: _Seal | None, provider_agents: object) -> dict[str, Any] | None:
+    original, details = sealed_kinds or ({}, [])
+    kinds = dict(original)
     if type(provider_agents) is int:
         kinds.pop("subagent", None)
         if provider_agents > 0:
             kinds["subagent"] = provider_agents
-    return pending_background(kinds)
+    pending = pending_background(kinds)
+    if pending and details and kinds == original:
+        pending["details"] = details
+    return pending
 
 
 def pending_background(kinds: Mapping[str, int]) -> dict[str, Any] | None:

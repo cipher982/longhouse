@@ -345,7 +345,11 @@ export function renderItem(item: TranscriptItem, index: number, recovered = fals
     .filter((part): part is string => Boolean(part && part.trim()))
     .map((part) => escapeHtml(part));
   const pendingClass = isPending ? " turn-end--pending" : "";
-  const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
+  const details = item.turnEnd.details;
+  const body = details?.length
+    ? `<details><summary>${parts.join(" · ")}</summary>${details.map(line => `<div>${escapeHtml(line)}</div>`).join("")}</details>`
+    : prefix + parts.join(" · ");
+  const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${body}</div>`;
   // Never bury .turn-end inside <details>, otherwise a collapsed tool or
   // reasoning row hides the turn duration footer. Multi-root items also emit
   // .turn-end as a trailing sibling node (supported by reconcile.ts).

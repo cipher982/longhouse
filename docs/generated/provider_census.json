@@ -3341,6 +3341,13 @@
       ]
     },
     {
+      "path": "web/src/features/session/__tests__/BackgroundTaskRoster.test.tsx",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "web/src/features/session/__tests__/NarratedSteps.test.tsx",
       "providers": [
         "claude",

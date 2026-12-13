@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-jOZ+qYNf9vZxDj7eVjg89dtWhyEziocGM9X32XejQNA='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Ba9o6+EDojDNFd1JXp8dBx28Hxt4QNhDKNx0Xheadp8='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -232,6 +232,15 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+.turn-end details {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.turn-end summary {
+  cursor: pointer;
+  padding-block: 6px;
 }
 .turn-end-dot {
   display: inline-block;
@@ -3189,7 +3198,9 @@ dialog.session-preview {
 		const isPending = item.turnEnd.tone === "pending";
 		const prefix = isPending ? "<span class=\"turn-end-dot\" aria-hidden=\"true\"></span>" : "✻ ";
 		const parts = [item.turnEnd.label, item.turnEnd.doneAt].filter((part) => Boolean(part && part.trim())).map((part) => escapeHtml(part));
-		const turnEndHtml = `<div class="turn-end${isPending ? " turn-end--pending" : ""}" data-testid="session-turn-end">${prefix}${parts.join(" · ")}</div>`;
+		const pendingClass = isPending ? " turn-end--pending" : "";
+		const details = item.turnEnd.details;
+		const turnEndHtml = `<div class="turn-end${pendingClass}" data-testid="session-turn-end">${details?.length ? `<details><summary>${parts.join(" · ")}</summary>${details.map((line) => `<div>${escapeHtml(line)}</div>`).join("")}</details>` : prefix + parts.join(" · ")}</div>`;
 		if (root.tagName === "DETAILS" || template.content.children.length > 1) {
 			const footerTemplate = document.createElement("template");
 			footerTemplate.innerHTML = turnEndHtml;
@@ -7352,6 +7363,7 @@ dialog.session-preview {
 		};
 		if (formatted.tone === "pending") {
 			result.tone = formatted.tone;
+			if (turnEnd.pending_background?.details?.length) result.details = turnEnd.pending_background.details;
 			if (formatted.pendingAgents !== null) result.pendingAgents = formatted.pendingAgents;
 		}
 		return result;

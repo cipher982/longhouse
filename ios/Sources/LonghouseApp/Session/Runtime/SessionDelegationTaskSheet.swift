@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 struct SessionDelegationTaskSheet: View {
+    let provider: String?
     let facts: SessionDelegationFacts?
     let pendingBackgroundAgentCount: Int?
     let onOpenSubagent: (String) -> Void
@@ -14,10 +15,12 @@ struct SessionDelegationTaskSheet: View {
 
     init(
         facts: SessionDelegationFacts?,
+        provider: String? = nil,
         pendingBackgroundAgentCount: Int? = nil,
         asOf: Date,
         onOpenSubagent: @escaping (String) -> Void
     ) {
+        self.provider = provider
         self.facts = facts
         self.pendingBackgroundAgentCount = pendingBackgroundAgentCount
         self.onOpenSubagent = onOpenSubagent
@@ -122,6 +125,11 @@ struct SessionDelegationTaskSheet: View {
     @ViewBuilder
     private var content: some View {
         if let facts, facts.isValid(asOf: effectiveNow), facts.state.lowercased() != "unknown" {
+            if provider == "claude", facts.state == "pending", (facts.kinds?["shell"] ?? 0) > 0 {
+                Text("When a command finishes, Claude can resume automatically if the session is still connected.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             if let items = facts.items {
                 if items.isEmpty {
                     if let pending = pendingBackgroundAgentCount, pending > 0 {

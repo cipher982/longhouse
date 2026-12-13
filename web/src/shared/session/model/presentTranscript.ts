@@ -361,6 +361,7 @@ function turnEndFor(item: TimelineItem, clock: ClockOptions): TurnEnd | undefine
   };
   if (formatted.tone === "pending") {
     result.tone = formatted.tone;
+    if (turnEnd.pending_background?.details?.length) result.details = turnEnd.pending_background.details;
     if (formatted.pendingAgents !== null) {
       result.pendingAgents = formatted.pendingAgents;
     }

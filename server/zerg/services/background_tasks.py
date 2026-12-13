@@ -245,6 +245,7 @@ def pending_at_turn_ends(
     open_tasks: dict[str, str] = dict(open_before or {})
     ends = sorted(set(turn_end_positions))
     result: dict[int, dict[str, str]] = {}
+    settled = set()
     next_end = 0
     for position, kind, payload in sorted(task_facts, key=lambda fact: fact[0]):
         while next_end < len(ends) and ends[next_end] <= position:
@@ -252,7 +253,7 @@ def pending_at_turn_ends(
             next_end += 1
         if kind == "delegation.background":
             task_id = str(payload.get("task_id") or "").strip()
-            if task_id:
+            if task_id and (task_id, str(payload.get("tool_use_id") or "")) not in settled:
                 open_tasks.pop(task_id, None)
                 open_tasks[task_id] = task_kind(payload)
         elif kind == "delegation.task_notification":
@@ -263,6 +264,7 @@ def pending_at_turn_ends(
                 if task_id == "*":
                     open_tasks.clear()
                 else:
+                    settled.add((task_id, str(entry.get("tool_use_id") or "")))
                     open_tasks.pop(task_id, None)
     for position in ends[next_end:]:
         result[position] = _newest(open_tasks)

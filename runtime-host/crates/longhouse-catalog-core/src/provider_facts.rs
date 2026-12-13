@@ -146,6 +146,9 @@ pub fn pending_at_turn_ends(
     let mut result: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
     let mut next_end = 0usize;
 
+    // Fast Claude commands can enqueue their terminal notice before Bash
+    // returns the handle. A replay of that tool call cannot reopen it.
+    let mut settled = HashSet::new();
     for (position, kind, payload) in sorted_facts {
         while next_end < ends.len() && ends[next_end] <= *position {
             result.insert(ends[next_end], newest_capped(&open_tasks));
@@ -158,7 +161,11 @@ pub fn pending_at_turn_ends(
                 .unwrap_or("")
                 .trim()
                 .to_string();
-            if !task_id.is_empty() {
+            let call = payload
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !task_id.is_empty() && !settled.contains(&(task_id.clone(), call.to_owned())) {
                 open_tasks.retain(|(id, _)| id != &task_id);
                 let tool_name = payload.get("tool_name").and_then(|v| v.as_str());
                 open_tasks.push((task_id, task_kind(tool_name).to_string()));
@@ -170,16 +177,18 @@ pub fn pending_at_turn_ends(
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .trim();
-                let status = entry
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let status = entry.get("status").and_then(|v| v.as_str()).unwrap_or("");
                 if !is_terminal_task_status(status) {
                     continue;
                 }
                 if task_id == "*" {
                     open_tasks.clear();
                 } else if !task_id.is_empty() {
+                    let call = entry
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    settled.insert((task_id.to_owned(), call.to_owned()));
                     open_tasks.retain(|(id, _)| id != task_id);
                 }
             }
@@ -201,7 +210,9 @@ pub fn count_by_kind(open_tasks: &[(String, String)]) -> BTreeMap<String, usize>
 }
 
 /// Mirrors `_normalize_task_notification_terminal_status`.
-pub fn normalize_task_notification_terminal_status(raw_status: Option<&str>) -> Option<&'static str> {
+pub fn normalize_task_notification_terminal_status(
+    raw_status: Option<&str>,
+) -> Option<&'static str> {
     let cleaned = raw_status?.trim().to_ascii_lowercase();
     if !TERMINAL_DELEGATION_STATUSES.contains(&cleaned.as_str()) {
         return None;
@@ -241,13 +252,14 @@ pub fn validate_provider_fact(
     range_start: Option<i64>,
     range_end: Option<i64>,
 ) -> Result<ValidatedProviderFact, String> {
-    let obj = item
-        .as_object()
-        .ok_or_else(|| "provider facts must be objects with kind, at, source_position, and payload".to_string())?;
+    let obj = item.as_object().ok_or_else(|| {
+        "provider facts must be objects with kind, at, source_position, and payload".to_string()
+    })?;
     let required = ["kind", "at", "source_position", "payload"];
     if obj.len() != 4 || !required.iter().all(|k| obj.contains_key(*k)) {
         return Err(
-            "provider facts must be objects with kind, at, source_position, and payload".to_string(),
+            "provider facts must be objects with kind, at, source_position, and payload"
+                .to_string(),
         );
     }
     let kind = obj["kind"]
@@ -257,10 +269,9 @@ pub fn validate_provider_fact(
         return Err(format!("provider fact kind '{kind}' is not catalogued"));
     }
     let pos_val = &obj["source_position"];
-    let position = pos_val
-        .as_i64()
-        .filter(|&p| p >= 0)
-        .ok_or_else(|| "provider fact source_position must be an unsigned 64-bit integer".to_string())?;
+    let position = pos_val.as_i64().filter(|&p| p >= 0).ok_or_else(|| {
+        "provider fact source_position must be an unsigned 64-bit integer".to_string()
+    })?;
     if let (Some(rs), Some(re)) = (range_start, range_end) {
         if position < rs || position >= re {
             return Err("provider fact source_position is outside the envelope".to_string());
@@ -355,9 +366,14 @@ pub fn validate_provider_fact(
             }
         }
         "context.compaction" => {
-            let has_int = ["pre_tokens", "post_tokens", "replacement_items", "tokens_saved"]
-                .iter()
-                .any(|k| is_exact_int(payload.get(*k)));
+            let has_int = [
+                "pre_tokens",
+                "post_tokens",
+                "replacement_items",
+                "tokens_saved",
+            ]
+            .iter()
+            .any(|k| is_exact_int(payload.get(*k)));
             if !has_int {
                 return Err(
                     "context.compaction facts need pre_tokens, post_tokens, replacement_items or tokens_saved"
@@ -403,7 +419,8 @@ pub fn validate_provider_fact(
                     payload.insert("permission_mode".to_string(), Value::String(fb));
                 } else {
                     return Err(
-                        "session.permission_mode facts need a non-empty permission_mode".to_string(),
+                        "session.permission_mode facts need a non-empty permission_mode"
+                            .to_string(),
                     );
                 }
             }
@@ -481,6 +498,30 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn early_terminal_notice_does_not_reopen_a_command() {
+        let facts = vec![
+            (
+                10,
+                "delegation.task_notification".into(),
+                json!({"task_id":"fast","status":"completed","tool_use_id":"a"}),
+            ),
+            (
+                11,
+                "delegation.background".into(),
+                json!({"task_id":"fast","tool_name":"Bash","tool_use_id":"a"}),
+            ),
+            (
+                21,
+                "delegation.background".into(),
+                json!({"task_id":"fast","tool_name":"Bash","tool_use_id":"b"}),
+            ),
+        ];
+        let seals = pending_at_turn_ends(&facts, &[20, 30], &[]);
+        assert!(seals[&20].is_empty());
+        assert_eq!(seals[&30].len(), 1);
+    }
+
+    #[test]
     fn pending_at_turn_ends_tracks_starts_notices_and_wildcard() {
         let task_facts = vec![
             (
@@ -512,7 +553,10 @@ mod tests {
                 ("t2".to_string(), "subagent".to_string()),
             ]
         );
-        assert_eq!(sealed[&50], vec![("t2".to_string(), "subagent".to_string())]);
+        assert_eq!(
+            sealed[&50],
+            vec![("t2".to_string(), "subagent".to_string())]
+        );
         assert!(sealed[&70].is_empty());
 
         let counts = count_by_kind(&sealed[&30]);

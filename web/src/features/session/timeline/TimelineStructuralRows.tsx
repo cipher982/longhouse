@@ -103,6 +103,18 @@ export function TurnEndRow({ turnEnd }: { turnEnd: AgentEventTurnEnd | null | un
   // The footer is the record of the moment the turn ended; what runs now is the status strip's.
   const formatted = formatTurnEndPresentation(turnEnd);
   const text = [formatted.label, formatted.doneAt].filter(Boolean).join(" · ");
+  const details = formatted.tone === "pending" ? turnEnd.pending_background?.details : null;
+  if (details?.length) {
+    return (
+      <div className="tl-turn-end tl-turn-end--pending" data-testid="session-turn-end"
+        data-turn-outcome={turnEnd.outcome ?? "completed"} data-turn-tone="pending">
+        <details>
+          <summary>{text}</summary>
+          {details.map((line, index) => <div key={index}>{line}</div>)}
+        </details>
+      </div>
+    );
+  }
   const modifier =
     formatted.tone === "error"
       ? " tl-turn-end--error"

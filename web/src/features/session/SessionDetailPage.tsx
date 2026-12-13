@@ -571,22 +571,12 @@ function SessionDetailWorkspaceRoute({
   const hasPlumbingWarning =
     displaySession.session_state.host.state !== "online" ||
     displaySession.session_state.transcript.convergence === "lagging";
-  const hasBackgroundRoster =
-    (displaySession.session_state.delegation?.items?.length ?? 0) > 0 ||
-    (displaySession.pending_background_agent_count ?? 0) > 0;
-  const isRedundantDelegatedHeader =
-    hasBackgroundRoster &&
-    headerState.tone === "cool" &&
-    (displaySession.session_state.presentation.primary?.key === "delegated_work" ||
-      headerState.text.startsWith("Background"));
-  // When the session is live and plumbing is healthy (or when background
-  // work is already summarized in the composer dock's BackgroundTaskRoster),
-  // keep the top-right quiet unless attention, uncertainty, idle/ended,
-  // control-only mode, or a plumbing issue needs top-level visibility.
+  // Passive work belongs in the header even when the roster is visible.
+  // The user can scroll away from the turn that launched it.
   const showHeaderState =
     controlOnly ||
     Boolean(composerDisabledReason) ||
-    (headerState.tone !== "live" && !isRedundantDelegatedHeader) ||
+    headerState.tone !== "live" ||
     hasPlumbingWarning;
   const totalMessages = Math.max(
     (displaySession.user_messages ?? 0) + (displaySession.assistant_messages ?? 0),

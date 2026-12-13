@@ -298,6 +298,30 @@ def test_each_turn_end_counts_the_work_still_running_before_it_in_source_order()
     assert pending_at_turn_ends(claude, [20, 40]) == {20: {"b7yd22m0l": "shell", "a3d88a73": "subagent"}, 40: {"a3d88a73": "subagent"}}
 
 
+@pytest.mark.parametrize("status", ["completed", "failed", "killed"])
+def test_notice_before_bash_handle_does_not_reopen_command(status):
+    tasks = [
+        _task_notice("fast", status, 1),
+        _task_start("fast", "Bash", 2),
+        _task_start("slow", "Bash", 3),
+        _task_notice("slow", status, 5),
+    ]
+    assert pending_at_turn_ends(tasks, [4, 6]) == {4: {"slow": "shell"}, 6: {}}
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    facts = [{"kind": kind, "source_position": pos, "payload": payload, "at": now} for pos, kind, payload in tasks]
+    facts.extend(
+        [
+            {"kind": "turn.end", "source_position": 4, "payload": {}, "at": now},
+            {"kind": "turn.pending_background", "source_position": 4, "payload": {"open": {"fast": "shell", "slow": "shell"}}, "at": now},
+        ]
+    )
+    ends = turn_ends_by_event(facts, [_event("reply", "assistant", now)])
+    pending = ends["reply"]["pending_background"]
+    assert pending["summary"] == "1 command"
+    assert pending["details"] == [f"{status.capitalize()} · slow"]
+    assert last_turn(facts, ends)["pending_background"] == pending
+
+
 def test_a_turn_end_reads_the_count_sealed_at_its_own_position():
     t0 = datetime(2026, 12, 10, 5, 0, 0, tzinfo=UTC)
     events = [

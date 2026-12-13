@@ -12,6 +12,8 @@ struct SessionTurnEnd: Codable, Hashable, Sendable {
     var stopHookContinued: Bool? = nil
     var stopHookSummary: String? = nil
     var source: String? = nil
+    var pendingBackgroundAgents: Int? = nil
+    var pendingBackground: APITurnEndPendingBackgroundResponse? = nil
 }
 
 

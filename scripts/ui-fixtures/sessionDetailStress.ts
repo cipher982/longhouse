@@ -1839,7 +1839,10 @@ export function buildSessionAntigravityBackgroundFixture(): SessionDetailFixture
     makeEvent(4007, "tool", "2026-04-15T16:09:30Z", { tool_name: "update_steps", tool_output_text: "", tool_call_id: "ag-plan-2" }),
     makeEvent(4008, "assistant", "2026-04-15T16:10:00Z", {
       content_text: "All four are done. The reindex is still running in the background; I'll report when it finishes.",
-      turn_end: { duration_ms: 600_000, ended_at: "2026-04-15T16:10:00Z", message_count: 8 },
+      turn_end: {
+        duration_ms: 600_000, ended_at: "2026-04-15T16:10:00Z", message_count: 8,
+        pending_background: { count: 1, kinds: { shell: 1 }, summary: "1 command", details: ["Reindex the archive · No outcome recorded"] },
+      },
     }),
   ];
   fixture.projection.items = events.map((event) => projectionEvent(event, sessionId));
@@ -1885,7 +1888,7 @@ export function buildSessionAntigravityBackgroundFixture(): SessionDetailFixture
       valid_until: "2026-04-15T16:42:00Z",
     },
     presentation: {
-      primary: { key: "delegated_work", label: "1 command still running", tone: "idle", observed_at: now },
+      primary: { key: "delegated_work", label: "1 background command", tone: "idle", observed_at: now },
       access: { key: "live_control", label: "Live control", tone: "live", observed_at: now },
       transcript: null,
     },

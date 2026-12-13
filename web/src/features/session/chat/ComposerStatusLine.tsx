@@ -353,6 +353,7 @@ export function ComposerStatusLine({
       <SessionGoalStrip goal={session.goal} sessionId={session.id} />
       <SessionChecklistStrip checklist={session.checklist} sessionId={session.id} />
       <BackgroundWorkLine
+        provider={session.provider}
         delegation={session.session_state?.delegation}
         pendingBackgroundAgentCount={session.pending_background_agent_count}
         nowMs={activityNowMs}

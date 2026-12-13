@@ -1815,7 +1815,7 @@ def test_typed_provider_auth_failures_keep_the_sign_in_presentation(terminal_rea
 @pytest.mark.parametrize(
     ("kind", "expected_label"),
     [
-        ("shell", "1 command still running"),
+        ("shell", "1 background command"),
         ("monitor", "1 monitor still running"),
     ],
 )

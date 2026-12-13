@@ -229,6 +229,7 @@ struct SessionRuntimeDock: View {
         ) {
             SessionDelegationTaskSheet(
                 facts: detail.stateFacts.delegation,
+                provider: detail.provider,
                 pendingBackgroundAgentCount: detail.pendingBackgroundAgentCount,
                 asOf: evidenceNow,
                 onOpenSubagent: { childSessionId in

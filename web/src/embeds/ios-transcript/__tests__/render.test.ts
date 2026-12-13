@@ -323,6 +323,14 @@ describe("rows", () => {
     expect(root().querySelector("#session-chat-input-origin-longhouse")?.getAttribute("aria-label")).toBe("Sent via Longhouse");
   });
 
+  it("exposes recorded outcomes as text in the disclosure", () => {
+    render({ items: [{ id: "p", kind: "message", role: "assistant", body: "done",
+      turnEnd: { label: "", doneAt: "Turn ended", tone: "pending", details: ["Completed · <build>"] } }] });
+    const disclosure = rows()[0].querySelector(".turn-end details")!;
+    expect(disclosure.textContent).toContain("Completed · <build>");
+    expect(disclosure.querySelector("build")).toBeNull();
+  });
+
   it("puts the turn footer inside the item's root", () => {
     render({ items: [{ id: "p", kind: "message", role: "assistant", body: "done", turnEnd: { label: "Worked for 2m 9s", doneAt: "Turn finished 9:15 AM" } }] });
     expect(rows()).toHaveLength(1);

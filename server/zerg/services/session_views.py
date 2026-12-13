@@ -789,6 +789,7 @@ class TimelineCardPresentationResponse(UTCBaseModel):
 class TurnEndPendingBackgroundResponse(BaseModel):
     """Background work still running at the point the turn ended."""
 
+    details: list[str] | None = Field(None, description="Task outcomes recorded after this turn, or the last known task identity")
     count: int = Field(..., description="How many pieces of background work were still running")
     kinds: dict[str, int] = Field(default_factory=dict, description="The same work counted by delegation kind (shell, subagent, ...)")
     summary: str = Field(..., description="Server-owned counted nouns every client renders verbatim, e.g. '2 commands'")

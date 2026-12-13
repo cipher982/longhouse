@@ -530,6 +530,7 @@ export interface AgentEventTurnEnd {
 
 /** Background work a turn end left running; `summary` is server-owned copy ("2 commands"). */
 export interface AgentTurnPendingBackground {
+  details?: string[] | null;
   count: number;
   kinds?: Record<string, number>;
   summary: string;
