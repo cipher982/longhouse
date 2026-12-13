@@ -1,0 +1,23 @@
+dialog.session-preview {
+  color: #f4ecde;
+  background: #1c1815;
+  border: 1px solid #64533c;
+  border-radius: 12px;
+  margin: auto;
+  padding: 0;
+  width: min(92vw, 1050px);
+  max-height: 88dvh;
+  box-shadow: 0 20px 70px #0008;
+}
+.session-preview::backdrop { background: #000a; }
+.session-preview header { display:flex; align-items:center; gap:14px; padding:16px; flex-wrap:wrap; border-bottom:1px solid #544535; }
+.session-preview strong { flex:1 1 200px; overflow-wrap:anywhere; user-select:text; }
+.session-preview button, .session-preview a { font:inherit; background:none; border:none; color:#ecc482; cursor:pointer; padding:4px; }
+.session-preview section { max-height:65dvh; overflow:auto; padding:16px; }
+.session-preview section img { display:block; max-width:100%; max-height:58dvh; margin:auto; object-fit:contain; }
+.session-preview section pre { font:14px/1.55 monospace; white-space:pre; user-select:text; margin:0; }
+.session-preview mark { color:#fff; background:#70511f; }
+.session-preview table { border-collapse:collapse; }
+.session-preview td { border:1px solid #544535; padding:6px 12px; white-space:pre; }
+.session-preview tr:first-child { color:#ecc482; font-weight:bold; }
+.session-preview section pre.preview-prose { white-space:pre-wrap; overflow-wrap:anywhere; }

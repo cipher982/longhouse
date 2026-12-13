@@ -1,3 +1,9 @@
+import { request } from "@/shared/api/base";
+import { createRoot } from "react-dom/client";
+import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
+import { useParams } from "react-router";
+import { previewFile } from "../../shared/session/filePreview";
+import "../../shared/session/filePreview.css";
 import { Children, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -38,7 +44,7 @@ function MarkdownFence({ children }: { children?: ReactNode }) {
       <CodeFence
         text={codeText}
         language={detectLanguage(codeText, { filePath: citation.path })}
-        label={citation.display}
+        label={<FileRef raw={citation.title} display={citation.display} title={citation.title} />}
         labelTitle={citation.title}
         variant="prose"
       />
@@ -203,11 +209,45 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function FileRef({ display, title }: { display: string; title: string }) {
+async function loadPreview(session: string, path: string) {
+  const result = await request<{ data: string }>(
+    `/timeline/sessions/${encodeURIComponent(session)}/preview-file`,
+    { method: "POST", body: JSON.stringify({ path }) },
+  );
+  return result.data;
+}
+
+function highlightFile(body: HTMLElement, text: string, path: string, [first, last]: number[]) {
+  if (text.length > 20000 || /\.(md|txt)$/i.test(path)) return;
+  const language = resolveHighlightLanguage(detectLanguage(text, { filePath: path }));
+  if (!language) return;
+  const root = createRoot(body);
+  root.render(
+    <SyntaxHighlighter
+      language={language}
+      style={emberPrismTheme}
+      showLineNumbers
+      wrapLines
+      lineProps={(line) => ({
+        style: { display: "block", background: line >= first && line <= last ? "#70511f" : undefined },
+        ...(line === first ? { ref: (el: HTMLElement | null) => { el?.scrollIntoView({ block: "center" }); } } : {}),
+      })}
+    >{text}</SyntaxHighlighter>,
+  );
+  return () => root.unmount();
+}
+
+function FileRef({ display, title, raw, inline }: { display: string; title: string; raw: string; inline?: boolean }) {
+  const [image, setImage] = useState<string>();
+  const { sessionId } = useParams();
   return (
-    <span className="tl-file-ref" title={title}>
-      {display}
-    </span>
+    <button type="button" className="tl-file-ref" title={title} onClick={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void previewFile(raw, sessionId ?? "", loadPreview, { inlineImage: inline ? setImage : undefined, highlight: highlightFile });
+    }}>
+      {image ? <img className="tl-md-image" src={image} alt={display} /> : display}
+    </button>
   );
 }
 
@@ -222,8 +262,7 @@ export const MARKDOWN_INLINE_COMPONENTS: Components = {
         </a>
       );
     }
-    // A file on the agent's machine opens from nowhere a viewer is; show its name.
-    if (target.kind === "file") return <FileRef display={target.display} title={target.title} />;
+    if (target.kind === "file") return <FileRef raw={href ?? ""} display={target.display} title={target.title} />;
     return <>{children}</>;
   },
   img: ({ node: _node, src, alt }) => {
@@ -233,7 +272,7 @@ export const MARKDOWN_INLINE_COMPONENTS: Components = {
     if (target.kind === "web" && /^https?:/i.test(target.href)) {
       return <MarkdownImage src={target.href} alt={alt ?? ""} />;
     }
-    if (target.kind === "file") return <FileRef display={target.display} title={target.title} />;
+    if (target.kind === "file") return <FileRef inline key={source} raw={source} display={target.display} title={target.title} />;
     return <>{alt}</>;
   },
   code: ({ node: _node, className, children, ...props }) => {

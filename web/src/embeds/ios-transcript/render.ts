@@ -180,6 +180,7 @@ export function renderTranscript(
   const payload = decodePayload(base64);
   const decodeMs = performance.now() - decodeStartedAt;
   const presentStartedAt = performance.now();
+  document.body.dataset.previewSession = payload.projection?.items.at(-1)?.session_id ?? "";
   const rows = payload.projection ? presentProjection(payload.projection) : payload.items || [];
   const stacked = stackSteps(rows, isStickingToBottom() ? null : stepLayout);
   currentItems = stacked.items;

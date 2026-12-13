@@ -7,9 +7,8 @@
  *   Codex                 [app.py](/Users/me/repo/app.py:12)
  *   Claude, Cursor, OMP   [README](docs/README.md)
  *   Cursor fences         ```12:15:app/components/Todo.tsx
- * The file is on the agent's machine, so none of these open from a browser or
- * a phone. They render as a short file name with the full path on hover,
- * never as a link that goes nowhere. Only web and mail targets stay links.
+ * Keep file references separate from browser URLs. Preview them on demand
+ * through the machine that owns the session.
  */
 
 export type LinkTarget =
@@ -118,7 +117,7 @@ export function classifyLinkTarget(href: string | null | undefined, label: strin
   } else {
     // The label already names the line when it ends in `:59`, `#L59` or ` L59`.
     const startLine = file.lines?.split("-")[0];
-    const named = startLine && new RegExp(`(?:[:#\\s]L?|L)${startLine}(?:\\D|$)`, "i").test(text);
+    const named = /^#\d+$/.test(text) || startLine && new RegExp(`(?:[:#\\s]L?|L)${startLine}(?:\\D|$)`, "i").test(text);
     display = startLine && !named ? text + suffix : text;
   }
   return { kind: "file", display, title: shortenHome(file.path) + suffix };

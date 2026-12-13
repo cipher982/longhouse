@@ -25,7 +25,29 @@ extension WebTranscriptView {
                   let payload = message.body as? [String: Any],
                   let type = payload["type"] as? String
             else { return }
-            if type == "openSubagent",
+            if type == "previewFile",
+               message.frameInfo.isMainFrame,
+               let view = message.webView,
+               let server = documentServerURL,
+               let base = URL(string: server),
+               let id = payload["sessionId"] as? String, UUID(uuidString: id) != nil,
+               let path = payload["path"] as? String,
+               let key = payload["request"] as? String, UUID(uuidString: key) != nil {
+                Task { @MainActor [weak self, weak view] in
+                    var request = URLRequest(url: base.appendingPathComponent("api/timeline/sessions/\(id)/preview-file"))
+                    request.httpMethod = "POST"
+                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    request.httpBody = try? JSONEncoder().encode(["path": path])
+                    let result = try? await URLSession.shared.data(for: request)
+                    guard self?.documentServerURL == server, let view else { return }
+                    let encoded = result.flatMap { try? JSONDecoder().decode([String: String].self, from: $0.0) }?["data"]
+                    view.callAsyncJavaScript(
+                        "window.dispatchEvent(new CustomEvent(key, {detail: data}))",
+                        arguments: ["key": key, "data": encoded as Any? ?? NSNull()],
+                        in: nil, in: .page, completionHandler: nil
+                    )
+                }
+            } else if type == "openSubagent",
                let sessionId = payload["sessionId"] as? String,
                UUID(uuidString: sessionId) != nil,
                let handler = onOpenSubagent {

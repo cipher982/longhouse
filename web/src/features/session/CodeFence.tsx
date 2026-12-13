@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { hasAnsiSequences, parseAnsiSegments } from "./ansiSegments";
 import { emberPrismTheme, resolveHighlightLanguage, SyntaxHighlighter } from "./syntaxHighlighter";
 
@@ -46,7 +46,7 @@ export interface CodeFenceProps {
   /** Render SGR ANSI color codes when falling back to plain pre (e.g. tool output). */
   colorizeAnsi?: boolean;
   /** Header text in place of the language, such as a cited file and its lines. */
-  label?: string | null;
+  label?: ReactNode;
   labelTitle?: string;
 }
 

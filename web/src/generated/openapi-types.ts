@@ -1648,6 +1648,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/sessions/{session_id}/preview-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Session File
+         * @description Read a bounded file on the recorded device, only for the signed-in viewer.
+         */
+        post: operations["preview_session_file_timeline_sessions__session_id__preview_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/sessions/{session_id}/resume-intent": {
         parameters: {
             query?: never;
@@ -3687,6 +3707,11 @@ export interface components {
             effort?: string | null;
             /** Attachments */
             attachments: string[];
+        };
+        /** Body_preview_session_file_timeline_sessions__session_id__preview_file_post */
+        Body_preview_session_file_timeline_sessions__session_id__preview_file_post: {
+            /** Path */
+            path: string;
         };
         /** Body_upload_bug_report_reports_post */
         Body_upload_bug_report_reports_post: {
@@ -13810,6 +13835,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_session_file_timeline_sessions__session_id__preview_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Body_preview_session_file_timeline_sessions__session_id__preview_file_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */

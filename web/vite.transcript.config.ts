@@ -49,7 +49,8 @@ function inlineIntoSingleHtml(): Plugin {
       let document = String(html.source);
       // The stylesheet goes in verbatim, not through Vite's CSS pipeline: the
       // app splices its palette in at the marker with a plain string replace.
-      const css = readFileSync(path.join(embedRoot, "transcript.css"), "utf8").trim();
+      const css = readFileSync(path.join(embedRoot, "transcript.css"), "utf8").trim() + "\n" +
+        readFileSync(path.join(embedRoot, "../../shared/session/filePreview.css"), "utf8");
       if (!css.startsWith(rootBlockMarker)) {
         throw new Error(`ios-transcript: transcript.css must start with ${rootBlockMarker}`);
       }

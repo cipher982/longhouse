@@ -9,31 +9,31 @@ describe("agent file references", () => {
       "Added it to [zero_to_one_audit.md](file:///Users/alice/.gemini/antigravity-cli/brain/0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1/zero_to_one_audit.md) (97% fewer objects).",
     );
     expect(html).toBe(
-      'Added it to <span class="file-ref" title="~/.gemini/antigravity-cli/brain/0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1/zero_to_one_audit.md">zero_to_one_audit.md</span> (97% fewer objects).',
+      'Added it to <button type="button" class="file-ref" title="~/.gemini/antigravity-cli/brain/0f1e2d3c-4b5a-4968-8778-a6b5c4d3e2f1/zero_to_one_audit.md">zero_to_one_audit.md</button> (97% fewer objects).',
     );
   });
 
   it("appends a line range the label does not already show", () => {
     expect(inlineMarkdown("[evaluation.md](file:///home/alice/git/g/docs/evaluation.md#L59-L79)")).toBe(
-      '<span class="file-ref" title="~/git/g/docs/evaluation.md:59-79">evaluation.md:59-79</span>',
+      '<button type="button" class="file-ref" title="~/git/g/docs/evaluation.md:59-79">evaluation.md:59-79</button>',
     );
     expect(inlineMarkdown("[evaluation.md:59](file:///home/alice/docs/evaluation.md#L59)")).toBe(
-      '<span class="file-ref" title="~/docs/evaluation.md:59">evaluation.md:59</span>',
+      '<button type="button" class="file-ref" title="~/docs/evaluation.md:59">evaluation.md:59</button>',
     );
   });
 
   it("renders a Codex absolute path with a line suffix", () => {
     expect(inlineMarkdown("see [app.py](/Users/alice/repo/app.py:12)")).toBe(
-      'see <span class="file-ref" title="~/repo/app.py:12">app.py:12</span>',
+      'see <button type="button" class="file-ref" title="~/repo/app.py:12">app.py:12</button>',
     );
     expect(inlineMarkdown("[/Users/alice/repo/app.py:12:3](/Users/alice/repo/app.py:12:3)")).toBe(
-      '<span class="file-ref" title="~/repo/app.py:12">app.py:12</span>',
+      '<button type="button" class="file-ref" title="~/repo/app.py:12">app.py:12</button>',
     );
   });
 
   it("keeps a relative path as written", () => {
     expect(inlineMarkdown("[docs/README.md](docs/README.md)")).toBe(
-      '<span class="file-ref" title="docs/README.md">docs/README.md</span>',
+      '<button type="button" class="file-ref" title="docs/README.md">docs/README.md</button>',
     );
   });
 
@@ -43,7 +43,7 @@ describe("agent file references", () => {
 
   it("captions a Cursor code citation fence", () => {
     expect(markdownToHtml("```12:15:app/components/Todo.tsx\nconst a = 1;\n```")).toBe(
-      '<div class="code-caption" title="app/components/Todo.tsx:12-15">Todo.tsx:12-15</div><pre><code>const a = 1;</code></pre>',
+      '<button type="button" class="file-ref code-caption" title="app/components/Todo.tsx:12-15">Todo.tsx:12-15</button><pre><code>const a = 1;</code></pre>',
     );
   });
 
@@ -175,21 +175,21 @@ describe("block markdown", () => {
 // Review findings (Gemini Neon on c0b8655b7), one failing input each.
 describe("review regressions", () => {
   it("reads app.py:12 and Makefile:42 as files, not URL schemes", () => {
-    expect(inlineMarkdown("[app.py](app.py:12)")).toBe('<span class="file-ref" title="app.py:12">app.py:12</span>');
-    expect(inlineMarkdown("[Makefile:42](Makefile:42)")).toBe('<span class="file-ref" title="Makefile:42">Makefile:42</span>');
+    expect(inlineMarkdown("[app.py](app.py:12)")).toBe('<button type="button" class="file-ref" title="app.py:12">app.py:12</button>');
+    expect(inlineMarkdown("[Makefile:42](Makefile:42)")).toBe('<button type="button" class="file-ref" title="Makefile:42">Makefile:42</button>');
   });
 
   it("keeps the line when the file name contains its digits", () => {
     expect(inlineMarkdown("[v2_migration.sql](file:///repo/v2_migration.sql#L2)")).toBe(
-      '<span class="file-ref" title="/repo/v2_migration.sql:2">v2_migration.sql:2</span>',
+      '<button type="button" class="file-ref" title="/repo/v2_migration.sql:2">v2_migration.sql:2</button>',
     );
     expect(inlineMarkdown("[2026-audit.md](file:///repo/2026-audit.md#L20-L40)")).toBe(
-      '<span class="file-ref" title="/repo/2026-audit.md:20-40">2026-audit.md:20-40</span>',
+      '<button type="button" class="file-ref" title="/repo/2026-audit.md:20-40">2026-audit.md:20-40</button>',
     );
   });
 
   it("names a local image by its file", () => {
-    expect(inlineMarkdown("![screenshot](/Users/alice/shot.png)")).toBe('<span class="file-ref" title="~/shot.png">shot.png</span>');
+    expect(inlineMarkdown("![screenshot](/Users/alice/shot.png)")).toBe('<button type="button" class="file-ref" title="~/shot.png">shot.png</button>');
   });
 
   it("does not treat a protocol-relative URL as a file", () => {
@@ -198,7 +198,7 @@ describe("review regressions", () => {
 
   it("strips single emphasis from a file label", () => {
     expect(inlineMarkdown("[the *auth* module](file:///repo/auth.ts#L10)")).toBe(
-      '<span class="file-ref" title="/repo/auth.ts:10">the auth module:10</span>',
+      '<button type="button" class="file-ref" title="/repo/auth.ts:10">the auth module:10</button>',
     );
   });
 

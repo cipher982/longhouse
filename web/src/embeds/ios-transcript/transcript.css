@@ -372,10 +372,11 @@ del {
    citations). It cannot open from here, so it reads as a file name, not a
    link; the full path is its title. */
 .file-ref {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.86em;
+  font: inherit;
+  border: none;
+  text-decoration: underline;
   color: var(--text);
-  background: var(--code);
+  background: transparent;
   border-radius: 5px;
   padding: 1px 5px 1px 4px;
   /* One chip: the icon never parts from the name and "59-79" never splits. */

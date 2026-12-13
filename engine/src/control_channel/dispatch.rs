@@ -2,6 +2,8 @@
 //! invocation-close, archive backlog and provider sign-in commands.
 
 use super::*;
+#[path = "preview.rs"]
+mod preview;
 
 pub(super) async fn handle_command_frame(
     frame: Value,
@@ -148,6 +150,7 @@ pub(super) async fn execute_command(
     let durable_command_id = frame.get("command_id").and_then(Value::as_str);
 
     match command_type.as_str() {
+        "session.preview_file" => preview::preview(payload).await,
         COMMAND_EXPORT_NATIVE_STATE => {
             execute_export_native_state(&payload, &session_id, config).await
         }

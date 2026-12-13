@@ -2091,18 +2091,15 @@ button.timeline-pane__status-chip:hover {
 .tl-msg__body a:hover {
   color: var(--color-brand-primary);
 }
-/* A file on the agent's machine (file:// links, Codex :line paths, relative
-   paths). It cannot open from a browser, so it reads as a file name, not a
-   link; the full path is its title. */
 .tl-file-ref {
-  font-family: var(--font-family-mono);
-  font-size: 0.86em;
-  padding: 1px 5px;
-  border-radius: 3px;
-  border: 1px solid rgba(158, 124, 90, 0.18);
-  background: rgba(255, 255, 255, 0.03);
-  color: rgba(255, 253, 248, 0.92);
-  cursor: help;
+  font: inherit;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #ecc482;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
   display: inline-block;
   max-width: 100%;
   white-space: nowrap;

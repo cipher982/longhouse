@@ -52,7 +52,7 @@ function linkHtml(label: string, target: string, image = false): string {
     return `<a href="${escapeHtml(resolved.href)}" rel="noreferrer noopener">${renderInline(label, false)}</a>`;
   }
   if (resolved.kind === "file") {
-    return `<span class="file-ref" title="${escapeHtml(resolved.title)}">${escapeHtml(resolved.display)}</span>`;
+    return `<button type="button" class="file-ref" title="${escapeHtml(resolved.title)}">${escapeHtml(resolved.display)}</button>`;
   }
   return renderInline(label, false);
 }
@@ -373,7 +373,7 @@ function startsBlock(line: string): boolean {
 function fenceHtml(body: string, info: string): string {
   const citation = parseCodeCitation(info);
   const caption = citation
-    ? `<div class="code-caption" title="${escapeHtml(citation.title)}">${escapeHtml(citation.display)}</div>`
+    ? `<button type="button" class="file-ref code-caption" title="${escapeHtml(citation.title)}">${escapeHtml(citation.display)}</button>`
     : "";
   return caption + "<pre><code>" + escapeHtml(body) + "</code></pre>";
 }

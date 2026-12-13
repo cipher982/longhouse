@@ -20,6 +20,7 @@ from typing import Optional
 from uuid import UUID
 
 from fastapi import APIRouter
+from fastapi import Body
 from fastapi import Depends
 from fastapi import HTTPException
 from fastapi import Query
@@ -732,6 +733,37 @@ def get_timeline_session(
         _auth=None,
         owner_id=_browser_owner_id(current_user),
     )
+
+
+@router.post("/sessions/{session_id}/preview-file")
+async def preview_session_file(
+    session_id: UUID,
+    response: Response,
+    path: str = Body(embed=True, min_length=1, max_length=4096),
+    current_user=Depends(get_current_browser_caller),
+) -> dict[str, str]:
+    """Read a bounded file on the recorded device, only for the signed-in viewer."""
+    enforce_account_limit("session-file-preview", current_user, limit=60, window_seconds=60)
+    owner_id = _browser_owner_id(current_user)
+    session, _, _ = read_live_catalog_session(session_id, owner_id=owner_id, include_hidden=False)
+    if not session or not session.device_id:
+        raise HTTPException(404, "No source machine for this session")
+    command = await get_machine_control_channel_registry().send_command(
+        owner_id=owner_id,
+        device_id=session.device_id,
+        session_id=str(session_id),
+        command_type="session.preview_file",
+        payload={"cwd": session.cwd or "", "path": path},
+        timeout_secs=10,
+    )
+    if not command.transport_ok:
+        raise HTTPException(503, "Source machine unavailable")
+    message = command.message or {}
+    data = (message.get("result") or {}).get("preview_base64")
+    if not message.get("ok") or not isinstance(data, str) or len(data) > 4 * ((512 * 1024 + 2) // 3):
+        raise HTTPException(404, "File unavailable, restricted, or larger than 512 KiB")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"data": data}
 
 
 @router.post("/sessions/{session_id}/resume-intent", response_model=SessionResumeIntentResponse)
