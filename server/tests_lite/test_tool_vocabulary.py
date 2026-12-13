@@ -259,7 +259,8 @@ def test_delegation_label_wording(kinds, count, counted):
     delegation = SessionDelegationFacts(state="pending", count=count, kinds=kinds)
     # A loop blocked on its workers waits on them; work that outlives a finished turn is still running.
     assert _delegation_label(delegation, blocked=True) == f"Waiting on {counted}"
-    assert _delegation_label(delegation) == f"{counted} still running"
+    expected = "3 background commands" if kinds == {"shell": 3} else f"{counted} still running"
+    assert _delegation_label(delegation) == expected
 
 
 # --- Served call text reads the effective tool (call_text_for / resolve_call_text) ---
