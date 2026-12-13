@@ -57,7 +57,7 @@ async def deliver(registry: MachineControlChannelRegistry, owner: int, device: s
 
     size, first = await pull({"path": path}, ticket)
     if len(first) != min(size, BLOCK):
-        raise HTTPException(502, "Incomplete first block")
+        raise HTTPException(424, "Incomplete first block")
     headers = {
         "Content-Length": str(size),
         "Content-Disposition": "attachment",
