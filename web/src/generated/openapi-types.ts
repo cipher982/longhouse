@@ -8566,6 +8566,11 @@ export interface components {
              */
             origin_label?: string | null;
             /**
+             * Provider Sign In Notice
+             * @description Warning to show above the composer when the session's machine reports its provider signed out. Advice from the machine's last readiness report; sending stays allowed.
+             */
+            provider_sign_in_notice?: string | null;
+            /**
              * Home Label
              * @description User-facing home label, e.g. On this Mac|Hosted|Moved to cloud
              */

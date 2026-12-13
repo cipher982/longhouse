@@ -1068,6 +1068,13 @@ class SessionResponse(UTCBaseModel):
         description="Kernel branch kind for non-root threads; null for root threads",
     )
     origin_label: Optional[str] = Field(None, description="User-facing execution origin label")
+    provider_sign_in_notice: Optional[str] = Field(
+        None,
+        description=(
+            "Warning to show above the composer when the session's machine reports its provider signed out. "
+            "Advice from the machine's last readiness report; sending stays allowed."
+        ),
+    )
     home_label: Optional[str] = Field(None, description="User-facing home label, e.g. On this Mac|Hosted|Moved to cloud")
     branched_from_event_id: Optional[int] = Field(None, description="Event id where this continuation branched")
     is_writable_head: bool = Field(False, description="True when this session is the current writable head")

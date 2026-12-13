@@ -16,6 +16,7 @@ the older shapes still stored on recent receipts.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 
 from zerg.generated.provider_brands import provider_display_name
 from zerg.services.provider_failure import classify_launch_failure
@@ -190,3 +191,25 @@ def input_failure_message(raw: object, *, provider: object = None) -> str | None
     match = _CODE.match(" ".join(str(raw).split()))
     detail = match.group(2) if match else raw
     return input_failure_sentence(input_failure_code(raw), provider=provider, detail=detail)
+
+
+# Readiness states the Machine Agent reports when a provider on that machine is
+# signed out: its own probe says so (`not_authenticated`), or the last turn was
+# refused for authentication (`auth_failed`, set by the engine from turn claims).
+_SIGNED_OUT_READINESS = frozenset({"not_authenticated", "auth_failed"})
+
+
+def provider_sign_in_notice(readiness: object, *, provider: object, machine_name: object) -> str | None:
+    """A warning to show before sending, when the machine says its provider is signed out.
+
+    Advice, not a gate: readiness is the machine's last report and can be stale,
+    so clients warn and still let the message go.
+    """
+
+    if not isinstance(readiness, Mapping) or readiness.get("state") not in _SIGNED_OUT_READINESS:
+        return None
+    agent = provider_display_name(provider, fallback="The agent") if provider else "The agent"
+    machine = str(machine_name or "").strip() or "its machine"
+    if readiness.get("auth_failure_reason") == "provider_auth_helper_failed":
+        return f"{agent}'s credential helper failed on {machine}. Fix it there, or messages will not reach {agent}."
+    return f"{agent} on {machine} needs you to sign in again. Sign in there, or messages will not reach {agent}."

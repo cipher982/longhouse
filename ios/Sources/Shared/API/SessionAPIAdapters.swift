@@ -302,7 +302,8 @@ extension APISessionResponse {
             pendingBackgroundAgentCount: pendingBackgroundAgentCount,
             continuedFromSessionId: continuedFromSessionId,
             continuationKind: continuationKind,
-            threadHeadSessionId: threadHeadSessionId
+            threadHeadSessionId: threadHeadSessionId,
+            providerSignInNotice: providerSignInNotice
         )
     }
 }

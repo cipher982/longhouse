@@ -2175,6 +2175,13 @@
       ]
     },
     {
+      "path": "server/tests_lite/test_provider_sign_in_notice.py",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "server/tests_lite/test_provider_support_state.py",
       "providers": [
         "claude",

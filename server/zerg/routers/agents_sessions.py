@@ -53,6 +53,7 @@ from zerg.services.directed_input_envelope import provider_supports_live_directe
 from zerg.services.directed_input_envelope import render_directed_input_envelope
 from zerg.services.input_failure_copy import INPUT_FAILED_STATUS
 from zerg.services.input_failure_copy import INPUT_OUTCOME_UNKNOWN_STATUS
+from zerg.services.input_failure_copy import provider_sign_in_notice
 from zerg.services.live_catalog_timeline import list_live_catalog_sessions
 from zerg.services.live_catalog_timeline import read_live_catalog_session
 from zerg.services.live_catalog_timeline import stream_live_catalog_machine_sessions
@@ -1272,7 +1273,27 @@ def session_detail_payload(
     response.headers["X-Session-State-Serve"] = "canonical_session_detail"
     if provider_session_id:
         response.headers["X-Provider-Session-ID"] = provider_session_id
-    return result
+    return _with_provider_sign_in_notice(result, owner_id=int(effective_owner_id))
+
+
+def _with_provider_sign_in_notice(result: SessionResponse, *, owner_id: int) -> SessionResponse:
+    """Attach the machine's own report that this session's provider is signed out there.
+
+    Read live from the control channel, not the catalog: readiness is machine
+    state, not session history. A copy, so a cached catalog result is never changed.
+    """
+    if not result.device_id:
+        return result
+    registry = get_machine_control_channel_registry()
+    info = registry.info(owner_id=owner_id, device_id=result.device_id)
+    if info is None:
+        return result
+    notice = provider_sign_in_notice(
+        info.provider_readiness.get(result.provider),
+        provider=result.provider,
+        machine_name=info.machine_name or result.device_id,
+    )
+    return result.model_copy(update={"provider_sign_in_notice": notice}) if notice else result
 
 
 @router.get("/sessions/{session_id}/thread", response_model=SessionThreadResponse)

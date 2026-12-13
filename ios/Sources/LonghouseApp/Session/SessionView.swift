@@ -585,6 +585,9 @@ struct SessionView: View {
                     activity: viewModel.activity
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
+                        if let notice = detail.providerSignInNotice {
+                            SessionSignInNotice(text: notice)
+                        }
                         runtimeDock
                         composer
                     }
@@ -1499,6 +1502,27 @@ struct SessionLoadingDock: View {
 
 /// Loud banner shown above the transcript when the session's host machine has
 /// broken or stalled transcript shipping, so live activity never masks a stale view.
+/// The machine reports this session's provider signed out. A warning above the
+/// composer, never a gate: the report can be stale, so sending stays allowed.
+struct SessionSignInNotice: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "person.crop.circle.badge.exclamationmark")
+                .font(.caption)
+                .foregroundStyle(Ember.ember)
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("session-sign-in-notice")
+    }
+}
+
 struct SessionSyncWarningBanner: View {
     let warning: SessionSyncWarning
 

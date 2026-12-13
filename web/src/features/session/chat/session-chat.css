@@ -46,6 +46,16 @@
   line-height: var(--font-line-height-normal);
 }
 
+.session-chat-sign-in-notice {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid rgba(214, 160, 60, 0.32);
+  background: rgba(214, 160, 60, 0.12);
+  color: #e0b25a;
+  font-size: var(--font-size-xs);
+  line-height: 1.4;
+}
+
 .session-chat-host-link-queued {
   margin: 0;
   padding: var(--space-2) var(--space-3);

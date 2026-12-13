@@ -588,6 +588,7 @@ struct APISessionResponse: Codable, Hashable, Sendable {
     let continuedFromSessionId: String?
     let continuationKind: String?
     let originLabel: String?
+    let providerSignInNotice: String?
     let homeLabel: String?
     let branchedFromEventId: Int?
     let isWritableHead: Bool?

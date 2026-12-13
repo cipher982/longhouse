@@ -226,6 +226,42 @@ describe("SessionChat", () => {
     window.localStorage.clear();
   });
 
+  it("warns above the composer when the machine reports the provider signed out, and still sends", async () => {
+    const posted: string[] = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (String(path).endsWith("/lock")) {
+        return Promise.resolve({ locked: false, fork_available: false });
+      }
+      if (String(path).endsWith("/input") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body ?? "{}")) as { client_request_id?: string; text?: string };
+        posted.push(String(body.client_request_id));
+        return Promise.resolve({
+          outcome: "sent",
+          input_id: 1,
+          intent: "auto",
+          client_request_id: body.client_request_id,
+          queued: [],
+        });
+      }
+      if (String(path).includes("/inputs")) return Promise.resolve([]);
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+    const notice = "Codex on cube-ws needs you to sign in again. Sign in there, or messages will not reach Codex.";
+    const user = userEvent.setup();
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      session: makeSession({ provider: "codex", device_id: "cube-ws", provider_sign_in_notice: notice }),
+    });
+
+    expect(screen.getByTestId("session-chat-sign-in-notice")).toHaveTextContent(notice);
+    await user.type(screen.getByRole("textbox"), "send anyway");
+    await user.click(screen.getByRole("button", { name: /send/i }));
+    await waitFor(() => expect(posted).toHaveLength(1));
+
+    view.rerenderSessionChat({ session: makeSession({ provider: "codex", device_id: "cube-ws", provider_sign_in_notice: null }) });
+    expect(screen.queryByTestId("session-chat-sign-in-notice")).not.toBeInTheDocument();
+  });
+
   it("shows the Console model chip and sends its selected model", async () => {
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) {

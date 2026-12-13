@@ -93,6 +93,9 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     var continuedFromSessionId: String? = nil
     var continuationKind: String? = nil
     var threadHeadSessionId: String? = nil
+    /// Server-written warning: the session's machine reports its provider
+    /// signed out. Advice from the machine's last report; sending stays allowed.
+    var providerSignInNotice: String? = nil
 
     /// The server's `timeline_title`, carried in `title` by the API adapter.
     var displayTitle: String {

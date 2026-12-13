@@ -160,6 +160,8 @@ export interface AgentSession {
   continued_from_session_id: string | null;
   continuation_kind: string | null;
   origin_label: string | null;
+  /** Server-written warning: the session's machine reports its provider signed out. Advice; sending stays allowed. */
+  provider_sign_in_notice?: string | null;
   home_label: string | null;
   branched_from_event_id: number | null;
   is_writable_head: boolean;

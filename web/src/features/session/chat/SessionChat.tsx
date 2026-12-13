@@ -134,6 +134,7 @@ export type SessionChatTarget = Pick<
   | "pending_background_agent_count"
   | "checklist"
   | "goal"
+  | "provider_sign_in_notice"
 > & {
   cwd?: string | null;
 };
@@ -925,6 +926,7 @@ export function SessionChat({
         retainDockComposer={retainDockComposer}
         composerDisabledReason={composerDisabledReason}
         hostUpdateQueued={hostUpdateQueued}
+        providerSignInNotice={session.provider_sign_in_notice ?? null}
       />
 
       {composerStatusLine}

@@ -17,6 +17,7 @@ export function ComposerTopAlerts({
   retainDockComposer,
   composerDisabledReason,
   hostUpdateQueued,
+  providerSignInNotice,
 }: {
   error: string | null;
   errorShownInTranscript: boolean;
@@ -29,6 +30,8 @@ export function ComposerTopAlerts({
   retainDockComposer: boolean;
   composerDisabledReason: string | null;
   hostUpdateQueued: boolean;
+  /** The machine says the provider is signed out; warn, never block. */
+  providerSignInNotice: string | null;
 }) {
   return (
     <>
@@ -71,6 +74,16 @@ export function ComposerTopAlerts({
         <p className="session-chat-control-note" role="status">
           {composerDisabledReason}
         </p>
+      ) : null}
+
+      {providerSignInNotice ? (
+        <div
+          className="session-chat-sign-in-notice"
+          data-testid="session-chat-sign-in-notice"
+          role="status"
+        >
+          {providerSignInNotice}
+        </div>
       ) : null}
 
       {hostUpdateQueued ? (

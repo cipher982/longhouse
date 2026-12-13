@@ -467,6 +467,24 @@ struct SessionModelsTests {
     }
 
     @Test
+    func sessionDetailCarriesTheServersSignInNotice() throws {
+        let notice = "Claude on cinder needs you to sign in again. Sign in there, or messages will not reach Claude."
+        let withNotice = apiSessionJSON().replacingOccurrences(
+            of: #""home_label": "On this Mac","#,
+            with: #""home_label": "On this Mac", "provider_sign_in_notice": "\#(notice)","#
+        )
+        let warned = try JSONDecoder.snakeCase
+            .decodeSessionFixture(APISessionResponse.self, from: Data(withNotice.utf8))
+            .sessionDetail
+        let quiet = try JSONDecoder.snakeCase
+            .decodeSessionFixture(APISessionResponse.self, from: Data(apiSessionJSON().utf8))
+            .sessionDetail
+
+        #expect(warned.providerSignInNotice == notice)
+        #expect(quiet.providerSignInNotice == nil)
+    }
+
+    @Test
     func sessionDetailDecodesActivePauseRequest() throws {
         let pauseRequestJSON = """
         {
