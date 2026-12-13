@@ -1357,9 +1357,10 @@ struct SessionViewModelTests {
         #expect(retried)
         let ids = await api.sentRequestIds()
         #expect(ids.count == 2)
-        #expect(ids.last != failed.clientRequestId)
+        let freshId = try #require(ids.last)
+        #expect(freshId != failed.clientRequestId)
         #expect(await api.sendRequests().last == "dive into the app:auto")
-        #expect(model.submittedInputs.map(\.clientRequestId) == [ids.last])
+        #expect(model.submittedInputs.map(\.clientRequestId) == [freshId])
         #expect(model.submittedInputs.first?.phase != .failed)
         let authGeneration = SharedAuthStore.authGeneration(for: appState.serverURL)
         #expect(!store.load(

@@ -305,7 +305,7 @@ extension SessionViewModel {
                         deliveryStatus: receipt.deliveryStatus,
                         appliedIntent: receipt.intent,
                         lastError: lastError,
-                        failureCode: cancelled ? nil : SubmittedInput.failureCode(code: receipt.errorCode, stored: receipt.error)
+                        failureCode: cancelled ? nil : SubmittedInput.parsedFailureCode(code: receipt.errorCode, stored: receipt.error)
                     )
                 case .rejected:
                     // Failed/cancelled payloads remain editable until the user
@@ -319,7 +319,7 @@ extension SessionViewModel {
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: receipt.displayError ?? "The server rejected this input.",
-                        failureCode: SubmittedInput.failureCode(code: receipt.errorCode, stored: receipt.error)
+                        failureCode: SubmittedInput.parsedFailureCode(code: receipt.errorCode, stored: receipt.error)
                     )
                 case .unknown:
                     // Still pending; the next poll asks again.
@@ -666,7 +666,7 @@ extension SessionViewModel {
                 runId: inputError.turn?.runId,
                 deliveryStatus: inputError.deliveryStatus,
                 lastError: failed ? inputError.message : nil,
-                failureCode: cancelled ? nil : SubmittedInput.failureCode(code: inputError.errorCode, stored: nil)
+                failureCode: cancelled ? nil : SubmittedInput.parsedFailureCode(code: inputError.errorCode, stored: nil)
             )
             if inputError.disposition == .unknown || ambiguousDelivery {
                 return .unknown

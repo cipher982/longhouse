@@ -168,8 +168,8 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertNil(canRetry(.failed, code: nil))
         XCTAssertNil(canRetry(.failed, code: "provider_auth_required", placed: true))
         XCTAssertNil(canRetry(.noAnswer, code: "provider_auth_required"))
-        XCTAssertEqual(SubmittedInput.failureCode(code: nil, stored: "provider_auth_required: sign in"), "provider_auth_required")
-        XCTAssertNil(SubmittedInput.failureCode(code: nil, stored: "Codex needs you to sign in. Then: send"))
+        XCTAssertEqual(SubmittedInput.parsedFailureCode(code: nil, stored: "provider_auth_required: sign in"), "provider_auth_required")
+        XCTAssertNil(SubmittedInput.parsedFailureCode(code: nil, stored: "Codex needs you to sign in. Then: send"))
     }
 
     /// The label says where the message is. Web keeps the same strings

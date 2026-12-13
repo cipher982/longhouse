@@ -155,7 +155,7 @@ struct SubmittedInput: Identifiable, Sendable {
     }
 
     /// The code at the front of a stored `<code>: <detail>` failure.
-    nonisolated static func failureCode(code: String?, stored: String?) -> String? {
+    nonisolated static func parsedFailureCode(code: String?, stored: String?) -> String? {
         if let code, !code.isEmpty { return code.lowercased() }
         guard let stored, let colon = stored.firstIndex(of: ":") else { return nil }
         let prefix = stored[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
