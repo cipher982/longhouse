@@ -11,6 +11,9 @@ struct SessionInputOperationError: Error, LocalizedError, Sendable, Equatable {
     let inputId: Int?
     let liveInputId: String?
     let turn: ConsoleTurnReceipt?
+    /// The server's verdict that this failure happened before the provider
+    /// read the message, so a fresh send is safe (`retryable`).
+    var retryable: Bool = false
 
     var errorDescription: String? { message }
 }

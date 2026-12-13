@@ -153,23 +153,19 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(status(.failed), "failed")
     }
 
-    /// A failed row offers Retry only when the provider failed before it
-    /// could read the message (a signed-out agent, a launch failure).
-    func testFailedRowOffersRetryOnlyForPreDeliveryFailures() {
-        func canRetry(_ phase: SubmittedInputPhase, code: String?, placed: Bool = false) -> Bool? {
+    /// A failed row offers Retry only when the server says the failure
+    /// happened before the provider read the message.
+    func testFailedRowOffersRetryOnlyWhenTheServerSaysSo() {
+        func canRetry(_ phase: SubmittedInputPhase, retryable: Bool, placed: Bool = false) -> Bool? {
             var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: "x")
-            input.failureCode = code
+            input.retryable = retryable
             input.placedAtSendTime = placed
             return WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row.canRetry
         }
-        XCTAssertEqual(canRetry(.failed, code: "provider_auth_required"), true)
-        XCTAssertEqual(canRetry(.failed, code: "provider_launch_failed"), true)
-        XCTAssertNil(canRetry(.failed, code: "provider_quota_exceeded"))
-        XCTAssertNil(canRetry(.failed, code: nil))
-        XCTAssertNil(canRetry(.failed, code: "provider_auth_required", placed: true))
-        XCTAssertNil(canRetry(.noAnswer, code: "provider_auth_required"))
-        XCTAssertEqual(SubmittedInput.parsedFailureCode(code: nil, stored: "provider_auth_required: sign in"), "provider_auth_required")
-        XCTAssertNil(SubmittedInput.parsedFailureCode(code: nil, stored: "Codex needs you to sign in. Then: send"))
+        XCTAssertEqual(canRetry(.failed, retryable: true), true)
+        XCTAssertNil(canRetry(.failed, retryable: false))
+        XCTAssertNil(canRetry(.failed, retryable: true, placed: true))
+        XCTAssertNil(canRetry(.noAnswer, retryable: true))
     }
 
     /// The label says where the message is. Web keeps the same strings

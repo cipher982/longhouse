@@ -394,6 +394,8 @@ def test_console_failure_summary_exposes_provider_reason_without_error_code():
         )
     )
     assert summary.last_error == "run_failed: Codex turn ended with status failed: 401 Unauthorized"
+    # The turn had started, so it may already have taken the prompt.
+    assert summary.last_error_retryable is False
 
 
 def test_console_auth_failure_summary_exposes_typed_reason_and_action():
@@ -414,6 +416,8 @@ def test_console_auth_failure_summary_exposes_typed_reason_and_action():
     )
 
     assert summary.last_error == f"provider_auth_missing: {message}"
+    # The server decides Retry: a signed-out provider never read the message.
+    assert summary.last_error_retryable is True
 
 
 def test_delivered_input_summary_exposes_exact_transcript_echo():
@@ -4695,3 +4699,12 @@ def test_stale_delivering_sweeper_settles_abandoned_receipts_with_delivery_unkno
     assert by_req["stale-delivering-1"]["status"] == "failed"
     assert "delivery_unknown" in (by_req["stale-delivering-1"]["last_error"] or "")
     assert by_req["fresh-delivering-1"]["status"] == "delivering"
+
+
+def test_send_error_detail_carries_the_server_retry_verdict():
+    from zerg.routers.session_chat import _input_error_detail
+
+    signed_out = _input_error_detail("provider_auth_missing", "Codex has no login", disposition="accepted", delivery_status="failed")
+    assert signed_out["retryable"] is True
+    unknown = _input_error_detail("delivery_unknown", "control channel closed", disposition="unknown")
+    assert unknown["retryable"] is False

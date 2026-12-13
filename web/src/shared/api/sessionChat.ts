@@ -54,6 +54,9 @@ export interface QueuedInputSummary {
   /** The stored failure, `<code>: <detail>`: for logic and debugging. */
   last_error?: string | null;
   last_error_code?: string | null;
+  /** The server's verdict: the failure happened before the provider read the
+   * message, so a fresh send cannot duplicate it. Clients offer Retry from this. */
+  last_error_retryable?: boolean;
   /** The server's plain sentence for a person: show this, never `last_error`. */
   last_error_message?: string | null;
   created_at?: string | null;

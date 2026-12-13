@@ -1323,7 +1323,7 @@ struct SessionViewModelTests {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let api = FakeSessionWorkspaceClient(workspaces: [before])
         await api.setSendSteps([
-            .inputOperationError(status: 409, code: "provider_auth_required", disposition: .rejected),
+            .inputOperationError(status: 409, code: "provider_auth_required", disposition: .rejected, retryable: true),
         ])
         let appState = AppState()
         appState.serverURL = "https://example.longhouse.ai"
@@ -1346,7 +1346,7 @@ struct SessionViewModelTests {
         #expect(first == .rejected)
         let failed = try #require(model.submittedInputs.first)
         #expect(failed.phase == .failed)
-        #expect(failed.failureCode == "provider_auth_required")
+        #expect(failed.retryable)
         #expect(failed.canRetryAsFreshSend)
 
         let retried = await model.retrySubmittedInput(
@@ -3611,7 +3611,7 @@ private enum FakeSendStep: Sendable {
     case httpRejected(status: Int, message: String)
     case turnEnded(String)
     case runtimeRestarting(claim: HostLifecycle?, retryAfter: Int)
-    case inputOperationError(status: Int, code: String, disposition: SessionInputDisposition)
+    case inputOperationError(status: Int, code: String, disposition: SessionInputDisposition, retryable: Bool = false)
 }
 
 private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
@@ -3816,7 +3816,7 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
                 throw LonghouseAPIError.requestFailed
             case .runtimeRestarting(let claim, let retryAfter):
                 throw LonghouseAPIError.runtimeRestarting(claim: claim, retryAfter: retryAfter)
-            case .inputOperationError(let status, let code, let disposition):
+            case .inputOperationError(let status, let code, let disposition, let retryable):
                 throw SessionInputOperationError(
                     statusCode: status,
                     message: "Longhouse could not confirm this message was saved. Send it again; it will not be sent twice.",
@@ -3826,7 +3826,8 @@ private actor FakeSessionWorkspaceClient: SessionWorkspaceClient {
                     clientRequestId: lastClientRequestId,
                     inputId: nil,
                     liveInputId: nil,
-                    turn: nil
+                    turn: nil,
+                    retryable: retryable
                 )
             case .httpRejected(let status, let message):
                 throw LonghouseAPIError.httpRejected(status: status, message: message)

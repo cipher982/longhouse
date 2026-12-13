@@ -122,3 +122,33 @@ def test_provider_launch_failed_reclassifies_model_not_found_and_preserves_provi
         generic
         == "OMP could not start on the machine running this session. Check that it is installed and signed in there, then send again."
     )
+
+
+@pytest.mark.parametrize(
+    ("code", "retryable"),
+    [
+        # Refused before the provider read the message: a fresh send cannot duplicate it.
+        ("provider_auth_required", True),
+        ("provider_auth_missing", True),
+        ("provider_auth_invalid", True),
+        ("provider_auth_helper_failed", True),
+        ("provider_launch_failed", True),
+        ("model_not_found", True),
+        ("cwd_not_found", True),
+        ("send_failed", True),
+        ("steer_refused", True),
+        ("steer_not_accepted", True),
+        ("PROVIDER_AUTH_REQUIRED", True),
+        # The provider may have it already, or it may still land.
+        ("run_failed", False),
+        ("delivery_unknown", False),
+        ("steer_outcome_unknown", False),
+        ("turn_start_timeout", False),
+        ("", False),
+        (None, False),
+    ],
+)
+def test_retryable_is_decided_once_on_the_server(code, retryable):
+    from zerg.services.input_failure_copy import input_failure_retryable
+
+    assert input_failure_retryable(code) is retryable

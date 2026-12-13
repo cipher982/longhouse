@@ -404,6 +404,7 @@ struct LonghouseAPI: Sendable {
             ?? (record["last_error"] as? String)
             ?? (record["message"] as? String)
         let errorCode = record["last_error_code"] as? String
+        let retryable = (record["last_error_retryable"] as? Bool) ?? false
         let errorMessage = record["last_error_message"] as? String
         let inputId = (record["input_id"] as? Int)
             ?? (record["id"] as? Int)
@@ -450,6 +451,7 @@ struct LonghouseAPI: Sendable {
             createdAt: createdAt,
             error: error,
             errorCode: errorCode,
+            retryable: retryable,
             errorMessage: errorMessage
         )
     }
@@ -950,7 +952,7 @@ struct LonghouseAPI: Sendable {
         return .structured(status: statusCode, errorCode: code, message: message)
     }
 
-    private static func parseSessionInputOperationError(
+    static func parseSessionInputOperationError(
         statusCode: Int,
         data: Data
     ) -> SessionInputOperationError? {
@@ -1039,7 +1041,8 @@ struct LonghouseAPI: Sendable {
             clientRequestId: clientRequestId,
             inputId: inputId,
             liveInputId: liveInputId,
-            turn: turn
+            turn: turn,
+            retryable: (detail["retryable"] as? Bool) ?? false
         )
     }
 

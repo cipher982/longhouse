@@ -344,6 +344,9 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
     /// The stored failure, `<code>: <detail>`: for logic, never shown.
     let error: String?
     let errorCode: String?
+    /// The server's verdict that the failure happened before the provider read
+    /// the message (`last_error_retryable`), so a fresh send is safe.
+    let retryable: Bool
     /// The server's plain sentence for a person; show this.
     let errorMessage: String?
 
@@ -364,6 +367,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         createdAt: String? = nil,
         error: String? = nil,
         errorCode: String? = nil,
+        retryable: Bool = false,
         errorMessage: String? = nil
     ) {
         self.clientRequestId = clientRequestId
@@ -379,6 +383,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         self.createdAt = createdAt
         self.error = error
         self.errorCode = errorCode
+        self.retryable = retryable
         self.errorMessage = errorMessage
     }
     private enum CodingKeys: String, CodingKey {
@@ -395,6 +400,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
         case createdAt
         case error
         case errorCode
+        case retryable
         case errorMessage
     }
 
@@ -421,6 +427,7 @@ struct SessionInputReceiptState: Codable, Sendable, Equatable {
             createdAt: try container.decodeIfPresent(String.self, forKey: .createdAt),
             error: error,
             errorCode: try container.decodeIfPresent(String.self, forKey: .errorCode),
+            retryable: try container.decodeIfPresent(Bool.self, forKey: .retryable) ?? false,
             errorMessage: try container.decodeIfPresent(String.self, forKey: .errorMessage)
         )
     }

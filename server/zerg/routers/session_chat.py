@@ -58,6 +58,7 @@ from zerg.services.input_attachments_support import attachments_supported
 from zerg.services.input_failure_copy import INPUT_FAILED_STATUS
 from zerg.services.input_failure_copy import INPUT_OUTCOME_UNKNOWN_STATUS
 from zerg.services.input_failure_copy import input_failure_code
+from zerg.services.input_failure_copy import input_failure_retryable
 from zerg.services.input_failure_copy import input_failure_sentence
 from zerg.services.live_archive_outbox import project_session_input_receipt_to_archive
 from zerg.services.live_catalog_launch import resolve_console_effort
@@ -566,6 +567,10 @@ class QueuedInputSummary(BaseModel):
         description="The stored failure, `<code>: <detail>`. For logic and debugging; show `last_error_message` to people.",
     )
     last_error_code: str | None = Field(None, description="The failure's code (`turn_ended`, `delivery_unknown`, ...).")
+    last_error_retryable: bool = Field(
+        False,
+        description="True when the failure happened before the provider read the message, so sending it again as a new message cannot duplicate it. Clients offer Retry from this.",
+    )
     last_error_message: str | None = Field(
         None,
         description="One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.",
@@ -1848,6 +1853,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         delivery_status=receipt.status,
         last_error=last_error,
         last_error_code=last_error_code,
+        last_error_retryable=input_failure_retryable(last_error_code),
         last_error_message=(
             input_failure_sentence(last_error_code, provider=receipt.provider, detail=message or last_error)
             if last_error is not None
@@ -1935,6 +1941,7 @@ def _input_error_detail(
         code_key: error_code,
         "message": plain,
         "disposition": disposition,
+        "retryable": input_failure_retryable(error_code),
     }
     if message and message != plain:
         detail["technical_detail"] = message

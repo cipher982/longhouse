@@ -68,6 +68,35 @@ _LEGACY_PHRASES = (
 )
 
 
+# Failures that happened before the provider could read the message, so sending
+# it again as a new message cannot duplicate it. A turn that failed after it
+# started may already have taken the prompt, and a delivery-unknown send may
+# still land, so neither is here. Canonical codes (after `_ALIASES`); clients
+# read the served `retryable` flag and keep no list of their own.
+_PRE_DELIVERY_CODES = frozenset(
+    {
+        "provider_auth_required",
+        "provider_launch_failed",
+        "provider_model_unavailable",
+        "provider_not_found",
+        "model_not_found",
+        "cwd_not_found",
+        "send_failed",
+        "pi_native_send_failed",
+        "omp_native_send_failed",
+        "steer_failed",
+        "steer_not_accepted",
+    }
+)
+
+
+def input_failure_retryable(code: object) -> bool:
+    """Whether a failed send with this code never reached the provider, so a fresh send is safe."""
+
+    raw = str(code or "").strip().lower()
+    return bool(raw) and _ALIASES.get(raw, raw) in _PRE_DELIVERY_CODES
+
+
 def input_failure_code(raw: object) -> str | None:
     """The failure's code: its ``code:`` prefix, a bare code, or one recognised from older wording."""
 

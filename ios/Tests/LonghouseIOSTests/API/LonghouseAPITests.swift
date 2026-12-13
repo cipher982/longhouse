@@ -604,6 +604,7 @@ struct LonghouseAPITests {
               "status": "failed",
               "last_error": "\(stored)",
               "last_error_code": "steer_failed",
+              "last_error_retryable": true,
               "last_error_message": "\(sentence)"
             }]
             """
@@ -630,7 +631,27 @@ struct LonghouseAPITests {
 
         #expect(receipt.error == stored)
         #expect(receipt.errorCode == "steer_failed")
+        #expect(receipt.retryable)
         #expect(receipt.displayError == sentence)
+    }
+
+    @Test
+    func sendErrorCarriesTheServerRetryVerdict() throws {
+        func parse(_ body: String) throws -> SessionInputOperationError? {
+            LonghouseAPI.parseSessionInputOperationError(statusCode: 424, data: try #require(body.data(using: .utf8)))
+        }
+        let signedOut = try #require(try parse("""
+        {"detail": {"error_code": "provider_auth_required", "message": "Sign in", "disposition": "accepted", "delivery_status": "failed", "retryable": true}}
+        """))
+        #expect(signedOut.retryable)
+        let started = try #require(try parse("""
+        {"detail": {"error_code": "run_failed", "message": "Turn failed", "disposition": "accepted", "delivery_status": "failed", "retryable": false}}
+        """))
+        #expect(!started.retryable)
+        let silent = try #require(try parse("""
+        {"detail": {"error_code": "provider_auth_required", "message": "Sign in", "disposition": "accepted", "delivery_status": "failed"}}
+        """))
+        #expect(!silent.retryable)
     }
 
     @Test

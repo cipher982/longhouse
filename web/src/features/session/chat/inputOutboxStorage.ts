@@ -29,8 +29,9 @@ export interface PendingManagedLocalInput {
     | "failed"
     | "delivered";
   deliveryStatus?: string | null;
-  /** The receipt's failure code, for deciding whether a retry is safe. */
-  failureCode?: string | null;
+  /** The server's verdict that this failure happened before the provider read
+   * the message, so a fresh send is safe (`retryable`). */
+  retryable?: boolean;
   detail?: string | null;
   /** When this page's last request for it ended (client clock, ms). */
   attemptEndedAt?: number;
@@ -614,6 +615,7 @@ export function gaveUpWithoutAnswer(
 
 interface StructuredInputErrorDetail {
   error_code?: string;
+  retryable?: boolean;
   disposition?: "accepted" | "rejected" | "unknown";
   delivery_status?: string | null;
   client_request_id?: string | null;

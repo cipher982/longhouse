@@ -6392,6 +6392,12 @@ export interface components {
              */
             last_error_code?: string | null;
             /**
+             * Last Error Retryable
+             * @description True when the failure happened before the provider read the message, so sending it again as a new message cannot duplicate it. Clients offer Retry from this.
+             * @default false
+             */
+            last_error_retryable: boolean;
+            /**
              * Last Error Message
              * @description One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.
              */

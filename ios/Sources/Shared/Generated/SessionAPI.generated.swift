@@ -920,6 +920,7 @@ struct APIQueuedInputSummary: Codable, Hashable, Sendable {
     let deliveryStatus: String?
     let lastError: String?
     let lastErrorCode: String?
+    let lastErrorRetryable: Bool?
     let lastErrorMessage: String?
     let createdAt: String?
     let attachments: [APISessionInputAttachmentSummary]?

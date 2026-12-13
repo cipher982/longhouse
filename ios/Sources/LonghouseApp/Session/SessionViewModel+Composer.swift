@@ -305,7 +305,7 @@ extension SessionViewModel {
                         deliveryStatus: receipt.deliveryStatus,
                         appliedIntent: receipt.intent,
                         lastError: lastError,
-                        failureCode: cancelled ? nil : SubmittedInput.parsedFailureCode(code: receipt.errorCode, stored: receipt.error)
+                        retryable: !cancelled && receipt.retryable
                     )
                 case .rejected:
                     // Failed/cancelled payloads remain editable until the user
@@ -319,7 +319,7 @@ extension SessionViewModel {
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
                         lastError: receipt.displayError ?? "The server rejected this input.",
-                        failureCode: SubmittedInput.parsedFailureCode(code: receipt.errorCode, stored: receipt.error)
+                        retryable: receipt.retryable
                     )
                 case .unknown:
                     // Still pending; the next poll asks again.
@@ -666,7 +666,7 @@ extension SessionViewModel {
                 runId: inputError.turn?.runId,
                 deliveryStatus: inputError.deliveryStatus,
                 lastError: failed ? inputError.message : nil,
-                failureCode: cancelled ? nil : SubmittedInput.parsedFailureCode(code: inputError.errorCode, stored: nil)
+                retryable: !cancelled && inputError.retryable
             )
             if inputError.disposition == .unknown || ambiguousDelivery {
                 return .unknown
@@ -854,10 +854,10 @@ extension SessionViewModel {
         linkedEventId: String? = nil,
         linkedEventAt: Date? = nil,
         lastError: String?,
-        failureCode: String? = nil
+        retryable: Bool = false
     ) {
         guard let index = submittedInputs.firstIndex(where: { $0.id == id }) else { return }
-        submittedInputs[index].failureCode = phase == .failed ? failureCode : nil
+        submittedInputs[index].retryable = phase == .failed && retryable
         submittedInputs[index].phase = phase
         submittedInputs[index].serverInputId = serverInputId
         if let liveInputId { submittedInputs[index].liveInputId = liveInputId }

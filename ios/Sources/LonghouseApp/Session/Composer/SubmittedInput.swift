@@ -123,44 +123,14 @@ struct SubmittedInput: Identifiable, Sendable {
     /// A served receipt the transcript does not show, standing at `createdAt`
     /// among the transcript rows instead of at the tail.
     var placedAtSendTime = false
-    /// The server's failure code for a `.failed` row (`provider_auth_required`
-    /// and so on), when it gave one.
-    var failureCode: String?
-
-    /// Failures the provider reported before it could read the message, so a
-    /// fresh send cannot duplicate it. One list with web
-    /// (PRE_DELIVERY_FAILURE_CODES in buildOutboxEntries.ts).
-    nonisolated static let preDeliveryFailureCodes: Set<String> = [
-        "provider_auth_required",
-        "provider_auth_missing",
-        "provider_auth_invalid",
-        "provider_auth_helper_failed",
-        "provider_launch_failed",
-        "provider_model_unavailable",
-        "provider_not_found",
-        "model_not_found",
-        "cwd_not_found",
-        "send_failed",
-        "pi_native_send_failed",
-        "omp_native_send_failed",
-        "steer_failed",
-        "steer_not_accepted",
-    ]
+    /// The server's verdict on a `.failed` row: the failure happened before the
+    /// provider read the message (`retryable` / `last_error_retryable`).
+    var retryable = false
 
     /// A failed send the provider never read: Retry sends it again under a
     /// new request id (the old id already names a terminal failure).
     var canRetryAsFreshSend: Bool {
-        guard phase == .failed, !placedAtSendTime, let failureCode else { return false }
-        return Self.preDeliveryFailureCodes.contains(failureCode.lowercased())
-    }
-
-    /// The code at the front of a stored `<code>: <detail>` failure.
-    nonisolated static func parsedFailureCode(code: String?, stored: String?) -> String? {
-        if let code, !code.isEmpty { return code.lowercased() }
-        guard let stored, let colon = stored.firstIndex(of: ":") else { return nil }
-        let prefix = stored[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-        guard !prefix.isEmpty, prefix.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" }) else { return nil }
-        return prefix
+        phase == .failed && !placedAtSendTime && retryable
     }
 
     init(

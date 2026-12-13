@@ -2221,6 +2221,7 @@ describe("SessionChat", () => {
           status: "failed";
           created_at: null;
           last_error: string;
+          last_error_retryable: boolean;
         }
       | null = null;
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
@@ -2245,6 +2246,7 @@ describe("SessionChat", () => {
           status: "failed",
           created_at: null,
           last_error: "cwd_not_found: cwd does not exist: /missing",
+          last_error_retryable: true,
         };
         return Promise.reject(
           new ApiError({
@@ -2253,6 +2255,7 @@ describe("SessionChat", () => {
             body: {
               detail: {
                 error_code: "cwd_not_found",
+                retryable: true,
                 message: "cwd does not exist: /missing",
                 disposition: "accepted",
                 delivery_status: "failed",
@@ -2372,6 +2375,7 @@ describe("SessionChat", () => {
             body: {
               detail: {
                 error_code: "provider_auth_missing",
+                retryable: true,
                 message: "OMP has no OpenAI credential; run `omp /login` on the selected machine.",
                 disposition: "accepted",
                 delivery_status: "failed",
@@ -2432,6 +2436,7 @@ describe("SessionChat", () => {
             status: "failed",
             created_at: null,
             last_error: "cwd_not_found: cwd does not exist: /missing",
+            last_error_retryable: true,
           },
         ]);
       }
@@ -3524,6 +3529,7 @@ describe("SessionChat", () => {
               last_error:
                 "steer_failed: Codex Console turn 5677f350 did not take the steer: app-server closed",
               last_error_code: "steer_failed",
+              last_error_retryable: true,
               last_error_message:
                 "Codex did not take this message. Send it again; if it keeps failing, check the session on its machine.",
               created_at: null,
@@ -3608,6 +3614,7 @@ describe("SessionChat", () => {
         status: "failed",
         last_error: "provider_auth_required: Cursor needs you to sign in again",
         last_error_code: "provider_auth_required",
+        last_error_retryable: true,
         last_error_message:
           "Cursor needs you to sign in again on the machine running this session. Sign in there, then send again.",
         created_at: null,
@@ -3708,6 +3715,7 @@ describe("SessionChat", () => {
         intent: "auto",
         status: "failed",
         last_error: "provider_launch_failed: process did not start",
+        last_error_retryable: true,
         created_at: null,
       };
       requestMock.mockImplementation((path: string) => {
@@ -3769,6 +3777,7 @@ describe("SessionChat", () => {
         status: "failed",
         last_error: "provider_launch_failed: provider did not start",
         last_error_code: "provider_launch_failed",
+        last_error_retryable: true,
         created_at: null,
       };
       const requestBodies: Record<string, unknown>[] = [];
@@ -3866,6 +3875,7 @@ describe("SessionChat", () => {
         intent: "auto",
         status: "failed",
         last_error: "provider_launch_failed: provider did not start",
+        last_error_retryable: true,
         created_at: null,
       };
       const requestIds: string[] = [];
@@ -4037,6 +4047,7 @@ describe("SessionChat", () => {
             intent: "auto",
             status: "failed",
             last_error: "provider_launch_failed: provider did not start",
+            last_error_retryable: true,
             created_at: null,
           };
           return Promise.reject(
@@ -4046,6 +4057,7 @@ describe("SessionChat", () => {
               body: {
                 detail: {
                   error_code: "provider_launch_failed",
+                  retryable: true,
                   message: "provider did not start",
                   disposition: "accepted",
                   delivery_status: "failed",
