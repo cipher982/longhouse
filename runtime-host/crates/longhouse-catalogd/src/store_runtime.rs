@@ -3011,154 +3011,152 @@ fn build_runtime_meta_facts(
 impl CatalogWriteStore {
     /// Mirrors `LiveCatalogStore.apply_session_runtime`.
     pub fn apply_session_runtime(
-        &mut self,
+        conn: &Connection,
         events: &[RuntimeEventInput],
     ) -> Result<Value, StoreError> {
         let observed_at = Utc::now();
         let now_ts = format_sqlite_naive_utc(observed_at);
 
-        self.with_write_tx(|conn| {
-            let mut updated_runtime_keys: Vec<String> = Vec::new();
-            let mut ignored: usize = 0;
+        let mut updated_runtime_keys: Vec<String> = Vec::new();
+        let mut ignored: usize = 0;
 
-            for event in events {
-                if !is_known_runtime_event_kind(&event.kind) {
-                    ignored += 1;
-                    continue;
-                }
-                let overlay_stream = is_pi_print_stream_event(event)
-                    || is_omp_print_stream_event(event)
-                    || is_claude_print_live_text_event(event);
-                let obs_id = format!("live:{}:{}", event.source, event.dedupe_key);
-                let preview_cand = live_preview_candidate_from_runtime_event(event, &obs_id);
-                let preview_rejected = match preview_cand.as_ref() {
-                    Some(cand) => !upsert_live_session_live_preview(conn, cand, &now_ts)?,
-                    None => false,
-                };
-                let mut outcome = if overlay_stream {
-                    if preview_rejected {
-                        "ignored"
-                    } else {
-                        "stored_live_overlay"
-                    }
-                } else {
-                    reduce_runtime_event(conn, event, &now_ts)?
-                };
-                if event.kind == "terminal_signal"
-                    && expire_live_interactions_for_terminal(conn, event, &now_ts)? > 0
-                {
-                    outcome = "applied";
-                } else if outcome == "applied"
-                    && matches!(event.kind.as_str(), "phase_signal" | "progress_signal")
-                {
-                    maybe_expire_pending_interaction_after_phase_or_progress(conn, event, &now_ts)?;
-                }
-                if outcome == "ignored" {
-                    ignored += 1;
-                }
-                if matches!(outcome, "applied" | "stored_live_overlay")
-                    && !updated_runtime_keys.contains(&event.runtime_key)
-                {
-                    updated_runtime_keys.push(event.runtime_key.clone());
-                }
+        for event in events {
+            if !is_known_runtime_event_kind(&event.kind) {
+                ignored += 1;
+                continue;
             }
-
-            let liveness_events: Vec<&RuntimeEventInput> = events
-                .iter()
-                .filter(|e| {
-                    is_known_runtime_event_kind(&e.kind)
-                        && !is_stateless_runtime_event_kind(&e.kind)
-                })
-                .collect();
-            touch_live_sessions_from_runtime_events(conn, &liveness_events, observed_at)?;
-
-            upsert_binding_aliases(conn, events, observed_at)?;
-            let console_next_turns = settle_console_turns_from_runtime(conn, events, observed_at)?;
-            apply_cwd_and_branch_updates(conn, events)?;
-
-            let commit_seq = CatalogWriteStore::advance_commit_seq(conn, observed_at)?;
-            let updated_set: HashSet<String> = updated_runtime_keys.iter().cloned().collect();
-            let activity_facts = build_runtime_activity_facts(conn, events, &updated_set)?;
-            let delegation_facts = build_runtime_delegation_facts(conn, events)?;
-            let meta_facts = build_runtime_meta_facts(conn, events)?;
-            let delegation_promoted = delegation_facts.len();
-
-            let mut all_facts: Vec<ReducerFact> = Vec::with_capacity(
-                activity_facts.len() + delegation_facts.len() + meta_facts.len(),
-            );
-            all_facts.extend(activity_facts);
-            all_facts.extend(delegation_facts);
-            all_facts.extend(meta_facts);
-
-            let mut event_sids: Vec<String> = events
-                .iter()
-                .filter_map(|e| e.session_id.clone())
-                .collect::<HashSet<_>>()
-                .into_iter()
-                .collect();
-            event_sids.sort();
-
-            let mut runtime_asserted: HashMap<String, DateTime<Utc>> = HashMap::new();
-            for chunk in event_sids.chunks(500) {
-                let ph: String = (1..=chunk.len())
-                    .map(|i| format!("?{i}"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let q = format!(
-                    "SELECT session_id, last_asserted_at FROM live_runtime_state \
-                     WHERE session_id IN ({ph}) AND last_asserted_at IS NOT NULL"
-                );
-                let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
-                let rows = stmt
-                    .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                    })
-                    .map_err(StoreError::from)?;
-                for row in rows {
-                    let (sid, raw_at) = row.map_err(StoreError::from)?;
-                    if let Some(dt) = parse_sqlite_utc(&raw_at) {
-                        runtime_asserted
-                            .entry(sid)
-                            .and_modify(|prev| {
-                                if dt > *prev {
-                                    *prev = dt;
-                                }
-                            })
-                            .or_insert(dt);
-                    }
-                }
-            }
-
-            let written = if !all_facts.is_empty() || !runtime_asserted.is_empty() {
-                apply_state_from_facts(
-                    conn,
-                    &all_facts,
-                    observed_at,
-                    commit_seq,
-                    Some(&runtime_asserted),
-                    None,
-                )?
-            } else {
-                StateWriteResult::default()
+            let overlay_stream = is_pi_print_stream_event(event)
+                || is_omp_print_stream_event(event)
+                || is_claude_print_live_text_event(event);
+            let obs_id = format!("live:{}:{}", event.source, event.dedupe_key);
+            let preview_cand = live_preview_candidate_from_runtime_event(event, &obs_id);
+            let preview_rejected = match preview_cand.as_ref() {
+                Some(cand) => !upsert_live_session_live_preview(conn, cand, &now_ts)?,
+                None => false,
             };
+            let mut outcome = if overlay_stream {
+                if preview_rejected {
+                    "ignored"
+                } else {
+                    "stored_live_overlay"
+                }
+            } else {
+                reduce_runtime_event(conn, event, &now_ts)?
+            };
+            if event.kind == "terminal_signal"
+                && expire_live_interactions_for_terminal(conn, event, &now_ts)? > 0
+            {
+                outcome = "applied";
+            } else if outcome == "applied"
+                && matches!(event.kind.as_str(), "phase_signal" | "progress_signal")
+            {
+                maybe_expire_pending_interaction_after_phase_or_progress(conn, event, &now_ts)?;
+            }
+            if outcome == "ignored" {
+                ignored += 1;
+            }
+            if matches!(outcome, "applied" | "stored_live_overlay")
+                && !updated_runtime_keys.contains(&event.runtime_key)
+            {
+                updated_runtime_keys.push(event.runtime_key.clone());
+            }
+        }
 
-            Ok(json!({
-                "accepted": events.len(),
-                "duplicates": 0,
-                "updated_runtime_keys": updated_runtime_keys,
-                "ignored": ignored,
-                "commit_seq": commit_seq.to_string(),
-                "console_next_turns": console_next_turns,
-                "activity_facts": {
-                    "changed_heads": written.changed_heads(),
-                    "duplicates": written.duplicates,
-                    "stale": written.stale,
-                    "conflicts": written.conflicts,
-                },
-                "delegation_facts": {
-                    "promoted": delegation_promoted,
-                },
-            }))
-        })
+        let liveness_events: Vec<&RuntimeEventInput> = events
+            .iter()
+            .filter(|e| {
+                is_known_runtime_event_kind(&e.kind)
+                    && !is_stateless_runtime_event_kind(&e.kind)
+            })
+            .collect();
+        touch_live_sessions_from_runtime_events(conn, &liveness_events, observed_at)?;
+
+        upsert_binding_aliases(conn, events, observed_at)?;
+        let console_next_turns = settle_console_turns_from_runtime(conn, events, observed_at)?;
+        apply_cwd_and_branch_updates(conn, events)?;
+
+        let commit_seq = CatalogWriteStore::advance_commit_seq(conn, observed_at)?;
+        let updated_set: HashSet<String> = updated_runtime_keys.iter().cloned().collect();
+        let activity_facts = build_runtime_activity_facts(conn, events, &updated_set)?;
+        let delegation_facts = build_runtime_delegation_facts(conn, events)?;
+        let meta_facts = build_runtime_meta_facts(conn, events)?;
+        let delegation_promoted = delegation_facts.len();
+
+        let mut all_facts: Vec<ReducerFact> = Vec::with_capacity(
+            activity_facts.len() + delegation_facts.len() + meta_facts.len(),
+        );
+        all_facts.extend(activity_facts);
+        all_facts.extend(delegation_facts);
+        all_facts.extend(meta_facts);
+
+        let mut event_sids: Vec<String> = events
+            .iter()
+            .filter_map(|e| e.session_id.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        event_sids.sort();
+
+        let mut runtime_asserted: HashMap<String, DateTime<Utc>> = HashMap::new();
+        for chunk in event_sids.chunks(500) {
+            let ph: String = (1..=chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let q = format!(
+                "SELECT session_id, last_asserted_at FROM live_runtime_state \
+                 WHERE session_id IN ({ph}) AND last_asserted_at IS NOT NULL"
+            );
+            let mut stmt = conn.prepare(&q).map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(chunk.iter()), |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .map_err(StoreError::from)?;
+            for row in rows {
+                let (sid, raw_at) = row.map_err(StoreError::from)?;
+                if let Some(dt) = parse_sqlite_utc(&raw_at) {
+                    runtime_asserted
+                        .entry(sid)
+                        .and_modify(|prev| {
+                            if dt > *prev {
+                                *prev = dt;
+                            }
+                        })
+                        .or_insert(dt);
+                }
+            }
+        }
+
+        let written = if !all_facts.is_empty() || !runtime_asserted.is_empty() {
+            apply_state_from_facts(
+                conn,
+                &all_facts,
+                observed_at,
+                commit_seq,
+                Some(&runtime_asserted),
+                None,
+            )?
+        } else {
+            StateWriteResult::default()
+        };
+
+        Ok(json!({
+            "accepted": events.len(),
+            "duplicates": 0,
+            "updated_runtime_keys": updated_runtime_keys,
+            "ignored": ignored,
+            "commit_seq": commit_seq.to_string(),
+            "console_next_turns": console_next_turns,
+            "activity_facts": {
+                "changed_heads": written.changed_heads(),
+                "duplicates": written.duplicates,
+                "stale": written.stale,
+                "conflicts": written.conflicts,
+            },
+            "delegation_facts": {
+                "promoted": delegation_promoted,
+            },
+        }))
     }
 }

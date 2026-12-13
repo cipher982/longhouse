@@ -6,7 +6,6 @@ use std::sync::Arc;
 use chrono::Utc;
 use longhouse_catalog_core::runtime_events::{RuntimeEventInput, CATALOG_RUNTIME_APPLY_LIMIT};
 use longhouse_catalog_core::time::parse_sqlite_utc as parse_iso_utc;
-use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -146,12 +145,9 @@ pub async fn try_dispatch_runtime_request(
     }
     let res = ctx
         .writer
-        .submit(
-            "session.runtime.apply.v2",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| store.apply_session_runtime(&events),
-        )
+        .submit_runtime(deadline_mono_ns, move |conn| {
+            crate::writer_runtime::CatalogWriteStore::apply_session_runtime(conn, &events)
+        })
         .await;
     Some(match res {
         Ok(v) => ok_response(id, v),

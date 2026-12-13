@@ -65,7 +65,10 @@ pub struct CatalogWriteStore {
 }
 
 impl CatalogWriteStore {
-    pub fn open(database_path: &Path, embedding_projector_id: Option<String>) -> Result<Self, StoreError> {
+    pub fn open(
+        database_path: &Path,
+        embedding_projector_id: Option<String>,
+    ) -> Result<Self, StoreError> {
         let conn = Connection::open_with_flags(
             database_path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -212,7 +215,10 @@ impl CatalogWriteStore {
 
     /// Periodic maintenance: expire stale machine-control operations.
     /// Mirrors `LaunchMixin.reap_stale_control_operations`.
-    pub fn reap_stale_control_operations(&mut self, now: DateTime<Utc>) -> Result<usize, StoreError> {
+    pub fn reap_stale_control_operations(
+        &mut self,
+        now: DateTime<Utc>,
+    ) -> Result<usize, StoreError> {
         let now_ts = longhouse_catalog_core::time::format_sqlite_naive_utc(now);
         let err_json = r#"{"code":"machine_control_operation_timeout","message":"Machine Agent did not report back before the operation lease expired"}"#;
         self.with_write_tx(|conn| {
@@ -241,11 +247,85 @@ pub enum WriterExecError {
 
 type BoxedWriterTask = Box<dyn FnOnce(&mut CatalogWriteStore) + Send + 'static>;
 
+type RuntimeWrite = Box<dyn FnOnce(&Connection) -> Result<Value, StoreError> + Send>;
+
+struct RuntimeJob {
+    write: RuntimeWrite,
+    deadline: Option<u128>,
+    reply: oneshot::Sender<Result<Value, WriterExecError>>,
+}
+
+enum WriterTask {
+    Standalone(BoxedWriterTask),
+    Runtime(RuntimeJob),
+}
+
+// Never wait to fill a group. Bound how long a burst can delay a new interactive request.
+const MAX_RUNTIME_GROUP: usize = 4;
+
+fn run_runtime_group(
+    store: &CatalogWriteStore,
+    jobs: Vec<RuntimeJob>,
+    stats: &Mutex<WriterAdmissionState>,
+) {
+    let mut results = Vec::with_capacity(jobs.len());
+    let mut replies = Vec::with_capacity(jobs.len());
+    let writes: Vec<_> = jobs
+        .into_iter()
+        .map(|job| {
+            replies.push(job.reply);
+            (job.deadline, job.write)
+        })
+        .collect();
+    let grouped = writes.len() > 1;
+    let committed = store.with_write_tx(|conn| {
+        for (deadline, write) in writes {
+            if deadline.is_some_and(|dl| u128::from(monotonic_ns_now()) > dl) {
+                stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_expired_before_execution();
+                results.push(Err(WriterExecError::Expired));
+                continue;
+            }
+            // Isolate validation or constraint failures. A lost outer transaction
+            // (e.g. SQLITE_FULL) makes RELEASE fail and invalidates all replies.
+            if grouped {
+                conn.execute_batch("SAVEPOINT runtime_request")?;
+            }
+            let result = catch_unwind(AssertUnwindSafe(|| write(conn)))
+                .unwrap_or_else(|_| Err(StoreError::Sqlite("runtime writer panicked".into())));
+            if grouped {
+                if result.is_err() {
+                    conn.execute_batch("ROLLBACK TO runtime_request")?;
+                }
+                conn.execute_batch("RELEASE runtime_request")?;
+            } else if let Err(err) = result {
+                return Err(err);
+            }
+            results.push(result.map_err(WriterExecError::Store));
+        }
+        Ok(())
+    });
+    match committed {
+        Ok(()) => {
+            for (reply, result) in replies.into_iter().zip(results) {
+                let _ = reply.send(result);
+            }
+        }
+        Err(err) => {
+            for reply in replies {
+                let _ = reply.send(Err(WriterExecError::Store(err.clone())));
+            }
+        }
+    }
+}
+
 struct QueuedJob {
     label: &'static str,
     lane: WriterLane,
     enqueued_at: Instant,
-    task: BoxedWriterTask,
+    task: WriterTask,
 }
 
 struct QueueInner {
@@ -319,8 +399,26 @@ impl WriterExecutor {
                     }
                     let chars_before = thread_write_chars();
 
+                    let mut waits = [queue_wait_ms; MAX_RUNTIME_GROUP];
+                    let mut count = 1;
                     let panic_res = catch_unwind(AssertUnwindSafe(|| {
-                        (job.task)(&mut store);
+                        match job.task {
+                            WriterTask::Standalone(task) => task(&mut store),
+                            WriterTask::Runtime(first) => {
+                                let mut jobs = vec![first];
+                                {
+                                    let mut guard = q_clone.0.lock().unwrap_or_else(|e| e.into_inner());
+                                    while jobs.len() < MAX_RUNTIME_GROUP {
+                                        let Some(next) = guard.lanes.pop_primary_if(|j| matches!(j.task, WriterTask::Runtime(_))) else { break };
+                                        waits[jobs.len()] = next.enqueued_at.elapsed().as_secs_f64() * 1000.0;
+                                        let WriterTask::Runtime(next) = next.task else { unreachable!() };
+                                        jobs.push(next);
+                                    }
+                                }
+                                count = jobs.len();
+                                run_runtime_group(&store, jobs, &s_clone);
+                            }
+                        }
                     }));
                     if panic_res.is_err() {
                         tracing::error!(
@@ -334,13 +432,15 @@ impl WriterExecutor {
                     let chars_after = thread_write_chars();
                     let depth_after = {
                         let mut st = s_clone.lock().unwrap_or_else(|e| e.into_inner());
-                        st.record(job.label, queue_wait_ms, exec_ms, unix_now_s());
+                        for &wait in &waits[..count] {
+                            st.record(job.label, wait, exec_ms, unix_now_s());
+                            st.record_dequeue(job.lane);
+                        }
                         if let (Some(before), Some(after)) = (chars_before, chars_after) {
                             if after >= before {
                                 st.record_write_chars(job.label, after - before);
                             }
                         }
-                        st.record_dequeue(job.lane);
                         st.depth()
                     };
                     if exec_ms >= writer_slow_ms {
@@ -377,15 +477,6 @@ impl WriterExecutor {
         T: Send + 'static,
         F: FnOnce(&mut CatalogWriteStore) -> Result<T, StoreError> + Send + 'static,
     {
-        {
-            let mut st = self.stats.lock().unwrap_or_else(|e| e.into_inner());
-            if st.admit(self.max_depth, lane, self.derived_max_depth) == AdmissionVerdict::Busy {
-                return Err(WriterExecError::Busy {
-                    retry_after_ms: st.suggested_retry_after_ms(),
-                });
-            }
-        }
-
         let (tx, rx) = oneshot::channel();
         let stats_for_exp = Arc::clone(&self.stats);
         let task: BoxedWriterTask = Box::new(move |store: &mut CatalogWriteStore| {
@@ -409,6 +500,43 @@ impl WriterExecutor {
             let _ = tx.send(res);
         });
 
+        self.enqueue(label, lane, WriterTask::Standalone(task))?;
+        rx.await.unwrap_or(Err(WriterExecError::Shutdown))
+    }
+
+    pub async fn submit_runtime(
+        &self,
+        deadline: Option<u128>,
+        write: impl FnOnce(&Connection) -> Result<Value, StoreError> + Send + 'static,
+    ) -> Result<Value, WriterExecError> {
+        let (reply, rx) = oneshot::channel();
+        self.enqueue(
+            "session.runtime.apply.v2",
+            WriterLane::Primary,
+            WriterTask::Runtime(RuntimeJob {
+                write: Box::new(write),
+                deadline,
+                reply,
+            }),
+        )?;
+        rx.await.unwrap_or(Err(WriterExecError::Shutdown))
+    }
+
+    fn enqueue(
+        &self,
+        label: &'static str,
+        lane: WriterLane,
+        task: WriterTask,
+    ) -> Result<(), WriterExecError> {
+        {
+            let mut st = self.stats.lock().unwrap_or_else(|e| e.into_inner());
+            if st.admit(self.max_depth, lane, self.derived_max_depth) == AdmissionVerdict::Busy {
+                return Err(WriterExecError::Busy {
+                    retry_after_ms: st.suggested_retry_after_ms(),
+                });
+            }
+        }
+
         let job = QueuedJob {
             label,
             lane,
@@ -428,7 +556,7 @@ impl WriterExecutor {
             cvar.notify_one();
         }
 
-        rx.await.unwrap_or(Err(WriterExecError::Shutdown))
+        Ok(())
     }
 
     pub fn ping_writer_admission(&self) -> Value {
@@ -503,6 +631,141 @@ mod tests {
         (dir, store)
     }
 
+    fn request(
+        sql: &'static str,
+    ) -> (
+        RuntimeJob,
+        oneshot::Receiver<Result<Value, WriterExecError>>,
+    ) {
+        let (reply, rx) = oneshot::channel();
+        let job = RuntimeJob {
+            write: Box::new(move |conn| {
+                conn.execute_batch(sql)?;
+                Ok(Value::Null)
+            }),
+            deadline: None,
+            reply,
+        };
+        (job, rx)
+    }
+
+    #[test]
+    fn runtime_group_isolates_errors_and_reopens_with_only_committed_rows() {
+        let (dir, store) = temp_store("group");
+        let stats = Mutex::new(WriterAdmissionState::new(unix_now_s()));
+        let (a, first) = request("INSERT INTO kv VALUES ('a',1)");
+        let (b, failed) = request("INSERT INTO kv VALUES ('b',2); INSERT INTO kv VALUES ('a',3)");
+        let (mut c, expired) = request("INSERT INTO kv VALUES ('c',4)");
+        c.deadline = Some(0);
+        let (d, last) = request("UPDATE kv SET v=v+1 WHERE k='a'");
+        run_runtime_group(&store, vec![a, b, c, d], &stats);
+        first.blocking_recv().unwrap().unwrap();
+        assert!(matches!(
+            failed.blocking_recv().unwrap(),
+            Err(WriterExecError::Store(_))
+        ));
+        assert!(matches!(
+            expired.blocking_recv().unwrap(),
+            Err(WriterExecError::Expired)
+        ));
+        last.blocking_recv().unwrap().unwrap();
+        drop(store);
+        let reopened = Connection::open(dir.join("test.db")).unwrap();
+        let total: i64 = reopened
+            .query_row("SELECT SUM(v) FROM kv", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(total, 2);
+        drop(reopened);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_outer_commit_never_acknowledges_a_sibling() {
+        let (dir, store) = temp_store("commit");
+        store
+            .conn
+            .execute_batch(
+                "CREATE TABLE child (k TEXT REFERENCES kv(k) DEFERRABLE INITIALLY DEFERRED)",
+            )
+            .unwrap();
+        let stats = Mutex::new(WriterAdmissionState::new(unix_now_s()));
+        let (a, first) = request("INSERT INTO kv VALUES ('a',1)");
+        let (b, second) = request("INSERT INTO child VALUES ('missing')");
+        run_runtime_group(&store, vec![a, b], &stats);
+        for reply in [first, second] {
+            assert!(matches!(
+                reply.blocking_recv().unwrap(),
+                Err(WriterExecError::Store(_))
+            ));
+        }
+        assert!(store.conn.is_autocommit());
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM kv", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_runtime_burst_writes_fewer_wal_frames() {
+        let measure = |size| {
+            let (dir, store) = temp_store("wal");
+            store
+                .conn
+                .execute_batch("INSERT INTO kv VALUES ('seq',0); PRAGMA wal_checkpoint(TRUNCATE)")
+                .unwrap();
+            let exec = WriterExecutor::spawn(store, Some(16), None, 250.0);
+            for _ in 0..64 / size {
+                // Hold the worker until the entire burst is queued.
+                let (release, gate) = std::sync::mpsc::channel();
+                exec.enqueue(
+                    "barrier",
+                    WriterLane::Primary,
+                    WriterTask::Standalone(Box::new(move |_| {
+                        gate.recv().unwrap();
+                    })),
+                )
+                .unwrap();
+                let mut replies = Vec::new();
+                for _ in 0..size {
+                    let (job, rx) = request("UPDATE kv SET v=v+1");
+                    exec.enqueue(
+                        "session.runtime.apply.v2",
+                        WriterLane::Primary,
+                        WriterTask::Runtime(job),
+                    )
+                    .unwrap();
+                    replies.push(rx);
+                }
+                release.send(()).unwrap();
+                for reply in replies {
+                    reply.blocking_recv().unwrap().unwrap();
+                }
+            }
+            let reader = Connection::open(dir.join("test.db")).unwrap();
+            assert_eq!(
+                reader
+                    .query_row("SELECT v FROM kv", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                64
+            );
+            let bytes = std::fs::metadata(dir.join("test.db-wal")).unwrap().len();
+            exec.shutdown();
+            assert_eq!(exec.stats.lock().unwrap().depth(), 0);
+            drop(reader);
+            std::fs::remove_dir_all(dir).unwrap();
+            bytes
+        };
+        let single = measure(1);
+        let grouped = measure(MAX_RUNTIME_GROUP);
+        eprintln!("64 counter updates: single={single} grouped={grouped} WAL bytes");
+        assert!(grouped * 3 < single);
+    }
+
     #[tokio::test]
     async fn panic_recovery_keeps_writer_alive_and_rolls_back() {
         let (dir, store) = temp_store("panic");
@@ -517,7 +780,10 @@ mod tests {
                 })
             })
             .await;
-        assert!(matches!(err, Err(WriterExecError::Store(StoreError::Sqlite(_)))));
+        assert!(matches!(
+            err,
+            Err(WriterExecError::Store(StoreError::Sqlite(_)))
+        ));
 
         // Writer thread must still accept work and the panicked tx must have rolled back.
         let count: i64 = exec
@@ -592,7 +858,10 @@ mod tests {
             .conn
             .query_row("PRAGMA wal_autocheckpoint;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(auto_ckpt, 0, "wal_autocheckpoint must be disabled on writer");
+        assert_eq!(
+            auto_ckpt, 0,
+            "wal_autocheckpoint must be disabled on writer"
+        );
 
         store
             .conn

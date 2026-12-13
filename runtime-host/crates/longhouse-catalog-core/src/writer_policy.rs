@@ -108,12 +108,26 @@ impl<T> LaneQueue<T> {
         }
     }
 
+    /// Only extend a primary batch if the ordinary scheduler would pick this item.
+    pub fn pop_primary_if(&mut self, accept: impl FnOnce(&T) -> bool) -> Option<T> {
+        if self.interactive.is_empty() && self.primary_due() && accept(self.primary.front()?) {
+            self.pop_next()
+        } else {
+            None
+        }
+    }
+
+    fn primary_due(&self) -> bool {
+        !self.primary.is_empty()
+            && ((self.history.is_empty() && self.derived.is_empty()) || self.primary_streak < FAIR_SHARE)
+    }
+
     pub fn pop_next(&mut self) -> Option<T> {
         if let Some(item) = self.interactive.pop_front() {
             return Some(item);
         }
         let has_background = !self.history.is_empty() || !self.derived.is_empty();
-        if !self.primary.is_empty() && (!has_background || self.primary_streak < FAIR_SHARE) {
+        if self.primary_due() {
             self.primary_streak += 1;
             return self.primary.pop_front();
         }

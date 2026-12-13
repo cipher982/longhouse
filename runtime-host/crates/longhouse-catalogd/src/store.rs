@@ -42,7 +42,7 @@ const SHADOW_CANDIDATE_FULL_RESYNC_SECS: f64 = 3600.0;
 const SHADOW_CANDIDATE_INCREMENTAL_MIN_SESSIONS: i64 = 250;
 const SHADOW_CANDIDATE_WATERMARK_OVERLAP_SECS: i64 = 5;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StoreError {
     DeadlineExceeded,
     Busy(String),
