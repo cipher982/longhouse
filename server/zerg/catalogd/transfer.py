@@ -70,29 +70,39 @@ def prepare_transfer(*, snapshot: Path, data_root: Path, expected_sha256: str, o
         staging = Path(scratch)
         catalog = staging / CATALOG_NAME
         catalog.touch(mode=0o600, exist_ok=False)
-        with (
-            closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro&immutable=1", uri=True)) as source,
-            closing(sqlite3.connect(catalog)) as target,
-        ):
-            source.row_factory = target.row_factory = sqlite3.Row
-            source.backup(target)
-            # Avoid a catalog-sized WAL during this offline edit. Restore WAL
-            # mode after commit if the source used it.
-            wal = target.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-            target.execute("PRAGMA journal_mode=DELETE")
-            with target:
-                omitted, saved = _omit_duplicates(source, target, root)
-            if wal:
-                target.execute("PRAGMA journal_mode=WAL")
-            count = total = 0
-            with (staging / "objects.list").open("xb") as stream:
-                for obj in _required_objects(target):
-                    path = _safe_relative_path(obj["path"])
-                    if not path.parts or "\x00" in str(path):
-                        raise BackupProofError("invalid transfer path")
-                    stream.write(path.as_posix().encode() + b"\x00")
-                    count += 1
-                    total += _byte_size(obj["size"])
+        with closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro&immutable=1", uri=True)) as source:
+            source.row_factory = sqlite3.Row
+            # Rebuild the private copy directly, avoiding a second full-size
+            # scratch catalog. Transfer starts with no in-flight rowid cursors.
+            # Immutable connections report DELETE even for WAL snapshots.
+            # SQLite stores the write/read format versions at offsets 18/19.
+            with snapshot.open("rb") as handle:
+                wal = handle.read(20)[18:20] == b"\x02\x02"
+            source.execute("VACUUM INTO ?", (str(catalog),))
+            with closing(sqlite3.connect(catalog)) as target:
+                target.row_factory = sqlite3.Row
+                target.execute("PRAGMA journal_mode=DELETE")
+                with target:
+                    omitted, saved = _omit_duplicates(source, target, root)
+                if wal:
+                    target.execute("PRAGMA journal_mode=WAL")
+                count = total = 0
+                with (staging / "objects.list").open("xb") as stream:
+                    for obj in _required_objects(target):
+                        path = _safe_relative_path(obj["path"])
+                        if not path.parts or "\x00" in str(path):
+                            raise BackupProofError("invalid transfer path")
+                        stream.write(path.as_posix().encode() + b"\x00")
+                        count += 1
+                        total += _byte_size(obj["size"])
         digest = _sha256(catalog)
         staging.rename(output)
-    return {"catalog_sha256": digest, "object_count": count, "object_bytes": total, "duplicates_omitted": omitted, "bytes_avoided": saved}
+    return {
+        "catalog_bytes_before": snapshot.stat().st_size,
+        "catalog_bytes_after": (output / CATALOG_NAME).stat().st_size,
+        "catalog_sha256": digest,
+        "object_count": count,
+        "object_bytes": total,
+        "duplicates_omitted": omitted,
+        "bytes_avoided": saved,
+    }

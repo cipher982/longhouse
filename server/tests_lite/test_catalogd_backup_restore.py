@@ -486,6 +486,8 @@ async def test_snapshot_requires_superseded_raw_until_reclaimed(backup_root: Pat
 
 @pytest.mark.asyncio
 async def test_transfer_omits_only_proven_duplicates_and_boots_without_source(backup_root: Path) -> None:
+    import sqlite3
+
     from tests_lite.test_reclaim_retired_raw import _replace
     from zerg.catalogd.transfer import prepare_transfer
     from zerg.storage_v2.raw_objects import read_raw_object
@@ -506,10 +508,17 @@ async def test_transfer_omits_only_proven_duplicates_and_boots_without_source(ba
         await client.close()
         await daemon.close()
     catalog = frozen / "catalog.db"
+    with sqlite3.connect(catalog) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("CREATE TABLE scratch(payload BLOB)")
+        db.execute("INSERT INTO scratch VALUES (zeroblob(2097152))")
+        db.execute("DROP TABLE scratch")
+    db.close()
     digest = hashlib.sha256(catalog.read_bytes()).hexdigest()
     output = backup_root / "out"
     args = dict(snapshot=catalog, data_root=root, expected_sha256=digest, output=output)
     result = prepare_transfer(**args)
+    assert result["catalog_bytes_before"] - result["catalog_bytes_after"] > 1024 * 1024
     assert result["duplicates_omitted"] == 1
     assert result["bytes_avoided"] == duplicate["compressed_size"]
     assert verify_staged(snapshot=catalog, data_root=root, expected_sha256=digest)["objects"]["raw"] == 4
@@ -528,6 +537,7 @@ async def test_transfer_omits_only_proven_duplicates_and_boots_without_source(ba
     assert not (backup_root / "failed").exists()
     shutil.rmtree(root)
     staged = output / "catalog.db"
+    assert staged.read_bytes()[18:20] == catalog.read_bytes()[18:20] == b"\x02\x02"
     verified = verify_staged(snapshot=staged, data_root=target, expected_sha256=result["catalog_sha256"])
     assert verified["object_bytes"] == result["object_bytes"]
     assert verified["objects"]["raw"] == 3
