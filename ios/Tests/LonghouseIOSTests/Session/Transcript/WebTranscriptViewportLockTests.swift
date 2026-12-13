@@ -54,6 +54,25 @@ final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
     private func num(_ s: String) async throws -> Double { ((try await webView.evaluateJavaScript(s)) as? NSNumber)?.doubleValue ?? .nan }
     private func frames(_ n: Int = 4) async throws { for _ in 0..<n { try await Task.sleep(nanoseconds: 60_000_000) } }
 
+    /// The page corrects its scroll synchronously, but WebKit hands that
+    /// position to the native scroll view asynchronously; on a stalled runner
+    /// the native offset lagged by the whole correction (8,580 pt). Wait for
+    /// the two to agree before reading the native offset. A real double move
+    /// still fails: it moves `window.scrollY` too.
+    private func nativeOffsetSettles() async throws {
+        var agreed = 0
+        for _ in 0..<100 {
+            let page = try await num("window.scrollY")
+            if abs(page - Double(webView.scrollView.contentOffset.y)) < 0.5 {
+                agreed += 1
+                if agreed >= 2 { return }
+            } else {
+                agreed = 0
+            }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+    }
+
     private func place(_ token: String, at: Int) async throws {
         _ = try await js("X.go('\(token)', \(at))")
         try await frames()
@@ -83,6 +102,7 @@ final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
             let before = try await num("X.top('\(token)')")
             _ = try await js(script)
             try await frames(6)
+            try await nativeOffsetSettles()
             let onScreen = try await num("X.docY('\(token)')") - Double(webView.scrollView.contentOffset.y)
             XCTAssertEqual(onScreen, before, accuracy: 2, name)
             shut()
@@ -144,6 +164,7 @@ final class WebTranscriptViewportLockTests: XCTestCase, WKNavigationDelegate {
         _ = try await webView.evaluateJavaScript(Self.helpers)
         _ = try await js("X.render(X.rows(0,60,4), false, \(json))")
         try await frames(6)
+        try await nativeOffsetSettles()
         let after = try await num("X.docY('r30')") - Double(webView.scrollView.contentOffset.y)
         XCTAssertEqual(after, before, accuracy: 2)
     }
