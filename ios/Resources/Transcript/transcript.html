@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uk/a3XQeQDa/plgV61BaFz4+O1J004z733fb1DUdiSo='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-dChU3RqlC8U1KiN3tx0Ka4KDOt+7gBwVAmKA1316wLU='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -6977,10 +6977,15 @@ summary:has(> .run-dot) {
 		return out;
 	}
 	//#endregion
+	//#region src/shared/session/model/messagePreview.ts
+	var MAX_BYTES = 1048576;
+	function messagePreview(text) {
+		if (text.length * 3 <= MAX_BYTES) return text;
+		if (text.length <= MAX_BYTES && new TextEncoder().encode(text).length <= MAX_BYTES) return text;
+		return text.slice(0, 16384).split("\n", 220).join("\n").replace(/[\uD800-\uDBFF]$/, "");
+	}
+	//#endregion
 	//#region src/shared/session/model/presentTranscript.ts
-	var MESSAGE_COLLAPSE_LINE_LIMIT = 600;
-	var MESSAGE_PREVIEW_HEAD_LINES = 220;
-	var MESSAGE_PREVIEW_TAIL_LINES = 80;
 	/** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 	var PREVIEW_MAX_CHARACTERS = 4096;
 	var FULL_OUTPUT_MAX_CHARACTERS = 12e3;
@@ -7037,40 +7042,6 @@ summary:has(> .run-dot) {
 		const max = isPreview ? PREVIEW_MAX_CHARACTERS : FULL_OUTPUT_MAX_CHARACTERS;
 		if (text.length <= max) return text;
 		return `${cutCharacters(text, max)}${isPreview ? "\n… truncated …" : "\n... truncated in iOS transcript ..."}`;
-	}
-	function isFence(line) {
-		const text = line.replace(/^[ \t]+/, "");
-		return text.startsWith("```") || text.startsWith("~~~");
-	}
-	function visibleMessage(text) {
-		const lines = text.split("\n");
-		if (text === "" || lines.length <= MESSAGE_COLLAPSE_LINE_LIMIT) return {
-			body: text,
-			collapsed: false
-		};
-		const tailCount = Math.min(MESSAGE_PREVIEW_TAIL_LINES, Math.max(0, lines.length - MESSAGE_PREVIEW_HEAD_LINES));
-		let headEnd = Math.min(MESSAGE_PREVIEW_HEAD_LINES, lines.length - tailCount);
-		const tailStart = lines.length - tailCount;
-		let fences = 0;
-		for (let index = 0; index < headEnd; index += 1) if (isFence(lines[index])) fences += 1;
-		if (fences % 2 === 1) {
-			for (let index = headEnd - 1; index >= 0; index -= 1) if (isFence(lines[index])) {
-				headEnd = index;
-				break;
-			}
-		}
-		const hidden = Math.max(0, tailStart - headEnd);
-		const marker = `... ${hidden} line${hidden === 1 ? "" : "s"} hidden ...`;
-		return {
-			body: [
-				...lines.slice(0, headEnd),
-				"",
-				marker,
-				"",
-				...lines.slice(lines.length - tailCount)
-			].join("\n"),
-			collapsed: true
-		};
 	}
 	function absoluteMediaUrl(raw, serverUrl) {
 		const url = raw?.trim();
@@ -7270,7 +7241,8 @@ summary:has(> .run-dot) {
 		const thumbs = role === "user" && !hasMediaCopy ? inputAttachmentUrls(event.input_origin).map((url) => absoluteMediaUrl(url, serverUrl)).filter((url) => url !== void 0) : [];
 		const showsImages = Boolean(media) || thumbs.length > 0;
 		const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
-		const { body, collapsed } = visibleMessage(messageText);
+		const body = messagePreview(messageText);
+		const collapsed = body !== messageText;
 		const row = baseRow(id, "message");
 		row.role = role;
 		row.body = body;
