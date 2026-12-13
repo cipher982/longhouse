@@ -1,3 +1,5 @@
+import { postToNative } from "./bridge";
+import { parseFileTarget } from "../../shared/session/model/linkTargets";
 // Behavior the transcript markup needs without inline handlers. The document's
 // Content-Security-Policy runs only its own hashed script, so an `onerror` or
 // `onclick` attribute in rendered HTML never runs; these listeners on the
@@ -65,34 +67,15 @@ function closeImage(): boolean {
   return open.length > 0;
 }
 
-import { previewFile } from "../../shared/session/filePreview";
-import { postToNative } from "./bridge";
-
-function nativePreview(sessionId: string, path: string): Promise<string> {
-  const request = crypto.randomUUID();
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => {
-      window.removeEventListener(request, receive);
-      reject(new Error("File unavailable"));
-    }, 15000);
-    function receive(event: Event) {
-      clearTimeout(timeout);
-      const data = (event as CustomEvent).detail;
-      if (typeof data === "string") resolve(data);
-      else reject(new Error("File unavailable"));
-    }
-    window.addEventListener(request, receive, { once: true });
-    postToNative({ type: "previewFile", sessionId, path, request });
-  });
-}
-
 function clicked(event: Event): void {
   const target = event.target;
   if (!(target instanceof Element)) return;
   const file = target.closest<HTMLButtonElement>("button.file-ref");
   if (file && event.isTrusted) {
     event.preventDefault();
-    void previewFile(file.title, document.body.dataset.previewSession ?? "", nativePreview);
+    const link = parseFileTarget(file.title);
+    const sessionId = document.body.dataset.previewSession;
+    if (link && sessionId) postToNative({ type: "previewFile", sessionId, path: link.path, lines: link.lines });
     return;
   }
   if (target.closest(".image-lightbox")) {

@@ -287,9 +287,7 @@ impl CompletedCommandCache {
         // replay with the first failure.
         let retry_staging = result.pointer("/error/code").and_then(Value::as_str)
             == Some("attachment_stage_outcome_unknown");
-        // A preview is a live read. Do not retain file bytes in the replay cache.
-        if self.capacity == 0 || retry_staging || result.pointer("/result/preview_base64").is_some()
-        {
+        if self.capacity == 0 || retry_staging {
             return;
         }
         let now = Instant::now();

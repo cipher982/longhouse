@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -28,6 +29,7 @@ from zerg.services.machine_control_channel import CLOSE_DEVICE_TAKEN
 from zerg.services.machine_control_channel import get_machine_control_channel_registry
 from zerg.services.runtime_admission import runtime_admission
 from zerg.services.session_chat_impl import _resolve_agents_owner_id
+from zerg.services.session_files import decode_block
 
 logger = logging.getLogger(__name__)
 
@@ -402,8 +404,8 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
 
         while True:
             try:
-                message = await asyncio.wait_for(
-                    websocket.receive_json(),
+                packet = await asyncio.wait_for(
+                    websocket.receive(),
                     timeout=CONTROL_HEARTBEAT_TIMEOUT_SECS,
                 )
             except TimeoutError:
@@ -418,6 +420,14 @@ async def machine_control_websocket(websocket: WebSocket) -> None:
                 # connection for the machine replaced it.
                 break
 
+            if packet["type"] == "websocket.disconnect":
+                break
+            if packet.get("bytes") is not None:
+                block = decode_block(packet["bytes"])
+                if block is not None:
+                    await registry.complete_command(block, owner_id=owner_id, device_id=device_id)
+                continue
+            message = json.loads(packet["text"])
             message_type = message.get("type")
             if message_type == "heartbeat":
                 await registry.mark_seen(owner_id=owner_id, device_id=device_id, websocket=websocket)

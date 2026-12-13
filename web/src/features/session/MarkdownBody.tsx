@@ -1,4 +1,5 @@
-import { request } from "@/shared/api/base";
+import { buildUrl } from "@/shared/api/base";
+import { fetchWithRefresh } from "@/shared/auth/auth-refresh";
 import { createRoot } from "react-dom/client";
 import { SyntaxHighlighter, emberPrismTheme, resolveHighlightLanguage } from "./syntaxHighlighter";
 import { useParams } from "react-router";
@@ -209,12 +210,26 @@ function MarkdownImage({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-async function loadPreview(session: string, path: string) {
-  const result = await request<{ data: string }>(
-    `/timeline/sessions/${encodeURIComponent(session)}/preview-file`,
-    { method: "POST", body: JSON.stringify({ path }) },
+async function loadPreview(session: string, path: string, signal: AbortSignal) {
+  const response = await fetchWithRefresh(
+    buildUrl(`/timeline/sessions/${encodeURIComponent(session)}/preview-file`),
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }), signal },
   );
-  return result.data;
+  if (!response.ok || response.headers.get("content-type") !== "application/octet-stream") throw new Error("Unavailable");
+  const blob = await response.blob();
+  const length = response.headers.get("content-length");
+  if (length && Number(length) !== blob.size) throw new Error("Incomplete download");
+  return blob;
+}
+
+function markdownFile(body: HTMLElement, text: string) {
+  const root = createRoot(body);
+  root.render(<ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml components={{
+    img: ({ alt }) => <span>{alt}</span>,
+    a: ({ href, children }) => /^https?:/i.test(href ?? "") ?
+      <a href={href} target="_blank" rel="noreferrer noopener">{children}</a> : <span>{children}</span>,
+  }}>{text}</ReactMarkdown>);
+  return () => root.unmount();
 }
 
 function highlightFile(body: HTMLElement, text: string, path: string, [first, last]: number[]) {
@@ -238,13 +253,20 @@ function highlightFile(body: HTMLElement, text: string, path: string, [first, la
 }
 
 function FileRef({ display, title, raw, inline }: { display: string; title: string; raw: string; inline?: boolean }) {
-  const [image, setImage] = useState<string>();
+  const [blob, setImage] = useState<Blob>();
+  const [image, setUrl] = useState<string>();
+  useEffect(() => {
+    if (!blob) return;
+    const src = URL.createObjectURL(blob);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [blob]);
   const { sessionId } = useParams();
   return (
     <button type="button" className="tl-file-ref" title={title} onClick={(event) => {
       event.preventDefault();
       event.stopPropagation();
-      void previewFile(raw, sessionId ?? "", loadPreview, { inlineImage: inline ? setImage : undefined, highlight: highlightFile });
+      void previewFile(raw, sessionId ?? "", loadPreview, { inlineImage: inline ? setImage : undefined, highlight: highlightFile, markdown: markdownFile });
     }}>
       {image ? <img className="tl-md-image" src={image} alt={display} /> : display}
     </button>

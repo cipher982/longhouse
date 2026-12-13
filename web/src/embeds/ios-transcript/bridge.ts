@@ -4,7 +4,7 @@
 // loadToolBodies).
 
 type NativeMessage =
-  | { type: "previewFile"; sessionId: string; path: string; request: string }
+  | { type: "previewFile"; sessionId: string; path: string; lines: string | null }
   | { type: "openSubagent"; sessionId: string }
   | { type: "editSubmitted" | "discardSubmitted" | "retrySubmitted"; clientRequestId: string }
   | { type: "loadToolBodies"; cursors: string[] };

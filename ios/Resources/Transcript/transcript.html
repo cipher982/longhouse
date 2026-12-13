@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-Ba9o6+EDojDNFd1JXp8dBx28Hxt4QNhDKNx0Xheadp8='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-uk/a3XQeQDa/plgV61BaFz4+O1J004z733fb1DUdiSo='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -1411,36 +1411,19 @@ summary:has(> .run-dot) {
   font-size: 24px;
   line-height: 1;
 }
-dialog.session-preview {
-  color: #f4ecde;
-  background: #1c1815;
-  border: 1px solid #64533c;
-  border-radius: 12px;
-  margin: auto;
-  padding: 0;
-  width: min(92vw, 1050px);
-  max-height: 88dvh;
-  box-shadow: 0 20px 70px #0008;
-}
-.session-preview::backdrop { background: #000a; }
-.session-preview header { display:flex; align-items:center; gap:14px; padding:16px; flex-wrap:wrap; border-bottom:1px solid #544535; }
-.session-preview strong { flex:1 1 200px; overflow-wrap:anywhere; user-select:text; }
-.session-preview button, .session-preview a { font:inherit; background:none; border:none; color:#ecc482; cursor:pointer; padding:4px; }
-.session-preview section { max-height:65dvh; overflow:auto; padding:16px; }
-.session-preview section img { display:block; max-width:100%; max-height:58dvh; margin:auto; object-fit:contain; }
-.session-preview section pre { font:14px/1.55 monospace; white-space:pre; user-select:text; margin:0; }
-.session-preview mark { color:#fff; background:#70511f; }
-.session-preview table { border-collapse:collapse; }
-.session-preview td { border:1px solid #544535; padding:6px 12px; white-space:pre; }
-.session-preview tr:first-child { color:#ecc482; font-weight:bold; }
-.session-preview section pre.preview-prose { white-space:pre-wrap; overflow-wrap:anywhere; }
-
   </style>
 </head>
 <body>
   <main id="root" aria-live="polite"></main>
   <script>
 (function() {
+	//#region src/embeds/ios-transcript/bridge.ts
+	function postToNative(message) {
+		try {
+			window.webkit.messageHandlers.longhouse.postMessage(message);
+		} catch {}
+	}
+	//#endregion
 	//#region src/shared/session/model/linkTargets.ts
 	var WEB_TARGET = /^(?:https?:\/\/|mailto:)/i;
 	var ANY_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
@@ -1552,147 +1535,6 @@ dialog.session-preview {
 		return target.kind === "file" ? target.display : label;
 	}
 	//#endregion
-	//#region src/shared/session/filePreview.ts
-	async function previewFile(raw, session, load, options) {
-		const file = parseFileTarget(raw);
-		if (!file) return;
-		const dialog = document.createElement("dialog");
-		dialog.className = "session-preview";
-		dialog.setAttribute("aria-label", basename$1(file.path));
-		const header = document.createElement("header");
-		const label = document.createElement("strong");
-		label.textContent = file.path;
-		header.append(label);
-		const copy = document.createElement("button");
-		copy.textContent = "Copy path";
-		copy.onclick = async () => {
-			try {
-				await navigator.clipboard.writeText(file.path);
-				copy.textContent = "Copied";
-			} catch {
-				const range = document.createRange();
-				range.selectNodeContents(label);
-				window.getSelection()?.removeAllRanges();
-				window.getSelection()?.addRange(range);
-			}
-		};
-		const close = document.createElement("button");
-		close.textContent = "Close";
-		close.onclick = () => dialog.close();
-		header.append(copy, close);
-		const body = document.createElement("section");
-		body.textContent = "Loading from the session machine…";
-		dialog.append(header, body);
-		document.body.append(dialog);
-		let url = "";
-		let unmount;
-		dialog.onclose = () => {
-			unmount?.();
-			if (url) URL.revokeObjectURL(url);
-			dialog.remove();
-		};
-		dialog.showModal();
-		try {
-			if (!session) throw new Error("No session");
-			const data = await load(session, file.path);
-			if (!dialog.open) return;
-			const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
-			const ext = file.path.split(".").pop()?.toLowerCase();
-			const image = ext && [
-				"png",
-				"jpeg",
-				"jpg",
-				"gif",
-				"webp"
-			].includes(ext);
-			const type = image ? `image/${ext === "jpg" ? "jpeg" : ext}` : "application/octet-stream";
-			const blob = new Blob([bytes], { type });
-			url = URL.createObjectURL(blob);
-			const download = document.createElement("a");
-			download.download = basename$1(file.path);
-			download.href = url;
-			download.textContent = "Download";
-			if (navigator.canShare?.({ files: [new File([blob], download.download, { type })] })) {
-				const share = document.createElement("button");
-				share.textContent = "Save or share";
-				share.onclick = () => {
-					navigator.share({ files: [new File([blob], download.download, { type })] }).catch(() => {});
-				};
-				header.insertBefore(share, close);
-			} else header.insertBefore(download, close);
-			body.replaceChildren();
-			if (image) {
-				const img = document.createElement("img");
-				img.alt = download.download;
-				img.src = `data:${type};base64,${data}`;
-				img.onerror = () => {
-					body.textContent = "Unable to decode image.";
-				};
-				img.onload = () => options?.inlineImage?.(img.src);
-				body.append(img);
-			} else if (ext === "zip" || ext === "pdf") body.textContent = "Download this file to open it.";
-			else {
-				const text = new TextDecoder().decode(bytes);
-				if (ext === "csv" && !file.lines && renderCsv(text, body)) return;
-				const pre = document.createElement("pre");
-				if (ext === "txt" || ext === "md") pre.className = "preview-prose";
-				const [first, last = first] = (file.lines ?? "").split("-").map(Number);
-				unmount = options?.highlight?.(body, text, file.path, [first, last]);
-				if (unmount) return;
-				const lines = text.split("\n");
-				if (first > 0 && first <= lines.length) {
-					const mark = document.createElement("mark");
-					mark.textContent = lines.slice(first - 1, last).join("\n") || " ";
-					pre.append(lines.slice(0, first - 1).join("\n") + (first > 1 ? "\n" : ""), mark, "\n", lines.slice(last).join("\n"));
-					body.append(pre);
-					mark.scrollIntoView({
-						block: "center",
-						inline: "start"
-					});
-				} else {
-					pre.textContent = text;
-					body.append(pre);
-				}
-			}
-		} catch {
-			body.textContent = "Couldn’t open this file. Check that the machine is online and the file is in the project or ~/Drop. Preview limit is 512 KiB.";
-		}
-	}
-	function renderCsv(text, body) {
-		const table = document.createElement("table");
-		let row = table.insertRow();
-		let value = "";
-		let quoted = false;
-		let cells = 0;
-		for (let i = 0; i <= text.length; i++) {
-			const c = text[i] ?? "\n";
-			if (c === "\"") {
-				if (quoted && text[i + 1] === "\"") {
-					value += c;
-					i++;
-				} else quoted = !quoted;
-			} else if (!quoted && (c === "," || c === "\n")) {
-				if (++cells > 5e3) return false;
-				row.insertCell().textContent = value.replace(/\r$/, "");
-				value = "";
-				if (c === "\n") {
-					if (i + 1 >= text.length) break;
-					row = table.insertRow();
-				}
-			} else value += c;
-		}
-		if (quoted) return false;
-		body.append(table);
-		return true;
-	}
-	//#endregion
-	//#region src/embeds/ios-transcript/bridge.ts
-	function postToNative(message) {
-		try {
-			window.webkit.messageHandlers.longhouse.postMessage(message);
-		} catch {}
-	}
-	//#endregion
 	//#region src/embeds/ios-transcript/delegates.ts
 	var FALLBACK_MEDIA = "media";
 	var FALLBACK_ATTACHMENT = "attachment";
@@ -1742,35 +1584,20 @@ dialog.session-preview {
 		open.forEach((overlay) => overlay.remove());
 		return open.length > 0;
 	}
-	function nativePreview(sessionId, path) {
-		const request = crypto.randomUUID();
-		return new Promise((resolve, reject) => {
-			const timeout = setTimeout(() => {
-				window.removeEventListener(request, receive);
-				reject(/* @__PURE__ */ new Error("File unavailable"));
-			}, 15e3);
-			function receive(event) {
-				clearTimeout(timeout);
-				const data = event.detail;
-				if (typeof data === "string") resolve(data);
-				else reject(/* @__PURE__ */ new Error("File unavailable"));
-			}
-			window.addEventListener(request, receive, { once: true });
-			postToNative({
-				type: "previewFile",
-				sessionId,
-				path,
-				request
-			});
-		});
-	}
 	function clicked(event) {
 		const target = event.target;
 		if (!(target instanceof Element)) return;
 		const file = target.closest("button.file-ref");
 		if (file && event.isTrusted) {
 			event.preventDefault();
-			previewFile(file.title, document.body.dataset.previewSession ?? "", nativePreview);
+			const link = parseFileTarget(file.title);
+			const sessionId = document.body.dataset.previewSession;
+			if (link && sessionId) postToNative({
+				type: "previewFile",
+				sessionId,
+				path: link.path,
+				lines: link.lines
+			});
 			return;
 		}
 		if (target.closest(".image-lightbox")) {

@@ -187,6 +187,7 @@ class _MachineControlConnection:
 
 @dataclass
 class _PendingCommand:
+    command_type: str
     key: tuple[int, str]
     future: asyncio.Future[Mapping[str, Any]]
 
@@ -564,7 +565,7 @@ class MachineControlChannelRegistry:
                         future = pending.future
                         should_send = False
                     else:
-                        self._pending[command_id] = _PendingCommand(key=key, future=future)
+                        self._pending[command_id] = _PendingCommand(key=key, future=future, command_type=command_type)
                     websocket = connection.websocket
                     send_lock = connection.send_lock
                     break
@@ -617,6 +618,12 @@ class MachineControlChannelRegistry:
 
         try:
             message = await asyncio.wait_for(asyncio.shield(future), timeout=max(1, int(timeout_secs)))
+        except asyncio.CancelledError:
+            if command_type == "session.file_block":
+                async with self._lock:
+                    self._pending.pop(command_id, None)
+                future.cancel()
+            raise
         except TimeoutError:
             async with self._lock:
                 pending = self._pending.pop(command_id, None)
@@ -658,6 +665,8 @@ class MachineControlChannelRegistry:
                         command_id,
                     )
                     return False
+            if pending is not None and "block" in message and pending.command_type != "session.file_block":
+                return False
             if pending is not None:
                 self._pending.pop(command_id, None)
         if pending is None:

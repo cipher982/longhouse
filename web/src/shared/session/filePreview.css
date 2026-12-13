@@ -21,3 +21,9 @@ dialog.session-preview {
 .session-preview td { border:1px solid #544535; padding:6px 12px; white-space:pre; }
 .session-preview tr:first-child { color:#ecc482; font-weight:bold; }
 .session-preview section pre.preview-prose { white-space:pre-wrap; overflow-wrap:anywhere; }
+.session-preview header small { color:#c6b49b; font-weight:400; font-size:0.82em; white-space:nowrap; margin-left:8px; }
+.session-preview section iframe { display:block; width:100%; height:62dvh; border:0; background:white; }
+.session-preview:has(iframe) { width:96vw; max-width:1480px; }
+.session-preview section:has(iframe) { padding:0; }
+.session-preview section video, .session-preview section audio { display:block; margin:auto; max-width:100%; max-height:60dvh; }
+.session-preview .preview-save { display:block; margin:32px auto; width:fit-content; max-width:100%; overflow-wrap:anywhere; padding:12px 18px; border-radius:8px; color:#241609; background:#ecc482; }

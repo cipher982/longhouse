@@ -373,6 +373,10 @@ pub(super) async fn run_once(
     heartbeat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     heartbeat.tick().await;
     let mut next_heartbeat_due = Instant::now() + heartbeat_interval;
+    let transfers = preview::Transfers::default();
+    let (block_tx, mut block_rx) = mpsc::channel::<Message>(8);
+    // Each open file can have three block requests in flight (session_files.WINDOW).
+    let permits = Arc::new(tokio::sync::Semaphore::new(3 * preview::MAX_TRANSFERS));
     let (command_result_tx, mut command_result_rx) = mpsc::unbounded_channel::<(String, Value)>();
     let (live_preview_tx, mut live_preview_rx) =
         mpsc::channel::<String>(super::live_previews::LIVE_PREVIEW_QUEUE_CAPACITY);
@@ -488,6 +492,27 @@ pub(super) async fn run_once(
                     .await?;
                     continue;
                 }
+                if frame["command_type"]=="session.file_block" {
+                    transfers.expire();
+                    let Ok(permit)=permits.clone().try_acquire_owned() else {
+                        let error=command_error(&command_id,"busy","Transfer busy");
+                        send_control_message(&mut stream,Message::Text(error.to_string().into()),"busy",status).await?;
+                        continue;
+                    };
+                    let tx=block_tx.clone();
+                    let files=transfers.clone();
+                    let db=crate::state::db::resolve_db_path(config.db_path.as_deref());
+                    tokio::spawn(async move {
+                        let block=tokio::task::spawn_blocking(move || files.pull(&frame,&db.ok()?)).await.ok().flatten();
+                        let response=match block {
+                            Some(bytes)=>Message::Binary(bytes.into()),
+                            None=>Message::Text(command_error(&command_id,"unavailable","File unavailable").to_string().into()),
+                        };
+                        let _=tx.send(response).await;
+                        drop(permit);
+                    });
+                    continue;
+                }
                 if !command_requires_restart_fence(&frame) {
                     if let Some(result) = completed_commands.get(&command_id) {
                         send_control_message(
@@ -522,6 +547,9 @@ pub(super) async fn run_once(
                     }
                 });
             }
+            Some(block)=block_rx.recv()=>{
+                send_control_message(&mut stream,block,"file block",status).await?;
+            }
             Some((command_id, result)) = command_result_rx.recv() => {
                 in_flight_commands.remove(&command_id);
                 completed_commands.insert(command_id, result.clone());
@@ -555,6 +583,7 @@ pub(super) async fn run_once(
                 }
             }
             _ = heartbeat.tick() => {
+                transfers.expire();
                 if unconfirmed_serving_epoch.is_some() {
                     // The host never named its epoch on this socket, so the
                     // serving evidence cannot be matched to it: reconnect.

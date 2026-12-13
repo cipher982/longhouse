@@ -65,6 +65,7 @@ from zerg.services.machines_directory import recent_provider_order
 from zerg.services.machines_directory_stream import machines_directory_response
 from zerg.services.machines_directory_stream import stream_machines_directory
 from zerg.services.machines_summary import build_machines_summary
+from zerg.services.session_files import deliver
 from zerg.services.session_listing import SessionListingError
 from zerg.services.session_listing import resolve_search_days_back
 from zerg.services.session_resume import SessionResumeIntentResponse
@@ -735,39 +736,48 @@ def get_timeline_session(
     )
 
 
-@router.post("/sessions/{session_id}/preview-file")
+@router.get("/file-sandbox", response_class=Response)
+def file_sandbox() -> Response:
+    """An opaque origin with no shared cookies, fetch, frames, forms or external resources."""
+    # srcdoc in the main app would inherit its CSP. Give this empty frame its own
+    # policy instead. No file bytes or bearer credentials in a navigable URL.
+    return Response(
+        """<!doctype html><meta charset=utf-8><script>
+        addEventListener("message", function receive(e) {
+          if (e.source !== parent || typeof e.data !== "string") return;
+          removeEventListener("message", receive);
+          document.open();
+          document.write(e.data);
+          document.close();
+        });
+        </script>""",
+        media_type="text/html",
+        headers={
+            "Content-Security-Policy": (
+                "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                "img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'; "
+                "connect-src 'none'; frame-ancestors 'self'"
+            ),
+            "X-Frame-Options": "SAMEORIGIN",
+            "Referrer-Policy": "no-referrer",
+            "X-DNS-Prefetch-Control": "off",
+        },
+    )
+
+
+@router.post("/sessions/{session_id}/preview-file", response_class=Response, responses={200: {"content": {"application/octet-stream": {}}}})
 async def preview_session_file(
     session_id: UUID,
-    response: Response,
     path: str = Body(embed=True, min_length=1, max_length=4096),
     current_user=Depends(get_current_browser_caller),
-) -> dict[str, str]:
+) -> Response:
     """Read a bounded file on the recorded device, only for the signed-in viewer."""
     enforce_account_limit("session-file-preview", current_user, limit=60, window_seconds=60)
     owner_id = _browser_owner_id(current_user)
     session, _, _ = read_live_catalog_session(session_id, owner_id=owner_id, include_hidden=False)
     if not session or not session.device_id:
         raise HTTPException(404, "No source machine for this session")
-    command = await get_machine_control_channel_registry().send_command(
-        owner_id=owner_id,
-        device_id=session.device_id,
-        session_id=str(session_id),
-        command_type="session.preview_link",
-        payload={"path": path},
-        timeout_secs=10,
-    )
-    if not command.transport_ok:
-        logger.info("File preview unavailable owner=%s session=%s", owner_id, session_id)
-        raise HTTPException(503, "Source machine unavailable")
-    message = command.message or {}
-    result = message.get("result")
-    data = result.get("preview_base64") if isinstance(result, dict) else None
-    if not message.get("ok") or not isinstance(data, str) or len(data) > 4 * ((512 * 1024 + 2) // 3):
-        logger.info("File preview denied owner=%s session=%s", owner_id, session_id)
-        raise HTTPException(404, "File unavailable, restricted, or larger than 512 KiB")
-    logger.info("File preview served owner=%s session=%s", owner_id, session_id)
-    response.headers["Cache-Control"] = "private, no-store"
-    return {"data": data}
+    return await deliver(get_machine_control_channel_registry(), owner_id, session.device_id, session_id, path)
 
 
 @router.post("/sessions/{session_id}/resume-intent", response_model=SessionResumeIntentResponse)

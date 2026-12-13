@@ -1648,6 +1648,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/timeline/file-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * File Sandbox
+         * @description An opaque origin with no shared cookies, fetch, frames, forms or external resources.
+         */
+        get: operations["file_sandbox_timeline_file_sandbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/timeline/sessions/{session_id}/preview-file": {
         parameters: {
             query?: never;
@@ -13853,6 +13873,24 @@ export interface operations {
             };
         };
     };
+    file_sandbox_timeline_file_sandbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     preview_session_file_timeline_sessions__session_id__preview_file_post: {
         parameters: {
             query?: never;
@@ -13874,9 +13912,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/octet-stream": unknown;
                 };
             };
             /** @description Validation Error */

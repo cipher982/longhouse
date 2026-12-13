@@ -69,7 +69,8 @@ def build_csp(*, analytics_script_src: str | None = None, live_demo: bool = Fals
                     *analytics_hosts,
                 )
             ),
-            "frame-src https://accounts.google.com/gsi/",
+            "frame-src 'self' blob: https://accounts.google.com/gsi/",
+            "media-src 'self' blob:",
             "object-src 'none'",
             "base-uri 'self'",
             "form-action 'self'",
