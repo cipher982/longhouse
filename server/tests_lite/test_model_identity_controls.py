@@ -712,15 +712,15 @@ def test_machine_model_choices_never_borrows_unavailable_providers(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_catalogd_queued_turn_effort_isolation_and_config_update(tmp_path: Path):
+async def test_catalogd_queued_turn_effort_isolation_and_config_update():
     """Per-turn effort freezes on live_console_turns and PATCH config persists/clears authoritatively."""
     from datetime import timedelta
 
     from zerg.services.live_catalog_timeline import _selected_effort_from_thread
     from zerg.services.live_catalog_timeline import _selected_model_from_thread
 
-    root = tmp_path / "cat-effort"
-    root.mkdir()
+    root = Path("/tmp") / f"lhcd-eff-{uuid4().hex[:12]}"
+    root.mkdir(mode=0o700)
     database_path = root / "live.db"
     socket_path = root / "catalogd.sock"
     seed_engine = create_catalog_engine(database_path)
