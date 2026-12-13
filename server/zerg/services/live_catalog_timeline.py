@@ -100,19 +100,47 @@ def _thread_config_str(thread: Any, key: str) -> str | None:
     return value.strip() or None if isinstance(value, str) else None
 
 
-def _selected_model_from_thread(thread: Any) -> str | None:
-    """Return the configured model selected for future Console turns.
+def _thread_config_is_authoritative(thread: Any) -> bool:
+    """Return True when ``provider_config_json`` is at least as recent as the latest turn.
 
-    Prefer a non-empty `latest_turn_model` from the most recent Console turn on
-    this thread when present so pre-sticky-config turns (where the turn overrode
-    the model without rewriting `provider_config_json`) stay reconciled with the
-    header and next-turn dispatch.
+    Explicit config updates (``PATCH /config`` or modern Console turn enqueue)
+    stamp ``config_updated_at`` on the thread. Legacy pre-sticky-config threads
+    have ``config_updated_at = None``, so we still reconcile them from the
+    latest Console turn row.
     """
+    if thread is None:
+        return False
+    config_at = decode_catalog_datetime(
+        thread.get("config_updated_at") if isinstance(thread, Mapping) else getattr(thread, "config_updated_at", None)
+    )
+    if config_at is None:
+        return False
+    turn_at = decode_catalog_datetime(
+        thread.get("latest_turn_created_at") if isinstance(thread, Mapping) else getattr(thread, "latest_turn_created_at", None)
+    )
+    return turn_at is None or config_at >= turn_at
+
+
+def _selected_model_from_thread(thread: Any) -> str | None:
+    """Return the configured model selected for future Console turns."""
+    if _thread_config_is_authoritative(thread):
+        return _thread_config_str(thread, "model")
     if thread is not None:
         latest = thread.get("latest_turn_model") if isinstance(thread, Mapping) else getattr(thread, "latest_turn_model", None)
         if isinstance(latest, str) and latest.strip():
             return latest.strip()
     return _thread_config_str(thread, "model")
+
+
+def _selected_effort_from_thread(thread: Any) -> str | None:
+    """Return the configured reasoning effort selected for future Console turns."""
+    if _thread_config_is_authoritative(thread):
+        return _thread_config_str(thread, "effort")
+    if thread is not None:
+        latest = thread.get("latest_turn_effort") if isinstance(thread, Mapping) else getattr(thread, "latest_turn_effort", None)
+        if isinstance(latest, str) and latest.strip():
+            return latest.strip()
+    return _thread_config_str(thread, "effort")
 
 
 def _continued_from_session_id(catalog_facts: Mapping[str, Any]) -> str | None:
@@ -585,15 +613,14 @@ def _pending_response_from_catalog(
         permission_mode_source=session.permission_mode_source,
     )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
-    selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
-    selected_effort = _thread_config_str(_primary_thread_facts(catalog_facts), "effort")
+    primary_thread = _primary_thread_facts(catalog_facts)
+    selected_model = _selected_model_from_thread(primary_thread)
+    selected_effort = _selected_effort_from_thread(primary_thread)
     norm_provider_facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
     hud = project_session_hud(
         norm_provider_facts,
         catalog_facts.get("runtime_meta"),
         delegation=session_state.delegation,
-        fallback_model=selected_model,
-        fallback_effort=selected_effort,
         base_hud={"provider": session.provider},
     )
     execution_lifetime = readiness.execution_lifetime
@@ -635,7 +662,7 @@ def _pending_response_from_catalog(
             "confidence": canonical_aliases["confidence"],
             "summary": session.summary,
             "selected_model": selected_model,
-            "selected_effort": _thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
+            "selected_effort": selected_effort,
             "last_turn": project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
             "recap": project_recap(norm_provider_facts) if norm_provider_facts else None,
             "goal": project_goal(norm_provider_facts) if norm_provider_facts else None,
@@ -764,15 +791,14 @@ def _response_from_catalog(
     )
     canonical_aliases = _canonical_runtime_aliases(session_state=session_state, runtime_display=runtime_display)
     title, title_state, title_source = _title_projection(session, card, catalog_facts=catalog_facts)
-    selected_model = _selected_model_from_thread(_primary_thread_facts(catalog_facts))
-    selected_effort = _thread_config_str(_primary_thread_facts(catalog_facts), "effort")
+    primary_thread = _primary_thread_facts(catalog_facts)
+    selected_model = _selected_model_from_thread(primary_thread)
+    selected_effort = _selected_effort_from_thread(primary_thread)
     norm_provider_facts = provider_facts_from_rows(catalog_facts.get("provider_facts"))
     hud = project_session_hud(
         norm_provider_facts,
         catalog_facts.get("runtime_meta"),
         delegation=session_state.delegation,
-        fallback_model=selected_model,
-        fallback_effort=selected_effort,
         base_hud={"provider": session.provider},
     )
     lineage = _continuation_lineage(catalog_facts)
@@ -825,7 +851,7 @@ def _response_from_catalog(
         thread_root_session_id=root_sid,
         thread_head_session_id=head_sid,
         selected_model=selected_model,
-        selected_effort=_thread_config_str(_primary_thread_facts(catalog_facts), "effort"),
+        selected_effort=selected_effort,
         last_turn=project_last_turn(norm_provider_facts, {}) if norm_provider_facts else None,
         recap=project_recap(norm_provider_facts) if norm_provider_facts else None,
         goal=project_goal(norm_provider_facts) if norm_provider_facts else None,

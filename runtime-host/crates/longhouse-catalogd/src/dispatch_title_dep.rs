@@ -1,8 +1,6 @@
 //! RPC handlers for title dependency circuit breaker, tenant funnel facts, and machine models.
 
-use longhouse_catalog_core::validation::{
-    is_bounded_nonempty_str, require_exact_keys, strict_i64,
-};
+use longhouse_catalog_core::validation::{is_bounded_nonempty_str, require_exact_keys, strict_i64};
 use longhouse_catalog_core::writer_policy::WriterLane;
 use longhouse_core::catalog_rpc::{CatalogRpcRequest, CatalogRpcResponse};
 use serde_json::{Map, Value};
@@ -13,7 +11,9 @@ use crate::dispatch_writer::{
     map_read_err, map_writer_err, parse_dt, require_uuid_val as require_uuid, WriterContext,
 };
 
-fn parse_dep_identity(params: &Map<String, Value>) -> Result<(String, String, String, String), String> {
+fn parse_dep_identity(
+    params: &Map<String, Value>,
+) -> Result<(String, String, String, String), String> {
     let provider = is_bounded_nonempty_str(&params["provider"], 64)
         .ok_or_else(|| "provider must be a bounded non-empty string".to_string())?
         .to_string();
@@ -52,9 +52,6 @@ pub async fn try_dispatch_title_dep_request(
         }
         "tenant.funnel.facts.read.v2" => {
             handle_tenant_funnel_facts(ctx, request, deadline_mono_ns).await
-        }
-        "machine.models.list.v2" => {
-            handle_list_machine_models(ctx, request, deadline_mono_ns).await
         }
         _ => return None,
     };
@@ -395,11 +392,16 @@ async fn handle_health(
     deadline_mono_ns: Option<u128>,
 ) -> CatalogRpcResponse {
     let id = request.id.clone();
-    if let Err(e) = require_exact_keys(&request.params, &[], "title dependency health takes no parameters") {
+    if let Err(e) = require_exact_keys(
+        &request.params,
+        &[],
+        "title dependency health takes no parameters",
+    ) {
         return error_response(id, "invalid_request", e.message, false, None);
     }
     let res = tokio::task::spawn_blocking(move || {
-        ctx.read_store.read_storage_title_dependency_health(deadline_mono_ns)
+        ctx.read_store
+            .read_storage_title_dependency_health(deadline_mono_ns)
     })
     .await;
     match res {
@@ -432,10 +434,7 @@ async fn handle_tenant_funnel_facts(
             None,
         );
     };
-    if owner_s.is_empty()
-        || owner_s.len() > 18
-        || !owner_s.bytes().all(|b| b.is_ascii_digit())
-    {
+    if owner_s.is_empty() || owner_s.len() > 18 || !owner_s.bytes().all(|b| b.is_ascii_digit()) {
         return error_response(
             id,
             "invalid_request",
@@ -447,77 +446,8 @@ async fn handle_tenant_funnel_facts(
     let owner_id = owner_s.to_string();
 
     let res = tokio::task::spawn_blocking(move || {
-        ctx.read_store.read_tenant_funnel_facts(&owner_id, deadline_mono_ns)
-    })
-    .await;
-    match res {
-        Ok(Ok(val)) => ok_response(id, val),
-        Ok(Err(err)) => map_read_err(id, err),
-        Err(err) => error_response(id, "internal", err.to_string(), false, None),
-    }
-}
-
-async fn handle_list_machine_models(
-    ctx: Arc<WriterContext>,
-    request: &CatalogRpcRequest,
-    deadline_mono_ns: Option<u128>,
-) -> CatalogRpcResponse {
-    let id = request.id.clone();
-    let params = match require_exact_keys(
-        &request.params,
-        &["device_id", "limit", "owner_id"],
-        "machine.models.list.v2 has invalid parameters",
-    ) {
-        Ok(p) => p,
-        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
-    };
-    let owner_id = match strict_i64(&params["owner_id"]) {
-        Some(v) if v > 0 => v,
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "owner_id must be a positive integer",
-                false,
-                None,
-            );
-        }
-    };
-    let Some(dev_s) = params["device_id"].as_str() else {
-        return error_response(
-            id,
-            "invalid_request",
-            "device_id must contain 1 to 255 characters",
-            false,
-            None,
-        );
-    };
-    if dev_s.is_empty() || dev_s.len() > 255 {
-        return error_response(
-            id,
-            "invalid_request",
-            "device_id must contain 1 to 255 characters",
-            false,
-            None,
-        );
-    }
-    let device_id = dev_s.to_string();
-    let limit = match strict_i64(&params["limit"]) {
-        Some(v) if (1..=50).contains(&v) => v as usize,
-        _ => {
-            return error_response(
-                id,
-                "invalid_request",
-                "limit must be an integer from 1 through 50",
-                false,
-                None,
-            );
-        }
-    };
-
-    let res = tokio::task::spawn_blocking(move || {
         ctx.read_store
-            .list_machine_models(owner_id, &device_id, limit, deadline_mono_ns)
+            .read_tenant_funnel_facts(&owner_id, deadline_mono_ns)
     })
     .await;
     match res {

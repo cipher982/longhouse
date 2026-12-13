@@ -1614,6 +1614,23 @@ export interface paths {
         patch: operations["patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch"];
         trace?: never;
     };
+    "/api/timeline/sessions/{session_id}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Timeline Session Config */
+        patch: operations["patch_timeline_session_config_timeline_sessions__session_id__config_patch"];
+        trace?: never;
+    };
     "/api/timeline/sessions/{session_id}": {
         parameters: {
             query?: never;
@@ -2318,6 +2335,26 @@ export interface paths {
          * @description Update user-owned session preferences (done, read_through, hidden, notification_muted).
          */
         patch: operations["patch_session_preferences_agents_sessions__session_id__preferences_patch"];
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Session Config
+         * @description Persist next-turn model and/or reasoning effort selection on a session.
+         */
+        patch: operations["patch_session_config_agents_sessions__session_id__config_patch"];
         trace?: never;
     };
     "/api/agents/sessions/{session_id}": {
@@ -7114,6 +7151,28 @@ export interface components {
             source_position: number;
             /** At */
             at: string;
+        };
+        /** SessionConfigResponse */
+        SessionConfigResponse: {
+            /** Session Id */
+            session_id: string;
+            /** Selected Model */
+            selected_model?: string | null;
+            /** Selected Effort */
+            selected_effort?: string | null;
+        };
+        /** SessionConfigUpdateRequest */
+        SessionConfigUpdateRequest: {
+            /**
+             * Model
+             * @description Selected model id for future Console turns, or null to return to the provider CLI default.
+             */
+            model?: string | null;
+            /**
+             * Effort
+             * @description Selected reasoning effort for future Console turns, or null to return to the provider CLI default.
+             */
+            effort?: string | null;
         };
         /** SessionContinuationCreateRequest */
         SessionContinuationCreateRequest: {
@@ -13698,6 +13757,41 @@ export interface operations {
             };
         };
     };
+    patch_timeline_session_config_timeline_sessions__session_id__config_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_timeline_session_timeline_sessions__session_id__get: {
         parameters: {
             query?: never;
@@ -15003,6 +15097,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SessionPreferencesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_session_config_agents_sessions__session_id__config_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionConfigResponse"];
                 };
             };
             /** @description Validation Error */

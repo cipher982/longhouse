@@ -390,7 +390,13 @@ fn sealed_turn_pending_facts(
         let rows = stmt
             .query_map(
                 params![session_id, source_epoch, base_position, max_end],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
             )
             .map_err(StoreError::from)?;
         for row in rows {
@@ -435,13 +441,23 @@ fn sealed_turn_pending_facts(
 }
 
 fn is_interim_task_notification(item: &Map<String, Value>) -> bool {
-    item.get("interim").and_then(|v| v.as_bool()).unwrap_or(false)
+    item.get("interim")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 fn item_live_anchor(item: &Map<String, Value>) -> Option<DateTime<Utc>> {
     let mut best: Option<DateTime<Utc>> = None;
-    for key in ["last_live_observed_at", "registered_at", "first_observed_at"] {
-        if let Some(dt) = item.get(key).and_then(|v| v.as_str()).and_then(parse_sqlite_utc) {
+    for key in [
+        "last_live_observed_at",
+        "registered_at",
+        "first_observed_at",
+    ] {
+        if let Some(dt) = item
+            .get(key)
+            .and_then(|v| v.as_str())
+            .and_then(parse_sqlite_utc)
+        {
             best = Some(best.map_or(dt, |b| b.max(dt)));
         }
     }
@@ -461,7 +477,9 @@ fn delegation_active_summary(items: &[Value]) -> (usize, BTreeMap<String, usize>
     let mut count = 0usize;
     let mut kinds = BTreeMap::new();
     for item in items {
-        let Some(obj) = item.as_object() else { continue };
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
         if obj.get("internal").and_then(|v| v.as_bool()) == Some(true) {
             continue;
         }
@@ -475,7 +493,11 @@ fn delegation_active_summary(items: &[Value]) -> (usize, BTreeMap<String, usize>
             continue;
         }
         count += 1;
-        if let Some(kind) = obj.get("kind").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(kind) = obj
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             *kinds.entry(kind.to_string()).or_insert(0) += 1;
         }
     }
@@ -488,7 +510,11 @@ fn merge_recent_delegation_items(prior: &[Value], retired: &[Value]) -> Option<V
     for group in [retired, prior] {
         for raw in group.iter().rev() {
             let Some(obj) = raw.as_object() else { continue };
-            let Some(id) = obj.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            let Some(id) = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
                 continue;
             };
             if seen.insert(id.to_string()) {
@@ -510,7 +536,9 @@ fn materialize_delegation_scalars(clips: &Map<String, Value>) -> (i64, Option<St
     let mut max_count = 0i64;
     let mut max_valid: Option<DateTime<Utc>> = None;
     for clip in clips.values() {
-        let Some(obj) = clip.as_object() else { continue };
+        let Some(obj) = clip.as_object() else {
+            continue;
+        };
         let c = obj.get("count").and_then(|v| v.as_i64()).unwrap_or(0);
         if c > max_count {
             max_count = c;
@@ -543,7 +571,11 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
             continue;
         }
         let mut candidates: Vec<&Map<String, Value>> = vec![&fact.payload];
-        if let Some(extra) = fact.payload.get("additional_items").and_then(|v| v.as_array()) {
+        if let Some(extra) = fact
+            .payload
+            .get("additional_items")
+            .and_then(|v| v.as_array())
+        {
             for item in extra {
                 if let Some(obj) = item.as_object() {
                     candidates.push(obj);
@@ -609,7 +641,11 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
     let received_iso = format_python_utc_iso(now);
     let source_names: Vec<String> = clips_map.keys().cloned().collect();
     for source_name in source_names {
-        let Some(prior_obj) = clips_map.get(&source_name).and_then(|v| v.as_object()).cloned() else {
+        let Some(prior_obj) = clips_map
+            .get(&source_name)
+            .and_then(|v| v.as_object())
+            .cloned()
+        else {
             continue;
         };
         let Some(prior_items) = prior_obj.get("items").and_then(|v| v.as_array()) else {
@@ -623,7 +659,9 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
         let mut matched_ats: Vec<DateTime<Utc>> = Vec::new();
 
         for raw in prior_items {
-            let Some(item_obj) = raw.as_object() else { continue };
+            let Some(item_obj) = raw.as_object() else {
+                continue;
+            };
             let hit = item_obj
                 .get("id")
                 .and_then(|v| v.as_str())
@@ -650,7 +688,11 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
             matched_ats.push(*notif_at);
             let desc = opt_str(item_obj, "description")
                 .map(|s| s.chars().take(512).collect::<String>())
-                .or_else(|| summary.as_ref().map(|s| s.chars().take(512).collect::<String>()));
+                .or_else(|| {
+                    summary
+                        .as_ref()
+                        .map(|s| s.chars().take(512).collect::<String>())
+                });
             let ended_iso = format_python_utc_iso(*notif_at);
             let first_obs = item_obj
                 .get("first_observed_at")
@@ -658,10 +700,22 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
                 .filter(|v| !v.is_null())
                 .unwrap_or_else(|| Value::String(ended_iso.clone()));
             let mut rec = Map::new();
-            rec.insert("id".to_string(), item_obj.get("id").cloned().unwrap_or(Value::Null));
-            rec.insert("kind".to_string(), item_obj.get("kind").cloned().unwrap_or(Value::Null));
-            rec.insert("status".to_string(), Value::String((*norm_status).to_string()));
-            rec.insert("description".to_string(), desc.map(Value::String).unwrap_or(Value::Null));
+            rec.insert(
+                "id".to_string(),
+                item_obj.get("id").cloned().unwrap_or(Value::Null),
+            );
+            rec.insert(
+                "kind".to_string(),
+                item_obj.get("kind").cloned().unwrap_or(Value::Null),
+            );
+            rec.insert(
+                "status".to_string(),
+                Value::String((*norm_status).to_string()),
+            );
+            rec.insert(
+                "description".to_string(),
+                desc.map(Value::String).unwrap_or(Value::Null),
+            );
             rec.insert("first_observed_at".to_string(), first_obs);
             rec.insert("ended_at".to_string(), Value::String(ended_iso));
             for k in ["internal", "tool_name", "label", "source_kind"] {
@@ -733,8 +787,14 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
             "recent_items".to_string(),
             recent_items.map(Value::Array).unwrap_or(Value::Null),
         );
-        next_value.insert("observed_at".to_string(), Value::String(format_python_utc_iso(next_observed)));
-        next_value.insert("valid_until".to_string(), Value::String(format_python_utc_iso(next_valid)));
+        next_value.insert(
+            "observed_at".to_string(),
+            Value::String(format_python_utc_iso(next_observed)),
+        );
+        next_value.insert(
+            "valid_until".to_string(),
+            Value::String(format_python_utc_iso(next_valid)),
+        );
 
         let canonical = canonical_json_compact(&Value::Object(next_value.clone()));
         if canonical.len() > MAX_DELEGATION_VALUE_JSON_BYTES {
@@ -744,7 +804,10 @@ pub(crate) fn reconcile_delegation_from_task_notifications(
         hasher.update(canonical.as_bytes());
         let evidence_hash = format!("{:x}", hasher.finalize());
 
-        next_value.insert("received_at".to_string(), Value::String(received_iso.clone()));
+        next_value.insert(
+            "received_at".to_string(),
+            Value::String(received_iso.clone()),
+        );
         next_value.insert("evidence_hash".to_string(), Value::String(evidence_hash));
         clips_map.insert(source_name, Value::Object(next_value));
         writes += 1;
@@ -1003,7 +1066,14 @@ pub(crate) fn create_live_launch_catalog_shell(
             "INSERT OR IGNORE INTO live_session_runs \
              (id, thread_id, provider, host_id, cwd, launch_origin, started_at) \
              VALUES (?1, ?2, ?3, ?4, ?5, 'longhouse_spawned', ?6)",
-            params![rid, args.thread_id, args.provider, args.device_id, args.cwd, started_str],
+            params![
+                rid,
+                args.thread_id,
+                args.provider,
+                args.device_id,
+                args.cwd,
+                started_str
+            ],
         )
         .map_err(StoreError::from)?;
     }
@@ -1071,7 +1141,12 @@ pub(crate) fn attach_live_catalog_control_for_launch(
         .query_row(
             "SELECT primary_thread_id, cwd FROM live_session_catalog WHERE session_id = ?1",
             params![args.session_id],
-            |r| Ok((r.get::<_, Option<String>>(0)?.unwrap_or_default(), r.get(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    r.get(1)?,
+                ))
+            },
         )
         .map_err(StoreError::from)?;
     if thread_id.is_empty() {
@@ -1262,7 +1337,8 @@ fn enqueue_managed_local_launch_outbox(
     launch_payload: &Value,
     started_at: DateTime<Utc>,
 ) -> Result<(), StoreError> {
-    let prune_cutoff = format_sqlite_naive_utc(Utc::now() - Duration::days(LAUNCH_RECEIPT_RETENTION_DAYS));
+    let prune_cutoff =
+        format_sqlite_naive_utc(Utc::now() - Duration::days(LAUNCH_RECEIPT_RETENTION_DAYS));
     conn.execute(
         "DELETE FROM live_archive_outbox \
          WHERE kind = ?1 AND drained_at IS NOT NULL AND drained_at < ?2",
@@ -1324,7 +1400,11 @@ impl CatalogWriteStore {
             if v.is_null() {
                 None
             } else {
-                Some(v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()))
+                Some(
+                    v.as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| v.to_string()),
+                )
             }
         });
         let requested_model = opt_str(data, "model").map(str::to_string);
@@ -1668,6 +1748,10 @@ impl CatalogWriteStore {
             if let Some(ref m) = requested_model {
                 child_pcfg.insert("model".to_string(), Value::String(m.clone()));
             }
+            let child_effort = child_pcfg
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_string);
             let child_pcfg_json = canonical_json_compact(&Value::Object(child_pcfg.clone()));
 
             let mut shell = Map::new();
@@ -1750,9 +1834,9 @@ impl CatalogWriteStore {
             conn.execute(
                 "INSERT INTO live_console_turns ( \
                     id, session_id, thread_id, receipt_id, run_id, state, provider, device_id, cwd, \
-                    model, resume_provider_thread_id, fork_from_provider_thread_id, \
+                    model, effort, resume_provider_thread_id, fork_from_provider_thread_id, \
                     fork_from_session_id, provider_prompt_prefix, created_at, updated_at \
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, NULL, ?10, ?11, ?12, ?13, ?13)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, ?10, NULL, ?11, ?12, ?13, ?14, ?14)",
                 params![
                     turn_id,
                     child_session_id,
@@ -1763,6 +1847,7 @@ impl CatalogWriteStore {
                     target_device_id,
                     target_cwd,
                     requested_model,
+                    child_effort,
                     fork_provider_tid,
                     fork_sid,
                     provider_prompt_prefix,
@@ -1800,6 +1885,7 @@ impl CatalogWriteStore {
                 device_id: Some(target_device_id.to_string()),
                 cwd: Some(target_cwd.to_string()),
                 model: requested_model.clone(),
+                effort: child_effort,
                 origin: None,
                 wake_id: None,
                 invocation_id: None,

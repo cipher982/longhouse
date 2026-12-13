@@ -6342,4 +6342,92 @@ describe("SessionChat composer status", () => {
     await waitFor(() => expect(sentPaths).toHaveLength(1));
     expect(sentPaths[0].path).toBe("/sessions/sess-ask-mode-relocate/continuations");
   });
+
+  it("persists mid-session model and effort changes via PATCH /config and syncs remote SSE updates", async () => {
+    const configPatches: Array<{ path: string; body: Record<string, unknown> }> = [];
+    requestMock.mockImplementation((path: string, init?: RequestInit) => {
+      if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
+      if (String(path).endsWith("/machines/workbench/models")) {
+        return Promise.resolve({
+          device_id: "workbench",
+          providers: [
+            {
+              provider: "claude",
+              multi_provider: false,
+              default: null,
+              default_efforts: ["low", "medium", "high", "xhigh", "max"],
+              default_effort: null,
+              models: [
+                {
+                  source: "machine",
+                  device_id: "workbench",
+                  last_used_at: null,
+                  model: "opus",
+                  label: "opus",
+                  efforts: ["low", "medium", "high", "xhigh", "max"],
+                  default_effort: null,
+                },
+                {
+                  source: "machine",
+                  device_id: "workbench",
+                  last_used_at: null,
+                  model: "sonnet",
+                  label: "sonnet",
+                  efforts: ["low", "medium", "high", "xhigh", "max"],
+                  default_effort: null,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (String(path).endsWith("/config") && init?.method === "PATCH") {
+        const parsed = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        configPatches.push({ path: String(path), body: parsed });
+        return Promise.resolve({
+          session_id: "sess-config-sync",
+          selected_model: (parsed.model as string | null) ?? "opus",
+          selected_effort: (parsed.effort as string | null) ?? null,
+        });
+      }
+      return Promise.reject(new Error(`Unexpected request: ${path}`));
+    });
+
+    const user = userEvent.setup();
+    const baseSession = makeSession({
+      id: "sess-config-sync",
+      device_id: "workbench",
+      provider: "claude",
+      selected_model: "opus",
+      selected_effort: "high",
+      session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
+    });
+    const view = renderSessionChat({
+      chatMode: "managed_local",
+      session: baseSession,
+    });
+
+    const effortChip = (await screen.findByTestId("session-effort")) as HTMLDetailsElement;
+    await user.click(effortChip.querySelector("summary")!);
+    await user.click(within(effortChip).getByRole("button", { name: /^low/ }));
+
+    await waitFor(() => expect(configPatches).toHaveLength(1));
+    expect(configPatches[0].path).toBe("/timeline/sessions/sess-config-sync/config");
+    expect(configPatches[0].body).toEqual({ effort: "low" });
+
+    // Once persisted, another device changing model+effort via SSE updates this tab cleanly.
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <SessionChat
+          chatMode="managed_local"
+          session={{ ...baseSession, selected_model: "sonnet", selected_effort: "xhigh" }}
+          onOutboxChange={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("session-model-select")).toHaveTextContent("sonnet");
+      expect(screen.getByTestId("session-effort")).toHaveTextContent("xhigh");
+    });
+  });
 });

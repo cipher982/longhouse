@@ -281,6 +281,11 @@ export function SessionContextPane({
                 }
               />
             ) : null}
+            {session.usage_latest?.model &&
+            session.selected_model &&
+            session.selected_model.trim().toLowerCase() !== session.usage_latest.model.trim().toLowerCase() ? (
+              <MetaRow label="Next turn" value={session.selected_model} />
+            ) : null}
             {session.usage_latest?.upstream_provider ? (
               <MetaRow label="Provider route" value={session.usage_latest.upstream_provider} />
             ) : null}

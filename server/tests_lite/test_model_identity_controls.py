@@ -9,8 +9,8 @@ from uuid import uuid4
 
 import pytest
 from sqlalchemy.orm import Session
-from tests_lite.live_catalog_harness import RustCatalogDaemon
 
+from tests_lite.live_catalog_harness import RustCatalogDaemon
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
@@ -399,8 +399,6 @@ def test_openrouter_nested_model_and_claude_bedrock_vertex_routes():
 
 
 def test_machine_models_preserves_effort_only_default_and_clamps_efforts():
-    from types import SimpleNamespace
-
     from zerg.services.machine_models import _provider_models
 
     class _FakeRegistry:
@@ -559,3 +557,353 @@ async def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_a
             for path in root.iterdir():
                 path.unlink(missing_ok=True)
             root.rmdir()
+
+
+def test_model_capabilities_contract_in_sync_across_python_web_rust():
+    """Verify config/model-capabilities.json matches Python, Web TS, Rust catalogd, and Rust engine."""
+    import json
+    import re
+
+    from zerg.services.model_identity import HARNESS_DEFAULT_EFFORT
+    from zerg.services.model_identity import HARNESS_EFFORT_LEVELS
+    from zerg.services.model_identity import MULTI_UPSTREAM_HARNESSES
+    from zerg.services.model_identity import VARIANT_EFFORT_HARNESSES
+    from zerg.services.model_identity import VARIANT_EFFORT_LEVELS_BY_HARNESS
+
+    repo_root = Path(__file__).resolve().parents[2]
+    contract = json.loads((repo_root / "config" / "model-capabilities.json").read_text(encoding="utf-8"))
+    harnesses = contract["harnesses"]
+
+    # Python matches contract
+    assert MULTI_UPSTREAM_HARNESSES == {k for k, v in harnesses.items() if v.get("multi_upstream") is True}
+    assert VARIANT_EFFORT_HARNESSES == {k for k, v in harnesses.items() if v.get("effort_mode") == "variant"}
+    for name, spec in harnesses.items():
+        if spec.get("effort_mode") == "variant":
+            assert list(VARIANT_EFFORT_LEVELS_BY_HARNESS[name]) == spec["variant_efforts"]
+        elif spec.get("efforts"):
+            assert list(HARNESS_EFFORT_LEVELS[name]) == spec["efforts"]
+        if spec.get("default_effort") is None:
+            assert name not in HARNESS_DEFAULT_EFFORT
+        else:
+            assert HARNESS_DEFAULT_EFFORT[name] == spec["default_effort"]
+
+    # Web TS matches contract
+    ts_src = (repo_root / "web" / "src" / "shared" / "lib" / "consoleEffort.ts").read_text(encoding="utf-8")
+    levels_body = re.search(r"CONSOLE_EFFORT_LEVELS[^=]*=\s*\{(?P<body>.*?)\};", ts_src, re.DOTALL)
+    assert levels_body is not None
+    ts_levels = {prov: json.loads(arr) for prov, arr in re.findall(r"(\w+)\s*:\s*(\[[^\]]+\])", levels_body.group("body"))}
+    for prov, levels in ts_levels.items():
+        assert levels == harnesses[prov]["efforts"]
+
+    # Rust catalogd validate_console_effort matches contract
+    rs_turns = (repo_root / "runtime-host" / "crates" / "longhouse-catalogd" / "src" / "store_console_turns.rs").read_text(encoding="utf-8")
+    fn_match = re.search(r"fn validate_console_effort.*?^\}", rs_turns, re.DOTALL | re.MULTILINE)
+    assert fn_match is not None
+    for prov, raw_arr in re.findall(r'"(\w+)"\s*=>\s*Some\(&(\[[^\]]+\])\)', fn_match.group(0)):
+        assert json.loads(raw_arr) == harnesses[prov]["efforts"]
+
+    # Rust engine provider_models effort constants match contract
+    rs_engine = (repo_root / "engine" / "src" / "provider_models.rs").read_text(encoding="utf-8")
+    for const_name, harness_key in (("CLAUDE_EFFORTS", "claude"), ("OMP_EFFORTS", "omp"), ("PI_EFFORTS", "pi")):
+        const_match = re.search(rf"const {const_name}:[^=]*=\s*&\[(?P<body>.*?)\];", rs_engine, re.DOTALL)
+        assert const_match is not None
+        vals = re.findall(r'"([^"]+)"', const_match.group("body"))
+        assert vals == harnesses[harness_key]["efforts"]
+
+
+def test_usage_latest_ignores_subagent_provider_bleed_and_hud_keeps_observed_separate():
+    from datetime import timedelta
+
+    from zerg.services.session_provider_facts import project_session_hud
+
+    t0 = datetime(2026, 12, 13, 10, 0, 0, tzinfo=UTC)
+    facts = [
+        {
+            "kind": "step.usage",
+            "at": t0,
+            "source_position": 1,
+            "payload": {
+                "provider": "claude",
+                "model": "claude-opus-5-5",
+                "context_tokens": 25_000,
+                "output_tokens": 400,
+            },
+        },
+        {
+            "kind": "step.usage",
+            "at": t0 + timedelta(seconds=5),
+            "source_position": 2,
+            "payload": {
+                "provider": "codex",
+                "model": "gpt-6.2-sol",
+                "effort": "xhigh",
+                "context_tokens": 9_000,
+                "output_tokens": 120,
+            },
+        },
+    ]
+    latest = usage_latest(facts, provider="claude")
+    assert latest is not None
+    assert latest["model"] == "claude-opus-5-5"
+    assert latest["effort"] is None
+
+    # project_session_hud keeps usage_latest strictly observed (no effort fabricated).
+    hud = project_session_hud(
+        facts,
+        None,
+        base_hud={"provider": "claude"},
+    )
+    assert hud["usage_latest"]["model"] == "claude-opus-5-5"
+    assert hud["usage_latest"]["effort"] is None
+
+
+def test_machine_model_choices_never_borrows_unavailable_providers(monkeypatch):
+    from zerg.services.machine_control_channel import MachineControlConnectionInfo
+    from zerg.services.machine_models import machine_model_choices
+
+    now = datetime.now(UTC)
+    other = MachineControlConnectionInfo(
+        owner_id=1,
+        device_id="laptop",
+        machine_name="laptop",
+        engine_build="test",
+        supports=frozenset({"claude.turn_start", "cursor.turn_start", "codex.turn_start"}),
+        provider_readiness={"claude": {"state": "ready"}, "cursor": {"state": "ready"}, "codex": {"state": "ready"}},
+        connected_at=now,
+        last_seen_at=now,
+        provider_models={
+            "claude": {"default": None, "models": [{"model": "opus", "label": "opus"}]},
+            "cursor": {"default": None, "models": [{"model": "gpt-5.3-codex-high", "label": "gpt-5.3-codex-high"}]},
+            "codex": {"default": None, "models": [{"model": "gpt-6.2-sol", "label": "GPT-6.2-Sol"}]},
+        },
+    )
+    target = MachineControlConnectionInfo(
+        owner_id=1,
+        device_id="workbench",
+        machine_name="workbench",
+        engine_build="test",
+        supports=frozenset({"claude.turn_start", "codex.turn_start"}),
+        provider_readiness={"claude": {"state": "ready"}, "cursor": {"state": "cli_missing"}},
+        connected_at=now,
+        last_seen_at=now,
+        provider_models={
+            "claude": {"default": None, "models": [{"model": "opus", "label": "opus"}]},
+        },
+    )
+
+    class _Registry:
+        def info(self, *, owner_id: int, device_id: str):
+            return target if device_id == "workbench" else other
+
+        def list_for_owner(self, *, owner_id: int):
+            return [target, other]
+
+        def provider_models(self, *, owner_id: int, device_id: str, provider: str):
+            info = self.info(owner_id=owner_id, device_id=device_id)
+            return info.provider_models.get(provider)
+
+    monkeypatch.setattr("zerg.services.machine_models.machine_model_history", lambda **_: {"providers": {}})
+    resp = machine_model_choices(_Registry(), owner_id=1, device_id="workbench", limit=12)
+    providers = {entry.provider for entry in resp.providers}
+    assert "claude" in providers
+    assert "codex" in providers
+    assert "cursor" not in providers
+
+
+@pytest.mark.asyncio
+async def test_catalogd_queued_turn_effort_isolation_and_config_update(tmp_path: Path):
+    """Per-turn effort freezes on live_console_turns and PATCH config persists/clears authoritatively."""
+    from datetime import timedelta
+
+    from zerg.services.live_catalog_timeline import _selected_effort_from_thread
+    from zerg.services.live_catalog_timeline import _selected_model_from_thread
+
+    root = tmp_path / "cat-effort"
+    root.mkdir()
+    database_path = root / "live.db"
+    socket_path = root / "catalogd.sock"
+    seed_engine = create_catalog_engine(database_path)
+    initialize_catalog_schema(seed_engine)
+    now = datetime.now(UTC)
+    session_id = str(uuid4())
+    thread_id = str(uuid4())
+    agy_session_id = str(uuid4())
+    agy_thread_id = str(uuid4())
+    try:
+        with Session(seed_engine) as db:
+            db.add(LiveUser(id=1, email="owner@example.com", role="USER", is_active=True, created_at=now))
+            db.commit()
+    finally:
+        seed_engine.dispose()
+
+    daemon = RustCatalogDaemon(database_path=database_path, socket_path=socket_path)
+    await daemon.start()
+    client = CatalogClient(socket_path)
+    try:
+        for sid, tid, prov in ((session_id, thread_id, "claude"), (agy_session_id, agy_thread_id, "antigravity")):
+            await client.call(
+                "session.console.create.v2",
+                {
+                    "session": {
+                        "session_id": sid,
+                        "thread_id": tid,
+                        "owner_id": 1,
+                        "provider": prov,
+                        "device_id": "workbench",
+                        "cwd": "/tmp/repo",
+                        "started_at": now.isoformat(),
+                    }
+                },
+            )
+
+        # 1. Enqueue turn 1 at high (starting), turn 2 at low (queued), turn 3 at None (queued).
+        t1 = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "turn 1",
+                    "client_request_id": "req-1",
+                    "model": "opus",
+                    "effort": "high",
+                    "created_at": now.isoformat(),
+                }
+            },
+        )
+        assert t1["turn"]["state"] == "starting"
+        assert t1["turn"]["provider_config"]["effort"] == "high"
+
+        t2 = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "turn 2",
+                    "client_request_id": "req-2",
+                    "model": "sonnet",
+                    "effort": "low",
+                    "created_at": (now + timedelta(seconds=1)).isoformat(),
+                }
+            },
+        )
+        assert t2["turn"]["state"] == "queued"
+        assert t2["turn"]["provider_config"]["effort"] == "low"
+
+        t3 = await client.call(
+            "session.console.turn.enqueue.v2",
+            {
+                "turn": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "message": "turn 3",
+                    "client_request_id": "req-3",
+                    "effort": None,
+                    "created_at": (now + timedelta(seconds=2)).isoformat(),
+                }
+            },
+        )
+        assert t3["turn"]["state"] == "queued"
+        assert "effort" not in t3["turn"]["provider_config"]
+
+        # Settle turn 1 -> turn 2 claims its own frozen effort ("low") despite turn 3 clearing thread config!
+        s1 = await client.call(
+            "session.console.turn.update.v2",
+            {
+                "turn": {
+                    "owner_id": 1,
+                    "session_id": session_id,
+                    "thread_id": thread_id,
+                    "provider": "claude",
+                    "run_id": t1["turn"]["run_id"],
+                    "device_id": "workbench",
+                    "state": "completed",
+                    "updated_at": (now + timedelta(seconds=3)).isoformat(),
+                }
+            },
+        )
+        assert s1["next_turn"]["turn_id"] == t2["turn"]["turn_id"]
+        assert s1["next_turn"]["provider_config"]["model"] == "sonnet"
+        assert s1["next_turn"]["provider_config"]["effort"] == "low"
+
+        # Settle turn 2 -> turn 3 claims with NO effort (CLI default)!
+        s2 = await client.call(
+            "session.console.turn.update.v2",
+            {
+                "turn": {
+                    "owner_id": 1,
+                    "session_id": session_id,
+                    "thread_id": thread_id,
+                    "provider": "claude",
+                    "run_id": s1["next_turn"]["run_id"],
+                    "device_id": "workbench",
+                    "state": "completed",
+                    "updated_at": (now + timedelta(seconds=4)).isoformat(),
+                }
+            },
+        )
+        assert s2["next_turn"]["turn_id"] == t3["turn"]["turn_id"]
+        assert "effort" not in s2["next_turn"]["provider_config"]
+
+        # 2. session.console.config.update.v2 persists model+effort without a send, and can clear to None.
+        cfg1 = await client.call(
+            "session.console.config.update.v2",
+            {
+                "config": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "model": "haiku",
+                    "effort": "xhigh",
+                    "updated_at": (now + timedelta(seconds=5)).isoformat(),
+                }
+            },
+        )
+        assert cfg1["found"] is True
+        assert cfg1["selected_model"] == "haiku"
+        assert cfg1["selected_effort"] == "xhigh"
+
+        snap1 = await client.call("session.read.v2", {"session_id": session_id, "owner_id": 1})
+        pt1 = snap1["facts"]["primary_thread"]
+        assert _selected_model_from_thread(pt1) == "haiku"
+        assert _selected_effort_from_thread(pt1) == "xhigh"
+
+        # Clear model and effort back to Default -> authoritative over older turn rows!
+        cfg2 = await client.call(
+            "session.console.config.update.v2",
+            {
+                "config": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "model": None,
+                    "effort": None,
+                    "updated_at": (now + timedelta(seconds=6)).isoformat(),
+                }
+            },
+        )
+        assert cfg2["selected_model"] is None
+        assert cfg2["selected_effort"] is None
+        snap2 = await client.call("session.read.v2", {"session_id": session_id, "owner_id": 1})
+        pt2 = snap2["facts"]["primary_thread"]
+        assert _selected_model_from_thread(pt2) is None
+        assert _selected_effort_from_thread(pt2) is None
+
+        # 3. Variant harness rejects orthogonal effort via config update.
+        bad_agy = await client.call(
+            "session.console.config.update.v2",
+            {
+                "config": {
+                    "session_id": agy_session_id,
+                    "owner_id": 1,
+                    "effort": "high",
+                    "updated_at": (now + timedelta(seconds=7)).isoformat(),
+                }
+            },
+        )
+        assert bad_agy.get("invalid_effort")
+    finally:
+        await client.close()
+        await daemon.close()
+        for path in root.iterdir():
+            path.unlink(missing_ok=True)
+        root.rmdir()

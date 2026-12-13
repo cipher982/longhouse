@@ -7,63 +7,121 @@ reasoning tier is encoded inside the model id (Cursor, Antigravity).
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from typing import Iterable
 from typing import Mapping
 
+
+def _load_model_capabilities() -> dict[str, Any]:
+    """Load the canonical harness capabilities contract from config/model-capabilities.json."""
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        candidate = parent / "config" / "model-capabilities.json"
+        if candidate.is_file():
+            return json.loads(candidate.read_text(encoding="utf-8"))
+    # Fallback when packaged without the repo-root config/ directory.
+    return {
+        "version": 1,
+        "canonical_effort_order": ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"],
+        "harnesses": {
+            "claude": {
+                "multi_upstream": False,
+                "effort_mode": "orthogonal",
+                "efforts": ["low", "medium", "high", "xhigh", "max"],
+                "default_effort": None,
+                "default_route": "anthropic",
+                "visible_non_default_routes": ["bedrock", "vertex"],
+            },
+            "codex": {
+                "multi_upstream": False,
+                "effort_mode": "orthogonal",
+                "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+                "default_effort": None,
+                "default_route": "openai",
+            },
+            "omp": {
+                "multi_upstream": True,
+                "effort_mode": "orthogonal",
+                "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+                "default_effort": None,
+            },
+            "pi": {
+                "multi_upstream": True,
+                "effort_mode": "orthogonal",
+                "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                "default_effort": None,
+            },
+            "opencode": {
+                "multi_upstream": True,
+                "effort_mode": "per_model",
+                "efforts": ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+                "default_effort": None,
+            },
+            "antigravity": {
+                "multi_upstream": False,
+                "effort_mode": "variant",
+                "variant_efforts": ["low", "medium", "high", "xhigh"],
+                "efforts": [],
+                "default_effort": None,
+            },
+            "cursor": {
+                "multi_upstream": False,
+                "effort_mode": "variant",
+                "variant_efforts": ["low", "medium", "high", "xhigh"],
+                "efforts": [],
+                "default_effort": None,
+            },
+        },
+    }
+
+
+MODEL_CAPABILITIES: dict[str, Any] = _load_model_capabilities()
+_HARNESS_SPECS: dict[str, dict[str, Any]] = dict(MODEL_CAPABILITIES.get("harnesses") or {})
+
 # Harnesses that route across multiple upstream LLM/billing providers
 # (e.g. cursor, amazon-bedrock, google, openrouter). Here (upstream_provider, model)
 # is the identity of a model and the route is always surfaced in UI.
-MULTI_UPSTREAM_HARNESSES: frozenset[str] = frozenset({"omp", "pi", "opencode"})
+MULTI_UPSTREAM_HARNESSES: frozenset[str] = frozenset(name for name, spec in _HARNESS_SPECS.items() if spec.get("multi_upstream") is True)
 
 # Harnesses where effort is encoded in the model id rather than an orthogonal flag.
-VARIANT_EFFORT_HARNESSES: frozenset[str] = frozenset({"antigravity", "cursor"})
+VARIANT_EFFORT_HARNESSES: frozenset[str] = frozenset(name for name, spec in _HARNESS_SPECS.items() if spec.get("effort_mode") == "variant")
 
 # Per-harness suffix vocabulary for variant-encoded models. Intentionally narrow
 # so distinct models like `gpt-5.1-codex-max` or `claude-4.5-sonnet-thinking`
 # are never false-split into bogus effort tiers.
 VARIANT_EFFORT_LEVELS_BY_HARNESS: dict[str, tuple[str, ...]] = {
-    "antigravity": ("low", "medium", "high", "xhigh"),
-    "cursor": ("low", "medium", "high", "xhigh"),
+    name: tuple(spec.get("variant_efforts") or ()) for name, spec in _HARNESS_SPECS.items() if spec.get("effort_mode") == "variant"
 }
 
 # Canonical ordering of reasoning effort tiers across all harnesses.
-CANONICAL_EFFORT_ORDER: tuple[str, ...] = (
-    "off",
-    "none",
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    "xhigh",
-    "max",
-    "ultra",
-    "auto",
-)
+CANONICAL_EFFORT_ORDER: tuple[str, ...] = tuple(MODEL_CAPABILITIES.get("canonical_effort_order") or ())
 _EFFORT_RANK: dict[str, int] = {level: idx for idx, level in enumerate(CANONICAL_EFFORT_ORDER)}
 _KNOWN_EFFORTS: frozenset[str] = frozenset(CANONICAL_EFFORT_ORDER)
 
 # Orthogonal Console effort levels per harness (used when a machine catalog does
 # not supply per-model levels, and for server-side launch/turn validation).
 HARNESS_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {
-    "claude": ("low", "medium", "high", "xhigh", "max"),
-    "codex": ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
-    "omp": ("off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"),
-    "pi": ("off", "minimal", "low", "medium", "high", "xhigh", "max"),
-    "opencode": ("off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"),
+    name: tuple(spec.get("efforts") or ())
+    for name, spec in _HARNESS_SPECS.items()
+    if spec.get("effort_mode") in {"orthogonal", "per_model"} and spec.get("efforts")
 }
 
-# Only Claude applies a Longhouse-chosen default effort; Codex, OMP, Pi, and
-# OpenCode preserve their own config default unless the user picks one.
+# All harnesses preserve their own CLI config default unless the user picks one.
 HARNESS_DEFAULT_EFFORT: dict[str, str] = {
-    "claude": "high",
+    name: str(spec["default_effort"])
+    for name, spec in _HARNESS_SPECS.items()
+    if isinstance(spec.get("default_effort"), str) and spec["default_effort"].strip()
 }
 
 # Harnesses whose effort control is opt-in per model (only models reporting
 # configured variants/efforts expose an effort selector).
-PER_MODEL_EFFORT_HARNESSES: frozenset[str] = frozenset({"opencode"})
+PER_MODEL_EFFORT_HARNESSES: frozenset[str] = frozenset(
+    name for name, spec in _HARNESS_SPECS.items() if spec.get("effort_mode") == "per_model"
+)
 
 _ROUTE_ALIASES: dict[str, str] = {
     "amazon-bedrock": "bedrock",
@@ -168,8 +226,9 @@ def visible_route_for_harness(harness: str | None, route: str | None) -> str | N
     """Return the route badge to show in UI, suppressing noise on single-provider harnesses.
 
     - Multi-provider harnesses (omp, pi, opencode): always show the route when known.
-    - Claude: show only non-default routes (bedrock, vertex), never redundant anthropic.
-    - Single-provider harnesses (codex, cursor, antigravity): omit route.
+    - Claude: show non-default routes (bedrock, vertex), never redundant anthropic.
+    - Codex: show non-default routes (azure, ollama, openrouter, etc.), never redundant openai.
+    - Single-provider harnesses (cursor, antigravity): omit route.
     """
     canonical = normalize_route_name(route)
     if not canonical:
@@ -177,8 +236,13 @@ def visible_route_for_harness(harness: str | None, route: str | None) -> str | N
     h = (harness or "").strip().lower()
     if h in MULTI_UPSTREAM_HARNESSES:
         return canonical
-    if h == "claude" and canonical in {"bedrock", "vertex"}:
-        return canonical
+    spec = _HARNESS_SPECS.get(h) or {}
+    visible_explicit = spec.get("visible_non_default_routes")
+    if isinstance(visible_explicit, list):
+        return canonical if canonical in visible_explicit else None
+    default_route = spec.get("default_route")
+    if isinstance(default_route, str) and default_route.strip():
+        return None if canonical == normalize_route_name(default_route) else canonical
     return None
 
 

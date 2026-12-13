@@ -15,7 +15,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::store::{CatalogReadStore, StoreError};
-use crate::store_inputs::{console_turn_state_is_fresh, console_turns_with_reporting_run, TurnBrief};
+use crate::store_inputs::{
+    console_turn_state_is_fresh, console_turns_with_reporting_run, TurnBrief,
+};
 use crate::writer_runtime::CatalogWriteStore;
 
 fn enc_opt_ts(raw: Option<String>) -> Value {
@@ -64,6 +66,7 @@ pub(crate) struct ConsoleTurnRow {
     pub device_id: Option<String>,
     pub cwd: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub origin: Option<String>,
     pub wake_id: Option<String>,
     pub invocation_id: Option<String>,
@@ -79,7 +82,7 @@ pub(crate) struct ConsoleTurnRow {
 
 pub(crate) const CONSOLE_TURN_COLS: &str = "\
     id, session_id, thread_id, run_id, receipt_id, state, report_id, attachments_json, \
-    provider, device_id, cwd, model, origin, wake_id, invocation_id, \
+    provider, device_id, cwd, model, effort, origin, wake_id, invocation_id, \
     resume_provider_thread_id, fork_from_provider_thread_id, fork_from_session_id, \
     provider_prompt_prefix, error, created_at, updated_at, terminal_at";
 
@@ -97,17 +100,18 @@ pub(crate) fn console_turn_from_row(row: &Row<'_>) -> rusqlite::Result<ConsoleTu
         device_id: row.get(9)?,
         cwd: row.get(10)?,
         model: row.get(11)?,
-        origin: row.get(12)?,
-        wake_id: row.get(13)?,
-        invocation_id: row.get(14)?,
-        resume_provider_thread_id: row.get(15)?,
-        fork_from_provider_thread_id: row.get(16)?,
-        fork_from_session_id: row.get(17)?,
-        provider_prompt_prefix: row.get(18)?,
-        error: row.get(19)?,
-        created_at: row.get(20)?,
-        updated_at: row.get(21)?,
-        terminal_at: row.get(22)?,
+        effort: row.get(12)?,
+        origin: row.get(13)?,
+        wake_id: row.get(14)?,
+        invocation_id: row.get(15)?,
+        resume_provider_thread_id: row.get(16)?,
+        fork_from_provider_thread_id: row.get(17)?,
+        fork_from_session_id: row.get(18)?,
+        provider_prompt_prefix: row.get(19)?,
+        error: row.get(20)?,
+        created_at: row.get(21)?,
+        updated_at: row.get(22)?,
+        terminal_at: row.get(23)?,
     })
 }
 
@@ -126,9 +130,13 @@ pub(crate) fn live_console_turn_dto(
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     config.remove("model");
+    config.remove("effort");
     config.remove("permission_mode");
     if let Some(ref m) = turn.model {
         config.insert("model".to_string(), Value::String(m.clone()));
+    }
+    if let Some(ref e) = turn.effort {
+        config.insert("effort".to_string(), Value::String(e.clone()));
     }
     let attachments = turn
         .attachments_json
@@ -243,7 +251,10 @@ impl CatalogReadStore {
                         )
                         .map_err(StoreError::from)?;
                     let rows: Vec<WorkspaceSessionFacts> = stmt
-                        .query_map(params![device_id, since_ts, page_fetch, offset], ws_facts_from_row)
+                        .query_map(
+                            params![device_id, since_ts, page_fetch, offset],
+                            ws_facts_from_row,
+                        )
                         .map_err(StoreError::from)?
                         .collect::<Result<Vec<_>, _>>()
                         .map_err(StoreError::from)?;

@@ -1131,6 +1131,39 @@ struct LonghouseAPI: Sendable {
         try await updateSessionPreferences(id: id, done: done, doneThrough: doneThrough)
     }
 
+    /// Persist next-turn model and/or reasoning effort selection on a session.
+    func updateSessionConfig(
+        id: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionConfigUpdateResponse {
+        var request = URLRequest(url: baseURL.appendingPathComponent("/api/timeline/sessions/\(id)/config"))
+        request.httpMethod = "PATCH"
+        request.addValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.addValue("application/json", forHTTPHeaderField: "Accept")
+        var body: [String: Any] = [:]
+        if includeModel {
+            let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            body["model"] = trimmed.isEmpty ? NSNull() : trimmed
+        }
+        if includeEffort {
+            let trimmed = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            body["effort"] = trimmed.isEmpty ? NSNull() : trimmed
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, httpResponse) = try await data(for: request)
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            if let structured = Self.parseStructuredError(statusCode: httpResponse.statusCode, data: data) {
+                throw structured
+            }
+            throw LonghouseAPIError.from(statusCode: httpResponse.statusCode)
+        }
+        return try JSONDecoder().decode(SessionConfigUpdateResponse.self, from: data)
+    }
+
     func interruptConsoleTurn(id: String) async throws {
         var request = URLRequest(
             url: baseURL.appendingPathComponent("/api/sessions/\(id)/turns/current/interrupt")

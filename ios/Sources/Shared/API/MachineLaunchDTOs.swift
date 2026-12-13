@@ -488,7 +488,7 @@ public struct MachineModelsResponse: Codable, Sendable, Hashable {
             if let harnessDefault = defaultEffort, row.efforts.isEmpty || row.efforts.contains(harnessDefault) {
                 return harnessDefault
             }
-            return row.efforts.first
+            return nil
         }
         let trimmed = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let normalized = explicitEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

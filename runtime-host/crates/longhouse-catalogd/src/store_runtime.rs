@@ -1280,12 +1280,23 @@ fn enqueue_console_wake_turn(
         ],
     )
     .map_err(StoreError::from)?;
+    let wake_effort: Option<String> = conn
+        .query_row(
+            "SELECT provider_config_json FROM live_session_threads WHERE id = ?1 LIMIT 1",
+            [tid],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(StoreError::from)?
+        .flatten()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("effort").and_then(Value::as_str).map(str::to_string));
     let resume_id = Some(provider_thread_id.to_string());
     conn.execute(
         "INSERT INTO live_console_turns \
-         (id, session_id, thread_id, run_id, receipt_id, provider, device_id, cwd, model, \
+         (id, session_id, thread_id, run_id, receipt_id, provider, device_id, cwd, model, effort, \
           origin, state, resume_provider_thread_id, wake_id, invocation_id, created_at, updated_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'wake', ?10, ?11, ?12, ?13, ?14, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'wake', ?11, ?12, ?13, ?14, ?15, ?15)",
         params![
             turn_id,
             sid,
@@ -1296,6 +1307,7 @@ fn enqueue_console_wake_turn(
             device_id,
             cwd,
             None::<String>,
+            wake_effort,
             turn_state,
             resume_id,
             wake_id,

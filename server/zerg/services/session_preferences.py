@@ -23,6 +23,59 @@ class SessionPreferences:
     read_through_rejected: bool = False
 
 
+@dataclass(frozen=True)
+class SessionConfigUpdateResult:
+    found: bool
+    selected_model: str | None = None
+    selected_effort: str | None = None
+    commit_seq: str | None = None
+    unavailable: str | None = None
+    invalid_effort: str | None = None
+
+
+async def update_session_config(
+    session_id: UUID | str,
+    *,
+    owner_id: int,
+    has_model: bool = False,
+    model: str | None = None,
+    has_effort: bool = False,
+    effort: str | None = None,
+) -> SessionConfigUpdateResult:
+    """Persist next-turn model/effort selection on a session's primary thread."""
+    from zerg.services.catalogd_supervisor import get_catalogd_client
+
+    catalogd = get_catalogd_client()
+    if catalogd is None:
+        raise RuntimeError("Live session catalog is unavailable")
+    payload: dict[str, object] = {
+        "session_id": str(session_id),
+        "owner_id": int(owner_id),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if has_model:
+        payload["model"] = model
+    if has_effort:
+        payload["effort"] = effort
+    result = await catalogd.call(
+        "session.console.config.update.v2",
+        {"config": payload},
+        timeout_seconds=1.0,
+    )
+    if result.get("found") is not True:
+        return SessionConfigUpdateResult(found=False)
+    if isinstance(result.get("unavailable"), str):
+        return SessionConfigUpdateResult(found=True, unavailable=str(result["unavailable"]))
+    if isinstance(result.get("invalid_effort"), str):
+        return SessionConfigUpdateResult(found=True, invalid_effort=str(result["invalid_effort"]))
+    return SessionConfigUpdateResult(
+        found=True,
+        selected_model=result.get("selected_model") if isinstance(result.get("selected_model"), str) else None,
+        selected_effort=result.get("selected_effort") if isinstance(result.get("selected_effort"), str) else None,
+        commit_seq=str(result["commit_seq"]) if result.get("commit_seq") is not None else None,
+    )
+
+
 def load_session_preferences(
     session_id: UUID | str,
     *,

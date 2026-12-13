@@ -705,8 +705,6 @@ def _workspace_envelope(
         facts,
         None,
         delegation=getattr(getattr(session, "session_state", None), "delegation", None),
-        fallback_model=session_json["selected_model"],
-        fallback_effort=session_json["selected_effort"],
         base_hud=session_json,
     )
     session_json["usage_latest"] = hud["usage_latest"]
@@ -1897,8 +1895,6 @@ def _stitched_workspace_envelope(
         facts,
         None,
         delegation=getattr(getattr(session, "session_state", None), "delegation", None),
-        fallback_model=session_json["selected_model"],
-        fallback_effort=session_json["selected_effort"],
         base_hud=session_json,
     )
     session_json["usage_latest"] = hud["usage_latest"]

@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "canonical_effort_order": [
+    "off",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "ultra",
+    "auto"
+  ],
+  "harnesses": {
+    "claude": {
+      "multi_upstream": false,
+      "effort_mode": "orthogonal",
+      "efforts": ["low", "medium", "high", "xhigh", "max"],
+      "default_effort": null,
+      "default_route": "anthropic",
+      "visible_non_default_routes": ["bedrock", "vertex"]
+    },
+    "codex": {
+      "multi_upstream": false,
+      "effort_mode": "orthogonal",
+      "efforts": ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+      "default_effort": null,
+      "default_route": "openai"
+    },
+    "omp": {
+      "multi_upstream": true,
+      "effort_mode": "orthogonal",
+      "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+      "default_effort": null
+    },
+    "pi": {
+      "multi_upstream": true,
+      "effort_mode": "orthogonal",
+      "efforts": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+      "default_effort": null
+    },
+    "opencode": {
+      "multi_upstream": true,
+      "effort_mode": "per_model",
+      "efforts": ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+      "default_effort": null
+    },
+    "antigravity": {
+      "multi_upstream": false,
+      "effort_mode": "variant",
+      "variant_efforts": ["low", "medium", "high", "xhigh"],
+      "efforts": [],
+      "default_effort": null
+    },
+    "cursor": {
+      "multi_upstream": false,
+      "effort_mode": "variant",
+      "variant_efforts": ["low", "medium", "high", "xhigh"],
+      "efforts": [],
+      "default_effort": null
+    }
+  }
+}

@@ -16,9 +16,11 @@ import {
   type ReactNode,
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type {
-  AgentSession,
-  SessionContinuationTarget,
+import {
+  updateSessionConfig,
+  type AgentSession,
+  type SessionConfigUpdate,
+  type SessionContinuationTarget,
 } from "@/shared/api/agents";
 import type {
   ManagedLaunchSuggestion,
@@ -204,21 +206,108 @@ export function SessionChat({
     sessionId: session.id,
     explicit: false,
   });
+  const [continuationModelResetToMachine, setContinuationModelResetToMachine] =
+    useState<string | null>(null);
+  const pendingConfigPatchRef = useRef<SessionConfigUpdate | null>(null);
+  const configPersistSeqRef = useRef(0);
+  const canPersistConfigRef = useRef(false);
+  const sessionIdRef = useRef(session.id);
+  sessionIdRef.current = session.id;
+  const sessionSelectedEffortRef = useRef(session.selected_effort ?? null);
+  sessionSelectedEffortRef.current = session.selected_effort ?? null;
+
+  const scheduleConfigPersist = useCallback(
+    (patch: SessionConfigUpdate) => {
+      if (!canPersistConfigRef.current) return;
+      const merged: SessionConfigUpdate = {
+        ...(pendingConfigPatchRef.current ?? {}),
+        ...patch,
+      };
+      const isFirstInTick = pendingConfigPatchRef.current === null;
+      pendingConfigPatchRef.current = merged;
+      if (!isFirstInTick) return;
+      const targetSessionId = session.id;
+      queueMicrotask(() => {
+        const toSend = pendingConfigPatchRef.current;
+        pendingConfigPatchRef.current = null;
+        if (!toSend || sessionIdRef.current !== targetSessionId) return;
+        // Avoid sending redundant effort=null on variant harnesses when nothing was pinned.
+        const payload: SessionConfigUpdate = { ...toSend };
+        if (
+          "effort" in payload &&
+          payload.effort === null &&
+          sessionSelectedEffortRef.current == null &&
+          "model" in payload
+        ) {
+          delete payload.effort;
+        }
+        if (!("model" in payload) && !("effort" in payload)) return;
+        const seq = ++configPersistSeqRef.current;
+        void updateSessionConfig(targetSessionId, payload)
+          .then((saved) => {
+            if (
+              seq !== configPersistSeqRef.current ||
+              sessionIdRef.current !== targetSessionId
+            ) {
+              return;
+            }
+            if ("model" in payload) {
+              selectedModelChoiceRef.current = {
+                sessionId: targetSessionId,
+                explicit: false,
+              };
+              setSelectedModelExplicit(false);
+            }
+            if ("effort" in payload) {
+              selectedEffortChoiceRef.current = {
+                sessionId: targetSessionId,
+                explicit: false,
+              };
+              setSelectedEffortExplicit(false);
+            }
+            queryClient.setQueriesData(
+              { queryKey: ["agent-session-workspace", targetSessionId] },
+              (old: unknown) => {
+                if (!old || typeof old !== "object") return old;
+                const record = old as { session?: Record<string, unknown> };
+                if (!record.session || typeof record.session !== "object") return old;
+                return {
+                  ...record,
+                  session: {
+                    ...record.session,
+                    selected_model: saved.selected_model,
+                    selected_effort: saved.selected_effort,
+                  },
+                };
+              },
+            );
+          })
+          .catch(() => {
+            // Keep explicit=true so the next send still carries the chosen model/effort.
+          });
+      });
+    },
+    [queryClient, session.id],
+  );
+
   const handleSelectedModelChange = useCallback(
     (model: string) => {
       selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedModelExplicit(true);
       setSelectedModel(model);
+      setContinuationModelResetToMachine(null);
+      scheduleConfigPersist({ model: model.trim() || null });
     },
-    [session.id],
+    [scheduleConfigPersist, session.id],
   );
   const handleSelectedEffortChange = useCallback(
     (effort: string | null) => {
       selectedEffortChoiceRef.current = { sessionId: session.id, explicit: true };
       setSelectedEffortExplicit(true);
       setSelectedEffort(effort);
+      scheduleConfigPersist({ effort: effort?.trim().toLowerCase() || null });
     },
-    [session.id],
+    [scheduleConfigPersist, session.id],
   );
   const resetModelToSession = useCallback(() => {
     selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
@@ -229,12 +318,18 @@ export function SessionChat({
     setSelectedEffort(
       session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null,
     );
+    setContinuationModelResetToMachine(null);
   }, [session.id, session.selected_model, session.selected_effort, session.usage_latest?.effort]);
-  const clearModelForContinuation = useCallback(() => {
-    selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
-    setSelectedModelExplicit(true);
-    setSelectedModel("");
-  }, [session.id]);
+  const clearModelForContinuation = useCallback(
+    (targetMachineName: string) => {
+      const hadModel = selectedModel.trim() !== "";
+      selectedModelChoiceRef.current = { sessionId: session.id, explicit: true };
+      setSelectedModelExplicit(true);
+      setSelectedModel("");
+      setContinuationModelResetToMachine(hadModel ? targetMachineName : null);
+    },
+    [selectedModel, session.id],
+  );
 
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement>(null);
@@ -248,6 +343,8 @@ export function SessionChat({
   useEffect(() => {
     setPendingApprovalConfirm(false);
     setApprovalConfirmedForSession(false);
+    setContinuationModelResetToMachine(null);
+    pendingConfigPatchRef.current = null;
   }, [session.id]);
 
   useEffect(() => {
@@ -290,6 +387,7 @@ export function SessionChat({
     executeContinuationSend,
   } = useContinuationTarget({
     sessionId: session.id,
+    provider: session.provider,
     continuationTargets,
     composerTextareaRef,
     draft,
@@ -435,6 +533,11 @@ export function SessionChat({
     );
     if (result.kind === "local-persistence-failed") {
       setDraft(message);
+    } else if (result.kind === "accepted") {
+      selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedModelExplicit(false);
+      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedEffortExplicit(false);
     }
   }, [
     composerAttachments,
@@ -445,6 +548,7 @@ export function SessionChat({
     isSendBlocked,
     isSubmitting,
     primaryIntent,
+    session.id,
     setDraft,
     setMachinePopoverOpen,
   ]);
@@ -594,7 +698,14 @@ export function SessionChat({
         setEditingPendingId(null);
       },
     });
-    if (result.kind === "local-persistence-failed") setDraft(message);
+    if (result.kind === "local-persistence-failed") {
+      setDraft(message);
+    } else if (result.kind === "accepted") {
+      selectedModelChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedModelExplicit(false);
+      selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
+      setSelectedEffortExplicit(false);
+    }
   }, [
     composerAttachments,
     draft,
@@ -604,6 +715,7 @@ export function SessionChat({
     isRelocatedTarget,
     canFollowUpNow,
     handleManagedLocalSend,
+    session.id,
     setDraft,
   ]);
 
@@ -677,6 +789,8 @@ export function SessionChat({
     isRelocatedTarget ||
     (session.session_state.control.actions.send_input.state !== "available" &&
       session.session_state.control.actions.start_turn?.state === "available");
+  canPersistConfigRef.current =
+    isManagedLocal && !isRelocatedTarget && targetHonorsModelOverride;
   const hasComposerToolbar =
     targetHonorsModelOverride || otherAvailableTargets.length > 0;
   // Offer another model only when the provider said the model was the
@@ -831,6 +945,7 @@ export function SessionChat({
                 isSessionExecuting={isSessionExecuting}
                 activeMachineName={activeMachineName}
                 relocatedTargetUnavailableReason={relocatedTargetUnavailableReason}
+                modelResetToMachine={continuationModelResetToMachine}
                 hasAttachments={composerAttachments.attachments.length > 0}
                 onOpenPopover={() => {
                   void queryClient.invalidateQueries({

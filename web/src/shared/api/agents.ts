@@ -1578,11 +1578,32 @@ export async function fetchRecallContext(
 // Session preferences (done, read, hidden, notifications)
 // ---------------------------------------------------------------------------
 
+export interface SessionConfigUpdate {
+  model?: string | null;
+  effort?: string | null;
+}
+
+export interface SessionConfigResponse {
+  session_id: string;
+  selected_model: string | null;
+  selected_effort: string | null;
+}
+
 export async function updateSessionPreferences(
   sessionId: string,
   body: SessionPreferencesUpdate,
 ): Promise<SessionPreferencesResponse> {
   return request(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/preferences`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function updateSessionConfig(
+  sessionId: string,
+  body: SessionConfigUpdate,
+): Promise<SessionConfigResponse> {
+  return request(`${TIMELINE_SESSIONS_PREFIX}/${sessionId}/config`, {
     method: "PATCH",
     body: JSON.stringify(body),
   });

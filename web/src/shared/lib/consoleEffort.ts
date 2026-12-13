@@ -9,11 +9,8 @@ export const CONSOLE_EFFORT_LEVELS: Readonly<Record<string, readonly string[]>> 
   pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
 };
 
-// Only Claude applies a Longhouse-chosen default effort; Codex, OMP, Pi, and
-// OpenCode preserve their own CLI config default unless the user picks one.
-export const CONSOLE_EFFORT_DEFAULT: Readonly<Record<string, string>> = {
-  claude: "high",
-};
+// All harnesses preserve their own CLI config default unless the user picks one.
+export const CONSOLE_EFFORT_DEFAULT: Readonly<Record<string, string>> = {};
 
 const LAST_EFFORT_KEY = "longhouse:launch:effort";
 const MODEL_EFFORT_KEY = "longhouse:model:effort:v1";
@@ -89,6 +86,21 @@ export function rememberModelEffort(provider: string, model: string, effort: str
   try {
     const stored = JSON.parse(window.localStorage.getItem(MODEL_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
     window.localStorage.setItem(MODEL_EFFORT_KEY, JSON.stringify({ ...stored, [key]: cleanEffort }));
+  } catch {
+    // Storage is a convenience.
+  }
+}
+
+export function clearModelEffort(provider: string, model: string): void {
+  const cleanModel = model.trim().toLowerCase();
+  if (!cleanModel) return;
+  const key = `${provider.toLowerCase()}::${cleanModel}`;
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(MODEL_EFFORT_KEY) ?? "{}") as Record<string, unknown>;
+    if (!(key in stored)) return;
+    const next = { ...stored };
+    delete next[key];
+    window.localStorage.setItem(MODEL_EFFORT_KEY, JSON.stringify(next));
   } catch {
     // Storage is a convenience.
   }

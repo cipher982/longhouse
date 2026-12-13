@@ -106,8 +106,7 @@ export async function sendManagedLocalInput(
       : selectedModel.trim() || null;
   const includeModel =
     Object.prototype.hasOwnProperty.call(options, "model") ||
-    selectedModelExplicit ||
-    Boolean(model);
+    selectedModelExplicit;
   const effort =
     Object.prototype.hasOwnProperty.call(options, "effort")
       ? options.effort

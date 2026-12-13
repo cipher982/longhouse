@@ -364,6 +364,11 @@ class LiveSessionThread(LiveBase):
     device_id = Column(String(255), nullable=True, index=True)
     cwd = Column(Text, nullable=True)
     provider_config_json = Column(Text, nullable=True)
+    # Timestamp of the latest explicit Console config write (PATCH /config or
+    # Console turn enqueue). Distinguishes authoritative thread config from
+    # pre-fix legacy threads where turns updated model without rewriting
+    # provider_config_json. Nullable so it auto-adds at startup.
+    config_updated_at = Column(DateTime(timezone=True), nullable=True)
     parent_thread_id = Column(String(36), nullable=True, index=True)
     # The parent thread's session, denormalized beside the thread edge it
     # belongs to. The served timeline needs the parent *session* to render a
@@ -821,10 +826,12 @@ class LiveConsoleTurn(LiveBase):
     provider = Column(String(64), nullable=False)
     device_id = Column(String(255), nullable=False)
     cwd = Column(Text, nullable=False)
-    # The model this turn runs with, resolved at enqueue and frozen thereafter.
-    # Turn-affecting state lives on the row because FIFO replay, reconnect
-    # dispatch and ambiguous-command retry rebuild the payload from it.
+    # The model and reasoning effort this turn runs with, resolved at enqueue
+    # and frozen thereafter. Turn-affecting state lives on the row because FIFO
+    # replay, reconnect dispatch and ambiguous-command retry rebuild the payload
+    # from it without letting later queued turns or config changes retarget it.
     model = Column(String(255), nullable=True)
+    effort = Column(String(32), nullable=True)
     resume_provider_thread_id = Column(String(1024), nullable=True)
     # Set on a branch's first turn only, and never alongside a resume. The two
     # mean opposite things to the adapter -- resume continues a thread, fork

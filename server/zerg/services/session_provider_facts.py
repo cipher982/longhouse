@@ -567,6 +567,7 @@ def checklist(
 
 def usage_latest(facts: list[dict[str, Any]], *, provider: str | None = None) -> dict[str, Any] | None:
     """The newest step usage: the last model response, which is what the next request starts from."""
+    expected_provider = (provider or "").strip().lower() or None
     latest = None
     for fact in facts:
         if fact.get("kind") != STEP_USAGE or type(fact["payload"].get("output_tokens")) is not int:
@@ -574,6 +575,15 @@ def usage_latest(facts: list[dict[str, Any]], *, provider: str | None = None) ->
         # Claude stamps its own error and system messages "<synthetic>": no
         # model answered, so it must not name the session's model or context.
         if str(fact["payload"].get("model") or "").startswith("<"):
+            continue
+        # Guard against subagent/nested provider bleed: if a step.usage fact
+        # explicitly names a different harness than the session, skip it.
+        fact_provider = (
+            fact["payload"].get("provider").strip().lower()
+            if isinstance(fact["payload"].get("provider"), str) and fact["payload"].get("provider").strip()
+            else None
+        )
+        if expected_provider and fact_provider and fact_provider != expected_provider:
             continue
         if latest is None or fact["at"] > latest["at"]:
             latest = fact
@@ -693,8 +703,6 @@ def project_session_hud(
     runtime_meta: Mapping[str, Any] | None = None,
     *,
     delegation: Any = None,
-    fallback_model: str | None = None,
-    fallback_effort: str | None = None,
     base_hud: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Combine durable provider facts with live runtime metadata for session HUD surfaces."""
@@ -723,8 +731,10 @@ def project_session_hud(
         elif base_usage is not None and (durable_at is None or (base_at is not None and base_at > durable_at)):
             rt_is_newer = True
 
-        model = (usage_d.get("model") if usage_d else None) or (base_usage.get("model") if base_usage else None) or fallback_model
-        effort = (usage_d.get("effort") if usage_d else None) or (base_usage.get("effort") if base_usage else None) or fallback_effort
+        # Keep usage_latest strictly observed from step.usage / runtime usage;
+        # configured next-turn selections live on selected_model / selected_effort.
+        model = (usage_d.get("model") if usage_d else None) or (base_usage.get("model") if base_usage else None)
+        effort = (usage_d.get("effort") if usage_d else None) or (base_usage.get("effort") if base_usage else None)
         raw_upstream = (usage_d.get("upstream_provider") if usage_d else None) or (
             base_usage.get("upstream_provider") if isinstance(base_usage, Mapping) else None
         )

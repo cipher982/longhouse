@@ -178,7 +178,12 @@ struct LaunchSessionSheet: View {
         return parts.joined(separator: " · ")
     }
 
-    private func applyLaunchEffort(_ level: String) {
+    private func applyLaunchEffort(_ level: String?) {
+        guard let level else {
+            selectedEffort = nil
+            submitError = nil
+            return
+        }
         let resolved = ModelEffortStyle.resolveEffortSwitch(
             pickedEffort: level,
             selectedModel: normalizedModel,
@@ -384,8 +389,22 @@ struct LaunchSessionSheet: View {
                         Divider().padding(.leading, 16)
 
                         Menu {
+                            if !selectedModelDisplay.isVariantEffort {
+                                Button {
+                                    applyLaunchEffort(nil)
+                                } label: {
+                                    if normalizedEffort == nil {
+                                        Label("Default", systemImage: "checkmark")
+                                    } else {
+                                        Text("Default")
+                                    }
+                                }
+                                Divider()
+                            }
                             ForEach(selectedModelDisplay.efforts, id: \.self) { level in
-                                let isSelected = selectedModelDisplay.effort == level
+                                let isSelected = selectedModelDisplay.isVariantEffort
+                                    ? selectedModelDisplay.effort == level
+                                    : (normalizedEffort != nil && selectedModelDisplay.effort == level)
                                 Button {
                                     applyLaunchEffort(level)
                                 } label: {

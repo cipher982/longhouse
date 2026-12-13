@@ -13,7 +13,9 @@ import {
   createSessionContinuation,
   type SessionContinuationTarget,
 } from "@/shared/api/agents";
+import type { MachineModelsResponse } from "@/shared/api/index";
 import { ApiError } from "@/shared/api/base";
+import { findMatchingModelRow } from "@/features/launch/modelSearch";
 
 interface StoredContinuationAttempt {
   text: string;
@@ -24,6 +26,7 @@ interface StoredContinuationAttempt {
 
 interface UseContinuationTargetOptions {
   sessionId: string;
+  provider?: string | null;
   continuationTargets: SessionContinuationTarget[];
   composerTextareaRef: RefObject<HTMLTextAreaElement | null>;
   draft: string;
@@ -36,12 +39,13 @@ interface UseContinuationTargetOptions {
   setError: Dispatch<SetStateAction<string | null>>;
   setPendingApprovalConfirm: Dispatch<SetStateAction<boolean>>;
   onResetModelToSession: () => void;
-  onClearModelForContinuation: () => void;
+  onClearModelForContinuation: (targetMachineName: string) => void;
   onContinued?: (sessionId: string) => void;
 }
 
 export function useContinuationTarget({
   sessionId,
+  provider,
   continuationTargets,
   composerTextareaRef,
   draft,
@@ -194,7 +198,19 @@ export function useContinuationTarget({
       setSelectedTargetDeviceId(target.device_id);
       setSelectedTargetLabel(target.machine_name);
       setSelectedTargetCwd(target.default_cwd || "~");
-      onClearModelForContinuation();
+      const targetCatalog = queryClient.getQueryData<MachineModelsResponse>([
+        "machine-models",
+        target.device_id,
+      ]);
+      const targetProviderRows =
+        targetCatalog?.providers?.find((entry) => entry.provider === provider)?.models ?? [];
+      const currentModelClean = selectedModel.trim();
+      const targetSupportsCurrentModel =
+        Boolean(currentModelClean) &&
+        Boolean(findMatchingModelRow(targetProviderRows, currentModelClean));
+      if (!targetSupportsCurrentModel) {
+        onClearModelForContinuation(target.machine_name);
+      }
       setPendingApprovalConfirm(false);
       setError(null);
       setMachinePopoverOpen(false);
@@ -203,7 +219,10 @@ export function useContinuationTarget({
     [
       composerTextareaRef,
       onClearModelForContinuation,
+      provider,
+      queryClient,
       resetContinuationTarget,
+      selectedModel,
       setError,
       setPendingApprovalConfirm,
     ],

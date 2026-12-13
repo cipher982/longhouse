@@ -2006,6 +2006,25 @@ class SessionPreferencesResponse(UTCBaseModel):
     notification_muted: bool = False
 
 
+class SessionConfigUpdateRequest(BaseModel):
+    model: str | None = Field(
+        None,
+        max_length=255,
+        description="Selected model id for future Console turns, or null to return to the provider CLI default.",
+    )
+    effort: str | None = Field(
+        None,
+        max_length=32,
+        description="Selected reasoning effort for future Console turns, or null to return to the provider CLI default.",
+    )
+
+
+class SessionConfigResponse(UTCBaseModel):
+    session_id: str
+    selected_model: str | None = None
+    selected_effort: str | None = None
+
+
 class BackfillSummariesResponse(BaseModel):
     """Response for summary backfill endpoint."""
 

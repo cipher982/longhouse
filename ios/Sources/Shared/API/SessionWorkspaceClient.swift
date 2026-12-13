@@ -1,6 +1,18 @@
 import Foundation
 import OSLog
 
+struct SessionConfigUpdateResponse: Decodable, Sendable, Equatable {
+    let sessionId: String
+    let selectedModel: String?
+    let selectedEffort: String?
+
+    enum CodingKeys: String, CodingKey {
+        case sessionId = "session_id"
+        case selectedModel = "selected_model"
+        case selectedEffort = "selected_effort"
+    }
+}
+
 protocol SessionWorkspaceClient: Sendable {
     /// Lightweight session chrome/state. This is intentionally separate from
     /// the transcript projection so the route can paint its title and controls
@@ -74,6 +86,13 @@ protocol SessionWorkspaceClient: Sendable {
     ) async throws -> PauseRequestResponse
     func markSessionRead(id: String, readThrough: String) async throws
     func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws
+    func updateSessionConfig(
+        id: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionConfigUpdateResponse
     func interruptConsoleTurn(id: String) async throws
     func sessionResumeIntent(id: String) async throws -> SessionResumeIntent
     func createSessionBranch(id: String, message: String, clientRequestId: String) async throws -> SessionBranch
@@ -200,6 +219,19 @@ extension SessionWorkspaceClient {
     // Mocks/fixtures that never exercise acknowledgement inherit a no-op.
     func markSessionRead(id: String, readThrough: String) async throws {}
     func setSessionDone(id: String, done: Bool, doneThrough: String?) async throws {}
+    func updateSessionConfig(
+        id: String,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async throws -> SessionConfigUpdateResponse {
+        SessionConfigUpdateResponse(
+            sessionId: id,
+            selectedModel: includeModel ? model : nil,
+            selectedEffort: includeEffort ? effort : nil
+        )
+    }
 
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async {}
 

@@ -1,7 +1,7 @@
 //! SQLite implementations for title dependency circuit breaker, tenant funnel facts, and machine models.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use longhouse_catalog_core::models::rank_model_history;
+use longhouse_catalog_core::models::rank_model_history_for_provider;
 use longhouse_catalog_core::time::{
     format_python_utc_iso, format_sqlite_naive_utc, parse_sqlite_utc,
 };
@@ -47,7 +47,8 @@ const TITLE_AVAILABILITY_FAILURE_SQL: &str = "(\
     OR LOWER(COALESCE(title_last_error, '')) LIKE '%connection%'\
 )";
 
-const RETRYABLE_TITLE_ROW_SQL: &str = "LOWER(COALESCE(title_last_error, '')) IN ('empty_model_response')";
+const RETRYABLE_TITLE_ROW_SQL: &str =
+    "LOWER(COALESCE(title_last_error, '')) IN ('empty_model_response')";
 
 pub(crate) const TITLE_OBLIGATION_SQL: &str = "\
     s.user_messages > 0 \
@@ -162,7 +163,9 @@ fn read_dep_row(row: &Row<'_>) -> rusqlite::Result<DepRow> {
     let last_failure_token: Option<String> = row.get("last_failure_token")?;
     let last_error: Option<String> = row.get("last_error")?;
     let recovered_at: Option<String> = row.get("recovered_at")?;
-    let legacy_repair_version: i64 = row.get::<_, Option<i64>>("legacy_repair_version")?.unwrap_or(0);
+    let legacy_repair_version: i64 = row
+        .get::<_, Option<i64>>("legacy_repair_version")?
+        .unwrap_or(0);
     let updated_at: Option<String> = row.get("updated_at")?;
 
     let dto = json!({
@@ -212,7 +215,12 @@ fn fetch_dep(
     );
     conn.query_row(
         &sql,
-        params![TITLE_DEPENDENCY_USE_CASE, provider, model, credential_binding],
+        params![
+            TITLE_DEPENDENCY_USE_CASE,
+            provider,
+            model,
+            credential_binding
+        ],
         read_dep_row,
     )
     .optional()
@@ -1106,13 +1114,25 @@ impl CatalogReadStore {
 
             let mut used: BTreeMap<String, Vec<(String, DateTime<Utc>, String)>> = BTreeMap::new();
             if owner_device_ids.iter().any(|d| d == device_id) {
+                let dev_ph_1: String = (0..owner_device_ids.len())
+                    .map(|i| format!("?{}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let mut providers: Vec<String> = Vec::new();
                 {
-                    let mut stmt = conn
-                        .prepare("SELECT DISTINCT provider FROM live_session_catalog WHERE provider IS NOT NULL AND provider != ''")
-                        .map_err(StoreError::from)?;
+                    let prov_sql = format!(
+                        "SELECT DISTINCT provider FROM live_session_catalog \
+                         WHERE device_id IN ({dev_ph_1}) \
+                           AND provider IS NOT NULL AND provider != ''"
+                    );
+                    let mut pbinds: Vec<&dyn rusqlite::ToSql> =
+                        Vec::with_capacity(owner_device_ids.len());
+                    for d in &owner_device_ids {
+                        pbinds.push(d);
+                    }
+                    let mut stmt = conn.prepare(&prov_sql).map_err(StoreError::from)?;
                     let rows = stmt
-                        .query_map([], |r| r.get::<_, String>(0))
+                        .query_map(rusqlite::params_from_iter(pbinds), |r| r.get::<_, String>(0))
                         .map_err(StoreError::from)?;
                     for r in rows {
                         providers.push(r.map_err(StoreError::from)?);
@@ -1206,16 +1226,17 @@ impl CatalogReadStore {
                     }
                 }
 
-                // Also include explicit models from live_console_turns
+                // Also include explicit models from live_console_turns. Parse
+                // timestamps in Rust rather than SQL MAX(created_at) so mixed
+                // ISO/naive string formats compare chronologically.
                 let turn_ph: String = (0..owner_device_ids.len())
                     .map(|i| format!("?{}", i + 1))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let turn_sql = format!(
-                    "SELECT provider, model, MAX(created_at), device_id \
+                    "SELECT provider, model, created_at, device_id \
                      FROM live_console_turns \
-                     WHERE device_id IN ({turn_ph}) AND model IS NOT NULL \
-                     GROUP BY provider, model, device_id"
+                     WHERE device_id IN ({turn_ph}) AND model IS NOT NULL"
                 );
                 let mut tbinds: Vec<&dyn rusqlite::ToSql> =
                     Vec::with_capacity(owner_device_ids.len());
@@ -1244,8 +1265,8 @@ impl CatalogReadStore {
             let mut providers_out = serde_json::Map::new();
             for (prov, rows) in used {
                 providers_out.insert(
-                    prov,
-                    Value::Array(rank_model_history(&rows, device_id, limit)),
+                    prov.clone(),
+                    Value::Array(rank_model_history_for_provider(&prov, &rows, device_id, limit)),
                 );
             }
             let commit_seq = Self::current_commit_seq(conn)?;

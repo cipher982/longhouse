@@ -70,6 +70,15 @@
       ]
     },
     {
+      "path": "e2e/tests/core/model-controls.spec.ts",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor",
+        "omp"
+      ]
+    },
+    {
       "path": "e2e/tests/core/sessions.spec.ts",
       "providers": [
         "claude",
@@ -965,6 +974,13 @@
         "codex",
         "omp",
         "pi"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-catalog-core/src/models.rs",
+      "providers": [
+        "antigravity",
+        "cursor"
       ]
     },
     {
@@ -3273,6 +3289,7 @@
       "path": "web/src/features/launch/__tests__/ModelPicker.test.tsx",
       "providers": [
         "antigravity",
+        "claude",
         "cursor",
         "omp"
       ]
@@ -3335,6 +3352,7 @@
     {
       "path": "web/src/features/session/__tests__/SessionDetailPage.test.tsx",
       "providers": [
+        "antigravity",
         "claude",
         "codex"
       ]

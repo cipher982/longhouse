@@ -204,6 +204,31 @@ def _provider_models(
     )
 
 
+def _provider_supported_on_machine(
+    own_info: Any | None,
+    provider: str,
+) -> bool:
+    """Return True if a connected machine can use ``provider`` (so borrowing another
+    machine's catalog for it makes sense).
+
+    An offline machine (``own_info is None``) has no live capability report, so
+    we only rely on its own history rather than guessing from other machines.
+    """
+    if own_info is None:
+        return False
+    if provider in own_info.provider_models:
+        return True
+    readiness = (own_info.provider_readiness.get(provider) or {}).get("state")
+    if readiness in {"not_authenticated", "cli_missing"}:
+        return False
+    if own_info.supports:
+        # Engine supports strings look like "<provider>.turn_start" or "<provider>.*".
+        prefix = f"{provider}."
+        if not any(cap.startswith(prefix) for cap in own_info.supports):
+            return False
+    return True
+
+
 def machine_model_choices(
     registry: MachineControlChannelRegistry,
     *,
@@ -220,9 +245,16 @@ def machine_model_choices(
     except CatalogReadError as exc:
         logger.warning("Model history unavailable device=%s code=%s", device_id, exc.code)
         history = {}
+    own_info = registry.info(owner_id=owner_id, device_id=device_id)
     providers = set(history)
+    if own_info is not None:
+        providers.update(own_info.provider_models)
     for info in registry.list_for_owner(owner_id=owner_id):
-        providers.update(info.provider_models)
+        if info.device_id == device_id:
+            continue
+        for provider in info.provider_models:
+            if _provider_supported_on_machine(own_info, provider):
+                providers.add(provider)
     return MachineModelsResponse(
         device_id=device_id,
         providers=[

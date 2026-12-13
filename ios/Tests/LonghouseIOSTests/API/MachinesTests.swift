@@ -367,6 +367,7 @@ struct MachinesTests {
         #expect(ompChip.route == "bedrock")
         #expect(ompChip.effort == "xhigh")
         #expect(ompChip.efforts == ["low", "medium", "high", "xhigh"])
+        #expect(ompChip.isVariantEffort == false)
         #expect(ompChip.isUnlisted == false)
 
         // Unprefixed session model matches prefixed OMP catalog row without flagging unlisted,
@@ -397,6 +398,7 @@ struct MachinesTests {
         #expect(agyChip.title == "gemini-4-neon")
         #expect(agyChip.effort == "xhigh")
         #expect(agyChip.efforts == ["low", "medium", "high", "xhigh"])
+        #expect(agyChip.isVariantEffort == true)
         #expect(agyChip.isUnlisted == false)
 
         // Default-by-label (Antigravity default.model == nil) still resolves efforts and swaps wire model on effort switch.

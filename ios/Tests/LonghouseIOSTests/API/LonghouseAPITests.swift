@@ -788,6 +788,56 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func updateSessionConfigSendsPatchWithExplicitNullsAndDecodesResponse() async throws {
+        let capture = APIRequestCapture()
+        APIRequestMockURLProtocol.handler = { request in
+            capture.store(request, body: requestBody(request))
+            let body = """
+            {
+              "session_id": "session-1",
+              "selected_model": "opus",
+              "selected_effort": null
+            }
+            """
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { APIRequestMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
+        let api = LonghouseAPI(
+            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
+            allowsAuthRefresh: false,
+            urlSession: URLSession(configuration: configuration)
+        )
+
+        let saved = try await api.updateSessionConfig(
+            id: "session-1",
+            includeModel: true,
+            model: "opus",
+            includeEffort: true,
+            effort: nil
+        )
+        #expect(saved.sessionId == "session-1")
+        #expect(saved.selectedModel == "opus")
+        #expect(saved.selectedEffort == nil)
+
+        let req = try #require(capture.load())
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.path == "/api/timeline/sessions/session-1/config")
+        let body = try #require(capture.loadBodies().first)
+        let obj = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(obj["model"] as? String == "opus")
+        #expect(obj["effort"] is NSNull)
+    }
+
+    @Test
     func launchErrorParsingAcceptsErrorCodeField() throws {
         let data = try #require("""
         {

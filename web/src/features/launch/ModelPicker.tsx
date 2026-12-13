@@ -7,6 +7,7 @@ import {
   type MachineProviderModels,
 } from "@/shared/api/index";
 import {
+  clearModelEffort,
   CONSOLE_EFFORT_LEVELS,
   effortSignalBars,
   formatEffortLabel,
@@ -91,6 +92,7 @@ export default function ModelPicker({
   const [query, setQuery] = useState("");
   const [routeFilter, setRouteFilter] = useState<string>("all");
   const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [isModelOpen, setIsModelOpen] = useState(false);
 
   useDismissOnOutsideOrEscape(detailsRef);
   useDismissOnOutsideOrEscape(effortDetailsRef);
@@ -113,6 +115,7 @@ export default function ModelPicker({
     const details = detailsRef.current;
     if (!details) return;
     const onToggle = () => {
+      setIsModelOpen(details.open);
       if (!details.open) return;
       if (effortDetailsRef.current) effortDetailsRef.current.open = false;
       setQuery("");
@@ -210,6 +213,9 @@ export default function ModelPicker({
     (!selectedModel ? configuredDefault?.effort ?? defaultMatchingRow?.default_effort : null) ??
     modelsQuery.data?.default_effort ??
     null;
+  const isVariantSelection = Boolean(
+    selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants),
+  );
   const rawActiveEffort = selectedRow?.effort_variants
     ? (variantEffort ?? selectedRow.default_effort ?? activeEfforts[0] ?? null)
     : ((effort?.trim().toLowerCase() || null) ?? effectiveDefaultEffort ?? null);
@@ -218,7 +224,9 @@ export default function ModelPicker({
       ? rawActiveEffort
       : effectiveDefaultEffort && activeEfforts.includes(effectiveDefaultEffort)
         ? effectiveDefaultEffort
-        : (activeEfforts[0] ?? rawActiveEffort);
+        : isVariantSelection
+          ? (activeEfforts[0] ?? rawActiveEffort)
+          : null;
   const showEffortSegment = Boolean(onEffortChange) && activeEfforts.length > 0;
   const effortTriggerLabel = activeEffort ? formatEffortLabel(activeEffort) : "default";
 
@@ -304,9 +312,13 @@ export default function ModelPicker({
     }
   };
 
-  const handleEffortSelect = (level: string) => {
+  const handleEffortSelect = (level: string | null) => {
     const targetRow = selectedRow ?? (!selectedModel ? defaultMatchingRow : undefined);
-    if (targetRow?.effort_variants?.[level]) {
+    if (level === null) {
+      onEffortChange?.(null);
+      const keyModel = targetRow?.model || selectedModel;
+      if (keyModel) clearModelEffort(provider, keyModel);
+    } else if (targetRow?.effort_variants?.[level]) {
       onChange(targetRow.effort_variants[level]);
       onEffortChange?.(null);
     } else {
@@ -449,7 +461,6 @@ export default function ModelPicker({
                     key={level}
                     type="button"
                     className={`model-chip__inline-effort${isLevelActive ? " is-active" : ""}`}
-                    tabIndex={-1}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -534,6 +545,9 @@ export default function ModelPicker({
                 }
               }}
               placeholder={distinctRoutes.length > 1 ? "Search model, provider, or id" : "Search or enter a model id"}
+              role="combobox"
+              aria-expanded={isModelOpen}
+              aria-autocomplete="list"
               aria-label="Search models or enter a model id"
               aria-controls={listId}
               aria-activedescendant={active ? `${listId}-${active.key}` : undefined}
@@ -612,9 +626,31 @@ export default function ModelPicker({
               <span className="model-chip__title">Reasoning</span>
               <span className="model-chip__context">{chipLabel}</span>
             </div>
-            <div className="model-chip__list" role="listbox" aria-label="Reasoning effort">
+            <div className="model-chip__list" role="group" aria-label="Reasoning effort">
+              {!(selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants)) ? (
+                <button
+                  type="button"
+                  aria-pressed={!effort}
+                  className={`model-chip__option effort-chip__option${!effort ? " is-selected" : ""}`}
+                  onClick={() => handleEffortSelect(null)}
+                >
+                  <EffortBars level={effectiveDefaultEffort ?? "medium"} />
+                  <span className="effort-chip__option-name">Default</span>
+                  <span className="model-chip__option-when">
+                    {effectiveDefaultEffort ? formatEffortLabel(effectiveDefaultEffort) : "CLI default"}
+                  </span>
+                  <span className="model-chip__option-mark" aria-hidden="true">
+                    {!effort ? <CheckIcon /> : null}
+                  </span>
+                </button>
+              ) : null}
               {activeEfforts.map((level) => {
-                const isSelected = level === activeEffort;
+                const isVariantRow = Boolean(
+                  selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants),
+                );
+                const isSelected = isVariantRow
+                  ? level === activeEffort
+                  : Boolean(effort) && level === activeEffort;
                 const isDefaultLevel = level === effectiveDefaultEffort;
                 return (
                   <button
@@ -769,27 +805,35 @@ function OptionRow({
 }) {
   return (
     <div
-      id={id}
-      role="option"
-      tabIndex={-1}
-      aria-selected={selected}
       className={`model-chip__option${selected ? " is-selected" : ""}${isActive ? " is-active" : ""}${caution ? " is-caution" : ""}`}
       onMouseMove={onHover}
-      onMouseDown={(event) => event.preventDefault()}
-      onClick={onPick}
-      data-testid={testId}
     >
-      <span className="model-chip__option-copy">
-        <span className="model-chip__option-name">{name}</span>
-        {detail ? <small>{detail}</small> : null}
+      <div className="model-chip__option-body">
+        <div
+          id={id}
+          role="option"
+          tabIndex={-1}
+          aria-selected={selected}
+          className="model-chip__option-main"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onPick}
+          data-testid={testId}
+        >
+          <span className="model-chip__option-copy">
+            <span className="model-chip__option-name">{name}</span>
+            {detail ? <small>{detail}</small> : null}
+          </span>
+          {trailing ? <span className="model-chip__option-when">{trailing}</span> : null}
+          <span className="model-chip__option-mark" aria-hidden="true">
+            {selected ? <CheckIcon /> : null}
+          </span>
+        </div>
         {inlineEfforts}
-      </span>
-      {trailing ? <span className="model-chip__option-when">{trailing}</span> : null}
+      </div>
       {onEdit ? (
         <button
           type="button"
           className="model-chip__option-edit"
-          tabIndex={-1}
           aria-label={`Edit ${editLabel ?? "model id"}`}
           title="Copy ID into search to edit"
           onMouseDown={(event) => event.preventDefault()}
@@ -801,9 +845,6 @@ function OptionRow({
           <EditIcon />
         </button>
       ) : null}
-      <span className="model-chip__option-mark" aria-hidden="true">
-        {selected ? <CheckIcon /> : null}
-      </span>
     </div>
   );
 }
@@ -820,7 +861,16 @@ function useDismissOnOutsideOrEscape(detailsRef: RefObject<HTMLDetailsElement | 
         return;
       }
       if (event.target instanceof Node && !details.contains(event.target)) {
+        const hadFocusInside =
+          document.activeElement instanceof Node && details.contains(document.activeElement);
         details.open = false;
+        const targetEl = event.target instanceof Element ? event.target : null;
+        const targetFocusable = Boolean(
+          targetEl?.closest("button, a[href], input, textarea, select, summary, [tabindex]"),
+        );
+        if (hadFocusInside && !targetFocusable) {
+          details.querySelector("summary")?.focus();
+        }
       }
     };
     document.addEventListener("pointerdown", close);

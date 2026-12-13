@@ -208,7 +208,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     /// carry a model (Console sessions and a relocated continuation).
     let modelChip: ModelChipDisplay?
     let onModelTap: () -> Void
-    let onEffortSelect: ((String) -> Void)?
+    let onEffortSelect: ((String?) -> Void)?
     /// "Model unavailable" when the provider said the session's model was the
     /// problem; the composer then offers another model.
     let failedRunLabel: String?
@@ -274,7 +274,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         focused: FocusState<Bool>.Binding,
         modelChip: ModelChipDisplay? = nil,
         onModelTap: @escaping () -> Void = {},
-        onEffortSelect: ((String) -> Void)? = nil,
+        onEffortSelect: ((String?) -> Void)? = nil,
         failedRunLabel: String? = nil,
         onTryAnotherModel: @escaping () -> Void = {},
         failedInputCount: Int = 0,

@@ -244,6 +244,34 @@ extension SessionViewModel {
         }
     }
 
+    func updateSessionConfig(
+        sessionId: String,
+        appState: AppState,
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) async -> Bool {
+        guard let api = apiFactory(appState.serverURL) else { return false }
+        do {
+            let saved = try await api.updateSessionConfig(
+                id: sessionId,
+                includeModel: includeModel,
+                model: model,
+                includeEffort: includeEffort,
+                effort: effort
+            )
+            if var updated = detail {
+                updated.selectedModel = saved.selectedModel
+                updated.selectedEffort = saved.selectedEffort
+                detail = updated
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
     /// The answer error for this request, or nil when the error belongs to an
     /// earlier one.
     func pauseResponseError(for requestId: String) -> String? {

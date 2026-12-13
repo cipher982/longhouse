@@ -463,6 +463,22 @@
   box-shadow: inset 2px 0 0 var(--color-brand-primary);
 }
 
+.model-chip__option-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.model-chip__option-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+
 .model-chip__option-copy {
   display: flex;
   flex: 1;

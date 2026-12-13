@@ -33,10 +33,7 @@ fn opt_trimmed_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str
 }
 
 fn normalize_console_provider_config(val: Option<&Value>) -> Map<String, Value> {
-    let mut cfg = val
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
+    let mut cfg = val.and_then(|v| v.as_object()).cloned().unwrap_or_default();
     cfg.remove("permission_mode");
     cfg
 }
@@ -56,9 +53,7 @@ pub(crate) fn live_thread_source_path(
         )
         .optional()
         .map_err(StoreError::from)?;
-    Ok(raw
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty()))
+    Ok(raw.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()))
 }
 
 /// Mirrors `zerg.services.live_catalog_launch.create_live_console_session_shell`.
@@ -538,6 +533,10 @@ impl CatalogWriteStore {
             if let Some(eff) = parent_pconf_obj.get("effort").and_then(|v| v.as_str()) {
                 child_pconf.insert("effort".to_string(), Value::String(eff.to_string()));
             }
+            let effort = child_pconf
+                .get("effort")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
             let model = parent_pconf_obj
                 .get("model")
                 .and_then(|v| v.as_str())
@@ -628,8 +627,8 @@ impl CatalogWriteStore {
             conn.execute(
                 "INSERT INTO live_console_turns (\
                     id, session_id, thread_id, receipt_id, run_id, state, provider, \
-                    device_id, cwd, model, fork_from_provider_thread_id, created_at, updated_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                    device_id, cwd, model, effort, fork_from_provider_thread_id, created_at, updated_at\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                 params![
                     turn_id,
                     child_session_id,
@@ -640,6 +639,7 @@ impl CatalogWriteStore {
                     parent_device_id,
                     parent_cwd,
                     model,
+                    effort,
                     parent_alias_val,
                     now_ts,
                 ],
@@ -743,10 +743,15 @@ impl CatalogWriteStore {
             )
             .map_err(StoreError::from)?;
 
-            let model = pconf_raw
+            let pconf_val = pconf_raw
                 .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let model = pconf_val
+                .as_ref()
                 .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+            let effort = pconf_val
+                .as_ref()
+                .and_then(|v| v.get("effort").and_then(|e| e.as_str()).map(str::to_string));
 
             let receipt_id = Uuid::new_v4().to_string();
             let turn_id = Uuid::new_v4().to_string();
@@ -780,8 +785,8 @@ impl CatalogWriteStore {
             conn.execute(
                 "INSERT INTO live_console_turns (\
                     id, session_id, thread_id, receipt_id, run_id, state, provider, \
-                    device_id, cwd, model, provider_prompt_prefix, created_at, updated_at\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                    device_id, cwd, model, effort, provider_prompt_prefix, created_at, updated_at\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, 'starting', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                 params![
                     turn_id,
                     session_id,
@@ -792,6 +797,7 @@ impl CatalogWriteStore {
                     device_id,
                     cwd,
                     model,
+                    effort,
                     provider_prompt_prefix,
                     now_ts,
                 ],
@@ -806,9 +812,8 @@ impl CatalogWriteStore {
             )
             .map_err(StoreError::from)?;
 
-            let tq = format!(
-                "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
-            );
+            let tq =
+                format!("SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1");
             let turn = conn
                 .query_row(&tq, [&turn_id], console_turn_from_row)
                 .map_err(StoreError::from)?;

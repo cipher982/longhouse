@@ -410,4 +410,55 @@ describe("ModelPicker", () => {
     expect(onChange).toHaveBeenCalledWith("");
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
+
+  it("offers Default in the Effort menu to clear pinned effort and suppresses multi-word custom ids", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "claude",
+          multi_provider: false,
+          default: { model: "claude-opus-5-5", label: "claude-opus-5-5", upstream_provider: null, effort: null },
+          default_efforts: ["low", "medium", "high", "xhigh", "max"],
+          default_effort: null,
+          models: [
+            {
+              source: "machine",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "opus",
+              label: "opus",
+              efforts: ["low", "medium", "high", "xhigh", "max"],
+              default_effort: null,
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const onEffortChange = vi.fn();
+    renderPicker({
+      provider: "claude",
+      value: "opus",
+      effort: "xhigh",
+      onEffortChange,
+    });
+
+    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
+    await user.click(effortChip.querySelector("summary")!);
+    const defaultEffortBtn = within(effortChip).getByRole("button", { name: /Default/i });
+    await user.click(defaultEffortBtn);
+    expect(onEffortChange).toHaveBeenCalledWith(null);
+
+    // Inline effort pills are keyboard-reachable buttons (not tabIndex=-1).
+    const modelChip = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    await user.click(modelChip.querySelector("summary")!);
+    const inlineHigh = within(modelChip).getByRole("button", { name: "high" });
+    expect(inlineHigh).not.toHaveAttribute("tabindex", "-1");
+
+    // Multi-word search phrase that matches a row does not offer a bogus custom model id.
+    const input = screen.getByTestId("test-model-picker-input");
+    await user.type(input, "opus ");
+    expect(screen.queryByTestId("test-model-picker-custom")).not.toBeInTheDocument();
+  });
 });

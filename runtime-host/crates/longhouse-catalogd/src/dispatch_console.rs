@@ -36,6 +36,9 @@ pub async fn try_dispatch_console_request(
         "session.console.turn.update.v2" => {
             handle_update_console_turn(ctx, request, deadline_mono_ns).await
         }
+        "session.console.config.update.v2" => {
+            handle_update_console_config(ctx, request, deadline_mono_ns).await
+        }
         _ => return None,
     };
     Some(resp)
@@ -186,9 +189,11 @@ async fn handle_list_starting_console_turns(
 
     let ctx_c = Arc::clone(&ctx);
     match tokio::task::spawn_blocking(move || {
-        ctx_c
-            .read_store
-            .list_starting_console_turns_for_device(owner_id, &device_id, deadline_mono_ns)
+        ctx_c.read_store.list_starting_console_turns_for_device(
+            owner_id,
+            &device_id,
+            deadline_mono_ns,
+        )
     })
     .await
     {
@@ -345,10 +350,7 @@ async fn handle_fallback_continuation_to_brief(
         .as_str()
         .unwrap_or("")
         .to_string();
-    let client_request_id = obj["client_request_id"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let client_request_id = obj["client_request_id"].as_str().unwrap_or("").to_string();
 
     match ctx
         .writer
@@ -397,7 +399,13 @@ async fn handle_enqueue_console_turn(
             None,
         );
     };
-    for req_key in ["session_id", "owner_id", "message", "client_request_id", "created_at"] {
+    for req_key in [
+        "session_id",
+        "owner_id",
+        "message",
+        "client_request_id",
+        "created_at",
+    ] {
         if !obj.contains_key(req_key) {
             return error_response(
                 id,
@@ -440,10 +448,7 @@ async fn handle_enqueue_console_turn(
             }
         }
     }
-    let intent = obj
-        .get("intent")
-        .and_then(|v| v.as_str())
-        .unwrap_or("auto");
+    let intent = obj.get("intent").and_then(|v| v.as_str()).unwrap_or("auto");
     if !matches!(intent, "auto" | "follow_up") {
         return error_response(
             id,
@@ -595,7 +600,10 @@ async fn handle_update_console_turn(
         );
     }
     let state = obj["state"].as_str().unwrap_or("");
-    if !matches!(state, "starting" | "active" | "completed" | "failed" | "cancelled") {
+    if !matches!(
+        state,
+        "starting" | "active" | "completed" | "failed" | "cancelled"
+    ) {
         return error_response(
             id,
             "invalid_request",
@@ -645,6 +653,132 @@ async fn handle_update_console_turn(
             WriterLane::Primary,
             deadline_mono_ns,
             move |store| store.update_console_turn(&data, updated_at),
+        )
+        .await
+    {
+        Ok(r) => ok_response(id, r),
+        Err(err) => map_writer_err(id, err),
+    }
+}
+
+async fn handle_update_console_config(
+    ctx: Arc<WriterContext>,
+    request: &CatalogRpcRequest,
+    deadline_mono_ns: Option<u128>,
+) -> CatalogRpcResponse {
+    let id = request.id.clone();
+    let params = match require_exact_keys(
+        &request.params,
+        &["config"],
+        "session.console.config.update.v2 requires config",
+    ) {
+        Ok(p) => p,
+        Err(e) => return error_response(id, "invalid_request", e.message, false, None),
+    };
+    let Some(obj) = params["config"].as_object() else {
+        return error_response(
+            id,
+            "invalid_request",
+            "session.console.config.update.v2 requires config",
+            false,
+            None,
+        );
+    };
+    for req_key in ["session_id", "owner_id", "updated_at"] {
+        if !obj.contains_key(req_key) {
+            return error_response(
+                id,
+                "invalid_request",
+                "console config is missing required fields",
+                false,
+                None,
+            );
+        }
+    }
+    if !obj.contains_key("model") && !obj.contains_key("effort") {
+        return error_response(
+            id,
+            "invalid_request",
+            "console config requires model or effort",
+            false,
+            None,
+        );
+    }
+    for key in obj.keys() {
+        if !matches!(
+            key.as_str(),
+            "session_id" | "owner_id" | "updated_at" | "model" | "effort"
+        ) {
+            return error_response(
+                id,
+                "invalid_request",
+                format!("console config has unexpected key: {key}"),
+                false,
+                None,
+            );
+        }
+    }
+    let valid_sid = obj["session_id"]
+        .as_str()
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .is_some();
+    if !valid_sid {
+        return error_response(id, "invalid_request", "invalid session_id", false, None);
+    }
+    if strict_i64(&obj["owner_id"]).map(|v| v <= 0).unwrap_or(true) {
+        return error_response(
+            id,
+            "invalid_request",
+            "console config owner_id must be positive",
+            false,
+            None,
+        );
+    }
+    let updated_at = match parse_dt(&obj["updated_at"], "console config.updated_at") {
+        Ok(dt) => dt,
+        Err(m) => return error_response(id, "invalid_request", m, false, None),
+    };
+    if let Some(model_val) = obj.get("model") {
+        if !model_val.is_null() {
+            match model_val.as_str() {
+                Some(s) if s.len() <= 255 => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console config model must be a string of at most 255 characters or null",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+    if let Some(effort_val) = obj.get("effort") {
+        if !effort_val.is_null() {
+            match effort_val.as_str() {
+                Some(s) if s.len() <= 32 => {}
+                _ => {
+                    return error_response(
+                        id,
+                        "invalid_request",
+                        "console config effort must be a string of at most 32 characters or null",
+                        false,
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    let data = obj.clone();
+    match ctx
+        .writer
+        .submit(
+            "update_console_config",
+            WriterLane::Primary,
+            deadline_mono_ns,
+            move |store| store.update_console_config(&data, updated_at),
         )
         .await
     {

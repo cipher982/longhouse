@@ -33,7 +33,7 @@ pub const CATALOG_SCHEMA_VERSION: i64 = 5;
 
 /// Must stay pinned equal to `zerg.catalogd.schema.CATALOG_SCHEMA_GENERATION`.
 pub const CATALOG_SCHEMA_GENERATION: &str =
-    "d6a25e931b6f0c205a6896646d3194715756f20ea7a08aa1d56e34f3464e8b97";
+    "8bf909dd0d7a41593e434b76d625fe0574778a23b658dc21de07a7ad2f130c9f";
 
 /// Mirrors `zerg.catalogd.store_mixins._common.ACTIVE_PROJECTORS`.
 pub const ACTIVE_PROJECTORS: &[&str] = &[

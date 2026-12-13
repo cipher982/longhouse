@@ -78,6 +78,8 @@ from zerg.services.session_views import EventsListResponse
 from zerg.services.session_views import MachineSearchCoverage
 from zerg.services.session_views import MachineSessionResponse
 from zerg.services.session_views import MachineSessionsListResponse
+from zerg.services.session_views import SessionConfigResponse
+from zerg.services.session_views import SessionConfigUpdateRequest
 from zerg.services.session_views import SessionEventBodiesResponse
 from zerg.services.session_views import SessionPreferencesResponse
 from zerg.services.session_views import SessionPreferencesUpdateRequest
@@ -1006,6 +1008,57 @@ async def patch_session_preferences(
         last_read_at=preferences.last_read_at,
         hidden=preferences.user_hidden_from_timeline,
         notification_muted=preferences.notification_muted,
+    )
+
+
+@router.patch("/sessions/{session_id}/config", response_model=SessionConfigResponse)
+async def patch_session_config(
+    session_id: UUID,
+    body: SessionConfigUpdateRequest,
+    db: Session | None = Depends(no_request_db),
+    owner_id: int = Depends(_session_preferences_owner_id),
+    _single: None = Depends(require_single_tenant),
+) -> SessionConfigResponse:
+    """Persist next-turn model and/or reasoning effort selection on a session."""
+    has_model = "model" in body.model_fields_set
+    has_effort = "effort" in body.model_fields_set
+    if not has_model and not has_effort:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one of model or effort must be provided",
+        )
+
+    from zerg.services.session_preferences import update_session_config
+
+    model_clean = body.model.strip() or None if isinstance(body.model, str) else None
+    effort_clean = body.effort.strip().lower() or None if isinstance(body.effort, str) else None
+    result = await update_session_config(
+        session_id,
+        owner_id=owner_id,
+        has_model=has_model,
+        model=model_clean,
+        has_effort=has_effort,
+        effort=effort_clean,
+    )
+    if not result.found:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    if result.unavailable == "session_closed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session is closed")
+    if result.invalid_effort:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.invalid_effort)
+
+    from zerg.services.session_pubsub import publish_session_runtime_update
+
+    publish_session_runtime_update(
+        session_id=str(session_id),
+        provider=None,
+        source="session_config",
+        catalog_commit_seq=result.commit_seq,
+    )
+    return SessionConfigResponse(
+        session_id=str(session_id),
+        selected_model=result.selected_model,
+        selected_effort=result.selected_effort,
     )
 
 

@@ -27,10 +27,16 @@ fn validate_console_effort(provider: &str, raw: Option<&str>) -> Result<Option<S
     let harness = provider.trim().to_ascii_lowercase();
     let allowed: Option<&[&str]> = match harness.as_str() {
         "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
-        "codex" => Some(&["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
-        "omp" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]),
+        "codex" => Some(&[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
+        "omp" => Some(&[
+            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+        ]),
         "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
-        "opencode" => Some(&["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+        "opencode" => Some(&[
+            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
         _ => None,
     };
     let effort = raw
@@ -38,8 +44,14 @@ fn validate_console_effort(provider: &str, raw: Option<&str>) -> Result<Option<S
         .filter(|s| !s.is_empty());
     let Some(levels) = allowed else {
         if effort.is_some() {
-            let label = if harness.is_empty() { provider } else { harness.as_str() };
-            return Err(format!("{label} Console sessions do not take a reasoning effort"));
+            let label = if harness.is_empty() {
+                provider
+            } else {
+                harness.as_str()
+            };
+            return Err(format!(
+                "{label} Console sessions do not take a reasoning effort"
+            ));
         }
         return Ok(None);
     };
@@ -408,9 +420,8 @@ pub(crate) fn settle_console_turn(
     )
     .map_err(StoreError::from)?;
 
-    let reload_q = format!(
-        "SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1"
-    );
+    let reload_q =
+        format!("SELECT {CONSOLE_TURN_COLS} FROM live_console_turns WHERE id = ?1 LIMIT 1");
     let updated_next = conn
         .query_row(&reload_q, [&next_turn.id], console_turn_from_row)
         .map_err(StoreError::from)?;
@@ -475,7 +486,9 @@ impl CatalogWriteStore {
         let explicit_model = data
             .get("model")
             .and_then(|v| v.as_str())
-            .map(str::to_string);
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let has_effort_key = data.contains_key("effort");
 
         let now_ts = format_sqlite_naive_utc(created_at);
         let lease_floor_ts =
@@ -515,17 +528,23 @@ impl CatalogWriteStore {
                 .unwrap_or("")
                 .trim()
                 .eq_ignore_ascii_case("console");
-            let thr_row: Option<(Option<String>, Option<String>, Option<String>, Option<String>)> =
-                conn.query_row(
-                    "SELECT device_id, cwd, provider_config_json, branch_kind \
+            let thr_row: Option<(
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            )> = conn
+                .query_row(
+                    "SELECT device_id, cwd, provider_config_json, branch_kind, config_updated_at \
                      FROM live_session_threads WHERE id = ?1 LIMIT 1",
                     [&thread_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let Some((Some(device_id), Some(cwd), pconf_raw, branch_kind)) =
-                thr_row.filter(|(d, c, _, _)| {
+            let Some((Some(device_id), Some(cwd), pconf_raw, branch_kind, config_updated_at_raw)) =
+                thr_row.filter(|(d, c, _, _, _)| {
                     d.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
                         && c.as_deref().map(|s| !s.is_empty()).unwrap_or(false)
                 })
@@ -559,28 +578,77 @@ impl CatalogWriteStore {
                 }
             }
 
-            let latest_turn_model: Option<String> = conn
+            let latest_turn_meta: Option<(Option<String>, Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT model FROM live_console_turns \
+                    "SELECT model, effort, created_at FROM live_console_turns \
                      WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
                     [&thread_id],
-                    |r| r.get::<_, Option<String>>(0),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .optional()
-                .map_err(StoreError::from)?
-                .flatten()
-                .map(|m| m.trim().to_string())
-                .filter(|m| !m.is_empty());
-            let thread_model = latest_turn_model.or_else(|| {
-                pconf_raw
-                    .as_deref()
-                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                    .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
-            });
+                .map_err(StoreError::from)?;
+            let (latest_turn_model, latest_turn_effort, latest_turn_created_at) =
+                match latest_turn_meta {
+                    Some((m, e, c)) => (
+                        m.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+                        e.map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty()),
+                        c.as_deref().and_then(parse_sqlite_utc),
+                    ),
+                    None => (None, None, None),
+                };
+            let config_updated_at = config_updated_at_raw
+                .as_deref()
+                .and_then(parse_sqlite_utc);
+            let config_is_authoritative = match (config_updated_at, latest_turn_created_at) {
+                (Some(cfg_dt), Some(turn_dt)) => cfg_dt >= turn_dt,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            let pconf_parsed = pconf_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok());
+            let pconf_model = pconf_parsed
+                .as_ref()
+                .and_then(|v| v.get("model").and_then(|m| m.as_str()))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let pconf_effort = pconf_parsed
+                .as_ref()
+                .and_then(|v| v.get("effort").and_then(|e| e.as_str()))
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+
+            let thread_model = if config_is_authoritative {
+                pconf_model
+            } else {
+                latest_turn_model.or(pconf_model)
+            };
+            let thread_effort = if config_is_authoritative {
+                pconf_effort
+            } else {
+                latest_turn_effort.or(pconf_effort)
+            };
             let turn_model = if has_model_key {
                 explicit_model.clone()
             } else {
                 thread_model
+            };
+            let requested_effort = if has_effort_key {
+                let raw = data.get("effort").and_then(|v| v.as_str());
+                match validate_console_effort(&provider, raw) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return Ok(Ok(json!({ "found": true, "invalid_effort": msg })));
+                    }
+                }
+            } else {
+                None
+            };
+            let turn_effort = if has_effort_key {
+                requested_effort.clone()
+            } else {
+                thread_effort
             };
 
             // Idempotent replay by (owner_id, session_id, client_request_id).
@@ -604,10 +672,12 @@ impl CatalogWriteStore {
                 let stored_digest = console_turn_attachments_digest(turn.attachments_json.as_deref());
                 let digest_matches = stored_digest == attachments_digest;
                 let model_matches = !has_model_key || turn.model == turn_model;
+                let effort_matches = !has_effort_key || turn.effort == turn_effort;
                 let exact = rec_text == message
                     && turn.report_id == report_id
                     && digest_matches
-                    && model_matches;
+                    && model_matches
+                    && effort_matches;
                 let brief = TurnBrief {
                     id: turn.id.clone(),
                     thread_id: turn.thread_id.clone(),
@@ -649,7 +719,7 @@ impl CatalogWriteStore {
                 let rq = format!(
                     "SELECT t.id, t.session_id, t.thread_id, t.run_id, t.receipt_id, t.state, \
                             t.report_id, t.attachments_json, t.provider, t.device_id, t.cwd, t.model, \
-                            t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
+                            t.effort, t.origin, t.wake_id, t.invocation_id, t.resume_provider_thread_id, \
                             t.fork_from_provider_thread_id, t.fork_from_session_id, \
                             t.provider_prompt_prefix, t.error, t.created_at, t.updated_at, \
                             t.terminal_at \
@@ -815,20 +885,6 @@ impl CatalogWriteStore {
                 }
             }
 
-            // Validate any explicit effort before mutating state or creating turn rows.
-            let has_effort_key = data.contains_key("effort");
-            let requested_effort = if has_effort_key {
-                let raw = data.get("effort").and_then(|v| v.as_str());
-                match validate_console_effort(&provider, raw) {
-                    Ok(v) => v,
-                    Err(msg) => {
-                        return Ok(Ok(json!({ "found": true, "invalid_effort": msg })));
-                    }
-                }
-            } else {
-                None
-            };
-
             // Build effective provider_config for this turn and persist explicit
             // mid-session model/effort updates onto live_session_threads so
             // reloads and subsequent turns stay sticky across all managed origins.
@@ -859,7 +915,7 @@ impl CatalogWriteStore {
                 }
             }
             if has_effort_key {
-                match requested_effort.as_deref() {
+                match turn_effort.as_deref() {
                     Some(e) => {
                         if effective_pconf.get("effort").and_then(Value::as_str) != Some(e) {
                             effective_pconf.insert("effort".to_string(), Value::String(e.to_string()));
@@ -878,10 +934,10 @@ impl CatalogWriteStore {
             } else {
                 Some(serde_json::to_string(&Value::Object(effective_pconf)).unwrap_or_default())
             };
-            if config_changed {
+            if config_changed || has_model_key || has_effort_key {
                 conn.execute(
                     "UPDATE live_session_threads \
-                     SET provider_config_json = ?1, updated_at = ?2 \
+                     SET provider_config_json = ?1, config_updated_at = ?2, updated_at = ?2 \
                      WHERE id = ?3",
                     params![effective_pconf_json, now_ts, thread_id],
                 )
@@ -938,14 +994,14 @@ impl CatalogWriteStore {
             conn.execute(
                 "INSERT INTO live_console_turns (\
                     id, session_id, thread_id, receipt_id, run_id, origin, state, report_id, \
-                    attachments_json, provider, device_id, cwd, model, \
+                    attachments_json, provider, device_id, cwd, model, effort, \
                     resume_provider_thread_id, fork_from_provider_thread_id, \
                     fork_from_session_id, provider_prompt_prefix, created_at, updated_at\
                  ) VALUES (\
                     ?1, ?2, ?3, ?4, ?5, 'user', ?6, ?7, \
-                    ?8, ?9, ?10, ?11, ?12, \
-                    ?13, ?14, \
-                    ?15, ?16, ?17, ?17\
+                    ?8, ?9, ?10, ?11, ?12, ?13, \
+                    ?14, ?15, \
+                    ?16, ?17, ?18, ?18\
                  )",
                 params![
                     turn_id,
@@ -960,6 +1016,7 @@ impl CatalogWriteStore {
                     device_id,
                     cwd,
                     turn_model,
+                    turn_effort,
                     resume_alias,
                     carry_fork_prov,
                     carry_fork_sid,
@@ -1187,6 +1244,161 @@ impl CatalogWriteStore {
                     &empty_reporting,
                 ),
                 "next_turn": next_turn,
+                "commit_seq": commit_seq.to_string(),
+            }))
+        })
+    }
+
+    pub fn update_console_config(
+        &mut self,
+        data: &Map<String, Value>,
+        updated_at: DateTime<Utc>,
+    ) -> Result<Value, StoreError> {
+        let session_id = data["session_id"].as_str().unwrap_or("");
+        let owner_id = data["owner_id"].as_i64().unwrap_or(0);
+        let has_model_key = data.contains_key("model");
+        let explicit_model = data
+            .get("model")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let has_effort_key = data.contains_key("effort");
+        let now_ts = format_sqlite_naive_utc(updated_at);
+
+        self.with_write_tx(|conn| {
+            let sess_row: Option<(Option<String>, Option<String>, String)> = conn
+                .query_row(
+                    "SELECT primary_thread_id, closed_at, provider \
+                     FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
+                    [session_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let Some((Some(thread_id), closed_at, provider)) =
+                sess_row.filter(|(th, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
+            else {
+                return Ok(json!({ "found": false }));
+            };
+
+            if !session_explicitly_belongs_to_owner(conn, session_id, owner_id)? {
+                return Ok(json!({ "found": false }));
+            }
+            if closed_at.is_some() {
+                return Ok(json!({ "found": true, "unavailable": "session_closed" }));
+            }
+
+            let requested_effort = if has_effort_key {
+                let raw = data.get("effort").and_then(|v| v.as_str());
+                match validate_console_effort(&provider, raw) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        return Ok(json!({ "found": true, "invalid_effort": msg }));
+                    }
+                }
+            } else {
+                None
+            };
+
+            let thr_row: Option<(Option<String>, Option<String>)> = conn
+                .query_row(
+                    "SELECT provider_config_json, config_updated_at \
+                     FROM live_session_threads WHERE id = ?1 LIMIT 1",
+                    [&thread_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(StoreError::from)?;
+            let Some((pconf_raw, config_updated_at_raw)) = thr_row else {
+                return Ok(json!({ "found": false }));
+            };
+
+            let mut pconf: Map<String, Value> = pconf_raw
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+
+            // If this is a legacy thread whose config_updated_at was never stamped,
+            // carry forward its latest turn's model/effort for whichever field the
+            // caller did not explicitly overwrite.
+            if config_updated_at_raw.is_none() {
+                let latest_turn: Option<(Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT model, effort FROM live_console_turns \
+                         WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                        [&thread_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                if let Some((lt_model, lt_effort)) = latest_turn {
+                    if !has_model_key {
+                        if let Some(m) = lt_model
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            pconf.insert("model".to_string(), Value::String(m));
+                        }
+                    }
+                    if !has_effort_key {
+                        if let Some(e) = lt_effort
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                        {
+                            pconf.insert("effort".to_string(), Value::String(e));
+                        }
+                    }
+                }
+            }
+
+            if has_model_key {
+                match explicit_model {
+                    Some(m) => {
+                        pconf.insert("model".to_string(), Value::String(m));
+                    }
+                    None => {
+                        pconf.remove("model");
+                    }
+                }
+            }
+            if has_effort_key {
+                match requested_effort {
+                    Some(e) => {
+                        pconf.insert("effort".to_string(), Value::String(e));
+                    }
+                    None => {
+                        pconf.remove("effort");
+                    }
+                }
+            }
+
+            let selected_model = pconf
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let selected_effort = pconf
+                .get("effort")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let pconf_json: Option<String> = if pconf.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&Value::Object(pconf)).unwrap_or_default())
+            };
+
+            conn.execute(
+                "UPDATE live_session_threads \
+                 SET provider_config_json = ?1, config_updated_at = ?2, updated_at = ?2 \
+                 WHERE id = ?3",
+                params![pconf_json, now_ts, thread_id],
+            )
+            .map_err(StoreError::from)?;
+            let commit_seq = Self::advance_commit_seq(conn, updated_at)?;
+            Ok(json!({
+                "found": true,
+                "selected_model": selected_model,
+                "selected_effort": selected_effort,
                 "commit_seq": commit_seq.to_string(),
             }))
         })

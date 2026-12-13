@@ -2238,4 +2238,31 @@ describe("SessionDetailPage — header affordances", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("wires selected_model, selected_effort, and usage_latest cleanly into header HUD and context pane", async () => {
+    const user = userEvent.setup();
+    const session = makeSession({
+      provider: "antigravity",
+      selected_model: "gemini-4-neon-high",
+      selected_effort: null,
+      usage_latest: {
+        model: "gemini-4-hydrogen-xhigh",
+        model_label: "gemini-4-hydrogen",
+        effort: "xhigh",
+        context_tokens: 120_000,
+        output_tokens: 450,
+        label: "gemini-4-hydrogen · xhigh · 120k ctx",
+      },
+    });
+
+    renderSessionDetailPageAt("/timeline/session-codex", { session });
+
+    // Header HUD shows observed usage cleanly.
+    expect(screen.getByTestId("session-header-model")).toHaveTextContent("gemini-4-hydrogen · xhigh");
+    // Context pane shows both observed Model and distinct configured Next turn model.
+    await openInfoDrawer(user);
+    expect(screen.getByText("gemini-4-hydrogen (gemini-4-hydrogen-xhigh)")).toBeInTheDocument();
+    expect(screen.getByText("Next turn")).toBeInTheDocument();
+    expect(screen.getByText("gemini-4-neon-high")).toBeInTheDocument();
+  });
 });

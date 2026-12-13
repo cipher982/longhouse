@@ -192,7 +192,8 @@ type Fingerprint = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 /// Last result per provider, keyed by its input files' mtime and size: the
 /// capabilities refresh runs every minute, and the OpenCode and Codex caches
 /// are megabytes of JSON that rarely change.
-static MEMO: Mutex<Option<HashMap<&'static str, (Fingerprint, ProviderModels)>>> = Mutex::new(None);
+static MEMO: Mutex<Option<HashMap<(&'static str, Vec<PathBuf>), (Fingerprint, ProviderModels)>>> =
+    Mutex::new(None);
 
 fn fingerprint(paths: &[PathBuf]) -> Fingerprint {
     paths
@@ -212,12 +213,14 @@ pub fn snapshot(roots: &Roots) -> Value {
     let mut memo = MEMO.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let memo = memo.get_or_insert_with(HashMap::new);
     for reader in READERS {
-        let print = fingerprint(&(reader.inputs)(roots));
-        let models = match memo.get(reader.provider) {
+        let paths = (reader.inputs)(roots);
+        let print = fingerprint(&paths);
+        let key = (reader.provider, paths);
+        let models = match memo.get(&key) {
             Some((seen, models)) if *seen == print => models.clone(),
             _ => {
                 let models = (reader.read)(roots);
-                memo.insert(reader.provider, (print, models.clone()));
+                memo.insert(key, (print, models.clone()));
                 models
             }
         };
@@ -243,6 +246,41 @@ fn claude_inputs(roots: &Roots) -> Vec<PathBuf> {
     vec![roots.claude.join("settings.json")]
 }
 
+fn is_truthy_env(value: &Value) -> bool {
+    match value {
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64().unwrap_or(0) != 0,
+        Value::String(s) => matches!(
+            s.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        ),
+        _ => false,
+    }
+}
+
+fn claude_upstream_route(settings: Option<&Value>) -> Option<&'static str> {
+    let env = settings?.get("env")?.as_object()?;
+    if env
+        .get("CLAUDE_CODE_USE_BEDROCK")
+        .is_some_and(is_truthy_env)
+    {
+        return Some("bedrock");
+    }
+    if env.get("CLAUDE_CODE_USE_VERTEX").is_some_and(is_truthy_env) {
+        return Some("vertex");
+    }
+    if let Some(url) = env.get("ANTHROPIC_BASE_URL").and_then(Value::as_str) {
+        let low = url.to_ascii_lowercase();
+        if low.contains("bedrock") {
+            return Some("bedrock");
+        }
+        if low.contains("aiplatform.googleapis.com") || low.contains("vertex") {
+            return Some("vertex");
+        }
+    }
+    None
+}
+
 fn read_claude(roots: &Roots) -> ProviderModels {
     let mut out = ProviderModels::default();
     let settings = read_json(&roots.claude.join("settings.json"));
@@ -251,23 +289,23 @@ fn read_claude(roots: &Roots) -> ProviderModels {
         .as_ref()
         .and_then(|s| string_at(s, &["effortLevel"]).or_else(|| string_at(s, &["effort"])))
         .map(|value| value.to_ascii_lowercase());
-    if configured.is_some() || configured_effort.is_some() {
+    let upstream = claude_upstream_route(settings.as_ref());
+    if configured.is_some() || configured_effort.is_some() || upstream.is_some() {
         out.default = Some(DefaultModel {
             model: configured,
             label: None,
-            upstream_provider: None,
+            upstream_provider: upstream.map(str::to_string),
             effort: configured_effort.clone(),
         });
     }
     let efforts: Vec<String> = CLAUDE_EFFORTS.iter().map(|s| (*s).to_string()).collect();
-    let default_effort = configured_effort.as_deref().unwrap_or("high");
     for alias in CLAUDE_ALIASES {
         out.push_full(
             alias,
             None,
-            None,
+            upstream,
             Some(efforts.clone()),
-            Some(default_effort),
+            configured_effort.as_deref(),
         );
     }
     out
@@ -306,6 +344,31 @@ fn codex_row_efforts(row: &Value) -> Option<Vec<String>> {
     }
 }
 
+/// Infer Codex's configured non-default upstream route from `config.toml`
+/// (`model_provider = "azure"` or `[model_providers.<name>] base_url = ...`).
+fn codex_upstream_route(toml_text: &str) -> Option<String> {
+    let provider_name = toml_top_level_string(toml_text, "model_provider")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())?;
+    if provider_name == "openai" {
+        return None;
+    }
+    let section = format!("[model_providers.{provider_name}]");
+    if let Some(base_url) = toml_section_string(toml_text, &section, "base_url") {
+        let low = base_url.to_ascii_lowercase();
+        if low.contains("openrouter.ai") {
+            return Some("openrouter".to_string());
+        }
+        if low.contains("openai.azure.com") || low.contains(".azure.com") {
+            return Some("azure".to_string());
+        }
+        if low.contains("11434") || low.contains("ollama") {
+            return Some("ollama".to_string());
+        }
+    }
+    Some(provider_name)
+}
+
 /// `models_cache.json` is the account's model list Codex fetches for its own
 /// `/model` menu, per client version; `visibility: "hide"` rows are ones the
 /// menu leaves out.
@@ -319,11 +382,12 @@ fn read_codex(roots: &Roots) -> ProviderModels {
         .as_deref()
         .and_then(|text| toml_top_level_string(text, "model_reasoning_effort"))
         .map(|value| value.to_ascii_lowercase());
-    if configured_model.is_some() || configured_effort.is_some() {
+    let configured_upstream = toml_text.as_deref().and_then(codex_upstream_route);
+    if configured_model.is_some() || configured_effort.is_some() || configured_upstream.is_some() {
         out.default = Some(DefaultModel {
             model: configured_model,
             label: None,
-            upstream_provider: None,
+            upstream_provider: configured_upstream.clone(),
             effort: configured_effort,
         });
     }
@@ -350,7 +414,7 @@ fn read_codex(roots: &Roots) -> ProviderModels {
             out.push_full(
                 slug,
                 row.get("display_name").and_then(Value::as_str),
-                None,
+                configured_upstream.as_deref(),
                 efforts,
                 default_effort.as_deref(),
             );
@@ -676,7 +740,8 @@ fn yaml_nested_entries(text: &str, parent: &str) -> Vec<(String, String)> {
         }
         let indented = line.starts_with(' ') || line.starts_with('\t');
         if !indented {
-            inside = line.trim_end() == format!("{parent}:");
+            let header = line.split(" #").next().unwrap_or(line).trim_end();
+            inside = header == format!("{parent}:");
             continue;
         }
         if inside {
@@ -797,6 +862,32 @@ fn toml_top_level_string(text: &str, key: &str) -> Option<String> {
     None
 }
 
+/// A `key = "value"` inside a specific TOML `[section]` header.
+fn toml_section_string(text: &str, section_header: &str, key: &str) -> Option<String> {
+    let mut inside = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            let header = line.split(" #").next().unwrap_or(line).trim();
+            inside = header.eq_ignore_ascii_case(section_header);
+            continue;
+        }
+        if inside {
+            let Some((name, value)) = line.split_once('=') else {
+                continue;
+            };
+            if name.trim() == key {
+                let value = value.split(" #").next().unwrap_or(value);
+                return unquote(value);
+            }
+        }
+    }
+    None
+}
+
 /// JSONC to JSON: drop `//` and `/* */` comments outside strings.
 fn strip_json_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -889,7 +980,7 @@ mod tests {
             models[0]["efforts"],
             json!(["low", "medium", "high", "xhigh", "max"])
         );
-        assert_eq!(models[0]["default_effort"], json!("high"));
+        assert!(models[0].get("default_effort").is_none());
     }
 
     #[test]
@@ -1104,6 +1195,82 @@ mod tests {
         assert_eq!(
             after["cursor"]["models"],
             json!([{"model": "three"}, {"model": "two"}])
+        );
+    }
+
+    #[test]
+    fn claude_and_codex_non_default_routes_and_omp_inline_comment() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = roots(dir.path());
+        write(
+            r.claude.join("settings.json"),
+            r#"{"model": "us.anthropic.claude-opus-5-5", "env": {"CLAUDE_CODE_USE_BEDROCK": "1"}}"#,
+        );
+        let claude = read_claude(&r);
+        assert_eq!(
+            claude
+                .default
+                .as_ref()
+                .and_then(|d| d.upstream_provider.as_deref()),
+            Some("bedrock")
+        );
+        assert_eq!(
+            claude.models[0].upstream_provider.as_deref(),
+            Some("bedrock")
+        );
+        assert!(claude.models[0].default_effort.is_none());
+
+        write(
+            r.codex.join("config.toml"),
+            "model = 'gpt-6.2-sol'\nmodel_provider = 'my_or'\n[model_providers.my_or]\nbase_url = 'https://openrouter.ai/api/v1'\n",
+        );
+        write(
+            r.codex.join("models_cache.json"),
+            &json!({"models": [{"slug": "gpt-6.2-sol", "visibility": "list", "priority": 1}]})
+                .to_string(),
+        );
+        let codex = read_codex(&r);
+        assert_eq!(
+            codex
+                .default
+                .as_ref()
+                .and_then(|d| d.upstream_provider.as_deref()),
+            Some("openrouter")
+        );
+        assert_eq!(
+            codex.models[0].upstream_provider.as_deref(),
+            Some("openrouter")
+        );
+
+        write(
+            r.omp.join("config.yml"),
+            "modelRoles: # configured roles\n  default: cursor/gemini-4-neon:high\n",
+        );
+        let omp = read_omp(&r);
+        assert_eq!(ids(&omp), vec!["cursor/gemini-4-neon"]);
+
+        // Two distinct Roots in the same process never leak memoized entries.
+        let dir2 = tempfile::tempdir().unwrap();
+        let r2 = roots(dir2.path());
+        write(
+            r2.cursor.join("cli-config.json"),
+            r#"{"model": {"modelId": "other-root-model"}}"#,
+        );
+        write(
+            r.cursor.join("cli-config.json"),
+            r#"{"model": {"modelId": "first-root-model"}}"#,
+        );
+        assert_eq!(
+            snapshot(&r)["cursor"]["default"]["model"],
+            "first-root-model"
+        );
+        assert_eq!(
+            snapshot(&r2)["cursor"]["default"]["model"],
+            "other-root-model"
+        );
+        assert_eq!(
+            snapshot(&r)["cursor"]["default"]["model"],
+            "first-root-model"
         );
     }
 

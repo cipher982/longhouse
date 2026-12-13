@@ -620,7 +620,11 @@ fn load_latest_provider_facts(
             continue;
         }
         for &(kind, limit) in limits {
-            let query_limit = if kind == "step.usage" && limit == 1 { 4 } else { limit };
+            let query_limit = if kind == "step.usage" && limit == 1 {
+                4
+            } else {
+                limit
+            };
             let mapped = stmt
                 .query_map(params![sid, kind, query_limit], |r| {
                     let k: String = r.get(0)?;
@@ -1110,7 +1114,14 @@ pub(crate) fn assemble_session_facts(
                     origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at, \
                     (SELECT ct.model FROM live_console_turns ct \
                      WHERE ct.thread_id = live_session_threads.id \
-                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_model \
+                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_model, \
+                    (SELECT ct.effort FROM live_console_turns ct \
+                     WHERE ct.thread_id = live_session_threads.id \
+                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_effort, \
+                    (SELECT ct.created_at FROM live_console_turns ct \
+                     WHERE ct.thread_id = live_session_threads.id \
+                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_created_at, \
+                    config_updated_at \
              FROM live_session_threads WHERE session_id IN ({ph}) \
              ORDER BY created_at ASC, id ASC"
         );
@@ -1137,6 +1148,9 @@ pub(crate) fn assemble_session_facts(
                         "created_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
                         "updated_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
                         "latest_turn_model": row_opt_str(r, 15)?,
+                        "latest_turn_effort": row_opt_str(r, 16)?,
+                        "latest_turn_created_at": encode_opt_dt(row_opt_str(r, 17)?.as_deref()),
+                        "config_updated_at": encode_opt_dt(row_opt_str(r, 18)?.as_deref()),
                     }),
                 ))
             })

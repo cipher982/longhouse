@@ -459,13 +459,56 @@ struct SessionView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    private func persistComposerConfigIfOrigin(
+        includeModel: Bool,
+        model: String?,
+        includeEffort: Bool,
+        effort: String?
+    ) {
+        guard viewModel.selectedContinuationTarget == nil,
+              let detail = viewModel.detail,
+              detail.sendsViaConsole
+        else { return }
+        let targetSessionId = sessionId
+        let activeRow = composerModelChoices.matchingRow(for: model)
+            ?? (model == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
+        let isVariant = !(activeRow?.effortVariants?.isEmpty ?? true)
+        let sendEffort = includeEffort && (!isVariant || detail.selectedEffort != nil)
+        guard includeModel || sendEffort else { return }
+        Task {
+            let ok = await viewModel.updateSessionConfig(
+                sessionId: targetSessionId,
+                appState: appState,
+                includeModel: includeModel,
+                model: model,
+                includeEffort: sendEffort,
+                effort: isVariant ? nil : effort
+            )
+            if ok && composerModelSessionId == targetSessionId {
+                if includeModel && composerModel == model {
+                    composerModelWasChosen = false
+                }
+                if sendEffort && composerEffort == (isVariant ? nil : effort) {
+                    composerEffortWasChosen = false
+                }
+            }
+        }
+    }
+
     private func chooseComposerModel(_ model: String?, effort: String? = nil) {
         composerModel = model
         composerModelSessionId = sessionId
         composerModelWasChosen = true
         let cleanedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        composerEffort = (cleanedEffort?.isEmpty == false) ? cleanedEffort : nil
+        let nextEffort = (cleanedEffort?.isEmpty == false) ? cleanedEffort : nil
+        composerEffort = nextEffort
         composerEffortWasChosen = true
+        persistComposerConfigIfOrigin(
+            includeModel: true,
+            model: model,
+            includeEffort: true,
+            effort: nextEffort
+        )
         if modelPickerRefillsLastMessage {
             anotherModelChosenForRunId = viewModel.detail?.stateFacts.runId
             if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let last = lastUserMessageText {
@@ -476,22 +519,44 @@ struct SessionView: View {
         isShowingModelPicker = false
     }
 
-    private func chooseComposerEffort(_ pickedEffort: String) {
+    private func chooseComposerEffort(_ pickedEffort: String?) {
+        composerModelSessionId = sessionId
+        guard let pickedEffort else {
+            composerEffort = nil
+            composerEffortWasChosen = true
+            persistComposerConfigIfOrigin(
+                includeModel: false,
+                model: nil,
+                includeEffort: true,
+                effort: nil
+            )
+            return
+        }
         let resolved = ModelEffortStyle.resolveEffortSwitch(
             pickedEffort: pickedEffort,
             selectedModel: composerModel,
             choices: composerModelChoices
         )
-        composerModelSessionId = sessionId
         if resolved.didChangeModel {
             composerModel = resolved.model
             composerModelWasChosen = true
             composerEffort = nil
             composerEffortWasChosen = true
+            persistComposerConfigIfOrigin(
+                includeModel: true,
+                model: resolved.model,
+                includeEffort: true,
+                effort: nil
+            )
         } else {
-            composerModelWasChosen = true
             composerEffort = resolved.effort
-            composerEffortWasChosen = (resolved.effort != nil)
+            composerEffortWasChosen = true
+            persistComposerConfigIfOrigin(
+                includeModel: false,
+                model: nil,
+                includeEffort: true,
+                effort: resolved.effort
+            )
         }
     }
 

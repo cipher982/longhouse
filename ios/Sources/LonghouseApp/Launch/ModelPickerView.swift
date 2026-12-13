@@ -120,6 +120,7 @@ struct ModelChipDisplay: Equatable {
     let route: String?
     let effort: String?
     let efforts: [String]
+    let isVariantEffort: Bool
     let isUnlisted: Bool
 
     init(
@@ -127,12 +128,14 @@ struct ModelChipDisplay: Equatable {
         route: String? = nil,
         effort: String? = nil,
         efforts: [String] = [],
+        isVariantEffort: Bool = false,
         isUnlisted: Bool
     ) {
         self.title = title
         self.route = route
         self.effort = effort
         self.efforts = efforts
+        self.isVariantEffort = isVariantEffort
         self.isUnlisted = isUnlisted
     }
 
@@ -150,20 +153,24 @@ struct ModelChipDisplay: Equatable {
             let defaultRow = ModelEffortStyle.defaultMatchingRow(in: choices)
             let defaultTitle = choices.configuredDefault?.label ?? noModelTitle
             let defaultRoute = choices.configuredDefault?.upstreamProvider ?? defaultRow?.upstreamProvider
+            let isVariant = !(defaultRow?.effortVariants?.isEmpty ?? true)
             return ModelChipDisplay(
                 title: defaultTitle,
                 route: defaultRoute,
                 effort: resolvedEffort ?? defaultRow?.defaultEffort,
                 efforts: efforts,
+                isVariantEffort: isVariant,
                 isUnlisted: false
             )
         }
         if let row = choices.matchingRow(for: value) {
+            let isVariant = !(row.effortVariants?.isEmpty ?? true)
             return ModelChipDisplay(
                 title: row.label,
                 route: row.upstreamProvider,
                 effort: resolvedEffort,
                 efforts: efforts,
+                isVariantEffort: isVariant,
                 isUnlisted: false
             )
         }
@@ -173,6 +180,7 @@ struct ModelChipDisplay: Equatable {
             route: nil,
             effort: resolvedEffort,
             efforts: efforts,
+            isVariantEffort: false,
             isUnlisted: !choices.models.isEmpty
         )
     }
@@ -809,7 +817,7 @@ struct ModelPickerView: View {
 struct ModelChip: View {
     let display: ModelChipDisplay
     let action: () -> Void
-    var onEffortSelect: ((String) -> Void)? = nil
+    var onEffortSelect: ((String?) -> Void)? = nil
 
     private var showsEffortSegment: Bool {
         !display.efforts.isEmpty && onEffortSelect != nil
@@ -863,6 +871,18 @@ struct ModelChip: View {
                     .accessibilityHidden(true)
 
                 Menu {
+                    if !display.isVariantEffort {
+                        Button {
+                            onEffortSelect(nil)
+                        } label: {
+                            if display.effort == nil {
+                                Label("Default", systemImage: "checkmark")
+                            } else {
+                                Text("Default")
+                            }
+                        }
+                        Divider()
+                    }
                     ForEach(display.efforts, id: \.self) { level in
                         let isSelected = display.effort == level
                         Button {

@@ -86,7 +86,10 @@ export function searchModels(rows: MachineModel[], query: string): ModelSearch {
         normalizeModelText(row.label).includes(needle) ||
         normalizeModelText(row.upstream_provider).includes(needle)),
   );
-  return { matches, didYouMean, custom: exact ? null : raw };
+  // Model ids do not contain whitespace; suppress custom id offers for multi-word
+  // search phrases (e.g. "gemini 4 neon") that already match a row.
+  const suppressCustom = exact !== null || (/\s/.test(raw) && (didYouMean !== null || matches.length > 0));
+  return { matches, didYouMean, custom: suppressCustom ? null : raw };
 }
 
 /** True when `model` is set and no listed or used row carries it. */

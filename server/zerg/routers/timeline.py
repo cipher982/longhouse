@@ -72,6 +72,8 @@ from zerg.services.session_views import FiltersResponse
 from zerg.services.session_views import MachineSearchCoverage
 from zerg.services.session_views import RecallContextResponse
 from zerg.services.session_views import RecallResponse
+from zerg.services.session_views import SessionConfigResponse
+from zerg.services.session_views import SessionConfigUpdateRequest
 from zerg.services.session_views import SessionEventBodiesResponse
 from zerg.services.session_views import SessionMobileTailResponse
 from zerg.services.session_views import SessionPreferencesResponse
@@ -689,6 +691,22 @@ async def patch_timeline_session_preferences(
     current_user=Depends(get_current_browser_caller),
 ):
     return await _sessions_router.patch_session_preferences(
+        session_id=session_id,
+        body=body,
+        db=db,
+        owner_id=int(current_user.owner_id),
+        _single=None,
+    )
+
+
+@router.patch("/sessions/{session_id}/config", response_model=SessionConfigResponse)
+async def patch_timeline_session_config(
+    session_id: UUID,
+    body: SessionConfigUpdateRequest,
+    db: Session | None = Depends(no_request_db),
+    current_user=Depends(get_current_browser_caller),
+):
+    return await _sessions_router.patch_session_config(
         session_id=session_id,
         body=body,
         db=db,

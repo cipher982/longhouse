@@ -147,6 +147,7 @@ export function ContinuationTargetBanner({
   isSessionExecuting,
   activeMachineName,
   relocatedTargetUnavailableReason,
+  modelResetToMachine,
   hasAttachments,
   onOpenPopover,
   onReset,
@@ -157,6 +158,7 @@ export function ContinuationTargetBanner({
   isSessionExecuting: boolean;
   activeMachineName: string | null;
   relocatedTargetUnavailableReason: string | null;
+  modelResetToMachine?: string | null;
   hasAttachments: boolean;
   onOpenPopover: () => void;
   onReset: () => void;
@@ -182,6 +184,7 @@ export function ContinuationTargetBanner({
               {selectedContinuationTarget.mechanism === "native_fork"
                 ? "full history"
                 : "handoff brief"}
+              {modelResetToMachine ? ` · using ${modelResetToMachine}'s default model` : ""}
               {isSessionExecuting ? " · origin running (forks current state)" : ""}
             </>
           ) : (
