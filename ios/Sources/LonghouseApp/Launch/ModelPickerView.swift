@@ -150,9 +150,13 @@ struct ModelChipDisplay: Equatable {
     ) -> ModelChipDisplay {
         let value = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let rawPinned = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        let pinnedEffort = rawPinned.isEmpty ? nil : rawPinned
         let efforts = ModelEffortStyle.availableEfforts(for: value.isEmpty ? nil : value, in: choices)
-        let resolvedEffort = choices.resolvedEffort(for: value.isEmpty ? nil : value, explicitEffort: pinnedEffort)
+        let validExplicitPinned: String? =
+            (!rawPinned.isEmpty && (efforts.isEmpty || efforts.contains(rawPinned))) ? rawPinned : nil
+        let resolvedEffort = choices.resolvedEffort(
+            for: value.isEmpty ? nil : value,
+            explicitEffort: validExplicitPinned
+        )
 
         guard !value.isEmpty else {
             let defaultRow = ModelEffortStyle.defaultMatchingRow(in: choices)
@@ -163,7 +167,7 @@ struct ModelChipDisplay: Equatable {
                 title: defaultTitle,
                 route: defaultRoute,
                 effort: resolvedEffort ?? defaultRow?.defaultEffort,
-                pinnedEffort: pinnedEffort,
+                pinnedEffort: isVariant ? nil : validExplicitPinned,
                 efforts: efforts,
                 isVariantEffort: isVariant,
                 isUnlisted: false
@@ -175,7 +179,7 @@ struct ModelChipDisplay: Equatable {
                 title: row.label,
                 route: row.upstreamProvider,
                 effort: resolvedEffort,
-                pinnedEffort: pinnedEffort,
+                pinnedEffort: isVariant ? resolvedEffort : validExplicitPinned,
                 efforts: efforts,
                 isVariantEffort: isVariant,
                 isUnlisted: false
@@ -186,7 +190,7 @@ struct ModelChipDisplay: Equatable {
             title: value,
             route: nil,
             effort: resolvedEffort,
-            pinnedEffort: pinnedEffort,
+            pinnedEffort: validExplicitPinned,
             efforts: efforts,
             isVariantEffort: false,
             isUnlisted: !choices.models.isEmpty

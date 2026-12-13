@@ -30,6 +30,7 @@ e2e/*
 !config/
 config/*
 !config/models.json
+!config/model-capabilities.json
 !config/tool-tiers.json
 !config/speed-slos.toml
 

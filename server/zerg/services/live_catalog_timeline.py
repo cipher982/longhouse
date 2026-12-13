@@ -113,12 +113,12 @@ def _thread_config_is_authoritative(thread: Any) -> bool:
     config_at = decode_catalog_datetime(
         thread.get("config_updated_at") if isinstance(thread, Mapping) else getattr(thread, "config_updated_at", None)
     )
-    if config_at is None:
+    if not isinstance(config_at, datetime):
         return False
     turn_at = decode_catalog_datetime(
         thread.get("latest_turn_created_at") if isinstance(thread, Mapping) else getattr(thread, "latest_turn_created_at", None)
     )
-    return turn_at is None or config_at >= turn_at
+    return not isinstance(turn_at, datetime) or config_at >= turn_at
 
 
 def _selected_model_from_thread(thread: Any) -> str | None:
