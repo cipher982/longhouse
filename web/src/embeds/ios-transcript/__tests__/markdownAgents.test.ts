@@ -241,6 +241,6 @@ describe("review regressions", () => {
   });
 
   it("captions a Cursor citation with a trailing language word", () => {
-    expect(markdownToHtml("```12:15:app/Todo.tsx tsx\nx\n```")).toContain(">Todo.tsx:12-15</div>");
+    expect(markdownToHtml("```12:15:app/Todo.tsx tsx\nx\n```")).toContain(">Todo.tsx:12-15</button>");
   });
 });
