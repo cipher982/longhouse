@@ -1051,7 +1051,7 @@ _lh_hosted_resolve_image_metadata() {
   local metadata=""
   local resolved=""
   helper_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  inspector="$helper_root/scripts/ops/release-artifacts.py"
+  inspector="$helper_root/scripts/ops/oci_registry.py"
   if [[ ! -f "$inspector" ]]; then
     echo "Missing OCI metadata inspector; bootstrap historical images before deployment." >&2
     return 1

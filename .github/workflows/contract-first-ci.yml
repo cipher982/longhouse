@@ -44,7 +44,7 @@ env:
   # guest gets 4 CPUs / 8 GiB.
   LONGHOUSE_TEST_CPUS: "4"
   LONGHOUSE_TEST_MEMORY: "8g"
-  # CI receipts live in the artifact object store (scripts/ops/ci_receipts.py).
+  # CI receipts live in the CI receipt object store (scripts/ops/ci_receipts.py).
   CI_RECEIPTS_S3_ENDPOINT: ${{ secrets.CI_RECEIPTS_S3_ENDPOINT }}
   CI_RECEIPTS_S3_BUCKET: ${{ secrets.CI_RECEIPTS_S3_BUCKET }}
   CI_RECEIPTS_S3_PREFIX: ${{ secrets.CI_RECEIPTS_S3_PREFIX }}

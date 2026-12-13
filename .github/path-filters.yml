@@ -104,7 +104,7 @@ runtime_image:
   - 'video/scripts/**'
   - 'video/package.json'
   - 'scripts/ops/runtime-schema.py'
-  - 'scripts/ops/release-artifacts.py'
+  - 'scripts/ops/oci_registry.py'
   - 'scripts/ops/image-build-identity.py'
   - 'scripts/qa/transcript_census.py'  # the image copies it to /schemas/ for the shape canary
 

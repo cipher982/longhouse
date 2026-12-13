@@ -13,8 +13,8 @@ Exit 0 prints the identity file's exact bytes. Exit 3 means the image has no suc
 before it existed); the caller may read the file from the image itself. Exit 1 is any other failure,
 including a digest mismatch or a malformed label, and the caller must refuse.
 
-Credentials: REGISTRY_TOKEN (a bearer token), or REGISTRY_USERNAME and REGISTRY_PASSWORD, as for
-`release-artifacts.py inspect`, whose RegistryClient this uses unchanged.
+Credentials: REGISTRY_TOKEN (a bearer token), or REGISTRY_USERNAME and REGISTRY_PASSWORD, for the
+RegistryClient of oci_registry.py beside this file.
 """
 
 from __future__ import annotations
@@ -23,16 +23,15 @@ import argparse
 import base64
 import binascii
 import hashlib
-import importlib.util
 import json
 import os
 import re
 import socket
 import sys
 import time
-from pathlib import Path
-from types import ModuleType
 from typing import Any, Mapping, Protocol
+
+from oci_registry import RegistryClient, RegistryError
 
 LABEL = "ai.longhouse.build-identity.base64"
 EXIT_NO_LABEL = 3
@@ -53,21 +52,6 @@ class IdentityError(RuntimeError):
 
 class IdentityLabelMissing(IdentityError):
     """The image predates the label: the caller may read the file from the image instead."""
-
-
-def _release_artifacts() -> ModuleType:
-    """The registry client of release-artifacts.py, loaded as-is (its file name is not importable)."""
-    name = "release_artifacts"
-    if name in sys.modules:
-        return sys.modules[name]
-    path = Path(__file__).resolve().with_name("release-artifacts.py")
-    spec = importlib.util.spec_from_file_location(name, path)
-    if spec is None or spec.loader is None:
-        raise IdentityError(f"cannot load {path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module  # its dataclasses resolve their annotations through sys.modules
-    spec.loader.exec_module(module)
-    return module
 
 
 def _verified(payload: Any, digest: str, size: int | None, what: str) -> bytes:
@@ -108,7 +92,7 @@ def _descriptor(value: Any, what: str) -> tuple[str, int]:
 
 
 def _amd64_child(index: Mapping[str, Any]) -> tuple[str, int]:
-    """The linux/amd64 manifest of an index, chosen exactly as release-artifacts.py inspect chooses it."""
+    """The linux/amd64 manifest of an index, chosen exactly as oci_registry.py inspect chooses it."""
     values = index.get("manifests")
     if not isinstance(values, list) or not values:
         raise IdentityError("image index lists no manifests")
@@ -173,12 +157,9 @@ def main(argv: list[str] | None = None, registry: Registry | None = None) -> int
     # RegistryClient opens connections without a timeout; bound every connect and read.
     socket.setdefaulttimeout(float(os.environ.get("LH_IMAGE_IDENTITY_SOCKET_TIMEOUT_SECONDS", "30")))
     started = time.monotonic()
-    failures: tuple[type[BaseException], ...] = (IdentityError, OSError)
     try:
         if registry is None:
-            artifacts = _release_artifacts()
-            failures = (*failures, artifacts.ArtifactError)
-            client = artifacts.RegistryClient(
+            client = RegistryClient(
                 args.image,
                 username=os.environ.get("REGISTRY_USERNAME") or None,
                 password=os.environ.get("REGISTRY_PASSWORD") or None,
@@ -191,7 +172,7 @@ def main(argv: list[str] | None = None, registry: Registry | None = None) -> int
     except IdentityLabelMissing as exc:
         print(f"image-build-identity: {exc}", file=sys.stderr)
         return EXIT_NO_LABEL
-    except failures as exc:
+    except (IdentityError, RegistryError, OSError) as exc:
         print(f"image-build-identity: ERROR: {exc}", file=sys.stderr)
         return 1
     print(

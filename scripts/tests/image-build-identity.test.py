@@ -21,6 +21,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / "scripts" / "ops" / "image-build-identity.py"
+sys.path.insert(0, str(MODULE_PATH.parent))  # it imports oci_registry from beside itself, as it does when run
 _spec = importlib.util.spec_from_file_location("image_build_identity", MODULE_PATH)
 assert _spec and _spec.loader
 reader = importlib.util.module_from_spec(_spec)
@@ -188,13 +189,16 @@ def test_release_labels_the_image_and_every_deploy_checkout_carries_the_reader()
     release = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
     assert f"{reader.LABEL}=${{{{ steps.identity.outputs.label }}}}" in release
     assert re.search(r"base64 -w0 server/zerg/build_identity\.json", release)
-    # Hosted Live QA runs the deploy helper from a sparse `.qa-tools` checkout; without the reader there it refuses.
+    # Hosted Live QA runs the deploy helper from a sparse `.qa-tools` checkout; without the reader and the
+    # registry client it imports there, it refuses.
     for workflow in ("release.yml", "provider-nightly.yml"):
         text = (ROOT / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
         assert "path: .qa-tools" in text, workflow
         assert "scripts/ops/image-build-identity.py" in text, workflow
+        assert "scripts/ops/oci_registry.py" in text, workflow
     helper = (ROOT / "scripts" / "lib" / "hosted-instance.sh").read_text(encoding="utf-8")
     assert "scripts/ops/image-build-identity.py" in helper
+    assert "scripts/ops/oci_registry.py" in helper
 
 
 if __name__ == "__main__":

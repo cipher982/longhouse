@@ -153,8 +153,8 @@ signing step fails fast. The secrets are `MACOS_SIGNING_CERT_P12_BASE64`,
 The runtime image is built on a `main` push that touches runtime paths
 (`server/`, `web/`, `engine/`, `config/`, the runtime Dockerfile; the
 `runtime_image` list in `.github/path-filters.yml`) once CI is green, and tagged
-with the commit SHA. The Release workflow's archive job copies the image to the
-immutable object store and moves `:latest` to it if it is still main's head.
+with the commit SHA. The Release workflow's `latest` job moves `:latest` to it
+if it is still main's head. GHCR is the only copy of the image.
 Hosted tenants always get the digest-pinned image through a deployment, never
 `:latest`.
 
@@ -166,9 +166,9 @@ Hosted tenants always get the digest-pinned image through a deployment, never
   Release leaves dogfood on the last good image (dogfood is deployed last, after
   the canary and, for sensitive ranges, QA). To go back on purpose, run
   `make rollback SHA=<previous full sha>`: it runs Release for that commit with
-  `rollback=true`, reusing its image, through the canary and QA gate. Each
-  image also has an immutable OCI copy in the object store
-  (`scripts/ops/release-artifacts.py fetch`) if GHCR no longer has it. **Check
+  `rollback=true`, reusing its image, through the canary and QA gate. Rollback
+  is by GHCR digest only: an image GHCR no longer has must be rebuilt from its
+  commit. **Check
   schema first:** `scripts/ops/runtime-schema.py` and the image's
   `org.longhouse.catalog-schema.*` labels say what each image reads. Rolling
   back across a forward migration can leave a tenant on an image that cannot

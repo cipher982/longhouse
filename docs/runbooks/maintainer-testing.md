@@ -25,7 +25,7 @@ the version in `bun.lock`.
   to a cold build.
 - CI uses no GitHub Actions artifacts or caches. A fact one run records for a
   later gate (QA verdict, engine-compat result, image publication) is a CI
-  receipt in the artifact object store (`scripts/ops/ci_receipts.py`). Evidence
+  receipt in the CI receipt object store (`scripts/ops/ci_receipts.py`). Evidence
   about a failed run stays on the runner that produced it.
   `make validate-actions-storage` fails on new `upload-artifact`,
   `download-artifact`, `actions/cache` or `type=gha`; the one exception is in

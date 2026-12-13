@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""CI receipts: immutable per-run records in the artifact object store.
+"""CI receipts: immutable per-run records in an S3-compatible object store.
 
 A receipt is a fact one CI run recorded about a commit or a run that a later gate
 reads: the Hosted Live QA verdict, the engine-compat result, the runtime image
-publication, the canary verification, the OCI archive seal. They used to be
+publication, the canary verification. They used to be
 GitHub Actions artifacts, which are metered storage on a private repository and
 reachable only through GitHub. They now live in object storage under
 
@@ -59,9 +59,9 @@ _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _INSTANCE = re.compile(r"^([1-9][0-9]*)-([1-9][0-9]*)$")
 _S3_NS = "{http://s3.amazonaws.com/doc/2006-03-01/}"
 _ENV = "CI_RECEIPTS_S3_"
-# How long one request keeps trying a store that is at fault or cannot be reached. The store is a
-# single MinIO drive that goes offline when its disk stalls; over 14 hours of a disk rebalance
-# (2026-11-14) the longest of 12 such episodes was 114 seconds, after a 30 second stall.
+# How long one request keeps trying a store that is at fault or cannot be reached. A store can go
+# away for minutes and come back on its own: a single-drive MinIO that once held these receipts went
+# offline whenever its disk stalled, for up to 114 seconds in one episode (2026-11-14).
 RETRY_SECONDS = 300.0
 
 

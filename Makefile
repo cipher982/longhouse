@@ -728,7 +728,7 @@ test-hosted-instance: ## @internal Hosted-instance helper tests
 	@bash scripts/tests/hosted-instance-auth.test.sh
 	@bash scripts/tests/hosted-build-identity.test.sh
 	@bash scripts/tests/hosted-session-debug.test.sh
-	@python3 scripts/tests/release-artifacts.test.py
+	@python3 scripts/tests/oci-registry.test.py
 	@python3 scripts/tests/image-build-identity.test.py
 
 test-wheel-package: ## @internal CLI wheel packaging smoke

@@ -157,7 +157,7 @@ jobs:
             scripts/ci/wait-for-http.sh
             scripts/ops/canary_tenant.py
             scripts/ops/image-build-identity.py
-            scripts/ops/release-artifacts.py
+            scripts/ops/oci_registry.py
             scripts/ops/runtime-deploy.sh
             scripts/qa/hosted-qa-verdict.py
             scripts/qa/run-hosted-target.sh

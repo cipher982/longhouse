@@ -13,7 +13,7 @@ unset CP_URL
 source "$ROOT_DIR/lib/hosted-instance.sh"
 
 # The deployment transport test isolates control-plane authentication from the
-# registry inspector; exact-image metadata is covered by release-artifacts.test.py.
+# registry inspector; exact-image metadata is covered by oci-registry.test.py.
 _lh_hosted_resolve_image_metadata() {
   export LH_DEPLOYMENT_SOURCE_SHA="0123456789abcdef0123456789abcdef01234567"
   export LH_DEPLOYMENT_SCHEMA_VERSION="5"

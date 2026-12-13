@@ -217,7 +217,7 @@ class PlanTests(RepoFixture):
     def test_runtime_image_globs_come_from_the_path_filters(self):
         globs = rp.runtime_image_globs()
         self.assertIn("server/**", globs)
-        self.assertIn("scripts/ops/release-artifacts.py", globs)
+        self.assertIn("scripts/ops/oci_registry.py", globs)
         # docker/runtime.dockerfile copies it beside the shape catalog for the shape canary.
         self.assertIn("scripts/qa/transcript_census.py", globs)
         self.assertNotIn("docs/**", globs)
