@@ -415,11 +415,11 @@ def db_io_report(
     from datetime import timedelta
 
     from zerg.services.io_ledger import read_rows
-    from zerg.services.io_ledger import summarize
+    from zerg.services.io_ledger import report
     from zerg.services.raw_object_workers import storage_v2_root
 
     rows = read_rows(storage_v2_root().parent, since=datetime.now(UTC) - timedelta(hours=hours))
-    typer.echo(json.dumps(summarize(rows), indent=2, sort_keys=True))
+    typer.echo(json.dumps(report(rows), indent=2, sort_keys=True))
 
 
 @db_app.command(name="sample-table-bytes")

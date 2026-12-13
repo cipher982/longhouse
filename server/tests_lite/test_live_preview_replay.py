@@ -347,3 +347,123 @@ def test_a_resent_post_republishes_neither_the_reply_nor_the_call() -> None:
     post = [_live_event(SID, seq=6, item="msg-1", text="text", at_ms=10), _call_event(SID, seq=1, item="call-1", at_ms=20)]
 
     assert _published([post, post]) == [("reply", 6), ("tool", 1)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("spacing", [0, 0.04])
+async def test_ws_reply_checkpoints_against_catalog(live_catalog, monkeypatch, spacing):  # noqa: F811
+    """Compare one write per frame with checkpointing through the real catalog daemon."""
+    from zerg.routers import agents_control
+    from zerg.routers import runtime
+
+    async def stream(queue, sid, sent):
+        for seq in range(1, 65):
+            if spacing and seq > 1:
+                await asyncio.sleep(spacing)
+            event = _live_event(sid, seq=seq, item="answer", text="word " * seq, at_ms=seq)
+            event["payload"]["item_completed"] = seq == 64
+            sent.append(time.perf_counter())
+            queue.put_nowait([event])
+
+    client = live_catalog.catalog_client()
+    monkeypatch.setattr(runtime, "get_catalogd_client", lambda: client)
+    original = runtime.apply_runtime_observation_batch
+    database_path, _ = catalogd_supervisor.catalogd_paths()
+    db = sqlite3.connect(database_path)
+    try:
+        for interval in (0, agents_control._PREVIEW_CHECKPOINT_SECONDS):
+            reset_pubsub_for_test()
+            sid = str(uuid4())
+            monkeypatch.setattr(agents_control, "_PREVIEW_CHECKPOINT_SECONDS", interval)
+            queue = asyncio.Queue()
+            done = asyncio.Event()
+            written = []
+            published = []
+
+            async def tracked(payload, *args, written=written, done=done, **kwargs):
+                result = await original(payload, *args, **kwargs)
+                seq = payload.events[-1].payload["seq"]
+                written.append(seq)
+                if seq == 64:
+                    done.set()
+                return result
+
+            monkeypatch.setattr(runtime, "apply_runtime_observation_batch", tracked)
+            with get_pubsub().subscribe(topic_session(sid), since_seq=0) as sub:
+                db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                start = time.perf_counter()
+                task = asyncio.create_task(agents_control._consume_control_live_previews(queue=queue, token=None, device_id="dev"))
+                sent, lag = [], []
+                producer = asyncio.create_task(stream(queue, sid, sent))
+                try:
+                    async with asyncio.timeout(10):
+                        while len(published) < 64:
+                            msg = await sub.next_message(timeout=1)
+                            assert msg is not None
+                            if msg.payload["kind"] == "transcript_preview":
+                                lag.append((time.perf_counter() - sent[len(published)]) * 1000)
+                                published.append(msg.payload["transcript_preview"]["text"])
+                        elapsed = time.perf_counter() - start
+                        await done.wait()
+                finally:
+                    task.cancel()
+                    producer.cancel()
+                    await asyncio.gather(task, producer, return_exceptions=True)
+                frames = db.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()[1]
+                print(
+                    f"preview spacing={spacing} interval={interval} writes={len(written)} frames={frames} "
+                    f"fanout_ms={elapsed * 1000:.2f} p95_ms={sorted(lag)[60]:.2f}"
+                )
+                assert published == [("word " * n).strip() for n in range(1, 65)]
+                assert written[0] == 1 and written[-1] == 64
+                if interval:
+                    assert len(written) < 32
+                else:
+                    assert written == list(range(1, 65))
+                row = _liveness_and_preview_rows(sid)["preview"]
+                assert row["seq"] == 64 and row["preview_text"] == published[-1]
+    finally:
+        db.close()
+        await client.close()
+        reset_pubsub_for_test()
+
+
+@pytest.mark.asyncio
+async def test_ws_checkpoint_flushes_on_idle_and_preserves_item_boundaries(monkeypatch):
+    from zerg.routers import agents_control
+    from zerg.routers import runtime
+
+    reset_pubsub_for_test()
+    sid = str(uuid4())
+    writes = asyncio.Queue()
+    queue = asyncio.Queue()
+
+    async def checkpoint(payload, *args, **kwargs):
+        writes.put_nowait(payload.events[0].dedupe_key)
+
+    monkeypatch.setattr(runtime, "apply_runtime_observation_batch", checkpoint)
+    monkeypatch.setattr(agents_control, "_PREVIEW_CHECKPOINT_SECONDS", 0.02)
+    task = asyncio.create_task(agents_control._consume_control_live_previews(queue=queue, token=None, device_id="dev"))
+    try:
+        events = [_live_event(sid, seq=n, item="first", text="a" * n, at_ms=n) for n in range(1, 4)]
+        for event in events:
+            queue.put_nowait([event])
+        async with asyncio.timeout(2):
+            assert await writes.get() == events[0]["dedupe_key"]
+            assert await writes.get() == events[2]["dedupe_key"]
+        events = [
+            _live_event(sid, seq=4, item="first", text="aaaa", at_ms=4),
+            _call_event(sid, seq=1, item="tool", at_ms=5),
+            _live_event(sid, seq=1, item="second", text="other", at_ms=6),
+            _live_event(sid, seq=2, item="second", text="other text", at_ms=7),
+            _live_event(sid, seq=3, item="second", text="corrected", at_ms=8),
+        ]
+        for event in events:
+            queue.put_nowait([event])
+        async with asyncio.timeout(2):
+            for event in events:
+                assert await writes.get() == event["dedupe_key"]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        reset_pubsub_for_test()

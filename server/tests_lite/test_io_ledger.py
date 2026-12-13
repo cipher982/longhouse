@@ -83,3 +83,24 @@ def test_summary_reports_stall_time_and_refaults() -> None:
     assert summary["io_full_stall_us"] == 40_000
     assert summary["workingset_refault_file"] == 4
     assert summary["memory_max_events"] == 2
+
+
+def test_report_compares_builds_despite_reused_container_pid() -> None:
+    rows = []
+    for i, (build, epoch, writes) in enumerate(
+        [("a", "one", 0), ("a", "one", 120), ("b", "two", 200), ("b", "two", 230), ("a", "three", 500)]
+    ):
+        row = _row(f"2026-12-10T00:0{i}:00+00:00", pid=1, wbytes=writes * 4096, source=0, catalogd_write=0, op_chars=0)
+        row.update(build_commit=build, runtime_epoch=epoch)
+        row["cgroup"]["wios"] = writes
+        row["ingest"]["coalesced_preview_frames"] = i * 10
+        rows.append(row)
+    report = io_ledger.report(rows)
+    assert report["covered_seconds"] == 120
+    assert report["write_ops"] == 150
+    assert report["mean_write_bytes"] == 4096
+    assert report["coalesced_preview_frames"] == 20
+    assert report["by_build"]["a"]["write_iops"] == 2
+    assert report["by_build"]["b"]["write_iops"] == 0.5
+    del rows[1]["cgroup"]["wios"]
+    assert io_ledger.report(rows)["by_build"]["a"]["write_iops"] is None

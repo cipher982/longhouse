@@ -35,6 +35,8 @@ from datetime import datetime
 from itertools import pairwise
 from pathlib import Path
 
+from zerg.request_context import ambient_log_fields
+
 logger = logging.getLogger(__name__)
 
 SAMPLE_INTERVAL_SECONDS = 600
@@ -50,7 +52,7 @@ _FIEMAP_HEADER = struct.Struct("=QQLLLL")
 # --- ingest counters (API process) -------------------------------------------------
 
 _ingest_lock = threading.Lock()
-_ingest = {"envelopes": 0, "source_bytes": 0, "stored_bytes": 0, "wire_bytes": 0}
+_ingest = {"envelopes": 0, "source_bytes": 0, "stored_bytes": 0, "wire_bytes": 0, "coalesced_preview_frames": 0}
 
 
 def record_ingest(*, source_bytes: int, stored_bytes: int, wire_bytes: int = 0) -> None:
@@ -60,6 +62,12 @@ def record_ingest(*, source_bytes: int, stored_bytes: int, wire_bytes: int = 0) 
         _ingest["source_bytes"] += max(0, int(source_bytes))
         _ingest["stored_bytes"] += max(0, int(stored_bytes))
         _ingest["wire_bytes"] += max(0, int(wire_bytes))
+
+
+def record_coalesced_preview() -> None:
+    """One superseded WebSocket frame that needed no catalog transaction."""
+    with _ingest_lock:
+        _ingest["coalesced_preview_frames"] = _ingest.get("coalesced_preview_frames", 0) + 1
 
 
 def ingest_snapshot() -> dict[str, int]:
@@ -224,7 +232,10 @@ async def _catalog_ops() -> dict | None:
 
 
 async def take_sample(data_root: Path, *, extents: bool) -> dict:
+    context = ambient_log_fields()
     row: dict = {
+        "runtime_epoch": context.get("runtime_epoch"),
+        "build_commit": context.get("build_commit"),
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "api_pid": os.getpid(),
         "cgroup": _read_cgroup_io(),
@@ -313,6 +324,7 @@ def summarize(rows: list[dict]) -> dict:
     """Totals over consecutive same-process row pairs; a restart starts a new segment."""
     totals: dict = {
         "rows": len(rows),
+        "coalesced_preview_frames": 0,
         "covered_seconds": 0.0,
         "disk_write_bytes": 0,
         "disk_read_bytes": 0,
@@ -324,14 +336,23 @@ def summarize(rows: list[dict]) -> dict:
         "process_read_bytes": {},
         "catalog_write_chars_by_op": {},
     }
+    operations = 0
+    write_seconds = 0.0
+    write_bytes = 0
     for old, new in pairwise(rows):
-        if old.get("api_pid") != new.get("api_pid"):
+        if any(old.get(field) != new.get(field) for field in ("api_pid", "runtime_epoch", "build_commit")):
             continue
         seconds = (datetime.fromisoformat(new["at"]) - datetime.fromisoformat(old["at"])).total_seconds()
         if seconds <= 0:
             continue
         totals["covered_seconds"] += seconds
         old_cg, new_cg = old.get("cgroup") or {}, new.get("cgroup") or {}
+        writes = _delta(new_cg.get("wios"), old_cg.get("wios"))
+        size = _delta(new_cg.get("wbytes"), old_cg.get("wbytes"))
+        if writes is not None and size is not None:
+            operations += writes
+            write_seconds += seconds
+            write_bytes += size
         for key, out in (("wbytes", "disk_write_bytes"), ("rbytes", "disk_read_bytes")):
             delta = _delta(new_cg.get(key), old_cg.get(key))
             if delta is not None:
@@ -350,6 +371,7 @@ def summarize(rows: list[dict]) -> dict:
             ("stored_bytes", "stored_bytes"),
             ("wire_bytes", "wire_bytes"),
             ("envelopes", "envelopes"),
+            ("coalesced_preview_frames", "coalesced_preview_frames"),
         ):
             delta = _delta(new["ingest"].get(key), old["ingest"].get(key))
             if delta is not None:
@@ -367,12 +389,25 @@ def summarize(rows: list[dict]) -> dict:
                 delta = _delta(value, old_ops.get(label, 0))
                 if delta is not None:
                     totals["catalog_write_chars_by_op"][label] = totals["catalog_write_chars_by_op"].get(label, 0) + delta
+    totals["write_ops"] = operations if write_seconds else None
+    totals["write_iops"] = round(operations / write_seconds, 2) if write_seconds else None
+    totals["mean_write_bytes"] = round(write_bytes / operations) if operations else None
+    totals["write_sample_seconds"] = write_seconds
     source = totals["transcript_source_bytes"]
     totals["amplification"] = round(totals["disk_write_bytes"] / source, 1) if source else None
     totals["catalog_write_chars_by_op"] = dict(sorted(totals["catalog_write_chars_by_op"].items(), key=lambda item: -item[1]))
     files = [row.get("files") for row in rows if row.get("files")]
     totals["files_first"], totals["files_last"] = (files[0], files[-1]) if files else (None, None)
     return totals
+
+
+def report(rows: list[dict]) -> dict:
+    """Compare builds without joining disjoint periods of the same deployment."""
+    groups: dict[str, list[dict]] = {}
+    for row in rows:
+        if commit := row.get("build_commit"):
+            groups.setdefault(commit, []).append(row)
+    return {**summarize(rows), "by_build": {sha: summarize(group) for sha, group in groups.items()}}
 
 
 def read_rows(data_root: Path, *, since: datetime | None = None) -> list[dict]:

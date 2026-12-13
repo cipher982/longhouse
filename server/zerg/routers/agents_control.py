@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 from typing import Mapping
 
@@ -49,6 +51,70 @@ CONTROL_LIVE_PREVIEW_QUEUE_MAX = 64
 CONTROL_LIVE_PREVIEW_MAX_EVENTS_PER_FRAME = 64
 
 
+# Only the lossy WebSocket preview lane can defer a checkpoint. HTTP
+# acknowledgements, machine commands and the transcript use separate paths.
+_PREVIEW_CHECKPOINT_SECONDS = 0.25
+
+
+@dataclass(frozen=True, slots=True)
+class _ReplySnapshot:
+    identity: tuple
+    seq: int
+    observed_at: datetime
+    text: str
+
+    def extends(self, previous: "_ReplySnapshot") -> bool:
+        return (
+            self.identity == previous.identity
+            and self.seq > previous.seq
+            and self.observed_at >= previous.observed_at
+            and self.text.startswith(previous.text)
+        )
+
+
+def _reply_snapshot(batch) -> _ReplySnapshot | None:
+    """Return a single growing reply's identity and ordering, or a write barrier."""
+    from zerg.services.session_live_previews import PREVIEW_KIND_REPLY
+    from zerg.services.session_live_previews import live_preview_candidate_from_runtime_event
+    from zerg.services.session_runtime import _is_bridge_transcript_event
+
+    last = None
+    for event in batch.events:
+        payload = event.payload
+        if (
+            not _is_bridge_transcript_event(event)
+            or payload.get("progress_kind") not in ("bridge_live_transcript_delta", "claude_print_stream", "cursor_print_stream")
+            or not isinstance(payload.get("live_text"), str)
+            or not isinstance(payload.get("item_id"), str)
+            or not payload["item_id"].strip()
+            or event.tool_name
+            or payload.get("item_completed")
+            or payload.get("turn_completed")
+            or payload.get("completed")
+        ):
+            return None
+        candidate = live_preview_candidate_from_runtime_event(event, observation_id=event.dedupe_key)
+        if candidate is None or candidate.effective_kind != PREVIEW_KIND_REPLY or candidate.text_is_delta or candidate.seq is None:
+            return None
+        identity = (
+            event.device_id,
+            event.provider,
+            event.runtime_key,
+            event.run_id,
+            event.thread_id,
+            event.source,
+            candidate.session_id,
+            candidate.turn_key,
+            payload.get("turn_id"),
+            payload["item_id"],
+        )
+        current = _ReplySnapshot(identity, candidate.seq, candidate.preview_observed_at, candidate.preview_text)
+        if last is not None and not current.extends(last):
+            return None
+        last = current
+    return last
+
+
 async def _consume_control_live_previews(
     *,
     queue: asyncio.Queue[list[dict[str, Any]]],
@@ -57,16 +123,49 @@ async def _consume_control_live_previews(
 ) -> None:
     from zerg.routers.runtime import RuntimeEventBatchIngest
     from zerg.routers.runtime import apply_runtime_observation_batch
+    from zerg.routers.runtime import observe_runtime_events
+    from zerg.services.io_ledger import record_coalesced_preview
 
+    async def checkpoint(payload: RuntimeEventBatchIngest) -> None:
+        try:
+            await apply_runtime_observation_batch(payload, Response(), None, token, observed=True)
+        except Exception:  # noqa: BLE001 - the control link survives a dropped preview
+            logger.debug("Ignoring live preview checkpoint failure from %s", device_id, exc_info=True)
+
+    loop = asyncio.get_running_loop()
+    head: _ReplySnapshot | None = None
+    pending: RuntimeEventBatchIngest | None = None
+    deadline = 0.0
     while True:
-        batch = await queue.get()
+        # One pending frame per connection. Never slide the deadline when a
+        # newer snapshot arrives, even if queue.get() never needs to suspend.
+        if pending is not None and loop.time() >= deadline:
+            await checkpoint(pending)
+            pending = None
+            deadline = loop.time() + _PREVIEW_CHECKPOINT_SECONDS
+        try:
+            async with asyncio.timeout_at(deadline if pending is not None else None):
+                batch = await queue.get()
+        except TimeoutError:
+            continue
         try:
             payload = RuntimeEventBatchIngest.model_validate({"events": batch})
-            await apply_runtime_observation_batch(payload, Response(), None, token)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - ephemeral preview must never break control link
+            current = _reply_snapshot(payload)
+            observe_runtime_events(payload.events)
+        except Exception:  # noqa: BLE001 - malformed frames must not break control
             logger.debug("Ignoring live preview batch failure from %s", device_id, exc_info=True)
+            continue
+        if head is not None and current is not None and current.extends(head) and loop.time() < deadline:
+            if pending is not None:
+                record_coalesced_preview()
+            pending = payload
+        else:
+            if pending is not None:
+                await checkpoint(pending)
+                pending = None
+            await checkpoint(payload)
+            deadline = loop.time() + _PREVIEW_CHECKPOINT_SECONDS
+        head = current
 
 
 def _command_result_outcome_is_indeterminate(message: Mapping[str, Any]) -> bool:

@@ -202,7 +202,7 @@ async def test_control_live_preview_consumer_forwards_progress_and_survives_erro
 
     seen: list[list[str]] = []
 
-    async def fake_apply(payload, response, db, token, _single=None):
+    async def fake_apply(payload, response, db, token, _single=None, *, observed=False):
         seen.append([ev.kind for ev in payload.events])
         if len(seen) == 1:
             raise RuntimeError("transient error")

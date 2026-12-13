@@ -195,40 +195,47 @@ async def ingest_runtime_observation_batch(
     return await apply_runtime_observation_batch(payload, response, db, _token, _single)
 
 
+def observe_runtime_events(events: list) -> None:
+    # Observation age at ingest: occurred_at (engine) -> now (server receive).
+    # Codex bridge runtime observations are always managed.
+    now_utc = datetime.now(timezone.utc)
+    for ev in events:
+        ev_ts = ev.occurred_at
+        if ev_ts is None:
+            continue
+        if ev_ts.tzinfo is None:
+            ev_ts = ev_ts.replace(tzinfo=timezone.utc)
+        age_s = (now_utc - ev_ts).total_seconds()
+        if age_s < 0:
+            age_s = 0.0
+        elif age_s > 3600:
+            continue
+        event_age_at_ingest_seconds.labels(
+            surface="runtime",
+            provider=ev.provider or "unknown",
+            managed="true",
+        ).observe(age_s)
+
+    live_transcript_events = [event for event in events if _is_bridge_live_transcript_event(event) or _is_live_item_event(event)]
+    if live_transcript_events:
+        _publish_live_transcript_previews(live_transcript_events, now=now_utc)
+
+
 async def apply_runtime_observation_batch(
     payload: RuntimeEventBatchIngest,
     response: Response,
     db: Session | None,
     _token: object,
     _single: object = None,
+    *,
+    observed: bool = False,
 ) -> RuntimeEventBatchResult:
     """Apply an already-authorized batch, including internal presence transitions."""
     try:
         events = payload.events
 
-        # Observation age at ingest: occurred_at (engine) -> now (server receive).
-        # Codex bridge runtime observations are always managed.
-        now_utc = datetime.now(timezone.utc)
-        for ev in events:
-            ev_ts = ev.occurred_at
-            if ev_ts is None:
-                continue
-            if ev_ts.tzinfo is None:
-                ev_ts = ev_ts.replace(tzinfo=timezone.utc)
-            age_s = (now_utc - ev_ts).total_seconds()
-            if age_s < 0:
-                age_s = 0.0
-            elif age_s > 3600:
-                continue
-            event_age_at_ingest_seconds.labels(
-                surface="runtime",
-                provider=ev.provider or "unknown",
-                managed="true",
-            ).observe(age_s)
-
-        live_transcript_events = [event for event in events if _is_bridge_live_transcript_event(event) or _is_live_item_event(event)]
-        if live_transcript_events:
-            _publish_live_transcript_previews(live_transcript_events, now=now_utc)
+        if not observed:
+            observe_runtime_events(events)
 
         def _publish_runtime_updates(
             result: RuntimeEventBatchResult,
