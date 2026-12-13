@@ -1177,7 +1177,7 @@ def _previous_run_baseline(platform_name: str, work_dir: Path) -> tuple[dict[str
     if not repo or not current_run or os.environ.get("GITHUB_ACTIONS") != "true":
         return None, {"status": "unavailable", "reason": "no GitHub Actions main-run context or no baseline supplied"}
     if platform_name != "Linux":
-        return None, {"status": "unavailable", "reason": "baselines are CI receipts and a hosted macOS runner cannot reach the receipt store"}
+        return None, {"status": "unavailable", "reason": "baselines are CI receipts, and the receipt store holds Linux soak receipts only"}
     if not shutil.which("gh"):
         return None, {"status": "unavailable", "reason": "gh CLI is not installed"}
     try:
