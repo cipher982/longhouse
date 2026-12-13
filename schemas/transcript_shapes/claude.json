@@ -671,6 +671,19 @@
         "type"
       ]
     },
+    "attachment/critical_system_reminder": {
+      "classification": "chrome:attachment (a system reminder Claude Code sends only to the model, onlyAsSystemMessage, such as \"N minutes passed between your tool call and these results\"; the terminal does not show it)",
+      "first_seen_version": "2.1.337",
+      "last_seen_version": "2.1.346",
+      "entrypoints": [
+        "sdk-cli"
+      ],
+      "keys": [
+        "content",
+        "onlyAsSystemMessage",
+        "type"
+      ]
+    },
     "attachment/date": {
       "classification": "chrome:attachment",
       "first_seen_version": "2.1.263",

@@ -719,3 +719,44 @@ def test_codex_token_count_without_info_is_not_a_missing_key(tmp_path):
     path.write_text("\n".join(json.dumps(entry) for entry in (meta, line)) + "\n")
     result = _check("codex", path)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_model_only_reminders_and_omp_context_shaking_are_classified_hidden(tmp_path: Path):
+    """Two shapes the shape canary raised in December 2026: neither is a transcript signal."""
+    claude = tmp_path / "claude.jsonl"
+    claude.write_text(
+        json.dumps(
+            {
+                "type": "attachment",
+                "uuid": "a",
+                "timestamp": "2026-12-13T00:00:00.000Z",
+                "version": "2.1.346",
+                "entrypoint": "sdk-cli",
+                "attachment": {"type": "critical_system_reminder", "content": "5 minutes passed", "onlyAsSystemMessage": True},
+            }
+        )
+        + "\n"
+    )
+    assert _check("claude", claude).returncode == 0
+    omp = tmp_path / "omp.jsonl"
+    omp.write_text(
+        "".join(
+            json.dumps(line) + "\n"
+            for line in (
+                {"type": "session", "version": 3, "id": "s", "timestamp": "2026-12-12T17:16:44.910Z", "cwd": "/tmp"},
+                {
+                    "type": "custom",
+                    "customType": "shake-delta-v1",
+                    "id": "c",
+                    "parentId": "b",
+                    "timestamp": "2026-12-12T17:30:00.000Z",
+                    "runtime": {"version": "19.5.1"},
+                    "data": {"at": 1, "ops": [{"kind": "thinking", "entryId": "e"}]},
+                },
+            )
+        )
+    )
+    assert _check("omp", omp).returncode == 0
+    shapes = {p: json.loads((REPO_ROOT / "schemas" / "transcript_shapes" / f"{p}.json").read_text())["shapes"] for p in ("claude", "omp")}
+    assert shapes["claude"]["attachment/critical_system_reminder"]["classification"].startswith("chrome:attachment")
+    assert shapes["omp"]["custom/shake-delta-v1"]["classification"].startswith("extension:state")

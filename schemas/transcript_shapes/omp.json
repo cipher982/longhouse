@@ -149,6 +149,21 @@
     "type"
    ]
   },
+  "custom/shake-delta-v1": {
+   "classification": "extension:state (context shaking: which earlier thinking and tool exchanges were collapsed in the model's context, with recovery pointers; archived as a text-less omp_custom system event like the other extension:state rows, and the collapsed entries stay in the transcript and on the timeline)",
+   "first_seen_version": "19.5.1",
+   "last_seen_version": "19.5.1",
+   "entrypoints": [],
+   "keys": [
+    "customType",
+    "data",
+    "id",
+    "parentId",
+    "runtime",
+    "timestamp",
+    "type"
+   ]
+  },
   "custom/system-prompt-digest": {
    "classification": "extension:state",
    "first_seen_version": "18.18.7",

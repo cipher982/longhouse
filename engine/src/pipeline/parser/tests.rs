@@ -5926,3 +5926,65 @@ fn microcompact_lists_no_covers() {
     assert!(rows[0].1.covers.is_empty());
     assert_eq!(rows[0].1.tokens_saved, Some(1_200));
 }
+
+#[test]
+fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
+    // Claude Code 2.1.337+ writes `attachment/critical_system_reminder` (onlyAsSystemMessage notes to the model,
+    // e.g. elapsed time) and OMP 19.5.1 writes `custom/shake-delta-v1` (which earlier entries were collapsed in the
+    // model's context). Both are classified in schemas/transcript_shapes/ as hidden state; only the turn shows.
+    let dir = tempfile::tempdir().unwrap();
+    let claude = dir.path().join("claude.jsonl");
+    let claude_lines = [
+        json!({"type": "user", "uuid": "u-1", "timestamp": "2026-12-13T00:00:00Z",
+               "message": {"role": "user", "content": "run the tests"}}),
+        json!({"type": "attachment", "uuid": "a-1", "parentUuid": "u-1", "timestamp": "2026-12-13T00:05:00Z",
+               "attachment": {"type": "critical_system_reminder", "onlyAsSystemMessage": true,
+                              "content": "5 minutes passed between your tool call and these results."}}),
+    ];
+    std::fs::write(
+        &claude,
+        claude_lines
+            .iter()
+            .map(|l| format!("{l}\n"))
+            .collect::<String>(),
+    )
+    .unwrap();
+    let result = parse_session_file_with_provider(&claude, 0, Some("claude")).unwrap();
+    assert_eq!(
+        result.events.len(),
+        1,
+        "only the prompt: {:?}",
+        result
+            .events
+            .iter()
+            .map(|e| &e.raw_type)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(result.events[0].role, Role::User);
+
+    let omp = make_jsonl_file(
+        dir.path(),
+        "2026-12-12T17-16-44-910Z_01a26b41-cfee-71b4-b483-2cd7cf4765c7.jsonl",
+        &[
+            r#"{"type":"session","version":3,"id":"01a26b41-cfee-71b4-b483-2cd7cf4765c7","timestamp":"2026-12-12T17:16:44.910Z","cwd":"/tmp"}"#,
+            r#"{"type":"message","id":"m1","parentId":null,"timestamp":"2026-12-12T17:16:45.000Z","runtime":{"version":"19.5.1"},"message":{"role":"user","content":[{"type":"text","text":"hi"}],"timestamp":1}}"#,
+            r#"{"type":"custom","customType":"shake-delta-v1","id":"c1","parentId":"m1","timestamp":"2026-12-12T17:30:00.000Z","runtime":{"version":"19.5.1"},"data":{"at":1797099143698,"ops":[{"kind":"thinking","entryId":"415fe43a"},{"kind":"toolExchange","entryId":"396c89df","level":"collapse","replacement":"[shaken ~144 tokens - recover: local://0.log (region 2)]","replacementTokens":30,"toolCallId":"call_1","toolName":"bash","callTokens":53,"assistantId":"415fe43a"}]}}"#,
+        ],
+    );
+    let result = parse_session_file_with_provider(&omp, 0, Some("omp")).unwrap();
+    let kinds: Vec<_> = result.events.iter().map(|e| e.raw_type.as_str()).collect();
+    assert_eq!(kinds, ["omp_user", "omp_custom"]);
+    // Like every other extension-state custom row (user_todo_edit in the goal-live-turn golden): a text-less
+    // system event that keeps the raw line for the archive and carries nothing to show.
+    let shake = &result.events[1];
+    assert_eq!(shake.role, Role::System);
+    assert!(
+        shake.content_text.is_none()
+            && shake.tool_name.is_none()
+            && shake.tool_output_text.is_none()
+    );
+    assert!(shake
+        .raw_line
+        .as_deref()
+        .is_some_and(|line| line.contains("shake-delta-v1")));
+}
