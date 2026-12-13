@@ -548,9 +548,8 @@ def test_heartbeat_rejects_corrupt_gzip(live_catalog, live_catalog_client):
     assert _stamps("corrupt-gzip-machine") == []
 
 
-def test_heartbeat_parse_once_retains_the_legacy_stamp_bytes(live_catalog, live_catalog_client):
+def test_heartbeat_retains_only_supplied_reader_fields(live_catalog, live_catalog_client):
     from zerg.routers.heartbeat import HeartbeatIn
-    from zerg.routers.heartbeat import _retained_heartbeat_evidence
 
     device_id = "parse-once-machine"
     headers = _headers(live_catalog, device_id)
@@ -570,24 +569,15 @@ def test_heartbeat_parse_once_retains_the_legacy_stamp_bytes(live_catalog, live_
         "runtime_event_outbox": {"pending_count": 5},
         "machine_evidence": _machine_evidence_payload(),
     }
-    legacy_model = HeartbeatIn.model_validate(payload)
-    legacy_payload = legacy_model.model_dump(mode="json")
-    for field_name in (
-        "history_import",
-        "shipping_progress",
-        "storage_v2_outbox",
-        "managed_launch_recovery",
-        "runtime_event_outbox",
-    ):
-        if field_name not in legacy_model.model_fields_set:
-            legacy_payload.pop(field_name, None)
-    legacy_payload.pop("machine_evidence", None)
-    expected_raw_json = json.dumps(_retained_heartbeat_evidence(legacy_payload))
+    expected = HeartbeatIn.model_validate(payload).model_dump(
+        mode="json",
+        include={"last_ship_at", "shipping_progress", "storage_v2_outbox", "managed_launch_recovery", "runtime_event_outbox"},
+    )
 
     response = live_catalog_client.post("/agents/heartbeat", headers=headers, json=payload)
 
     assert response.status_code == 204, response.text
-    assert _one_stamp(device_id)["raw_json"] == expected_raw_json
+    assert json.loads(_one_stamp(device_id)["raw_json"]) == expected
 
 
 def test_heartbeat_aged_request_does_not_dispatch_catalog_write(live_catalog):
@@ -890,7 +880,7 @@ def test_heartbeat_leaves_retention_to_catalogd_maintenance(live_catalog, live_c
 
 
 def test_heartbeat_endpoint_persists_transport_summary_fields(live_catalog, live_catalog_client):
-    """The stamp preserves the engine ship telemetry payload, minus local paths."""
+    """Keep health fields and omit redundant diagnostic detail."""
 
     response = live_catalog_client.post(
         "/agents/heartbeat",
@@ -973,7 +963,7 @@ def test_heartbeat_endpoint_persists_transport_summary_fields(live_catalog, live
     raw = json.loads(stamp["raw_json"])
     assert stamp["last_ship_attempt_at"] is not None
     # SQLite drops timezone info on round-trip; Postgres preserves UTC.
-    assert _naive(stamp["last_ship_attempt_at"]) == datetime(2026, 4, 23, 20, 0, 3)
+    assert _naive(stamp["last_ship_attempt_at"]) == _naive(datetime(2026, 4, 23, 20, 0, 3, tzinfo=UTC))
     assert stamp["last_ship_result"] == "rate_limited"
     assert stamp["last_ship_latency_ms"] == 187
     assert stamp["last_ship_http_status"] == 429
@@ -988,10 +978,8 @@ def test_heartbeat_endpoint_persists_transport_summary_fields(live_catalog, live
     assert stamp["ship_connect_errors_1h"] == 0
     assert stamp["ship_latency_p50_ms_1h"] == 140
     assert stamp["ship_latency_p95_ms_1h"] == 260
-    assert raw["last_ship_attempt_at"] == "2026-04-23T20:00:03Z"
+    assert {"ship_scheduler", "ship_lanes", "adaptive_backlog_limiter", "ship_attempts_1h"}.isdisjoint(raw)
     assert raw["last_ship_result"] == "rate_limited"
-    assert raw["adaptive_backlog_limiter"]["historical_cap"] == 3
-    assert raw["ship_scheduler"]["ready_scan"] == 7
     assert raw["history_import"]["state"] == "inventory_ready"
     assert raw["managed_launch_recovery"] == {
         "active_count": 1,
@@ -999,21 +987,9 @@ def test_heartbeat_endpoint_persists_transport_summary_fields(live_catalog, live
     }
     assert raw["history_import"]["inventory"]["generation"] == 4
     assert "path" not in raw["history_import"]["inventory"]["providers"][0]
-    assert raw["last_ship_latency_ms"] == 187
     assert raw["last_ship_http_status"] == 429
     assert raw["last_ship_error_kind"] == "rate_limited"
     assert raw["last_ship_error_message"] == "429: rate limited"
-    assert raw["spool_dead_count"] == 2
-    assert raw["ship_attempts_1h"] == 12
-    assert raw["ship_successes_1h"] == 8
-    assert raw["ship_rate_limited_1h"] == 3
-    assert raw["ship_latency_p50_ms_1h"] == 140
-    assert raw["ship_latency_p95_ms_1h"] == 260
-    assert raw["ship_lanes"]["archive"]["attempts_1h"] == 4
-    assert raw["ship_lanes"]["archive"]["backpressure_1h"] == 1
-    assert raw["ship_lanes"]["archive"]["bytes_per_sec_ewma_10s"] == 131072.0
-    assert raw["events_per_sec_ewma_10s"] == 12.5
-    assert raw["bytes_per_sec_ewma_10s"] == 65536.0
 
 
 def test_heartbeat_legacy_omission_is_unavailable_and_invalid_inventory_soft_fails(live_catalog, live_catalog_client):
@@ -1250,7 +1226,7 @@ def test_heartbeat_accepts_and_retains_typed_machine_evidence_without_reducing_i
     # that went offline.
     retained = json.loads(_one_stamp()["raw_json"])
     assert "machine_evidence" not in retained
-    assert retained["version"] == "phase-2"
+    assert _one_stamp()["version"] == "phase-2"
     # Typed control evidence is validation-only. It must not silently become a
     # second lifecycle/control reducer.
     assert _leases() == []
@@ -1831,13 +1807,13 @@ def test_heartbeat_resolved_sessions_materialize_managed_control(live_catalog, l
     # The control materialization above is what this test is for. The stamp's
     # forensic copy no longer carries ``sessions``/``managed_sessions``: they
     # are per-session arrays that nothing reads back and that made the copy
-    # grow without bound (see ``_UNBOUNDED_HEARTBEAT_FIELDS``). Process
+    # grow without bound. Process
     # identity round-trips are asserted through session facts, above and in
     # test_catalogd_heartbeat.py.
     raw = json.loads(_one_stamp()["raw_json"])
     assert "sessions" not in raw
     assert "managed_sessions" not in raw
-    assert raw["version"] == "0.7.0"
+    assert _one_stamp()["version"] == "0.7.0"
 
 
 def test_heartbeat_resolved_sessions_ignore_legacy_session_identity(live_catalog, live_catalog_client):

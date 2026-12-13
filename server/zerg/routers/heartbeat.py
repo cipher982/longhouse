@@ -196,24 +196,9 @@ _MACHINE_EVIDENCE_DISPOSITIONS = frozenset(
 )
 
 
-# ``raw_json`` is meant to be a bounded forensic copy, but it was only bounded
-# by catalogd's 512 KiB refusal. These two keys are per-session arrays, so they
-# grow with how busy a machine is: they are 9.6 KB of a 20 KB heartbeat today
-# and were far larger historically. Every other key is a fixed set of scalars
-# and small maps. Dropping these two is what makes the copy actually bounded.
-#
-# Nothing reads them back. The two readers of this column are catalogd's
-# machine-health projection (``_MACHINE_HEALTH_RAW_FIELDS``, ``store.py``) and
-# ``services/transport_health.py``; session state is materialized into its own
-# tables at ingest.
-_UNBOUNDED_HEARTBEAT_FIELDS = ("sessions", "managed_sessions")
-
-# The reader projects to 32 KiB (``_MACHINE_HEALTH_RAW_MAX_BYTES``), so storing
-# more than that can never reach anyone. Anything still over the cap falls back
-# to exactly what the readers consume rather than being truncated into invalid
-# JSON or refused -- a refused heartbeat reports the machine offline.
-_RETAINED_HEARTBEAT_MAX_BYTES = 32 * 1024
-_HEARTBEAT_READER_FIELDS = (
+# Keep only the JSON needed by machine health, transport health and device
+# gauges. The structured stamp columns already carry the hourly counters.
+_HEARTBEAT_READER_FIELDS = {
     "archive_backlog",
     "history_import",
     "resource_usage",
@@ -233,22 +218,7 @@ _HEARTBEAT_READER_FIELDS = (
     "ship_server_errors_10m",
     "ship_retryable_client_errors_10m",
     "ship_connect_errors_10m",
-)
-
-
-def _retained_heartbeat_evidence(payload: dict) -> dict:
-    """Bound the retained forensic copy of a heartbeat payload.
-
-    Absence is meaningful downstream and survives both paths:
-    ``_shipping_progress_from_payload`` reports ``valid=False`` for a missing
-    ``shipping_progress`` rather than reading it as zero, and ``history_import``
-    is already popped upstream when the sender did not set it. So a key is
-    emitted only when the payload carried it.
-    """
-    retained = {key: value for key, value in payload.items() if key not in _UNBOUNDED_HEARTBEAT_FIELDS}
-    if len(json.dumps(retained).encode("utf-8")) <= _RETAINED_HEARTBEAT_MAX_BYTES:
-        return retained
-    return {field: payload[field] for field in _HEARTBEAT_READER_FIELDS if field in payload}
+}
 
 
 MANAGED_SESSION_LEASE_SOURCE = "engine_attached_lease"
@@ -688,13 +658,6 @@ def _heartbeat_openapi_request_schema() -> dict[str, Any]:
         return value
 
     return inline(schema)
-
-
-_HEARTBEAT_RETENTION_FIELDS = frozenset(HeartbeatIn.model_fields) - {
-    "machine_evidence",
-    "sessions",
-    "managed_sessions",
-}
 
 
 def _decode_heartbeat_body(raw_body: bytes, content_encoding: str) -> bytes:
@@ -1393,21 +1356,9 @@ async def ingest_heartbeat(
         timing["evidence_validation_ms"] = (time.monotonic() - evidence_started) * 1000
 
         retention_started = time.monotonic()
-        # Retain only the stamp fields directly. The large evidence document and
-        # per-session arrays travel separately or are deliberately not retained.
-        payload_for_retention = payload.model_dump(mode="json", include=_HEARTBEAT_RETENTION_FIELDS)
-        if "history_import" not in payload.model_fields_set:
-            payload_for_retention.pop("history_import", None)
-        if "shipping_progress" not in payload.model_fields_set:
-            payload_for_retention.pop("shipping_progress", None)
-        for field_name in (
-            "storage_v2_outbox",
-            "managed_launch_recovery",
-            "runtime_event_outbox",
-        ):
-            if field_name not in payload.model_fields_set:
-                payload_for_retention.pop(field_name, None)
-        payload_json = json.dumps(_retained_heartbeat_evidence(payload_for_retention))
+        # Preserve the difference between an absent observation and a zero.
+        # Exclude only at the top level so nested health models keep their defaults.
+        payload_json = payload.model_dump_json(include=payload.model_fields_set & _HEARTBEAT_READER_FIELDS)
         timing["retention_copy_build_ms"] = (time.monotonic() - retention_started) * 1000
         last_ship_at: datetime | None = None
         if payload.last_ship_at:

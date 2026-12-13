@@ -975,55 +975,7 @@ impl CatalogWriteStore {
                     None
                 };
 
-            // 3. Insert stamp row
-            conn.execute(
-                "INSERT INTO live_heartbeat_stamps ( \
-                    device_id, received_at, version, last_ship_at, last_ship_attempt_at, \
-                    last_ship_result, last_ship_latency_ms, last_ship_http_status, \
-                    spool_pending, spool_dead, parse_errors_1h, ship_attempts_1h, \
-                    ship_successes_1h, ship_rate_limited_1h, ship_server_errors_1h, \
-                    ship_payload_rejections_1h, ship_payload_too_large_1h, \
-                    ship_retryable_client_errors_1h, ship_connect_errors_1h, \
-                    ship_latency_p50_ms_1h, ship_latency_p95_ms_1h, disk_free_bytes, \
-                    is_offline, raw_json, sessions_digest, sessions_sequence, request_sha256 \
-                 ) VALUES ( \
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27 \
-                 )",
-                params![
-                    heartbeat.device_id,
-                    received_ts,
-                    heartbeat.version,
-                    heartbeat.last_ship_at.map(format_sqlite_naive_utc),
-                    heartbeat.last_ship_attempt_at.map(format_sqlite_naive_utc),
-                    heartbeat.last_ship_result,
-                    heartbeat.last_ship_latency_ms,
-                    heartbeat.last_ship_http_status,
-                    heartbeat.spool_pending,
-                    heartbeat.spool_dead,
-                    heartbeat.parse_errors_1h,
-                    heartbeat.ship_attempts_1h,
-                    heartbeat.ship_successes_1h,
-                    heartbeat.ship_rate_limited_1h,
-                    heartbeat.ship_server_errors_1h,
-                    heartbeat.ship_payload_rejections_1h,
-                    heartbeat.ship_payload_too_large_1h,
-                    heartbeat.ship_retryable_client_errors_1h,
-                    heartbeat.ship_connect_errors_1h,
-                    heartbeat.ship_latency_p50_ms_1h,
-                    heartbeat.ship_latency_p95_ms_1h,
-                    heartbeat.disk_free_bytes,
-                    heartbeat.is_offline,
-                    heartbeat.raw_json,
-                    heartbeat.sessions_digest,
-                    heartbeat.sessions_sequence,
-                    request_sha256,
-                ],
-            )
-            .map_err(StoreError::from)?;
-            let stamp_id = conn.last_insert_rowid();
-
-            // 4. Managed leases + live_sessions reconciliation
+            // 3. Managed leases + live_sessions reconciliation
             let mut touched: BTreeSet<String> = BTreeSet::new();
             if !managed_leases.is_empty() {
                 let lease_sids: Vec<String> =
@@ -1063,7 +1015,7 @@ impl CatalogWriteStore {
                 )?);
             }
 
-            // 5. Advance commit_seq & apply shadow reducer
+            // 4. Advance commit_seq & apply shadow reducer
             let commit_seq = Self::advance_commit_seq(conn, received_at)?;
             let shadow_reducer = apply_shadow_reducer(
                 conn,
@@ -1082,9 +1034,51 @@ impl CatalogWriteStore {
                 "shadow_parity": {"status": "disabled"},
             });
             let result_json = canonical_json_compact(&result);
+            // Write the observation and its replay receipt in one insert.
             conn.execute(
-                "UPDATE live_heartbeat_stamps SET catalog_result_json = ?1 WHERE id = ?2",
-                params![result_json, stamp_id],
+                "INSERT INTO live_heartbeat_stamps ( \
+                    device_id, received_at, version, last_ship_at, last_ship_attempt_at, \
+                    last_ship_result, last_ship_latency_ms, last_ship_http_status, \
+                    spool_pending, spool_dead, parse_errors_1h, ship_attempts_1h, \
+                    ship_successes_1h, ship_rate_limited_1h, ship_server_errors_1h, \
+                    ship_payload_rejections_1h, ship_payload_too_large_1h, \
+                    ship_retryable_client_errors_1h, ship_connect_errors_1h, \
+                    ship_latency_p50_ms_1h, ship_latency_p95_ms_1h, disk_free_bytes, \
+                    is_offline, raw_json, sessions_digest, sessions_sequence, request_sha256, catalog_result_json \
+                 ) VALUES ( \
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                    ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28 \
+                 )",
+                params![
+                    heartbeat.device_id,
+                    received_ts,
+                    heartbeat.version,
+                    heartbeat.last_ship_at.map(format_sqlite_naive_utc),
+                    heartbeat.last_ship_attempt_at.map(format_sqlite_naive_utc),
+                    heartbeat.last_ship_result,
+                    heartbeat.last_ship_latency_ms,
+                    heartbeat.last_ship_http_status,
+                    heartbeat.spool_pending,
+                    heartbeat.spool_dead,
+                    heartbeat.parse_errors_1h,
+                    heartbeat.ship_attempts_1h,
+                    heartbeat.ship_successes_1h,
+                    heartbeat.ship_rate_limited_1h,
+                    heartbeat.ship_server_errors_1h,
+                    heartbeat.ship_payload_rejections_1h,
+                    heartbeat.ship_payload_too_large_1h,
+                    heartbeat.ship_retryable_client_errors_1h,
+                    heartbeat.ship_connect_errors_1h,
+                    heartbeat.ship_latency_p50_ms_1h,
+                    heartbeat.ship_latency_p95_ms_1h,
+                    heartbeat.disk_free_bytes,
+                    heartbeat.is_offline,
+                    heartbeat.raw_json,
+                    heartbeat.sessions_digest,
+                    heartbeat.sessions_sequence,
+                    request_sha256,
+                    result_json,
+                ],
             )
             .map_err(StoreError::from)?;
 
