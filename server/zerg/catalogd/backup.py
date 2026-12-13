@@ -36,6 +36,12 @@ def _canonical_hash(value: object, field: str) -> str:
     return value
 
 
+def _byte_size(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise BackupProofError("object size is not a non-negative integer")
+    return value
+
+
 def _safe_relative_path(value: object) -> Path:
     if not isinstance(value, str) or not value:
         raise BackupProofError("object path is missing")
@@ -108,16 +114,18 @@ def _required_objects(connection: sqlite3.Connection) -> Iterator[dict[str, obje
         yield {"kind": "media", "path": row["path"], "sha256": row["sha256"], "size": row["size"]}
 
 
-def _verify_object(root: Path, item: dict[str, object]) -> None:
+def _verify_object(root: Path, item: dict[str, object]) -> int:
     relative = _safe_relative_path(item.get("path"))
     expected_hash = _canonical_hash(item.get("sha256"), "object sha256")
+    size = _byte_size(item.get("size"))
     path = root / relative
     if path.resolve() != path:
         raise BackupProofError(f"required object uses a symlink: {relative}")
-    if not path.is_file() or path.stat().st_size != int(item.get("size", -1)):
+    if not path.is_file() or path.stat().st_size != size:
         raise BackupProofError(f"required {item.get('kind')} object is missing or truncated: {relative}")
     if _sha256(path) != expected_hash:
         raise BackupProofError(f"required {item.get('kind')} object hash mismatch: {relative}")
+    return size
 
 
 def verify_staged(*, snapshot: Path, data_root: Path, expected_sha256: str) -> dict[str, object]:
@@ -144,9 +152,8 @@ def verify_staged(*, snapshot: Path, data_root: Path, expected_sha256: str) -> d
         counts = {"raw": 0, "media": 0, "render": 0}
         total = 0
         for item in _required_objects(connection):
-            _verify_object(root, item)
+            total += _verify_object(root, item)
             counts[str(item["kind"])] += 1
-            total += int(item["size"])
         return {
             "ok": True,
             "catalog_sha256": expected_sha256,
