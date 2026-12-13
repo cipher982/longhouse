@@ -494,6 +494,15 @@ def test_a_loop_blocked_on_its_workers_reads_as_waiting_not_thinking(blocks_pare
     assert facts.presentation.signal is not None and facts.presentation.signal.state == "working"
 
 
+def test_acp_keepalive_with_only_transcript_commands_does_not_claim_inference():
+    delegation = SessionDelegationFacts(
+        state="pending", count=2, kinds={"shell": 2}, source="transcript", observed_at=NOW - timedelta(minutes=40)
+    )
+    facts = _facts(runtime=_runtime(phase="thinking", source="antigravity_acp"), delegation=delegation)
+    assert facts.presentation.primary.label == "Turn open · 2 commands"
+    assert facts.presentation.primary.main_label == "Turn open"
+
+
 def test_main_label_names_the_loop_alone_when_background_work_rides_along():
     """A surface that shows background work on its own line reads the loop's state without the count."""
 

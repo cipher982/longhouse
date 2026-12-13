@@ -262,9 +262,10 @@ export function ComposerStatusLine({
   // line's to say, with its age; saying it here too repeats it.
   const unknownIsBackgroundReport =
     composerState.tone === "unknown" && headlineIsLastObservedBackground(session.session_state);
+  const waitingOnWork = isDelegatedWork && session.session_state?.delegation?.blocks_parent;
   const showNowLine =
     !showComposerUnavailableState &&
-    ((composerState.tone === "live" && !isDelegatedWork) ||
+    ((composerState.tone === "live" && (!isDelegatedWork || waitingOnWork)) ||
       streamAhead ||
       (composerState.tone === "unknown" && !unknownIsBackgroundReport));
   const showAttentionLine = !showComposerUnavailableState && composerState.tone === "attention";
@@ -297,7 +298,12 @@ export function ComposerStatusLine({
         <div className="status-strip-line" data-testid="session-status-now">
           <span className="status-strip-line__label">Now</span>
           <div className="session-chat-composer__head" data-testid="session-chat-composer-head">
-            {composerState.tone === "unknown" ? (
+            {waitingOnWork ? (
+              <>
+                <StatusBulb state="waiting" />
+                <span className="session-chat-composer__head-label">{composerLeadLabel}</span>
+              </>
+            ) : composerState.tone === "unknown" ? (
               <>
                 <StatusBulb state="unknown" />
                 <span className="session-chat-composer__head-label" title={composerState.text}>
@@ -327,7 +333,7 @@ export function ComposerStatusLine({
                     title="Time in this turn"
                     data-testid="session-chat-composer-turn-clock"
                   >
-                    {formatTurnDuration(composerElapsedSeconds * 1_000)}
+                    turn {formatTurnDuration(composerElapsedSeconds * 1_000)}
                   </span>
                 ) : null}
               </>

@@ -5300,6 +5300,33 @@ describe("SessionChat composer status", () => {
     expect(composerHead()).not.toHaveTextContent("Working");
   });
 
+  it("shows a blocked loop without attributing the whole turn to its wait", () => {
+    const now = Date.now();
+    const observedAt = new Date(now - 5_000).toISOString();
+    const validUntil = new Date(now + 60_000).toISOString();
+    const facts = makeSessionStateFacts({
+      access: "live_control",
+      activity: "thinking",
+      observedAt,
+      activityValidUntil: validUntil,
+    });
+    facts.presentation.primary = {
+      key: "delegated_work", tone: "active", label: "Waiting on 2 commands", observed_at: observedAt,
+    };
+    facts.delegation = {
+      state: "pending", count: 2, kinds: { shell: 2 }, blocks_parent: true,
+      observed_at: observedAt, valid_until: validUntil,
+    };
+    renderSessionChat({
+      session: makeSession({
+        session_state: { ...facts, turn: { started_at: new Date(now - 2_448_000).toISOString(), active_call_count: 0 } },
+      }),
+    }, { queryClient: lockedClient() });
+
+    expect(composerHead()).toHaveTextContent("Waiting on 2 commands");
+    expect(screen.queryByTestId("session-chat-composer-turn-clock")).toBeNull();
+  });
+
   it("leads with the served running call and counts the turn from the served start", async () => {
     const now = Date.now();
     const facts = makeSessionStateFacts({
@@ -5330,7 +5357,7 @@ describe("SessionChat composer status", () => {
     );
 
     expect(composerHead()).toHaveTextContent("Run the driving unit tests");
-    expect(screen.getByTestId("session-chat-composer-turn-clock")).toHaveTextContent(/2m [45]s/);
+    expect(screen.getByTestId("session-chat-composer-turn-clock")).toHaveTextContent(/turn 2m [45]s/);
 
     // Several calls: the server's label speaks for all of them.
     rerender(

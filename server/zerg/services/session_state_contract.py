@@ -1432,12 +1432,15 @@ def _primary(
     if activity.state == "thinking" and provider_failure is not None:
         return _provider_failure_label(provider_failure.failure_class, provider_failure.observed_at)
     if activity.state == "thinking":
+        # ACP keeps an open prompt alive even while silent. Transcript tasks
+        # alone establish neither a blocked parent nor active inference.
+        label = "Turn open" if activity.source == "antigravity_acp" and delegation.source == "transcript" else "Thinking"
         return SessionPresentationLabel(
             key="thinking",
-            label=_with_background("Thinking", delegation),
+            label=_with_background(label, delegation),
             tone="thinking",
             observed_at=activity.observed_at,
-            main_label=_main_label("Thinking", delegation),
+            main_label=_main_label(label, delegation),
         )
     if activity.state == "executing":
         # Several calls at once read as a count, so web and iOS say the same

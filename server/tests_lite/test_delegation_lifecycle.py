@@ -1971,6 +1971,9 @@ def test_a_snapshot_that_says_the_loop_is_blocked_is_served_as_blocking_until_wi
     )
     waiting.update(kind="delegation_signal", phase=None)
     waiting["payload"]["delegation"]["blocks_parent"] = True
+    # The engine stamps both fields with the same nanosecond clock reading.
+    stamp = observed.strftime("%Y-%m-%dT%H:%M:%S.123456789Z")
+    waiting["occurred_at"] = waiting["payload"]["delegation"]["observed_at"] = stamp
     _post_event(live_catalog_client, token=token, event=waiting)
     served = _workspace_state(live_catalog_client, live=live_catalog, owner_id=owner, email=email, session_id=session_id)
     assert served["delegation"]["state"] == "pending"

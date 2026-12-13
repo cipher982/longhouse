@@ -1720,9 +1720,13 @@ fn build_runtime_delegation_facts(
                 None | Some(Value::Null) => event.occurred_at,
                 _ => continue,
             };
-            if occurred_at > event.occurred_at {
+            // The typed envelope passes through Python datetime (microseconds).
+            // The nested JSON keeps the engine's original nanoseconds. Compare
+            // at envelope precision so an identical stamp is not future-dated.
+            if occurred_at.timestamp_micros() > event.occurred_at.timestamp_micros() {
                 continue;
             }
+            occurred_at = occurred_at.min(event.occurred_at);
             let raw_source = {
                 let s = event.source.trim();
                 if s.is_empty() {
