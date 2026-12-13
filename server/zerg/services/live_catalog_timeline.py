@@ -101,8 +101,17 @@ def _thread_config_str(thread: Any, key: str) -> str | None:
 
 
 def _selected_model_from_thread(thread: Any) -> str | None:
-    """Return the configured model selected for future Console turns."""
+    """Return the configured model selected for future Console turns.
 
+    Prefer a non-empty `latest_turn_model` from the most recent Console turn on
+    this thread when present so pre-sticky-config turns (where the turn overrode
+    the model without rewriting `provider_config_json`) stay reconciled with the
+    header and next-turn dispatch.
+    """
+    if thread is not None:
+        latest = thread.get("latest_turn_model") if isinstance(thread, Mapping) else getattr(thread, "latest_turn_model", None)
+        if isinstance(latest, str) and latest.strip():
+            return latest.strip()
     return _thread_config_str(thread, "model")
 
 

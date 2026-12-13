@@ -8,6 +8,7 @@ extension SessionViewModel {
         appState: AppState,
         intent: String = "auto",
         model: String? = nil,
+        effort: String? = nil,
         attachments: [ComposerAttachment] = [],
         replacingClientRequestId: String? = nil
     ) async -> SessionInputSendResult {
@@ -19,6 +20,11 @@ extension SessionViewModel {
             let value = model.trimmingCharacters(in: .whitespacesAndNewlines)
             return value.isEmpty ? nil : value
         }()
+        let normalizedEffort: String? = {
+            guard let effort else { return nil }
+            let value = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return value.isEmpty ? nil : value
+        }()
         let pending = PendingInputIntent(
             clientRequestId: clientRequestId,
             serverURL: serverURL,
@@ -27,6 +33,7 @@ extension SessionViewModel {
             text: text,
             intent: intent,
             model: normalizedModel,
+            effort: normalizedEffort,
             attachments: attachments.map {
                 PendingInputIntent.Attachment(
                     id: $0.id,
@@ -439,7 +446,8 @@ extension SessionViewModel {
                     text: pending.text,
                     intent: pending.intent,
                     clientRequestId: pending.clientRequestId,
-                    model: pending.model
+                    model: pending.model,
+                    effort: pending.effort
                 )
             } else {
                 response = try await api.sendInputMultipart(
@@ -448,7 +456,8 @@ extension SessionViewModel {
                     intent: pending.intent,
                     attachments: pending.composerAttachments(),
                     clientRequestId: pending.clientRequestId,
-                    model: pending.model
+                    model: pending.model,
+                    effort: pending.effort
                 )
             }
             guard response.clientRequestId == nil
@@ -723,6 +732,7 @@ extension SessionViewModel {
             appState: appState,
             intent: SessionInputIntent.followUp.rawValue,
             model: pending.model,
+            effort: pending.effort,
             attachments: pending.composerAttachments(),
             replacingClientRequestId: clientRequestId
         )

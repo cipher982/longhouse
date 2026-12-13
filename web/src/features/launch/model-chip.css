@@ -34,6 +34,7 @@
 }
 
 .model-capsule--split .model-chip > summary {
+  border-right: 0;
   border-radius: 15px 0 0 15px;
   padding-right: 9px;
 }
@@ -294,7 +295,7 @@
 }
 
 .model-chip__label {
-  min-width: 0;
+  min-width: 2.5rem;
   max-width: 14rem;
   overflow: hidden;
   text-overflow: ellipsis;

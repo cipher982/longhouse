@@ -703,6 +703,91 @@ struct LonghouseAPITests {
     }
 
     @Test
+    func sendInputAndLaunchRequestsEncodeNormalizedEffort() async throws {
+        let capture = APIRequestCapture()
+        APIRequestMockURLProtocol.handler = { request in
+            capture.store(request, body: requestBody(request))
+            let path = request.url?.path ?? ""
+            let body: String
+            if path.hasSuffix("/input") {
+                body = """
+                {
+                  "outcome": "sent",
+                  "input_id": null,
+                  "live_input_id": "turn-1",
+                  "client_request_id": "req-effort-1",
+                  "turn": {"turn_id": "turn-1", "run_id": "run-1", "state": "active"},
+                  "intent": "auto",
+                  "queued": []
+                }
+                """
+            } else {
+                body = """
+                {
+                  "session_id": "sess-new",
+                  "thread_id": "thread-new",
+                  "created": true
+                }
+                """
+            }
+            let response = HTTPURLResponse(
+                url: request.url!,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Type": "application/json"]
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { APIRequestMockURLProtocol.handler = nil }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [APIRequestMockURLProtocol.self]
+        let api = LonghouseAPI(
+            baseURL: try #require(URL(string: "https://demo.longhouse.ai")),
+            allowsAuthRefresh: false,
+            urlSession: URLSession(configuration: configuration)
+        )
+
+        _ = try await api.sendInput(
+            id: "session-1",
+            text: "Hello",
+            intent: "auto",
+            clientRequestId: "req-effort-1",
+            model: "amazon-bedrock/global.openai.gpt-6.2-sol",
+            effort: " XHIGH "
+        )
+        _ = try await api.createConsoleSession(
+            deviceId: "workbench",
+            provider: "omp",
+            cwd: "/Users/example/git/project",
+            model: "amazon-bedrock/global.openai.gpt-6.2-sol",
+            effort: "High"
+        )
+        _ = try await api.sendInput(
+            id: "session-2",
+            text: "Variant turn",
+            intent: "auto",
+            clientRequestId: "req-effort-2",
+            model: "gemini-4-hydrogen-xhigh",
+            effort: nil
+        )
+
+        let bodies = capture.loadBodies()
+        #expect(bodies.count == 3)
+        let sendObj = try #require(JSONSerialization.jsonObject(with: bodies[0]) as? [String: Any])
+        #expect(sendObj["model"] as? String == "amazon-bedrock/global.openai.gpt-6.2-sol")
+        #expect(sendObj["effort"] as? String == "xhigh")
+
+        let launchObj = try #require(JSONSerialization.jsonObject(with: bodies[1]) as? [String: Any])
+        #expect(launchObj["model"] as? String == "amazon-bedrock/global.openai.gpt-6.2-sol")
+        #expect(launchObj["effort"] as? String == "high")
+
+        let variantObj = try #require(JSONSerialization.jsonObject(with: bodies[2]) as? [String: Any])
+        #expect(variantObj["model"] as? String == "gemini-4-hydrogen-xhigh")
+        #expect(variantObj["effort"] == nil)
+    }
+
+    @Test
     func launchErrorParsingAcceptsErrorCodeField() throws {
         let data = try #require("""
         {

@@ -83,6 +83,8 @@ struct SessionDetail: Codable, Identifiable, Sendable {
     /// Selected model for new per-turn inputs. This is distinct from
     /// ``usageLatest``, which describes the provider's last completed turn.
     var selectedModel: String? = nil
+    /// Selected reasoning effort for new per-turn inputs.
+    var selectedEffort: String? = nil
     var permissionMode: String? = nil
     var providerTitle: String? = nil
     var worktree: SessionWorktree? = nil
@@ -409,6 +411,7 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         copy.checklist = checklist ?? previous.checklist
         copy.usageLatest = usageLatest ?? previous.usageLatest
         copy.selectedModel = selectedModel ?? previous.selectedModel
+        copy.selectedEffort = selectedEffort ?? previous.selectedEffort
         copy.permissionMode = permissionMode ?? previous.permissionMode
         copy.providerTitle = providerTitle ?? previous.providerTitle
         copy.worktree = worktree ?? previous.worktree

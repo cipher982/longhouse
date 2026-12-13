@@ -1107,7 +1107,10 @@ pub(crate) fn assemble_session_facts(
         let sql = format!(
             "SELECT id, session_id, provider, device_id, cwd, provider_config_json, \
                     parent_thread_id, parent_session_id, parent_event_id, branch_kind, \
-                    origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at \
+                    origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at, \
+                    (SELECT ct.model FROM live_console_turns ct \
+                     WHERE ct.thread_id = live_session_threads.id \
+                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_model \
              FROM live_session_threads WHERE session_id IN ({ph}) \
              ORDER BY created_at ASC, id ASC"
         );
@@ -1133,6 +1136,7 @@ pub(crate) fn assemble_session_facts(
                         "is_primary": row_i64_or(r, 12, 0)?,
                         "created_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
                         "updated_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
+                        "latest_turn_model": row_opt_str(r, 15)?,
                     }),
                 ))
             })

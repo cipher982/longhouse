@@ -17,6 +17,7 @@ import { getProviderLabel } from "@/shared/lib/providers";
 import {
   findMatchingModelRow,
   isUnlistedModel,
+  normalizeModelText,
   searchModels,
   variantEffortForModel,
 } from "./modelSearch";
@@ -127,18 +128,7 @@ export default function ModelPicker({
     return () => details.removeEventListener("toggle", onToggle);
   }, [detailsRef]);
 
-  // Opening Effort closes Model.
-  useEffect(() => {
-    const details = effortDetailsRef.current;
-    if (!details) return;
-    const onToggle = () => {
-      if (details.open && detailsRef.current) {
-        detailsRef.current.open = false;
-      }
-    };
-    details.addEventListener("toggle", onToggle);
-    return () => details.removeEventListener("toggle", onToggle);
-  }, [detailsRef]);
+  // Opening Effort closes Model (wired below after showEffortSegment is computed).
 
   const routeFilteredModels = useMemo(() => {
     if (routeFilter === "all") return models;
@@ -167,10 +157,18 @@ export default function ModelPicker({
   ];
 
   const selectedRow = useMemo(() => findMatchingModelRow(models, selectedModel), [models, selectedModel]);
-  const defaultMatchingRow = useMemo(
-    () => (configuredDefault?.model ? findMatchingModelRow(models, configuredDefault.model) : undefined),
-    [models, configuredDefault],
-  );
+  const defaultMatchingRow = useMemo(() => {
+    if (!configuredDefault) return undefined;
+    if (configuredDefault.model) {
+      const byModel = findMatchingModelRow(models, configuredDefault.model);
+      if (byModel) return byModel;
+    }
+    const target = normalizeModelText(configuredDefault.label);
+    if (!target) return undefined;
+    return models.find(
+      (row) => normalizeModelText(row.label) === target || normalizeModelText(row.model) === target,
+    );
+  }, [models, configuredDefault]);
 
   const currentOption = searching
     ? null
@@ -194,10 +192,14 @@ export default function ModelPicker({
   );
   const activeEfforts = useMemo(() => {
     if (selectedRow) {
-      return selectedRow.efforts ?? [];
+      if (selectedRow.efforts?.length) return selectedRow.efforts;
+      if (selectedRow.effort_variants) return Object.keys(selectedRow.effort_variants);
+      return harnessFallbackEfforts;
     }
     if (!selectedModel && defaultMatchingRow) {
-      return defaultMatchingRow.efforts ?? harnessFallbackEfforts;
+      if (defaultMatchingRow.efforts?.length) return defaultMatchingRow.efforts;
+      if (defaultMatchingRow.effort_variants) return Object.keys(defaultMatchingRow.effort_variants);
+      return harnessFallbackEfforts;
     }
     return harnessFallbackEfforts;
   }, [selectedRow, selectedModel, defaultMatchingRow, harnessFallbackEfforts]);
@@ -208,11 +210,31 @@ export default function ModelPicker({
     (!selectedModel ? configuredDefault?.effort ?? defaultMatchingRow?.default_effort : null) ??
     modelsQuery.data?.default_effort ??
     null;
-  const activeEffort = selectedRow?.effort_variants
+  const rawActiveEffort = selectedRow?.effort_variants
     ? (variantEffort ?? selectedRow.default_effort ?? activeEfforts[0] ?? null)
     : ((effort?.trim().toLowerCase() || null) ?? effectiveDefaultEffort ?? null);
+  const activeEffort =
+    rawActiveEffort && (activeEfforts.length === 0 || activeEfforts.includes(rawActiveEffort))
+      ? rawActiveEffort
+      : effectiveDefaultEffort && activeEfforts.includes(effectiveDefaultEffort)
+        ? effectiveDefaultEffort
+        : (activeEfforts[0] ?? rawActiveEffort);
   const showEffortSegment = Boolean(onEffortChange) && activeEfforts.length > 0;
   const effortTriggerLabel = activeEffort ? formatEffortLabel(activeEffort) : "default";
+
+  // Opening Effort closes Model. Re-run whenever the effort chip mounts/unmounts
+  // so an asynchronously populated catalog still wires mutual exclusion.
+  useEffect(() => {
+    const details = effortDetailsRef.current;
+    if (!details) return;
+    const onToggle = () => {
+      if (details.open && detailsRef.current) {
+        detailsRef.current.open = false;
+      }
+    };
+    details.addEventListener("toggle", onToggle);
+    return () => details.removeEventListener("toggle", onToggle);
+  }, [detailsRef, showEffortSegment]);
 
   const closeModelPopover = () => {
     setQuery("");
@@ -237,32 +259,35 @@ export default function ModelPicker({
       closeModelPopover();
       return;
     }
+    if (!nextModel) {
+      onChange("");
+      // Returning to Default clears any explicit effort override so the CLI's
+      // own default wins rather than silently forcing levels[0] ("off"/"none").
+      onEffortChange?.(null);
+      closeModelPopover();
+      return;
+    }
     onChange(nextModel);
     if (onEffortChange) {
       const levels = row
-        ? (row.efforts ?? [])
-        : !nextModel
-          ? (defaultMatchingRow?.efforts ?? harnessFallbackEfforts)
-          : harnessFallbackEfforts;
+        ? (row.efforts?.length ? row.efforts : harnessFallbackEfforts)
+        : harnessFallbackEfforts;
       if (levels.length === 0) {
         onEffortChange(null);
       } else if (explicitEffort && levels.includes(explicitEffort)) {
         onEffortChange(explicitEffort);
-        if (nextModel) rememberModelEffort(provider, nextModel, explicitEffort);
+        rememberModelEffort(provider, nextModel, explicitEffort);
       } else {
-        const remembered = nextModel ? readModelEffort(provider, nextModel) : null;
+        const remembered = readModelEffort(provider, nextModel);
         const currentClean = effort?.trim().toLowerCase() ?? null;
         const fallback =
           (remembered && levels.includes(remembered) ? remembered : null) ??
           (currentClean && levels.includes(currentClean) ? currentClean : null) ??
           (row?.default_effort && levels.includes(row.default_effort) ? row.default_effort : null) ??
-          (!nextModel && configuredDefault?.effort && levels.includes(configuredDefault.effort)
-            ? configuredDefault.effort
-            : null) ??
           (modelsQuery.data?.default_effort && levels.includes(modelsQuery.data.default_effort)
             ? modelsQuery.data.default_effort
             : null) ??
-          levels[0];
+          null;
         onEffortChange(fallback);
       }
     }
@@ -280,12 +305,13 @@ export default function ModelPicker({
   };
 
   const handleEffortSelect = (level: string) => {
-    if (selectedRow?.effort_variants?.[level]) {
-      onChange(selectedRow.effort_variants[level]);
+    const targetRow = selectedRow ?? (!selectedModel ? defaultMatchingRow : undefined);
+    if (targetRow?.effort_variants?.[level]) {
+      onChange(targetRow.effort_variants[level]);
       onEffortChange?.(null);
     } else {
       onEffortChange?.(level);
-      const keyModel = selectedRow?.model || selectedModel;
+      const keyModel = targetRow?.model || selectedModel;
       if (keyModel) rememberModelEffort(provider, keyModel, level);
     }
     if (effortDetailsRef.current) effortDetailsRef.current.open = false;
@@ -308,16 +334,20 @@ export default function ModelPicker({
   };
 
   const unlisted = modelsQuery.isSuccess && isUnlistedModel(models, selectedModel);
-  const chipLabel = selectedModel
+  const baseChipLabel = selectedModel
     ? selectedRow?.label || selectedModel
     : configuredDefault
       ? configuredDefault.label
       : allowDefault
         ? "Default model"
         : "Choose a model";
+  const chipLabel =
+    !showEffortSegment && variantEffort && !baseChipLabel.toLowerCase().includes(variantEffort)
+      ? `${baseChipLabel} · ${formatEffortLabel(variantEffort)}`
+      : baseChipLabel;
   const chipRoute = selectedModel
     ? (selectedRow?.upstream_provider ?? null)
-    : (configuredDefault?.upstream_provider ?? null);
+    : (configuredDefault?.upstream_provider ?? defaultMatchingRow?.upstream_provider ?? null);
   const listedOn = listed[0]?.device_id ?? models.find((row) => row.source === "machine")?.device_id;
   const listedHeading = listedOn && listedOn !== deviceId ? `Listed on ${machineLabel(listedOn)}` : `On ${thisMachine}`;
   const chipTitle = unlisted

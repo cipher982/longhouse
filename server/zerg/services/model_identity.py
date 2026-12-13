@@ -21,6 +21,14 @@ MULTI_UPSTREAM_HARNESSES: frozenset[str] = frozenset({"omp", "pi", "opencode"})
 # Harnesses where effort is encoded in the model id rather than an orthogonal flag.
 VARIANT_EFFORT_HARNESSES: frozenset[str] = frozenset({"antigravity", "cursor"})
 
+# Per-harness suffix vocabulary for variant-encoded models. Intentionally narrow
+# so distinct models like `gpt-5.1-codex-max` or `claude-4.5-sonnet-thinking`
+# are never false-split into bogus effort tiers.
+VARIANT_EFFORT_LEVELS_BY_HARNESS: dict[str, tuple[str, ...]] = {
+    "antigravity": ("low", "medium", "high", "xhigh"),
+    "cursor": ("low", "medium", "high", "xhigh"),
+}
+
 # Canonical ordering of reasoning effort tiers across all harnesses.
 CANONICAL_EFFORT_ORDER: tuple[str, ...] = (
     "off",
@@ -112,9 +120,9 @@ _VERTEX_MODEL_RE = re.compile(r"^claude-[a-z0-9._-]+@\d{8}$", re.IGNORECASE)
 _PAREN_EFFORT_RE = re.compile(r"\s*\((off|none|minimal|low|medium|high|xhigh|max|ultra|auto)\)\s*$", re.IGNORECASE)
 
 # Embedded hyphen effort suffix used by Antigravity / Cursor variant ids
-# (e.g. "gemini-4-neon-high", "gpt-5.3-codex-low", "claude-sonnet-4-thinking").
+# (e.g. "gemini-4-neon-high", "gpt-5.3-codex-low").
 _VARIANT_SUFFIX_RE = re.compile(
-    r"^(?P<base>.+?)-(?P<effort>off|none|minimal|low|medium|high|xhigh|max|ultra|thinking)$",
+    r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh)$",
     re.IGNORECASE,
 )
 
@@ -194,7 +202,7 @@ def _strip_paren_effort(raw: str) -> tuple[str, str | None]:
     return base, match.group(1).lower()
 
 
-def split_variant_effort(raw: str) -> tuple[str, str | None]:
+def split_variant_effort(raw: str, harness: str | None = None) -> tuple[str, str | None]:
     """Split a Cursor/Antigravity variant id like 'gemini-4-neon-high' -> ('gemini-4-neon', 'high')."""
     text = (raw or "").strip()
     match = _VARIANT_SUFFIX_RE.match(text)
@@ -204,6 +212,10 @@ def split_variant_effort(raw: str) -> tuple[str, str | None]:
     effort = match.group("effort").lower()
     if not base:
         return text, None
+    if harness is not None:
+        allowed = VARIANT_EFFORT_LEVELS_BY_HARNESS.get(harness.strip().lower())
+        if allowed is not None and effort not in allowed:
+            return text, None
     return base, effort
 
 
@@ -234,14 +246,17 @@ def parse_model_ref(
     raw = (raw_model or "").strip()
 
     stripped, colon_effort = _strip_colon_effort(raw)
-    stripped, paren_effort = _strip_paren_effort(stripped)
+    if h == "antigravity" or not h:
+        stripped, paren_effort = _strip_paren_effort(stripped)
+    else:
+        paren_effort = None
 
     extracted_route: str | None = None
     model_without_route = stripped
     explicit_route = normalize_route_name(raw_upstream)
     if "/" in stripped:
         first, rest = stripped.split("/", 1)
-        first_clean = first.strip().lower()
+        first_clean = first.strip().lstrip("~").lower()
         # When an explicit upstream route is already known (e.g. native_provider="openrouter"
         # for "deepseek/deepseek-v4"), only strip the leading segment if it matches that route.
         if rest.strip():
@@ -265,15 +280,17 @@ def parse_model_ref(
     variant_base = model_without_route
     variant_effort: str | None = None
     if h in VARIANT_EFFORT_HARNESSES and not explicit_effort and not colon_effort and not paren_effort:
-        variant_base, variant_effort = split_variant_effort(model_without_route)
+        variant_base, variant_effort = split_variant_effort(model_without_route, h)
 
     effort = explicit_effort or colon_effort or paren_effort or variant_effort
 
-    # Preserve the sendable wire model id (stripping only a redundant :effort suffix
-    # on OMP/Pi when effort is carried separately).
+    # Preserve the sendable wire model id verbatim (stripping only a redundant
+    # :effort suffix on OMP/Pi when effort is carried separately). Only prepend
+    # an explicit raw_upstream (e.g. "amazon-bedrock", "openrouter"), never an
+    # inferred display alias like "bedrock".
     wire_model = stripped if h in MULTI_UPSTREAM_HARNESSES and colon_effort else raw
-    if h in MULTI_UPSTREAM_HARNESSES and upstream and wire_model:
-        raw_prefix = (raw_upstream or "").strip() or upstream
+    raw_prefix = (raw_upstream or "").strip()
+    if h in MULTI_UPSTREAM_HARNESSES and raw_prefix and wire_model:
         if not wire_model.lower().startswith(f"{raw_prefix.lower()}/") and (
             "/" not in wire_model or bool(explicit_route and normalize_route_name(wire_model.split("/", 1)[0]) != explicit_route)
         ):
@@ -305,13 +322,17 @@ def default_efforts_for_harness(harness: str | None) -> tuple[list[str], str | N
 
 
 def filter_efforts_for_harness(harness: str | None, levels: Iterable[str]) -> list[str]:
-    """Keep only effort levels valid for the harness (preserving variant harnesses)."""
+    """Keep only effort levels valid for the harness (including variant harnesses)."""
     cleaned = sort_efforts(levels)
     if not cleaned:
         return []
     h = (harness or "").strip().lower()
     if h in VARIANT_EFFORT_HARNESSES:
-        return cleaned
+        allowed_variant = VARIANT_EFFORT_LEVELS_BY_HARNESS.get(h)
+        if not allowed_variant:
+            return cleaned
+        allowed_set = set(allowed_variant)
+        return [level for level in cleaned if level in allowed_set]
     allowed = HARNESS_EFFORT_LEVELS.get(h)
     if not allowed:
         return []
@@ -342,37 +363,42 @@ def resolve_console_effort(
     return effort
 
 
-def group_variant_model_rows(harness: str | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Collapse sibling variant ids (e.g. gpt-5.3-codex-low/high) on Cursor/Antigravity.
+def group_variant_model_rows(
+    harness: str | None,
+    rows: list[dict[str, Any]],
+    *,
+    preferred_default_effort: str | None = None,
+) -> list[dict[str, Any]]:
+    """Collapse variant ids (e.g. gemini-4-neon-medium/high/xhigh) on Cursor/Antigravity.
 
-    When >= 2 rows share the same base slug and differ only by an embedded effort
-    suffix, merge them into one model row carrying `efforts` and `effort_variants`
-    so the UI renders the same unified split capsule as orthogonal harnesses.
-    Singletons without siblings are returned untouched.
+    Every row carrying a recognized effort suffix for the harness (including a
+    singleton like `gemini-4-hydrogen-xhigh`) emits a unified row with `efforts`
+    and `effort_variants` so the split capsule never hides the active tier.
+    Suffix-less rows (e.g. `gemini-4-argon`) are returned untouched.
     """
     h = (harness or "").strip().lower()
-    if h not in VARIANT_EFFORT_HARNESSES or len(rows) < 2:
+    if h not in VARIANT_EFFORT_HARNESSES or not rows:
         return rows
+
+    preferred = (preferred_default_effort or "").strip().lower() or None
 
     # First pass: bucket candidates by base slug (case-insensitive).
     buckets: dict[str, list[tuple[int, str, dict[str, Any]]]] = {}
     for idx, row in enumerate(rows):
-        base, effort = split_variant_effort(str(row.get("model") or ""))
+        base, effort = split_variant_effort(str(row.get("model") or ""), h)
         if effort and base:
             buckets.setdefault(base.casefold(), []).append((idx, effort, row))
 
     merged_indices: set[int] = set()
     first_index_to_merged: dict[int, dict[str, Any]] = {}
     for entries in buckets.values():
-        distinct_efforts = {effort for _, effort, _ in entries}
-        if len(distinct_efforts) < 2:
-            continue
         first_idx = entries[0][0]
         variants: dict[str, str] = {}
         latest_used = None
+        latest_used_effort: str | None = None
         source = "history"
         device_id = entries[0][2]["device_id"]
-        base_slug = split_variant_effort(str(entries[0][2]["model"]))[0]
+        base_slug = split_variant_effort(str(entries[0][2]["model"]), h)[0]
         for idx, effort, row in entries:
             merged_indices.add(idx)
             variants.setdefault(effort, str(row["model"]))
@@ -382,8 +408,18 @@ def group_variant_model_rows(harness: str | None, rows: list[dict[str, Any]]) ->
             used_at = row.get("last_used_at")
             if used_at is not None and (latest_used is None or used_at > latest_used):
                 latest_used = used_at
+                latest_used_effort = effort
         ordered_efforts = sort_efforts(variants.keys())
-        default_effort = "high" if "high" in ordered_efforts else ("medium" if "medium" in ordered_efforts else ordered_efforts[0])
+        if preferred and preferred in ordered_efforts:
+            default_effort = preferred
+        elif latest_used_effort and latest_used_effort in ordered_efforts:
+            default_effort = latest_used_effort
+        elif "high" in ordered_efforts:
+            default_effort = "high"
+        elif "medium" in ordered_efforts:
+            default_effort = "medium"
+        else:
+            default_effort = ordered_efforts[0]
         canonical_wire = variants.get(default_effort) or str(entries[0][2]["model"])
         first_index_to_merged[first_idx] = {
             "model": canonical_wire,

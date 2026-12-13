@@ -213,15 +213,88 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
     /// Machine that listed or last ran it; differs from the requested machine when borrowed.
     public let deviceId: String
     public let lastUsedAt: String?
+    /// Upstream LLM/billing route when disambiguating (e.g. "bedrock", "cursor", "openrouter").
+    public let upstreamProvider: String?
+    /// Ordered reasoning effort levels supported by this model.
+    public let efforts: [String]
+    /// Default reasoning effort level for this model when known.
+    public let defaultEffort: String?
+    /// For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id.
+    public let effortVariants: [String: String]?
 
     public var id: String { model }
 
-    public init(model: String, label: String? = nil, source: Source, deviceId: String, lastUsedAt: String? = nil) {
+    public init(
+        model: String,
+        label: String? = nil,
+        source: Source,
+        deviceId: String,
+        lastUsedAt: String? = nil,
+        upstreamProvider: String? = nil,
+        efforts: [String] = [],
+        defaultEffort: String? = nil,
+        effortVariants: [String: String]? = nil
+    ) {
         self.model = model
         self.label = label ?? model
         self.source = source
         self.deviceId = deviceId
         self.lastUsedAt = lastUsedAt
+        self.upstreamProvider = upstreamProvider
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+        self.effortVariants = effortVariants
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case model, label, source, deviceId, lastUsedAt
+        case upstreamProvider, efforts, defaultEffort, effortVariants
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = try c.decode(String.self, forKey: .model)
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? model
+        source = try c.decode(Source.self, forKey: .source)
+        deviceId = try c.decode(String.self, forKey: .deviceId)
+        lastUsedAt = try c.decodeIfPresent(String.self, forKey: .lastUsedAt)
+        upstreamProvider = try c.decodeIfPresent(String.self, forKey: .upstreamProvider)
+        efforts = try c.decodeIfPresent([String].self, forKey: .efforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        effortVariants = try c.decodeIfPresent([String: String].self, forKey: .effortVariants)
+    }
+
+    /// True when `modelId` equals this row's wire id, any of its `effortVariants`,
+    /// or the route-stripped model id of a multi-provider wire id.
+    public func matches(modelId: String) -> Bool {
+        let trimmed = modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if model.caseInsensitiveCompare(trimmed) == .orderedSame { return true }
+        if let variants = effortVariants,
+           variants.values.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return true
+        }
+        if !trimmed.contains("/"), model.lowercased().hasSuffix("/\(trimmed.lowercased())") {
+            return true
+        }
+        return false
+    }
+
+    /// Effort tier encoded by `modelId` inside `effortVariants`, when present.
+    public func variantEffort(for modelId: String?) -> String? {
+        guard let raw = modelId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !raw.isEmpty,
+              let variants = effortVariants
+        else { return nil }
+        for effort in efforts {
+            if let wire = variants[effort], wire.caseInsensitiveCompare(raw) == .orderedSame {
+                return effort
+            }
+        }
+        for (effort, wire) in variants where wire.caseInsensitiveCompare(raw) == .orderedSame {
+            return effort
+        }
+        return nil
     }
 }
 
@@ -230,29 +303,71 @@ public struct MachineModel: Codable, Sendable, Hashable, Identifiable {
 public struct MachineModelDefault: Codable, Sendable, Hashable {
     public let model: String?
     public let label: String
+    public let upstreamProvider: String?
+    public let effort: String?
 
-    public init(model: String?, label: String) {
+    public init(model: String?, label: String, upstreamProvider: String? = nil, effort: String? = nil) {
         self.model = model
         self.label = label
+        self.upstreamProvider = upstreamProvider
+        self.effort = effort
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case model, label, upstreamProvider, effort
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        label = try c.decode(String.self, forKey: .label)
+        upstreamProvider = try c.decodeIfPresent(String.self, forKey: .upstreamProvider)
+        effort = try c.decodeIfPresent(String.self, forKey: .effort)
     }
 }
 
 /// One provider's picker rows inside a machine's model catalog.
 public struct MachineProviderModels: Codable, Sendable, Hashable {
     public let provider: String
+    public let multiProvider: Bool
     public let configuredDefault: MachineModelDefault?
+    public let defaultEfforts: [String]
+    public let defaultEffort: String?
     public let models: [MachineModel]
 
     enum CodingKeys: String, CodingKey {
         case provider
+        case multiProvider
         case configuredDefault = "default"
+        case defaultEfforts
+        case defaultEffort
         case models
     }
 
-    public init(provider: String, configuredDefault: MachineModelDefault?, models: [MachineModel]) {
+    public init(
+        provider: String,
+        multiProvider: Bool = false,
+        configuredDefault: MachineModelDefault?,
+        defaultEfforts: [String] = [],
+        defaultEffort: String? = nil,
+        models: [MachineModel]
+    ) {
         self.provider = provider
+        self.multiProvider = multiProvider
         self.configuredDefault = configuredDefault
+        self.defaultEfforts = defaultEfforts
+        self.defaultEffort = defaultEffort
         self.models = models
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        multiProvider = try c.decodeIfPresent(Bool.self, forKey: .multiProvider) ?? false
+        configuredDefault = try c.decodeIfPresent(MachineModelDefault.self, forKey: .configuredDefault)
+        defaultEfforts = try c.decodeIfPresent([String].self, forKey: .defaultEfforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        models = try c.decodeIfPresent([MachineModel].self, forKey: .models) ?? []
     }
 }
 
@@ -270,29 +385,127 @@ public struct MachineModelCatalog: Codable, Sendable, Hashable {
 
     public func choices(for provider: String) -> MachineModelsResponse {
         guard let entry = providers.first(where: { $0.provider == provider }) else { return .empty }
-        return MachineModelsResponse(configuredDefault: entry.configuredDefault, models: entry.models)
+        return MachineModelsResponse(
+            multiProvider: entry.multiProvider,
+            configuredDefault: entry.configuredDefault,
+            defaultEfforts: entry.defaultEfforts,
+            defaultEffort: entry.defaultEffort,
+            models: entry.models
+        )
     }
 }
 
 /// The server's merged model list for one machine and provider, rendered in order.
 public struct MachineModelsResponse: Codable, Sendable, Hashable {
+    public var multiProvider: Bool
     public var configuredDefault: MachineModelDefault?
+    public var defaultEfforts: [String]
+    public var defaultEffort: String?
     public var models: [MachineModel]
 
     enum CodingKeys: String, CodingKey {
+        case multiProvider
         case configuredDefault = "default"
+        case defaultEfforts
+        case defaultEffort
         case models
     }
 
     public static let empty = MachineModelsResponse(configuredDefault: nil, models: [])
 
-    public init(configuredDefault: MachineModelDefault?, models: [MachineModel]) {
+    public init(
+        multiProvider: Bool = false,
+        configuredDefault: MachineModelDefault?,
+        defaultEfforts: [String] = [],
+        defaultEffort: String? = nil,
+        models: [MachineModel]
+    ) {
+        self.multiProvider = multiProvider
         self.configuredDefault = configuredDefault
+        self.defaultEfforts = defaultEfforts
+        self.defaultEffort = defaultEffort
         self.models = models
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        multiProvider = try c.decodeIfPresent(Bool.self, forKey: .multiProvider) ?? false
+        configuredDefault = try c.decodeIfPresent(MachineModelDefault.self, forKey: .configuredDefault)
+        defaultEfforts = try c.decodeIfPresent([String].self, forKey: .defaultEfforts) ?? []
+        defaultEffort = try c.decodeIfPresent(String.self, forKey: .defaultEffort)
+        models = try c.decodeIfPresent([MachineModel].self, forKey: .models) ?? []
     }
 
     public var listed: [MachineModel] { models.filter { $0.source == .machine } }
     public var history: [MachineModel] { models.filter { $0.source == .history } }
+
+    /// Distinct non-empty upstream routes across the provider's models, in server order.
+    public var distinctRoutes: [String] {
+        var routes: [String] = []
+        var seen = Set<String>()
+        for row in models {
+            let route = row.upstreamProvider?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            if !route.isEmpty, seen.insert(route).inserted {
+                routes.append(route)
+            }
+        }
+        return routes
+    }
+
+    /// Find the catalog row matching `modelId`, including grouped `effortVariants`.
+    public func matchingRow(for modelId: String?) -> MachineModel? {
+        guard let raw = modelId?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return nil
+        }
+        return models.first { $0.matches(modelId: raw) }
+    }
+
+    /// Effort levels available for the selected model (or configured default when nil).
+    public func availableEfforts(for selectedModel: String?) -> [String] {
+        if let row = matchingRow(for: selectedModel) {
+            return row.efforts
+        }
+        let trimmed = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if trimmed.isEmpty, let defaultModel = configuredDefault?.model, let defaultRow = matchingRow(for: defaultModel) {
+            return defaultRow.efforts.isEmpty ? defaultEfforts : defaultRow.efforts
+        }
+        return defaultEfforts
+    }
+
+    /// The effective reasoning effort to display for `selectedModel` + `explicitEffort`.
+    public func resolvedEffort(for selectedModel: String?, explicitEffort: String?) -> String? {
+        if let row = matchingRow(for: selectedModel) {
+            if let variants = row.effortVariants, !variants.isEmpty {
+                return row.variantEffort(for: selectedModel) ?? row.defaultEffort ?? row.efforts.first
+            }
+            let normalized = explicitEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let normalized, !normalized.isEmpty, row.efforts.isEmpty || row.efforts.contains(normalized) {
+                return normalized
+            }
+            if let rowDefault = row.defaultEffort, row.efforts.isEmpty || row.efforts.contains(rowDefault) {
+                return rowDefault
+            }
+            if let harnessDefault = defaultEffort, row.efforts.isEmpty || row.efforts.contains(harnessDefault) {
+                return harnessDefault
+            }
+            return row.efforts.first
+        }
+        let trimmed = selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normalized = explicitEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let normalized, !normalized.isEmpty {
+            return normalized
+        }
+        if trimmed.isEmpty {
+            if let cfgEffort = configuredDefault?.effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !cfgEffort.isEmpty {
+                return cfgEffort
+            }
+            if let defaultModel = configuredDefault?.model, let defaultRow = matchingRow(for: defaultModel) {
+                return defaultRow.defaultEffort ?? defaultEffort
+            }
+        }
+        return defaultEffort
+    }
 
     /// The model a new session starts on: none when the machine named its
     /// CLI's default (the CLI decides, and the picker says which), else the

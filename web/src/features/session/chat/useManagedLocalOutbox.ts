@@ -482,6 +482,9 @@ export function useManagedLocalOutbox({
           {
             replacementClientRequestId: pending.clientRequestId,
             model: pending.model,
+            ...(Object.prototype.hasOwnProperty.call(pending, "effort")
+              ? { effort: pending.effort ?? null }
+              : {}),
             legacyModelMissing: pending.legacyModelMissing,
           },
         );

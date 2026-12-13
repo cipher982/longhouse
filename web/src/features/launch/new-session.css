@@ -89,9 +89,15 @@
 
 .launch-chip,
 .new-session__chips .model-capsule,
-.new-session__chips .model-chip {
+.new-session__chips .model-chip,
+.new-session__chips .effort-chip {
   position: relative;
   min-width: 0;
+}
+
+.new-session__chips .effort-chip__panel {
+  left: auto;
+  right: 0;
 }
 
 .launch-chip > summary,

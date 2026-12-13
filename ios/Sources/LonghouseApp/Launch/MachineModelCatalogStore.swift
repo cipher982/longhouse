@@ -108,7 +108,7 @@ final class MachineModelCatalogStore: ObservableObject {
         defaults.set(data, forKey: Self.defaultsKey(key))
     }
 
-    private static func defaultsKey(_ key: String) -> String { "longhouse.models.catalog.v1.\(key)" }
+    private static func defaultsKey(_ key: String) -> String { "longhouse.models.catalog.v2.\(key)" }
 
     static func key(serverURL: String, deviceId: String) -> String {
         var server = serverURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

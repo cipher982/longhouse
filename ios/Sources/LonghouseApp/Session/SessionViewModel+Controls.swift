@@ -105,6 +105,7 @@ extension SessionViewModel {
         sessionId: String,
         message: String,
         model: String?,
+        effort: String? = nil,
         appState: AppState
     ) async -> Bool {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -132,7 +133,8 @@ extension SessionViewModel {
                 targetCwd: resolvedCwd,
                 message: trimmed,
                 clientRequestId: attempt.id,
-                model: model
+                model: model,
+                effort: effort
             )
             continuationAttempt = nil
             selectedContinuationTargetId = nil

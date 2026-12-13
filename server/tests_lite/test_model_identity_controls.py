@@ -32,6 +32,11 @@ def test_parse_model_ref_preserves_raw_ids_and_extracts_route():
     assert sol.display_route == "bedrock"
     assert sol.wire_model == "amazon-bedrock/global.openai.gpt-6.2-sol"
 
+    # Without an explicit raw_upstream, inferred display alias "bedrock" must NOT be prepended.
+    sol_inferred = parse_model_ref("omp", "global.openai.gpt-6.2-sol")
+    assert sol_inferred.display_route == "bedrock"
+    assert sol_inferred.wire_model == "global.openai.gpt-6.2-sol"
+
     ergo = parse_model_ref("omp", "global.amazon.ergo-1.0")
     assert ergo.display_name == "global.amazon.ergo-1.0"
     assert ergo.display_route == "bedrock"
@@ -41,6 +46,14 @@ def test_parse_model_ref_preserves_raw_ids_and_extracts_route():
     assert neon.display_route == "cursor"
     assert neon.effort == "high"
     assert neon.wire_model == "cursor/gemini-4-neon"
+
+    # Non-effort model suffixes like -max or -thinking must NEVER false-split on Cursor.
+    codex_max = parse_model_ref("cursor", "gpt-5.1-codex-max")
+    assert codex_max.display_name == "gpt-5.1-codex-max"
+    assert codex_max.effort is None
+    sonnet_thinking = parse_model_ref("cursor", "claude-4.5-sonnet-thinking")
+    assert sonnet_thinking.display_name == "claude-4.5-sonnet-thinking"
+    assert sonnet_thinking.effort is None
 
 
 def test_single_upstream_harnesses_hide_redundant_route_except_bedrock_claude():
@@ -65,15 +78,22 @@ def test_short_model_name_keeps_raw_ids_and_strips_only_inline_effort():
     assert short_model_name("Gemini 4 Neon (High)") == "Gemini 4 Neon"
 
 
-def test_group_variant_model_rows_merges_cursor_and_antigravity_siblings():
+def test_group_variant_model_rows_merges_cursor_and_antigravity_siblings_and_singletons():
     now = datetime.now(UTC)
     rows = [
-        {"model": "gemini-4-neon-low", "label": "gemini 4 neon low", "source": "machine", "device_id": "cinder", "last_used_at": None},
-        {"model": "gemini-4-neon-high", "label": "gemini 4 neon high", "source": "machine", "device_id": "cinder", "last_used_at": now},
-        {"model": "gemini-4-hydrogen", "label": "gemini 4 hydrogen", "source": "machine", "device_id": "cinder", "last_used_at": None},
+        {"model": "gemini-4-neon-low", "label": "gemini-4-neon", "source": "machine", "device_id": "workbench", "last_used_at": None},
+        {"model": "gemini-4-neon-high", "label": "gemini-4-neon", "source": "machine", "device_id": "workbench", "last_used_at": now},
+        {
+            "model": "gemini-4-hydrogen-xhigh",
+            "label": "gemini-4-hydrogen",
+            "source": "history",
+            "device_id": "workbench",
+            "last_used_at": now,
+        },
+        {"model": "gemini-4-argon", "label": "gemini-4-argon", "source": "history", "device_id": "workbench", "last_used_at": None},
     ]
     grouped = group_variant_model_rows("antigravity", rows)
-    assert len(grouped) == 2
+    assert len(grouped) == 3
     neon = grouped[0]
     assert neon["label"] == "gemini-4-neon"
     assert neon["efforts"] == ["low", "high"]
@@ -81,8 +101,101 @@ def test_group_variant_model_rows_merges_cursor_and_antigravity_siblings():
     assert neon["effort_variants"] == {"low": "gemini-4-neon-low", "high": "gemini-4-neon-high"}
     assert neon["model"] == "gemini-4-neon-high"
     assert neon["last_used_at"] == now
-    # Singleton without siblings stays untouched.
-    assert grouped[1]["model"] == "gemini-4-hydrogen"
+
+    # Singleton variant row MUST still expose efforts + effort_variants so effort is never hidden.
+    hydrogen = grouped[1]
+    assert hydrogen["label"] == "gemini-4-hydrogen"
+    assert hydrogen["model"] == "gemini-4-hydrogen-xhigh"
+    assert hydrogen["efforts"] == ["xhigh"]
+    assert hydrogen["default_effort"] == "xhigh"
+    assert hydrogen["effort_variants"] == {"xhigh": "gemini-4-hydrogen-xhigh"}
+
+    # Suffix-less singleton stays untouched.
+    assert grouped[2]["model"] == "gemini-4-argon"
+    assert grouped[2].get("effort_variants") is None
+
+
+def test_provider_models_dedupes_omp_prefixed_unprefixed_and_skips_disabled_pi_rows():
+    from zerg.services.machine_control_channel import MachineControlChannelRegistry
+    from zerg.services.machine_models import _provider_models
+
+    registry = MachineControlChannelRegistry()
+    older = datetime(2026, 12, 12, 10, 0, tzinfo=UTC)
+    newer = datetime(2026, 12, 12, 14, 0, tzinfo=UTC)
+
+    omp = _provider_models(
+        registry,
+        owner_id=1,
+        device_id="workbench",
+        provider="omp",
+        history=[
+            {"model": "global.openai.gpt-6.2-sol", "device_id": "workbench", "last_used_at": newer},
+            {"model": "amazon-bedrock/global.openai.gpt-6.2-sol", "device_id": "workbench", "last_used_at": older},
+            {"model": "cursor/gemini-4-neon", "device_id": "workbench", "last_used_at": newer},
+        ],
+    )
+    bedrock_rows = [m for m in omp.models if m.label == "global.openai.gpt-6.2-sol"]
+    assert len(bedrock_rows) == 1
+    assert bedrock_rows[0].model == "amazon-bedrock/global.openai.gpt-6.2-sol"
+    assert bedrock_rows[0].upstream_provider == "bedrock"
+    assert bedrock_rows[0].last_used_at == newer
+
+    pi = _provider_models(
+        registry,
+        owner_id=1,
+        device_id="workbench",
+        provider="pi",
+        history=[
+            {"model": "~deepseek/deepseek-v4-flash-latest", "device_id": "workbench", "last_used_at": newer},
+            {"model": "deepseek/deepseek-v4-flash-0731", "device_id": "workbench", "last_used_at": older},
+        ],
+    )
+    assert [m.model for m in pi.models] == ["deepseek/deepseek-v4-flash-0731"]
+    assert all(not (m.upstream_provider or "").startswith("~") for m in pi.models)
+
+
+def test_antigravity_real_history_never_hides_effort_on_singleton_rows():
+    from zerg.services.machine_control_channel import MachineControlChannelRegistry
+    from zerg.services.machine_models import _provider_models
+
+    registry = MachineControlChannelRegistry()
+    now = datetime(2026, 12, 12, 19, 0, tzinfo=UTC)
+    agy = _provider_models(
+        registry,
+        owner_id=1,
+        device_id="workbench",
+        provider="antigravity",
+        history=[
+            {"model": "gemini-4-neon-high", "device_id": "workbench", "last_used_at": now},
+            {"model": "gemini-4-neon-xhigh", "device_id": "workbench", "last_used_at": now},
+            {"model": "gemini-4-neon-medium", "device_id": "workbench", "last_used_at": now},
+            {"model": "gemini-4-hydrogen-xhigh", "device_id": "workbench", "last_used_at": now},
+            {"model": "gemini-4-carbon-medium", "device_id": "workbench", "last_used_at": now},
+            {"model": "gemini-4-argon", "device_id": "workbench", "last_used_at": now},
+        ],
+    )
+    by_label = {m.label: m for m in agy.models}
+    assert by_label["gemini-4-neon"].efforts == ["medium", "high", "xhigh"]
+    assert by_label["gemini-4-hydrogen"].efforts == ["xhigh"]
+    assert by_label["gemini-4-hydrogen"].effort_variants == {"xhigh": "gemini-4-hydrogen-xhigh"}
+    assert by_label["gemini-4-carbon"].efforts == ["medium"]
+    assert by_label["gemini-4-carbon"].effort_variants == {"medium": "gemini-4-carbon-medium"}
+    assert by_label["gemini-4-argon"].efforts == []
+
+
+def test_selected_model_from_thread_prefers_latest_turn_model_when_thread_config_is_stale():
+    from zerg.services.live_catalog_timeline import _selected_model_from_thread
+
+    # Reproduces historical pre-sticky-config divergence where turn 3 ran neon while thread config stayed hydrogen.
+    thread = {
+        "provider_config_json": '{"model": "gemini-4-hydrogen-xhigh"}',
+        "latest_turn_model": "gemini-4-neon-xhigh",
+    }
+    assert _selected_model_from_thread(thread) == "gemini-4-neon-xhigh"
+
+    # When latest_turn_model is None (legacy turn or cleared to Default), thread config applies.
+    assert _selected_model_from_thread({"provider_config_json": '{"model": "gpt-6.2-sol"}', "latest_turn_model": None}) == "gpt-6.2-sol"
+    assert _selected_model_from_thread({"provider_config_json": None, "latest_turn_model": None}) is None
 
 
 def test_usage_latest_projects_structured_model_label_and_route_for_omp():
@@ -435,7 +548,12 @@ async def test_helm_origin_console_turn_does_not_mutate_thread_provider_config_a
             with Session(check_engine) as db:
                 thread = db.get(LiveSessionThread, thread_id)
                 assert thread is not None
-                assert thread.provider_config_json == '{"permission_mode": "default"}'
+                import json as _json
+
+                persisted = _json.loads(thread.provider_config_json or "{}")
+                assert persisted["permission_mode"] == "default"
+                assert persisted["model"] == "gpt-6.2-sol"
+                assert persisted["effort"] == "ultra"
         finally:
             check_engine.dispose()
             for path in root.iterdir():

@@ -887,6 +887,7 @@
     {
       "path": "ios/Tests/LonghouseIOSTests/API/MachinesTests.swift",
       "providers": [
+        "antigravity",
         "claude",
         "codex",
         "cursor",

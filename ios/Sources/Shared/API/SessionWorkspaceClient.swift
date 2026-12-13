@@ -28,6 +28,14 @@ protocol SessionWorkspaceClient: Sendable {
         clientRequestId: String,
         model: String?
     ) async throws -> SessionInputResponse
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse
     func sendInputMultipart(
         id: String,
         text: String,
@@ -42,6 +50,15 @@ protocol SessionWorkspaceClient: Sendable {
         attachments: [ComposerAttachment],
         clientRequestId: String,
         model: String?
+    ) async throws -> SessionInputResponse
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String,
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        model: String?,
+        effort: String?
     ) async throws -> SessionInputResponse
     /// Reads the server-owned receipt for one client request identity. A nil
     /// result means the authority could not confirm a receipt; it is never
@@ -69,6 +86,15 @@ protocol SessionWorkspaceClient: Sendable {
         clientRequestId: String,
         model: String?
     ) async throws -> SessionContinuation
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionContinuation
     func postRenderBeacon(_ payload: RenderBeaconReporter.Payload) async
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async
     /// Events after a cursor the client holds, with the session header. Nil
@@ -89,6 +115,17 @@ extension SessionWorkspaceClient {
         try await sendInput(id: id, text: text, intent: intent, clientRequestId: clientRequestId)
     }
 
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse {
+        try await sendInput(id: id, text: text, intent: intent, clientRequestId: clientRequestId, model: model)
+    }
+
     func sendInputMultipart(
         id: String,
         text: String,
@@ -103,6 +140,25 @@ extension SessionWorkspaceClient {
             intent: intent,
             attachments: attachments,
             clientRequestId: clientRequestId
+        )
+    }
+
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String,
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse {
+        try await sendInputMultipart(
+            id: id,
+            text: text,
+            intent: intent,
+            attachments: attachments,
+            clientRequestId: clientRequestId,
+            model: model
         )
     }
 
@@ -177,6 +233,25 @@ extension SessionWorkspaceClient {
         model: String?
     ) async throws -> SessionContinuation {
         throw LonghouseAPIError.requestFailed
+    }
+
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionContinuation {
+        try await createSessionContinuation(
+            id: id,
+            targetDeviceId: targetDeviceId,
+            targetCwd: targetCwd,
+            message: message,
+            clientRequestId: clientRequestId,
+            model: model
+        )
     }
 
     func respondToPauseRequest(

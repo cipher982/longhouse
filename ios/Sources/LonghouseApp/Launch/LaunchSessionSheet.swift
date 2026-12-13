@@ -55,6 +55,7 @@ struct LaunchSessionSheet: View {
     // to its own default, and the next machine that can gets it back.
     @State private var preferredProvider: String = ""
     @State private var selectedModel: String?
+    @State private var selectedEffort: String?
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     @State private var workspaces: [WorkspaceSuggestion]
     @State private var loadingWorkspaces = false
@@ -123,6 +124,26 @@ struct LaunchSessionSheet: View {
         return value.isEmpty ? nil : value
     }
 
+    private var normalizedEffort: String? {
+        guard let selectedEffort else { return nil }
+        let value = selectedEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return value.isEmpty ? nil : value
+    }
+
+    private var effectiveLaunchEffort: String? {
+        let activeRow = modelChoices.matchingRow(for: normalizedModel)
+            ?? (normalizedModel == nil ? ModelEffortStyle.defaultMatchingRow(in: modelChoices) : nil)
+        if let variants = activeRow?.effortVariants, !variants.isEmpty {
+            return nil
+        }
+        guard let effort = normalizedEffort else { return nil }
+        let allowed = ModelEffortStyle.availableEfforts(for: normalizedModel, in: modelChoices)
+        if !allowed.isEmpty && !allowed.contains(effort) {
+            return nil
+        }
+        return effort
+    }
+
     /// This machine's catalog, from memory or disk at once; the network only
     /// revalidates it. Switching agents reads the same catalog.
     private var modelEntry: MachineModelCatalogStore.Entry {
@@ -139,6 +160,7 @@ struct LaunchSessionSheet: View {
     private var selectedModelDisplay: ModelChipDisplay {
         ModelChipDisplay.resolve(
             model: normalizedModel,
+            effort: normalizedEffort,
             choices: modelChoices,
             noModelTitle: modelEntry.loading ? "Loading models…" : "Choose a model"
         )
@@ -146,7 +168,29 @@ struct LaunchSessionSheet: View {
 
     private var selectedModelSubtitle: String {
         if selectedModelDisplay.isUnlisted { return "Not on this machine's list" }
-        return normalizedModel == nil ? "Model" : "Model · set for this session"
+        var parts = ["Model"]
+        if let route = selectedModelDisplay.route, !route.isEmpty {
+            parts.append(route)
+        }
+        if normalizedModel != nil {
+            parts.append("set for this session")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func applyLaunchEffort(_ level: String) {
+        let resolved = ModelEffortStyle.resolveEffortSwitch(
+            pickedEffort: level,
+            selectedModel: normalizedModel,
+            choices: modelChoices
+        )
+        if resolved.didChangeModel {
+            selectedModel = resolved.model
+            selectedEffort = nil
+        } else {
+            selectedEffort = resolved.effort
+        }
+        submitError = nil
     }
 
     /// A new session starts on the machine's default when it named one, else
@@ -264,6 +308,7 @@ struct LaunchSessionSheet: View {
                                 preferredProvider = provider
                                 selectedProvider = provider
                                 selectedModel = nil
+                                selectedEffort = nil
                                 submitError = nil
                             }
                         } label: {
@@ -301,6 +346,7 @@ struct LaunchSessionSheet: View {
                         ModelPickerView(
                             choices: modelChoices,
                             selectedModel: normalizedModel,
+                            selectedEffort: normalizedEffort,
                             providerName: providerDisplayName(selectedProvider),
                             currentDeviceId: selectedDeviceId,
                             machineNamesByDeviceId: Dictionary(
@@ -309,11 +355,17 @@ struct LaunchSessionSheet: View {
                             ),
                             allowsDefault: false,
                             loading: modelEntry.loading,
-                            failed: modelEntry.failed
-                        ) { model in
-                            selectedModel = model
-                            submitError = nil
-                        }
+                            failed: modelEntry.failed,
+                            onSelect: { model in
+                                selectedModel = model
+                                submitError = nil
+                            },
+                            onSelectWithEffort: { model, effort in
+                                selectedModel = model
+                                selectedEffort = effort
+                                submitError = nil
+                            }
+                        )
                     } label: {
                         LaunchSummaryRow(
                             title: selectedModelDisplay.title,
@@ -327,6 +379,50 @@ struct LaunchSessionSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("launch-model-picker")
+
+                    if !selectedModelDisplay.efforts.isEmpty {
+                        Divider().padding(.leading, 16)
+
+                        Menu {
+                            ForEach(selectedModelDisplay.efforts, id: \.self) { level in
+                                let isSelected = selectedModelDisplay.effort == level
+                                Button {
+                                    applyLaunchEffort(level)
+                                } label: {
+                                    if isSelected {
+                                        Label(ModelEffortStyle.formatLabel(level), systemImage: "checkmark")
+                                    } else {
+                                        Text(ModelEffortStyle.formatLabel(level))
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        EffortSignalBars(effort: selectedModelDisplay.effort)
+                                        Text(selectedModelDisplay.effort.map(ModelEffortStyle.formatLabel) ?? "Default")
+                                            .font(.body)
+                                            .foregroundStyle(Ember.text)
+                                    }
+                                    Text("Reasoning")
+                                        .font(.subheadline)
+                                        .foregroundStyle(Ember.textSecondary)
+                                }
+                                Spacer(minLength: 12)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(Ember.textMuted)
+                                    .accessibilityHidden(true)
+                            }
+                            .frame(minHeight: 48)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("launch-effort-picker")
+                    }
 
                     Divider().padding(.leading, 16)
 
@@ -451,6 +547,7 @@ struct LaunchSessionSheet: View {
                 selectedDeviceId = first.deviceId
                 selectedProvider = first.defaultProvider ?? ""
                 selectedModel = nil
+                selectedEffort = nil
                 cwd = ""
                 workspaceSelectionSource = .implicitDefault
             } else if selectedProvider.isEmpty,
@@ -474,6 +571,7 @@ struct LaunchSessionSheet: View {
             selectedProvider = nextProvider
             selectedModel = nil
         }
+        selectedEffort = nil
         cwd = ""
         workspaceSelectionSource = .implicitDefault
         workspaceError = nil
@@ -539,7 +637,13 @@ struct LaunchSessionSheet: View {
         submitting = true
         submitError = nil
         defer { submitting = false }
-        let identityKey = [selectedDeviceId, selectedProvider, normalizedCwd, normalizedModel ?? ""].joined(separator: "\u{1F}")
+        let identityKey = [
+            selectedDeviceId,
+            selectedProvider,
+            normalizedCwd,
+            normalizedModel ?? "",
+            effectiveLaunchEffort ?? "",
+        ].joined(separator: "\u{1F}")
         let requestSessionID: String
         let requestThreadID: String
         if launchIdentityKey == identityKey {
@@ -559,6 +663,7 @@ struct LaunchSessionSheet: View {
                 provider: selectedProvider,
                 cwd: normalizedCwd,
                 model: normalizedModel,
+                effort: effectiveLaunchEffort,
                 displayName: trimmedDisplayName.isEmpty ? nil : trimmedDisplayName,
                 sessionId: requestSessionID,
                 threadId: requestThreadID
@@ -600,6 +705,7 @@ struct LaunchSessionSheet: View {
                 ? preferredProvider
                 : machine.defaultProvider ?? ""
             selectedModel = nil
+            selectedEffort = nil
         }
     }
 

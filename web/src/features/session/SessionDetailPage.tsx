@@ -543,6 +543,7 @@ function SessionDetailWorkspaceRoute({
     cwd: branchSourceSession.cwd ?? null,
     selected_model: branchSourceSession.selected_model,
     selected_effort: branchSourceSession.selected_effort,
+    usage_latest: branchSourceSession.usage_latest,
     capabilities: branchSourceSession.capabilities,
     origin_kind: branchSourceSession.origin_kind,
     session_state: branchSourceSession.session_state,
@@ -608,9 +609,10 @@ function SessionDetailWorkspaceRoute({
     messages: 0,
     toolCalls: 0,
   });
-  // Prefer structured usage_latest fields authored by the server; fall back to
-  // parsing usage_latest.label only for older payloads/fixtures.
-  const effortLabel = displaySession.usage_latest?.effort?.trim() || null;
+  // Prefer explicit session selection, falling back to structured usage_latest
+  // so header HUD, composer capsule, and context pane agree on one precedence rule.
+  const effortLabel =
+    displaySession.selected_effort?.trim() || displaySession.usage_latest?.effort?.trim() || null;
   const upstreamRouteLabel = displaySession.usage_latest?.upstream_provider?.trim() || null;
   const structuredModelLabel = displaySession.usage_latest?.model_label?.trim() || null;
   const usageSegments = (
@@ -892,7 +894,7 @@ function SessionDetailWorkspaceRoute({
                       <RoutePill route={upstreamRouteLabel} compact />
                     </>
                   ) : null}
-                  {effortLabel && primaryModelLabel && !/\bctx\b/i.test(primaryModelLabel) ? ` · ${effortLabel}` : ""}
+                  {effortLabel && primaryModelLabel ? ` · ${effortLabel}` : ""}
                 </span>
               ) : null}
               {gitContextLabel ? (
@@ -1293,7 +1295,7 @@ function SessionDetailWorkspaceRoute({
                               <RoutePill route={upstreamRouteLabel} compact />
                             </>
                           ) : null}
-                          {effortLabel && !/\bctx\b/i.test(primaryModelLabel) ? ` · ${effortLabel}` : ""}
+                          {effortLabel ? ` · ${effortLabel}` : ""}
                         </span>
                       ) : null}
                       {worktreeName || gitBranch ? (

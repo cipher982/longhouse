@@ -94,3 +94,115 @@ private struct ModelPickerSheetPreview: View {
     .preferredColorScheme(.dark)
     .emberChrome()
 }
+
+private func multiProviderChoices() -> MachineModelsResponse {
+    MachineModelsResponse(
+        multiProvider: true,
+        configuredDefault: MachineModelDefault(
+            model: "cursor/gemini-4-neon",
+            label: "gemini-4-neon",
+            upstreamProvider: "cursor",
+            effort: "high"
+        ),
+        defaultEfforts: ["low", "medium", "high", "xhigh"],
+        defaultEffort: "high",
+        models: [
+            MachineModel(
+                model: "bedrock/global.openai.gpt-6.2-sol",
+                label: "global.openai.gpt-6.2-sol",
+                source: .machine,
+                deviceId: "laptop",
+                upstreamProvider: "bedrock",
+                efforts: ["low", "medium", "high", "xhigh"],
+                defaultEffort: "high"
+            ),
+            MachineModel(
+                model: "cursor/gemini-4-neon",
+                label: "gemini-4-neon",
+                source: .machine,
+                deviceId: "laptop",
+                upstreamProvider: "cursor",
+                efforts: ["low", "medium", "high", "xhigh"],
+                defaultEffort: "high"
+            ),
+            MachineModel(
+                model: "openrouter/deepseek/deepseek-v4",
+                label: "deepseek/deepseek-v4",
+                source: .machine,
+                deviceId: "laptop",
+                upstreamProvider: "openrouter",
+                efforts: ["low", "medium", "high"],
+                defaultEffort: "medium"
+            ),
+        ]
+    )
+}
+
+private func variantEffortChoices() -> MachineModelsResponse {
+    MachineModelsResponse(
+        configuredDefault: MachineModelDefault(model: nil, label: "Gemini 4 Neon", effort: "high"),
+        defaultEfforts: ["low", "medium", "high", "xhigh"],
+        defaultEffort: "high",
+        models: [
+            MachineModel(
+                model: "gemini-4-neon-high",
+                label: "gemini-4-neon",
+                source: .machine,
+                deviceId: "workbench",
+                efforts: ["low", "medium", "high", "xhigh"],
+                defaultEffort: "high",
+                effortVariants: [
+                    "low": "gemini-4-neon-low",
+                    "medium": "gemini-4-neon-medium",
+                    "high": "gemini-4-neon-high",
+                    "xhigh": "gemini-4-neon-xhigh",
+                ]
+            ),
+        ]
+    )
+}
+
+#Preview("Model picker · multi-provider + effort · Dark") {
+    NavigationStack {
+        ModelPickerView(
+            choices: multiProviderChoices(),
+            selectedModel: "bedrock/global.openai.gpt-6.2-sol",
+            selectedEffort: "high",
+            providerName: "OMP",
+            currentDeviceId: "laptop",
+            machineNamesByDeviceId: ["laptop": "laptop"],
+            onSelectWithEffort: { _, _ in }
+        )
+    }
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}
+
+#Preview("Model chip · split capsule · Dark") {
+    VStack(alignment: .leading, spacing: 12) {
+        ModelChip(
+            display: ModelChipDisplay.resolve(
+                model: "bedrock/global.openai.gpt-6.2-sol",
+                effort: "high",
+                choices: multiProviderChoices(),
+                noModelTitle: "Default"
+            ),
+            action: {},
+            onEffortSelect: { _ in }
+        )
+        ModelChip(
+            display: ModelChipDisplay.resolve(
+                model: "gemini-4-neon-xhigh",
+                effort: nil,
+                choices: variantEffortChoices(),
+                noModelTitle: "Default"
+            ),
+            action: {},
+            onEffortSelect: { _ in }
+        )
+    }
+    .padding()
+    .background(Ember.page)
+    .preferredColorScheme(.dark)
+    .emberChrome()
+}

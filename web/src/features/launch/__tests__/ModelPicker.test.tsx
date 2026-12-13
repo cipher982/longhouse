@@ -225,4 +225,189 @@ describe("ModelPicker", () => {
     expect(onChange).toHaveBeenCalledWith("gemini-4-neon-low");
     expect(onEffortChange).toHaveBeenCalledWith(null);
   });
+
+  it("closes Model popover when asynchronously mounted Effort popover opens", async () => {
+    let resolveCatalog!: (value: unknown) => void;
+    fetchMachineModelsMock.mockReturnValue(
+      new Promise((resolve) => {
+        resolveCatalog = resolve;
+      }),
+    );
+    const user = userEvent.setup();
+    renderPicker({
+      provider: "antigravity",
+      value: "gemini-4-neon-high",
+      effort: null,
+      onChange: vi.fn(),
+      onEffortChange: vi.fn(),
+    });
+
+    // Effort chip does not exist before catalog resolves (antigravity has no fallback efforts).
+    expect(screen.queryByTestId("test-effort-picker")).toBeNull();
+
+    resolveCatalog({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "antigravity",
+          multi_provider: false,
+          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default_efforts: [],
+          default_effort: null,
+          models: [
+            {
+              source: "history",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "gemini-4-neon-high",
+              label: "gemini-4-neon",
+              upstream_provider: null,
+              efforts: ["medium", "high", "xhigh"],
+              default_effort: "high",
+              effort_variants: {
+                medium: "gemini-4-neon-medium",
+                high: "gemini-4-neon-high",
+                xhigh: "gemini-4-neon-xhigh",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
+    await user.click(picker.querySelector("summary")!);
+    expect(picker.open).toBe(true);
+    await user.click(effortChip.querySelector("summary")!);
+    expect(effortChip.open).toBe(true);
+    expect(picker.open).toBe(false);
+  });
+
+  it("renders singleton variant effort and matches label-only Antigravity default", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "antigravity",
+          multi_provider: false,
+          default: { model: null, label: "Gemini 4 Neon", effort: "high" },
+          default_efforts: [],
+          default_effort: null,
+          models: [
+            {
+              source: "history",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "gemini-4-hydrogen-xhigh",
+              label: "gemini-4-hydrogen",
+              upstream_provider: null,
+              efforts: ["xhigh"],
+              default_effort: "xhigh",
+              effort_variants: { xhigh: "gemini-4-hydrogen-xhigh" },
+            },
+            {
+              source: "history",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "gemini-4-neon-high",
+              label: "gemini-4-neon",
+              upstream_provider: null,
+              efforts: ["medium", "high", "xhigh"],
+              default_effort: "high",
+              effort_variants: {
+                medium: "gemini-4-neon-medium",
+                high: "gemini-4-neon-high",
+                xhigh: "gemini-4-neon-xhigh",
+              },
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onEffortChange = vi.fn();
+    const { rerender } = renderPicker({
+      provider: "antigravity",
+      value: "gemini-4-hydrogen-xhigh",
+      effort: null,
+      onChange,
+      onEffortChange,
+    });
+
+    const effortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
+    expect(effortChip.querySelector("summary")).toHaveTextContent("xhigh");
+
+    // Switching to Default on label-only Antigravity default still exposes neon's efforts and swaps wire id cleanly.
+    rerender(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ModelPicker
+          deviceId="workbench"
+          provider="antigravity"
+          providerLabel="Antigravity"
+          value=""
+          effort={null}
+          onChange={onChange}
+          onEffortChange={onEffortChange}
+          testId="test-model-picker"
+          effortTestId="test-effort-picker"
+        />
+      </QueryClientProvider>,
+    );
+    const defaultEffortChip = (await screen.findByTestId("test-effort-picker")) as HTMLDetailsElement;
+    expect(defaultEffortChip.querySelector("summary")).toHaveTextContent("high");
+    await user.click(defaultEffortChip.querySelector("summary")!);
+    await user.click(within(defaultEffortChip).getByRole("button", { name: /^xhigh/ }));
+    expect(onChange).toHaveBeenCalledWith("gemini-4-neon-xhigh");
+    expect(onEffortChange).toHaveBeenCalledWith(null);
+  });
+
+  it("returning to Default on OMP clears effort instead of forcing off", async () => {
+    fetchMachineModelsMock.mockResolvedValue({
+      device_id: "workbench",
+      providers: [
+        {
+          provider: "omp",
+          multi_provider: true,
+          default: { model: "cursor/gemini-4-neon", label: "gemini-4-neon", upstream_provider: "cursor", effort: null },
+          default_efforts: ["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"],
+          default_effort: null,
+          models: [
+            {
+              source: "history",
+              device_id: "workbench",
+              last_used_at: null,
+              model: "amazon-bedrock/global.openai.gpt-6.2-sol",
+              label: "global.openai.gpt-6.2-sol",
+              upstream_provider: "bedrock",
+              efforts: ["off", "low", "medium", "high"],
+              default_effort: null,
+            },
+          ],
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onEffortChange = vi.fn();
+    renderPicker({
+      provider: "omp",
+      value: "global.openai.gpt-6.2-sol",
+      effort: "high",
+      onChange,
+      onEffortChange,
+    });
+
+    const picker = screen.getByTestId("test-model-picker") as HTMLDetailsElement;
+    // Unprefixed session model matches prefixed OMP row without caution dot.
+    await screen.findByTestId("test-effort-picker");
+    expect(picker.querySelector(".model-chip__caution-dot")).toBeNull();
+
+    await user.click(picker.querySelector("summary")!);
+    const defaultBtn = await within(picker).findByRole("option", { name: /Default/i });
+    await user.click(defaultBtn);
+    expect(onChange).toHaveBeenCalledWith("");
+    expect(onEffortChange).toHaveBeenCalledWith(null);
+  });
 });

@@ -294,6 +294,7 @@ extension APISessionResponse {
             checklist: checklist?.sessionChecklist,
             usageLatest: usageLatest.map { $0.sessionUsageLatest },
             selectedModel: selectedModel,
+            selectedEffort: selectedEffort,
             permissionMode: permissionMode,
             providerTitle: providerTitle,
             worktree: worktree?.sessionWorktree,

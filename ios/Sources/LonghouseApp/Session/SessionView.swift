@@ -25,6 +25,8 @@ struct SessionView: View {
     @State private var composerModel: String?
     @State private var composerModelSessionId: String?
     @State private var composerModelWasChosen = false
+    @State private var composerEffort: String?
+    @State private var composerEffortWasChosen = false
     @ObservedObject private var modelCatalogs = MachineModelCatalogStore.shared
     /// The failed run whose "Pick another model" was answered; its row hides.
     @State private var anotherModelChosenForRunId: String?
@@ -151,9 +153,17 @@ struct SessionView: View {
             composerModel = nil
             composerModelSessionId = nil
             composerModelWasChosen = false
+            composerEffort = nil
+            composerEffortWasChosen = false
         }
 
         .onChange(of: viewModel.detail?.selectedModel) { _, _ in
+            synchronizeComposerModelFromSessionIfUnchosen()
+        }
+        .onChange(of: viewModel.detail?.selectedEffort) { _, _ in
+            synchronizeComposerModelFromSessionIfUnchosen()
+        }
+        .onChange(of: viewModel.detail?.usageLatest?.effort) { _, _ in
             synchronizeComposerModelFromSessionIfUnchosen()
         }
         // Prefetch the machine's model catalog so the chip names the model
@@ -279,14 +289,19 @@ struct SessionView: View {
                 ModelPickerView(
                     choices: composerModelChoices,
                     selectedModel: composerModel,
+                    selectedEffort: composerEffort,
                     providerName: ProviderBrands.displayName(viewModel.detail?.provider ?? ""),
                     currentDeviceId: composerModelDeviceId,
                     machineNamesByDeviceId: composerMachineNames,
                     loading: composerModelEntry?.loading ?? false,
-                    failed: composerModelEntry?.failed ?? false
-                ) { model in
-                    chooseComposerModel(model)
-                }
+                    failed: composerModelEntry?.failed ?? false,
+                    onSelect: { model in
+                        chooseComposerModel(model)
+                    },
+                    onSelectWithEffort: { model, effort in
+                        chooseComposerModel(model, effort: effort)
+                    }
+                )
             }
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
@@ -347,12 +362,22 @@ struct SessionView: View {
         if composerModelSessionId != sessionId {
             composerModelSessionId = sessionId
             composerModelWasChosen = false
+            composerEffortWasChosen = false
         }
-        guard !composerModelWasChosen else { return }
-        let value = detail.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let selectedModel = value.isEmpty ? nil : value
-        if composerModel != selectedModel {
-            composerModel = selectedModel
+        if !composerModelWasChosen {
+            let value = detail.selectedModel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let selectedModel = value.isEmpty ? nil : value
+            if composerModel != selectedModel {
+                composerModel = selectedModel
+            }
+        }
+        if !composerEffortWasChosen {
+            let rawEffort = detail.selectedEffort ?? detail.usageLatest?.effort ?? ""
+            let cleanedEffort = rawEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let selectedEffort = cleanedEffort.isEmpty ? nil : cleanedEffort
+            if composerEffort != selectedEffort {
+                composerEffort = selectedEffort
+            }
         }
     }
 
@@ -388,7 +413,28 @@ struct SessionView: View {
 
     private var composerModelChip: ModelChipDisplay? {
         guard composerModelDeviceId != nil else { return nil }
-        return ModelChipDisplay.resolve(model: composerModel, choices: composerModelChoices, noModelTitle: "Default")
+        return ModelChipDisplay.resolve(
+            model: composerModel,
+            effort: composerEffort,
+            choices: composerModelChoices,
+            noModelTitle: "Default"
+        )
+    }
+
+    private var composerEffectiveSendEffort: String? {
+        let activeRow = composerModelChoices.matchingRow(for: composerModel)
+            ?? (composerModel == nil ? ModelEffortStyle.defaultMatchingRow(in: composerModelChoices) : nil)
+        if let variants = activeRow?.effortVariants, !variants.isEmpty {
+            return nil
+        }
+        guard composerEffortWasChosen else { return nil }
+        let cleaned = composerEffort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        guard !cleaned.isEmpty else { return nil }
+        let allowed = ModelEffortStyle.availableEfforts(for: composerModel, in: composerModelChoices)
+        if !allowed.isEmpty && !allowed.contains(cleaned) {
+            return nil
+        }
+        return cleaned
     }
 
     /// "Model unavailable" while the provider said the model was the problem,
@@ -413,10 +459,13 @@ struct SessionView: View {
         return trimmed.isEmpty ? nil : trimmed
     }
 
-    private func chooseComposerModel(_ model: String?) {
+    private func chooseComposerModel(_ model: String?, effort: String? = nil) {
         composerModel = model
         composerModelSessionId = sessionId
         composerModelWasChosen = true
+        let cleanedEffort = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        composerEffort = (cleanedEffort?.isEmpty == false) ? cleanedEffort : nil
+        composerEffortWasChosen = true
         if modelPickerRefillsLastMessage {
             anotherModelChosenForRunId = viewModel.detail?.stateFacts.runId
             if composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let last = lastUserMessageText {
@@ -425,6 +474,25 @@ struct SessionView: View {
         }
         modelPickerRefillsLastMessage = false
         isShowingModelPicker = false
+    }
+
+    private func chooseComposerEffort(_ pickedEffort: String) {
+        let resolved = ModelEffortStyle.resolveEffortSwitch(
+            pickedEffort: pickedEffort,
+            selectedModel: composerModel,
+            choices: composerModelChoices
+        )
+        composerModelSessionId = sessionId
+        if resolved.didChangeModel {
+            composerModel = resolved.model
+            composerModelWasChosen = true
+            composerEffort = nil
+            composerEffortWasChosen = true
+        } else {
+            composerModelWasChosen = true
+            composerEffort = resolved.effort
+            composerEffortWasChosen = (resolved.effort != nil)
+        }
     }
 
     private func refreshComposerModels() async {
@@ -750,6 +818,8 @@ struct SessionView: View {
                         composerModel = pending.model
                         composerModelSessionId = sessionId
                         composerModelWasChosen = true
+                        composerEffort = pending.effort
+                        composerEffortWasChosen = (pending.effort != nil)
                         attachmentStore.restore(pending.attachments)
                         editingClientRequestId = clientRequestId
                         composerFocused = true
@@ -874,6 +944,9 @@ struct SessionView: View {
                 modelPickerRefillsLastMessage = false
                 isShowingModelPicker = true
             },
+            onEffortSelect: { level in
+                chooseComposerEffort(level)
+            },
             failedRunLabel: composerFailedRunLabel,
             onTryAnotherModel: {
                 modelPickerRefillsLastMessage = true
@@ -931,10 +1004,13 @@ struct SessionView: View {
                 viewModel.selectContinuationTarget(target)
                 if target.isOrigin {
                     composerModelWasChosen = false
+                    composerEffortWasChosen = false
                     synchronizeComposerModelFromSessionIfUnchosen()
                 } else {
                     composerModel = nil
                     composerModelWasChosen = true
+                    composerEffort = nil
+                    composerEffortWasChosen = false
                 }
             },
             onSelectContinuationCwd: { cwd in
@@ -943,6 +1019,7 @@ struct SessionView: View {
             onResetContinuationTarget: {
                 viewModel.resetContinuationTarget()
                 composerModelWasChosen = false
+                composerEffortWasChosen = false
                 synchronizeComposerModelFromSessionIfUnchosen()
             },
             actionMenu: { menu in
@@ -1155,6 +1232,8 @@ struct SessionView: View {
                 viewModel.selectContinuationTarget(target)
                 composerModel = nil
                 composerModelWasChosen = true
+                composerEffort = nil
+                composerEffortWasChosen = false
                 composerFocused = true
             } label: {
                 Label("Continue on \(target.machineName)", systemImage: "arrow.right.circle.fill")
@@ -1224,6 +1303,7 @@ struct SessionView: View {
                 sessionId: sessionId,
                 message: trimmed,
                 model: composerModel,
+                effort: composerEffectiveSendEffort,
                 appState: appState
             )
             if ok {
@@ -1249,6 +1329,7 @@ struct SessionView: View {
             appState: appState,
             intent: requestedIntent,
             model: composerModel,
+            effort: composerEffectiveSendEffort,
             attachments: pendingAttachments,
             replacingClientRequestId: replacedClientRequestId
         )

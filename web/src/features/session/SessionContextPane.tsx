@@ -284,10 +284,10 @@ export function SessionContextPane({
             {session.usage_latest?.upstream_provider ? (
               <MetaRow label="Provider route" value={session.usage_latest.upstream_provider} />
             ) : null}
-            {session.usage_latest?.effort || session.selected_effort ? (
+            {session.selected_effort || session.usage_latest?.effort ? (
               <MetaRow
                 label="Reasoning effort"
-                value={session.usage_latest?.effort || session.selected_effort || ""}
+                value={session.selected_effort || session.usage_latest?.effort || ""}
               />
             ) : null}
             {session.usage_latest?.context_tokens != null ? (

@@ -272,6 +272,170 @@ struct MachinesTests {
         #expect(ModelChipDisplay.resolve(model: nil, choices: .empty, noModelTitle: "Default").title == "Default")
     }
 
+    @Test
+    func modelCatalogDecodesUpstreamRouteEffortsAndVariants() throws {
+        let data = try #require("""
+        {
+          "device_id": "workbench",
+          "providers": [
+            {
+              "provider": "omp",
+              "multi_provider": true,
+              "default": {
+                "model": "cursor/gemini-4-neon",
+                "label": "gemini-4-neon",
+                "upstream_provider": "cursor",
+                "effort": "high"
+              },
+              "default_efforts": ["low", "medium", "high", "xhigh"],
+              "default_effort": "high",
+              "models": [
+                {
+                  "model": "amazon-bedrock/global.openai.gpt-6.2-sol",
+                  "label": "global.openai.gpt-6.2-sol",
+                  "source": "machine",
+                  "device_id": "workbench",
+                  "upstream_provider": "bedrock",
+                  "efforts": ["low", "medium", "high", "xhigh"],
+                  "default_effort": "high"
+                },
+                {
+                  "model": "cursor/gemini-4-neon",
+                  "label": "gemini-4-neon",
+                  "source": "machine",
+                  "device_id": "workbench",
+                  "upstream_provider": "cursor",
+                  "efforts": ["low", "medium", "high"],
+                  "default_effort": "high"
+                }
+              ]
+            },
+            {
+              "provider": "antigravity",
+              "multi_provider": false,
+              "default": {
+                "model": null,
+                "label": "Gemini 4 Neon",
+                "effort": "high"
+              },
+              "default_efforts": ["low", "medium", "high", "xhigh"],
+              "default_effort": "high",
+              "models": [
+                {
+                  "model": "gemini-4-neon-high",
+                  "label": "gemini-4-neon",
+                  "source": "machine",
+                  "device_id": "workbench",
+                  "efforts": ["low", "medium", "high", "xhigh"],
+                  "default_effort": "high",
+                  "effort_variants": {
+                    "low": "gemini-4-neon-low",
+                    "medium": "gemini-4-neon-medium",
+                    "high": "gemini-4-neon-high",
+                    "xhigh": "gemini-4-neon-xhigh"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+        """.data(using: .utf8))
+
+        let catalog = try JSONDecoder.snakeCase.decode(MachineModelCatalog.self, from: data)
+        let omp = catalog.choices(for: "omp")
+        #expect(omp.multiProvider == true)
+        #expect(omp.distinctRoutes == ["bedrock", "cursor"])
+        #expect(omp.configuredDefault?.upstreamProvider == "cursor")
+        #expect(omp.configuredDefault?.effort == "high")
+
+        // Route filter narrows rows to that upstream route only.
+        let bedrockOnly = ModelPickerQuery.filter(omp, query: "", routeFilter: "bedrock")
+        #expect(bedrockOnly.listed.map(\.model) == ["amazon-bedrock/global.openai.gpt-6.2-sol"])
+
+        // Search matches upstream route name.
+        let cursorSearch = ModelPickerQuery.filter(omp, query: "cursor")
+        #expect(cursorSearch.listed.map(\.model) == ["cursor/gemini-4-neon"])
+
+        // Multi-provider chip surfaces route pill + orthogonal effort.
+        let ompChip = ModelChipDisplay.resolve(
+            model: "amazon-bedrock/global.openai.gpt-6.2-sol",
+            effort: "xhigh",
+            choices: omp,
+            noModelTitle: "Default"
+        )
+        #expect(ompChip.title == "global.openai.gpt-6.2-sol")
+        #expect(ompChip.route == "bedrock")
+        #expect(ompChip.effort == "xhigh")
+        #expect(ompChip.efforts == ["low", "medium", "high", "xhigh"])
+        #expect(ompChip.isUnlisted == false)
+
+        // Unprefixed session model matches prefixed OMP catalog row without flagging unlisted,
+        // and invalid explicit effort ("ultra") clamps back to row default instead of displaying bogus tier.
+        let bareOmpChip = ModelChipDisplay.resolve(
+            model: "global.openai.gpt-6.2-sol",
+            effort: "ultra",
+            choices: omp,
+            noModelTitle: "Default"
+        )
+        #expect(bareOmpChip.title == "global.openai.gpt-6.2-sol")
+        #expect(bareOmpChip.route == "bedrock")
+        #expect(bareOmpChip.effort == "high")
+        #expect(bareOmpChip.isUnlisted == false)
+
+        // Antigravity variant-encoded model is matched (never flagged unlisted) and resolves effort from variant wire id.
+        let agy = catalog.choices(for: "antigravity")
+        let agyQuery = ModelPickerQuery.filter(agy, query: "", selectedModel: "gemini-4-neon-xhigh")
+        #expect(agyQuery.current == nil)
+        #expect(agyQuery.listed.count == 1)
+
+        let agyChip = ModelChipDisplay.resolve(
+            model: "gemini-4-neon-xhigh",
+            effort: nil,
+            choices: agy,
+            noModelTitle: "Default"
+        )
+        #expect(agyChip.title == "gemini-4-neon")
+        #expect(agyChip.effort == "xhigh")
+        #expect(agyChip.efforts == ["low", "medium", "high", "xhigh"])
+        #expect(agyChip.isUnlisted == false)
+
+        // Default-by-label (Antigravity default.model == nil) still resolves efforts and swaps wire model on effort switch.
+        let agyDefaultChip = ModelChipDisplay.resolve(model: nil, effort: nil, choices: agy, noModelTitle: "Default")
+        #expect(agyDefaultChip.title == "Gemini 4 Neon")
+        #expect(agyDefaultChip.effort == "high")
+        #expect(agyDefaultChip.efforts == ["low", "medium", "high", "xhigh"])
+
+        // Tapping Default on Antigravity must NEVER emit an orthogonal effort (server rejects with 400).
+        let agyDefaultPick = ModelEffortStyle.resolveSelection(
+            row: nil,
+            wireModel: nil,
+            explicitEffort: nil,
+            currentEffort: "xhigh",
+            choices: agy
+        )
+        #expect(agyDefaultPick.model == nil)
+        #expect(agyDefaultPick.effort == nil)
+
+        let agySwitch = ModelEffortStyle.resolveEffortSwitch(
+            pickedEffort: "xhigh",
+            selectedModel: nil,
+            choices: agy
+        )
+        #expect(agySwitch.didChangeModel == true)
+        #expect(agySwitch.model == "gemini-4-neon-xhigh")
+        #expect(agySwitch.effort == nil)
+
+        // Orthogonal harness effort switch keeps model and returns explicit effort.
+        let ompSwitch = ModelEffortStyle.resolveEffortSwitch(
+            pickedEffort: "low",
+            selectedModel: "amazon-bedrock/global.openai.gpt-6.2-sol",
+            choices: omp
+        )
+        #expect(ompSwitch.didChangeModel == false)
+        #expect(ompSwitch.model == "amazon-bedrock/global.openai.gpt-6.2-sol")
+        #expect(ompSwitch.effort == "low")
+    }
+
     private func machine(
         online: Bool,
         lastSeenAt: String? = "2026-10-03T16:40:00Z",

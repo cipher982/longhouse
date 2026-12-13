@@ -8,6 +8,7 @@ import OSLog
 
 private struct SelectedModelPayload: Decodable {
     let selectedModel: String?
+    let selectedEffort: String?
 }
 
 private struct APIPauseRequestResponsePayload: Decodable {
@@ -295,6 +296,7 @@ struct LonghouseAPI: Sendable {
             .sessionDetail
         if let payload = try? JSONDecoder.snakeCase.decode(SelectedModelPayload.self, from: data) {
             detail.selectedModel = payload.selectedModel
+            detail.selectedEffort = payload.selectedEffort
         }
         return detail
     }
@@ -561,6 +563,24 @@ struct LonghouseAPI: Sendable {
         clientRequestId: String,
         model: String?
     ) async throws -> SessionInputResponse {
+        try await sendInput(
+            id: id,
+            text: text,
+            intent: intent,
+            clientRequestId: clientRequestId,
+            model: model,
+            effort: nil
+        )
+    }
+
+    func sendInput(
+        id: String,
+        text: String,
+        intent: String = "auto",
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/input"))
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -574,6 +594,12 @@ struct LonghouseAPI: Sendable {
             let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
             if !normalizedModel.isEmpty {
                 body["model"] = normalizedModel
+            }
+        }
+        if let effort {
+            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedEffort.isEmpty {
+                body["effort"] = normalizedEffort
             }
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -700,6 +726,26 @@ struct LonghouseAPI: Sendable {
         clientRequestId: String,
         model: String?
     ) async throws -> SessionInputResponse {
+        try await sendInputMultipart(
+            id: id,
+            text: text,
+            intent: intent,
+            attachments: attachments,
+            clientRequestId: clientRequestId,
+            model: model,
+            effort: nil
+        )
+    }
+
+    func sendInputMultipart(
+        id: String,
+        text: String,
+        intent: String = "auto",
+        attachments: [ComposerAttachment],
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionInputResponse {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/inputs-multipart"))
         request.httpMethod = "POST"
@@ -712,6 +758,7 @@ struct LonghouseAPI: Sendable {
             intent: intent,
             clientRequestId: clientRequestId,
             model: model,
+            effort: effort,
             attachments: attachments
         )
         request.httpBody = body
@@ -791,6 +838,7 @@ struct LonghouseAPI: Sendable {
         intent: String,
         clientRequestId: String,
         model: String? = nil,
+        effort: String? = nil,
         attachments: [ComposerAttachment]
     ) -> Data {
         var body = Data()
@@ -801,6 +849,12 @@ struct LonghouseAPI: Sendable {
             let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
             if !normalizedModel.isEmpty {
                 appendMultipartField(&body, boundary: boundary, name: "model", value: normalizedModel)
+            }
+        }
+        if let effort {
+            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedEffort.isEmpty {
+                appendMultipartField(&body, boundary: boundary, name: "effort", value: normalizedEffort)
             }
         }
         for attachment in attachments {
@@ -1147,6 +1201,26 @@ struct LonghouseAPI: Sendable {
         clientRequestId: String,
         model: String?
     ) async throws -> SessionContinuation {
+        try await createSessionContinuation(
+            id: id,
+            targetDeviceId: targetDeviceId,
+            targetCwd: targetCwd,
+            message: message,
+            clientRequestId: clientRequestId,
+            model: model,
+            effort: nil
+        )
+    }
+
+    func createSessionContinuation(
+        id: String,
+        targetDeviceId: String,
+        targetCwd: String?,
+        message: String,
+        clientRequestId: String,
+        model: String?,
+        effort: String?
+    ) async throws -> SessionContinuation {
         var request = URLRequest(url: baseURL.appendingPathComponent("/api/sessions/\(id)/continuations"))
         request.httpMethod = "POST"
         request.addValue("application/json", forHTTPHeaderField: "Accept")
@@ -1162,6 +1236,12 @@ struct LonghouseAPI: Sendable {
         }
         if let model, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             body["model"] = model
+        }
+        if let effort {
+            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedEffort.isEmpty {
+                body["effort"] = normalizedEffort
+            }
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -1597,6 +1677,7 @@ extension LonghouseAPI {
         provider: String,
         cwd: String,
         model: String? = nil,
+        effort: String? = nil,
         displayName: String? = nil,
         sessionId: String? = nil,
         threadId: String? = nil
@@ -1614,6 +1695,10 @@ extension LonghouseAPI {
         if let model {
             let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
             if !normalizedModel.isEmpty { body["model"] = normalizedModel }
+        }
+        if let effort {
+            let normalizedEffort = effort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalizedEffort.isEmpty { body["effort"] = normalizedEffort }
         }
         if let sessionId, !sessionId.isEmpty { body["session_id"] = sessionId }
         if let threadId, !threadId.isEmpty { body["thread_id"] = threadId }

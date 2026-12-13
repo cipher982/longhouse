@@ -559,10 +559,24 @@ impl CatalogWriteStore {
                 }
             }
 
-            let thread_model = pconf_raw
-                .as_deref()
-                .and_then(|s| serde_json::from_str::<Value>(s).ok())
-                .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string));
+            let latest_turn_model: Option<String> = conn
+                .query_row(
+                    "SELECT model FROM live_console_turns \
+                     WHERE thread_id = ?1 ORDER BY created_at DESC, id DESC LIMIT 1",
+                    [&thread_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .optional()
+                .map_err(StoreError::from)?
+                .flatten()
+                .map(|m| m.trim().to_string())
+                .filter(|m| !m.is_empty());
+            let thread_model = latest_turn_model.or_else(|| {
+                pconf_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                    .and_then(|v| v.get("model").and_then(|m| m.as_str()).map(str::to_string))
+            });
             let turn_model = if has_model_key {
                 explicit_model.clone()
             } else {
@@ -815,9 +829,9 @@ impl CatalogWriteStore {
                 None
             };
 
-            // Build effective provider_config for this turn. Only Console-origin
-            // threads persist sticky model/effort onto live_session_threads so
-            // Helm-origin sessions retain their original resume posture.
+            // Build effective provider_config for this turn and persist explicit
+            // mid-session model/effort updates onto live_session_threads so
+            // reloads and subsequent turns stay sticky across all managed origins.
             let mut effective_pconf: Map<String, Value> = pconf_raw
                 .as_deref()
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
@@ -837,6 +851,11 @@ impl CatalogWriteStore {
                             config_changed = true;
                         }
                     }
+                }
+            } else if let Some(m) = turn_model.as_deref() {
+                if effective_pconf.get("model").and_then(Value::as_str) != Some(m) {
+                    effective_pconf.insert("model".to_string(), Value::String(m.to_string()));
+                    config_changed = true;
                 }
             }
             if has_effort_key {
@@ -859,7 +878,7 @@ impl CatalogWriteStore {
             } else {
                 Some(serde_json::to_string(&Value::Object(effective_pconf)).unwrap_or_default())
             };
-            if is_console_origin && config_changed {
+            if config_changed {
                 conn.execute(
                     "UPDATE live_session_threads \
                      SET provider_config_json = ?1, updated_at = ?2 \

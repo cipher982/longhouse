@@ -37,6 +37,7 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
     let text: String
     let intent: String
     let model: String?
+    let effort: String?
     let attachments: [Attachment]
     let deliveryConfirmed: Bool?
     let attachmentSummaries: [AttachmentSummary]?
@@ -57,6 +58,7 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
             text: text,
             intent: intent,
             model: model,
+            effort: effort,
             attachments: [],
             createdAt: createdAt,
             deliveryConfirmed: true,
@@ -72,6 +74,7 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
         text: String,
         intent: String,
         model: String? = nil,
+        effort: String? = nil,
         attachments: [Attachment],
         createdAt: Date,
         deliveryConfirmed: Bool? = nil,
@@ -84,6 +87,7 @@ struct PendingInputIntent: Codable, Identifiable, Sendable, Equatable {
         self.text = text
         self.intent = intent
         self.model = model
+        self.effort = effort
         self.attachments = attachments
         self.deliveryConfirmed = deliveryConfirmed
         self.attachmentSummaries = attachmentSummaries

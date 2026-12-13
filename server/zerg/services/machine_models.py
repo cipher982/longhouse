@@ -29,6 +29,7 @@ from zerg.schemas.machines import MachineProviderModels
 from zerg.services.catalog_read_gateway import CatalogReadError
 from zerg.services.catalog_read_gateway import machine_models as machine_model_history
 from zerg.services.machine_control_channel import MachineControlChannelRegistry
+from zerg.services.model_identity import VARIANT_EFFORT_HARNESSES
 from zerg.services.model_identity import default_efforts_for_harness
 from zerg.services.model_identity import filter_efforts_for_harness
 from zerg.services.model_identity import group_variant_model_rows
@@ -83,15 +84,12 @@ def _provider_models(
         # Surface the raw model id directly (minus only the route prefix shown
         # in the route pill); fall back to raw_label only when no model id exists.
         label = parsed.display_name or raw_model or raw_label
-        default_effort = (
-            filter_efforts_for_harness(provider, [parsed.effort])[0]
-            if parsed.effort and filter_efforts_for_harness(provider, [parsed.effort])
-            else None
-        )
+        filtered_default = filter_efforts_for_harness(provider, [parsed.effort]) if parsed.effort else []
+        default_effort = filtered_default[0] if filtered_default else None
         if label or default_effort:
             default = MachineModelDefault(
                 model=raw_model,
-                label=label or "",
+                label=label or "Default",
                 upstream_provider=parsed.display_route,
                 effort=default_effort,
             )
@@ -100,28 +98,52 @@ def _provider_models(
     else:
         listed_on, listed = _borrowed_list(registry, owner_id=owner_id, device_id=device_id, provider=provider)
 
+    provider_lower = (provider or "").strip().lower()
+    is_variant_harness = provider_lower in VARIANT_EFFORT_HARNESSES
     raw_rows: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen_index: dict[tuple[str, str], int] = {}
+
+    def _dedupe_key(wire_model: str, parsed_ref: Any) -> tuple[str, str]:
+        if is_variant_harness:
+            return ("", wire_model.casefold())
+        return (parsed_ref.display_route or "", (parsed_ref.base_model or wire_model).casefold())
+
+    def _merge_or_append(entry: dict[str, Any], key: tuple[str, str]) -> None:
+        existing_idx = seen_index.get(key)
+        if existing_idx is None:
+            seen_index[key] = len(raw_rows)
+            raw_rows.append(entry)
+            return
+        existing = raw_rows[existing_idx]
+        # Prefer a route-prefixed wire id (e.g. amazon-bedrock/global.openai.gpt-6.2-sol)
+        # over a bare id (global.openai.gpt-6.2-sol) when both represent the same model+route.
+        if existing["source"] == "history" and entry["source"] == "history" and "/" not in existing["model"] and "/" in entry["model"]:
+            existing["model"] = entry["model"]
+        # Always keep the newest usage timestamp across duplicate spellings.
+        cand_ts = entry.get("last_used_at")
+        cur_ts = existing.get("last_used_at")
+        if cand_ts is not None and (cur_ts is None or cand_ts > cur_ts):
+            existing["last_used_at"] = cand_ts
+
     for row in listed:
         wire_model = str(row["model"]).strip()
-        key = wire_model.casefold()
-        if not wire_model or key in seen:
+        if not wire_model:
             continue
-        seen.add(key)
-        used = last_used.get(key)
         parsed = parse_model_ref(
             provider,
             wire_model,
             raw_upstream=row.get("upstream_provider"),
             raw_effort=row.get("default_effort"),
         )
+        key = _dedupe_key(wire_model, parsed)
+        used = last_used.get(wire_model.casefold())
         label = parsed.display_name or wire_model
         row_efforts = filter_efforts_for_harness(provider, row.get("efforts") or []) or list(harness_efforts)
         raw_default_effort = (row.get("default_effort") or "").strip().lower() or None
         row_default_effort = raw_default_effort or (default.effort if default and default.effort else None) or harness_default_effort
         if row_efforts and row_default_effort and row_default_effort not in row_efforts:
             row_default_effort = harness_default_effort if harness_default_effort in row_efforts else None
-        raw_rows.append(
+        _merge_or_append(
             {
                 "model": wire_model,
                 "label": label,
@@ -132,20 +154,21 @@ def _provider_models(
                 "efforts": row_efforts,
                 "default_effort": row_default_effort if row_efforts else None,
                 "effort_variants": None,
-            }
+            },
+            key,
         )
     for row in history:
         wire_model = str(row["model"]).strip()
-        key = wire_model.casefold()
-        if not wire_model or key in seen:
+        # Skip Pi's `~provider/model` disabled-model entries from picker history.
+        if not wire_model or wire_model.startswith("~"):
             continue
-        seen.add(key)
         parsed = parse_model_ref(provider, wire_model)
+        key = _dedupe_key(wire_model, parsed)
         row_efforts = list(harness_efforts)
         row_default_effort = parsed.effort or (default.effort if default and default.effort else None) or harness_default_effort
         if row_efforts and row_default_effort and row_default_effort not in row_efforts:
             row_default_effort = harness_default_effort if harness_default_effort in row_efforts else None
-        raw_rows.append(
+        _merge_or_append(
             {
                 "model": wire_model,
                 "label": parsed.display_name or wire_model,
@@ -156,9 +179,20 @@ def _provider_models(
                 "efforts": row_efforts,
                 "default_effort": row_default_effort if row_efforts else None,
                 "effort_variants": None,
-            }
+            },
+            key,
         )
-    grouped_rows = group_variant_model_rows(provider, raw_rows)
+    grouped_rows = group_variant_model_rows(
+        provider,
+        raw_rows,
+        preferred_default_effort=(default.effort if default and default.effort else None),
+    )
+    # Safety net: on variant harnesses, if a row stayed ungrouped (no effort_variants
+    # and no efforts), never hide the raw wire model suffix behind a stripped label.
+    if is_variant_harness:
+        for entry in grouped_rows:
+            if not entry.get("effort_variants") and not entry.get("efforts"):
+                entry["label"] = entry["model"]
     rows = [MachineModel(**entry) for entry in grouped_rows]
     return MachineProviderModels(
         provider=provider,

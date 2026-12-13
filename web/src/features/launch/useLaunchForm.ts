@@ -26,7 +26,7 @@ import { useMachineModels } from "./ModelPicker";
 import { lastSeenLabel } from "@/features/machines/machineStatus";
 import { useMachineDirectory } from "@/features/machines/useMachines";
 import { useComposerAttachments } from "@/features/session/chat/useComposerAttachments";
-import { initialConsoleEffort, rememberConsoleEffort } from "@/shared/lib/consoleEffort";
+import { CONSOLE_EFFORT_LEVELS, initialConsoleEffort, rememberConsoleEffort } from "@/shared/lib/consoleEffort";
 
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
@@ -318,17 +318,34 @@ export function useLaunchForm({
     setError(null);
     let sessionId: string;
     try {
+      const matchedModelRow = modelsQuery.data?.models.find((row) => {
+        const value = model.trim().toLowerCase();
+        if (!value) return false;
+        if (row.model.toLowerCase() === value) return true;
+        if (row.effort_variants) {
+          return Object.values(row.effort_variants).some((v) => v.toLowerCase() === value);
+        }
+        return false;
+      });
+      const allowedEfforts = matchedModelRow?.effort_variants
+        ? []
+        : matchedModelRow?.efforts?.length
+          ? matchedModelRow.efforts
+          : modelsQuery.data?.default_efforts?.length
+            ? modelsQuery.data.default_efforts
+            : [...(CONSOLE_EFFORT_LEVELS[provider] ?? [])];
+      const sendEffort = effort && allowedEfforts.includes(effort) ? effort : null;
       const result = await createConsoleSession({
         device_id: deviceId,
         provider,
         cwd: cwd.trim(),
         display_name: displayName.trim() || null,
         ...(model.trim() ? { model: model.trim() } : {}),
-        ...(effort ? { effort } : {}),
+        ...(sendEffort ? { effort: sendEffort } : {}),
         launch_surface: "web",
       });
       sessionId = result.session_id;
-      if (effort) rememberConsoleEffort(provider, effort);
+      if (sendEffort) rememberConsoleEffort(provider, sendEffort);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Launch failed");
       setSubmitting(false);
@@ -362,7 +379,7 @@ export function useLaunchForm({
     attachments.clear();
     setSubmitting(false);
     onLaunched(sessionId);
-  }, [canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, onLaunched]);
+  }, [canSubmit, deviceId, provider, model, effort, cwd, displayName, prompt, attachments, modelsQuery.data, onLaunched]);
 
   return {
     machinesQuery,

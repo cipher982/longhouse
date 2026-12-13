@@ -23,10 +23,20 @@ export type ModelSearch = {
   custom: string | null;
 };
 
+const VARIANT_EFFORT_SUFFIX_RE = /^(.+?)-(low|medium|high|xhigh)$/i;
+
 function rowMatchesId(row: MachineModel, valueLower: string): boolean {
-  if (row.model.toLowerCase() === valueLower) return true;
+  const rowModelLower = row.model.toLowerCase();
+  if (rowModelLower === valueLower) return true;
   if (row.effort_variants) {
-    return Object.values(row.effort_variants).some((variant) => variant.toLowerCase() === valueLower);
+    if (Object.values(row.effort_variants).some((variant) => variant.toLowerCase() === valueLower)) {
+      return true;
+    }
+  }
+  // Route-prefixed wire ids (e.g. "amazon-bedrock/global.openai.gpt-6.2-sol")
+  // match an unprefixed session model id ("global.openai.gpt-6.2-sol").
+  if (!valueLower.includes("/") && rowModelLower.endsWith(`/${valueLower}`)) {
+    return true;
   }
   return false;
 }
@@ -34,15 +44,26 @@ function rowMatchesId(row: MachineModel, valueLower: string): boolean {
 export function findMatchingModelRow(rows: MachineModel[], model: string): MachineModel | undefined {
   const value = model.trim().toLowerCase();
   if (!value) return undefined;
-  return rows.find((row) => rowMatchesId(row, value));
+  return (
+    rows.find((row) => row.model.toLowerCase() === value) ??
+    rows.find((row) => rowMatchesId(row, value))
+  );
 }
 
 export function variantEffortForModel(row: MachineModel | undefined, model: string): string | null {
-  if (!row?.effort_variants) return null;
   const value = model.trim().toLowerCase();
   if (!value) return null;
-  for (const [level, wireId] of Object.entries(row.effort_variants)) {
-    if (wireId.toLowerCase() === value) return level;
+  if (row?.effort_variants) {
+    for (const [level, wireId] of Object.entries(row.effort_variants)) {
+      if (wireId.toLowerCase() === value) return level;
+    }
+  }
+  // Fallback when a variant-encoded id is displayed without an effort_variants map.
+  if (row && !row.efforts?.length && row.label && row.label.toLowerCase() !== value) {
+    const match = VARIANT_EFFORT_SUFFIX_RE.exec(value);
+    if (match && match[1].toLowerCase() === row.label.toLowerCase()) {
+      return match[2].toLowerCase();
+    }
   }
   return null;
 }

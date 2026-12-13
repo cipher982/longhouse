@@ -208,6 +208,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
     /// carry a model (Console sessions and a relocated continuation).
     let modelChip: ModelChipDisplay?
     let onModelTap: () -> Void
+    let onEffortSelect: ((String) -> Void)?
     /// "Model unavailable" when the provider said the session's model was the
     /// problem; the composer then offers another model.
     let failedRunLabel: String?
@@ -273,6 +274,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         focused: FocusState<Bool>.Binding,
         modelChip: ModelChipDisplay? = nil,
         onModelTap: @escaping () -> Void = {},
+        onEffortSelect: ((String) -> Void)? = nil,
         failedRunLabel: String? = nil,
         onTryAnotherModel: @escaping () -> Void = {},
         failedInputCount: Int = 0,
@@ -314,6 +316,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
         self.detail = detail
         self.modelChip = modelChip
         self.onModelTap = onModelTap
+        self.onEffortSelect = onEffortSelect
         self.failedRunLabel = failedRunLabel
         self.onTryAnotherModel = onTryAnotherModel
         _text = text
@@ -405,7 +408,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
                     continuationMachineBar(modelChip: visibleModelChip)
                 } else if let visibleModelChip {
                     HStack(spacing: 8) {
-                        ModelChip(display: visibleModelChip, action: onModelTap)
+                        ModelChip(
+                            display: visibleModelChip,
+                            action: onModelTap,
+                            onEffortSelect: onEffortSelect
+                        )
                         Spacer(minLength: 0)
                     }
                 }
@@ -814,7 +821,11 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             .accessibilityIdentifier("session-machine-chip")
 
             if let modelChip {
-                ModelChip(display: modelChip, action: onModelTap)
+                ModelChip(
+                    display: modelChip,
+                    action: onModelTap,
+                    onEffortSelect: onEffortSelect
+                )
             }
 
             if let target = selectedContinuationTarget {
