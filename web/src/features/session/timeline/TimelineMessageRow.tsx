@@ -1,3 +1,4 @@
+import { messagePreview } from "@/shared/session/model/messagePreview";
 import { memo, useState } from "react";
 import { ProviderGlyph } from "@/shared/ui/ProviderGlyph";
 import { RelativeTime } from "@/shared/ui/RelativeTime";
@@ -18,58 +19,6 @@ import { OUTBOX_STATE_LABEL, type OutboxEntry } from "../OutboxRow";
 import { localSendPreviews } from "../chat/sendPreviews";
 import { AttachedImages, MediaStrip, mediaRefsForEvents, SendAttachments } from "./TimelineMedia";
 import { TurnEndRow } from "./TimelineStructuralRows";
-
-const MESSAGE_COLLAPSE_LINE_LIMIT = 600;
-const MESSAGE_PREVIEW_HEAD_LINES = 220;
-const MESSAGE_PREVIEW_TAIL_LINES = 80;
-
-function messageLineCount(text: string): number {
-  return text === "" ? 0 : text.split("\n").length;
-}
-
-function hiddenLineMarker(hiddenLines: number): string {
-  return `... ${hiddenLines.toLocaleString()} line${hiddenLines === 1 ? "" : "s"} hidden ...`;
-}
-
-/** Build a line-count based sandwich preview. This keeps the start and end of
- *  dump-sized messages visible, so final conclusions and error lines are not
- *  hidden behind expansion. */
-function truncateMarkdown(text: string, balanceFences = true): string {
-  const lines = text.split("\n");
-  if (lines.length <= MESSAGE_COLLAPSE_LINE_LIMIT) return text;
-
-  const tailCount = Math.min(MESSAGE_PREVIEW_TAIL_LINES, Math.max(0, lines.length - MESSAGE_PREVIEW_HEAD_LINES));
-  let headCut = Math.min(MESSAGE_PREVIEW_HEAD_LINES, lines.length - tailCount);
-  const tailStart = lines.length - tailCount;
-
-  if (balanceFences) {
-    // Count fences (``` or ~~~) in the head; if odd, we're inside a fence.
-    // Drop back to before the opening fence so the omitted marker and tail
-    // remain prose instead of being rendered as part of a code block.
-    const isFence = (line: string) => /^\s*(```|~~~)/.test(line);
-    let fences = 0;
-    for (let i = 0; i < headCut; i++) {
-      if (isFence(lines[i])) fences++;
-    }
-    if (fences % 2 === 1) {
-      for (let i = headCut - 1; i >= 0; i--) {
-        if (isFence(lines[i])) {
-          headCut = i;
-          break;
-        }
-      }
-    }
-  }
-
-  const hiddenLines = Math.max(0, tailStart - headCut);
-  return [
-    ...lines.slice(0, headCut),
-    "",
-    hiddenLineMarker(hiddenLines),
-    "",
-    ...lines.slice(tailStart),
-  ].join("\n");
-}
 
 /**
  * A transcript message. A user's send in flight renders through this same
@@ -119,13 +68,13 @@ export const MessageRow = memo(function MessageRow({
   const shownAt = event.item?.provider_time ?? event.timestamp;
   const isLonghouseAuthored =
     event.input_origin?.authored_via === "longhouse" || viaLonghouse || Boolean(send);
-  const isLong = messageLineCount(preview) > MESSAGE_COLLAPSE_LINE_LIMIT;
+  const short = messagePreview(preview);
+  const isLong = short !== preview;
   const [expanded, setExpanded] = useState(false);
   useHeartbeat(send?.state === "sending");
-  const visible = isLong && !expanded
-    ? truncateMarkdown(preview, isAssistant)
-    : preview;
+  const visible = expanded ? preview : short;
 
+  const Body = isAssistant ? MarkdownBody : PlainTextBody;
   const resolvedPhase = messagePhase(event) ?? undefined;
   const isCommentary = resolvedPhase === "commentary";
   const inlineApiError = event.api_error ? summarizeApiError(event.api_error, null) : null;
@@ -183,10 +132,12 @@ export const MessageRow = memo(function MessageRow({
             <RelativeTime iso={shownAt} testId="session-reply-time" />
           </span>
         ) : null}
-        {isAssistant ? (
-          <MarkdownBody content={visible} />
+        {isLong && !expanded ? (
+          <div className="tl-msg__preview">
+            <Body content={visible} />
+          </div>
         ) : (
-          <PlainTextBody content={visible} />
+          <Body content={visible} />
         )}
         {isUser && !hasMediaCopy && (attachmentUrls.length > 0 || imageCount > 0) ? (
           <AttachedImages urls={attachmentUrls} count={Math.max(imageCount, attachmentUrls.length)} />

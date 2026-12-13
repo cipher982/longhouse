@@ -1,3 +1,4 @@
+import { messagePreview } from "./messagePreview";
 /**
  * One presentation model for the iOS transcript embed.
  *
@@ -88,11 +89,8 @@ export interface PresentTranscriptInput {
   timeZone?: string;
 }
 
-// -- Limits (from TranscriptTextPolicy and the payload builder) ---------------
+// -- Limits (payload builder) ---------------
 
-const MESSAGE_COLLAPSE_LINE_LIMIT = 600;
-const MESSAGE_PREVIEW_HEAD_LINES = 220;
-const MESSAGE_PREVIEW_TAIL_LINES = 80;
 /** A lite preview is already the collapsed row's 2+8 lines, cut one past this. */
 const PREVIEW_MAX_CHARACTERS = 4_096;
 const FULL_OUTPUT_MAX_CHARACTERS = 12_000;
@@ -165,37 +163,6 @@ function truncatedOutput(event: AgentEvent | null | undefined): string | undefin
   const max = isPreview ? PREVIEW_MAX_CHARACTERS : FULL_OUTPUT_MAX_CHARACTERS;
   if (text.length <= max) return text;
   return `${cutCharacters(text, max)}${isPreview ? "\n… truncated …" : "\n... truncated in iOS transcript ..."}`;
-}
-
-// -- Message text -------------------------------------------------------------
-
-function isFence(line: string): boolean {
-  const text = line.replace(/^[ \t]+/, "");
-  return text.startsWith("```") || text.startsWith("~~~");
-}
-
-function visibleMessage(text: string): { body: string; collapsed: boolean } {
-  const lines = text.split("\n");
-  if (text === "" || lines.length <= MESSAGE_COLLAPSE_LINE_LIMIT) return { body: text, collapsed: false };
-  const tailCount = Math.min(MESSAGE_PREVIEW_TAIL_LINES, Math.max(0, lines.length - MESSAGE_PREVIEW_HEAD_LINES));
-  let headEnd = Math.min(MESSAGE_PREVIEW_HEAD_LINES, lines.length - tailCount);
-  const tailStart = lines.length - tailCount;
-  let fences = 0;
-  for (let index = 0; index < headEnd; index += 1) if (isFence(lines[index])) fences += 1;
-  if (fences % 2 === 1) {
-    for (let index = headEnd - 1; index >= 0; index -= 1) {
-      if (isFence(lines[index])) {
-        headEnd = index;
-        break;
-      }
-    }
-  }
-  const hidden = Math.max(0, tailStart - headEnd);
-  const marker = `... ${hidden} line${hidden === 1 ? "" : "s"} hidden ...`;
-  return {
-    body: [...lines.slice(0, headEnd), "", marker, "", ...lines.slice(lines.length - tailCount)].join("\n"),
-    collapsed: true,
-  };
 }
 
 // -- Media --------------------------------------------------------------------
@@ -460,7 +427,8 @@ function messageRow(
       : [];
   const showsImages = Boolean(media) || thumbs.length > 0;
   const messageText = role === "user" && showsImages ? withoutImageTokenLines(text) : text;
-  const { body, collapsed } = visibleMessage(messageText);
+  const body = messagePreview(messageText);
+  const collapsed = body !== messageText;
   const row = baseRow(id, "message");
   row.role = role;
   row.body = body;

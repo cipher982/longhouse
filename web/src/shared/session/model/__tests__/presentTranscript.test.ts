@@ -138,7 +138,7 @@ describe("presentTranscript policies", () => {
     expect(rows[0].wake).toBe(true);
   });
 
-  it("truncates long output and collapses long messages", () => {
+  it("truncates tool output while keeping long replies intact", () => {
     const long = Array.from({ length: 700 }, (_, i) => `line ${i}`).join("\n");
     const rows = presentTranscript({
       items: [
@@ -147,9 +147,8 @@ describe("presentTranscript policies", () => {
         ev({ id: 3, role: "tool", tool_call_id: "c", tool_output_text: "x".repeat(13_000) }),
       ],
     });
-    expect(rows[0].collapsed).toBe(true);
-    expect(rows[0].fullBody).toBe(long);
-    expect(rows[0].body).toContain("... 400 lines hidden ...");
+    expect(rows[0].collapsed).toBe(false);
+    expect(rows[0].body).toBe(long);
     expect(rows[1].output?.endsWith("\n... truncated in iOS transcript ...")).toBe(true);
     expect(rows[1].output?.length).toBe(12_000 + "\n... truncated in iOS transcript ...".length);
   });

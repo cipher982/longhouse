@@ -2369,6 +2369,10 @@ button.timeline-pane__status-chip:hover {
   font-size: 12px;
 }
 
+.tl-msg__preview {
+  mask-image: linear-gradient(to bottom, black calc(100% - 2em), transparent);
+}
+
 .tl-msg__expand {
   align-self: flex-start;
   margin-top: 4px;
