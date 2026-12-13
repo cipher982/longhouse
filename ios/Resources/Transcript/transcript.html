@@ -2,7 +2,7 @@
 <html>
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5GAW/y0o9CHX0Leu/UvUZ4iW3g5TwWhJrlzmrnjeSX4='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-KuggOXzN20Dwsdrm7AZiFWqndf/ueIJD7Sfe/9+qVlM='; style-src 'unsafe-inline'; img-src https: http: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <style>
 /* __LH_ROOT_BLOCK__ */
@@ -2821,6 +2821,10 @@ summary:has(> .run-dot) {
 		const id = escapeHtml(item.id);
 		const button = (action, label) => `<button type="button" data-submitted-action="${action}" data-client-request-id="${id}">${label}</button>`;
 		const buttons = item.status === "noAnswer" ? [button("edit", "Edit"), button("discard", "Hide")] : item.status === "notSent" ? [
+			button("retry", "Retry"),
+			button("edit", "Edit"),
+			button("discard", "Discard")
+		] : item.status === "failed" && item.canRetry === true ? [
 			button("retry", "Retry"),
 			button("edit", "Edit"),
 			button("discard", "Discard")

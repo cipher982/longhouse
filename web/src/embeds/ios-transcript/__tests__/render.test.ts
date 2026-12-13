@@ -517,6 +517,14 @@ describe("subagents and the native bridge", () => {
           subtitle: "No answer from your machine: it may still reach the agent",
         },
         { id: "ios-not-sent", kind: "submitted", body: "offline", status: "notSent", subtitle: "Not sent: couldn't reach Longhouse" },
+        {
+          id: "ios-signed-out",
+          kind: "submitted",
+          body: "dive into the app",
+          status: "failed",
+          canRetry: true,
+          subtitle: "Not delivered: Codex needs you to sign in again",
+        },
         { id: "ios-sending", kind: "submitted", body: "on its way", status: "sending", subtitle: "Sending…" },
         { id: "ios-sent", kind: "submitted", body: "done", status: "sent", subtitle: "Sent" },
       ],
@@ -525,10 +533,15 @@ describe("subagents and the native bridge", () => {
     const actions = Array.from(root().querySelectorAll<HTMLButtonElement>("[data-submitted-action]"));
     // Same actions and names as the web row. One that may have reached the
     // agent is hidden, never retried; only a send Longhouse never got retries.
-    expect(actions.map((b) => b.textContent)).toEqual(["Edit", "Discard", "Edit", "Hide", "Retry", "Edit", "Discard"]);
+    // A failure the provider reported before reading it retries too.
+    expect(actions.map((b) => b.textContent)).toEqual([
+      "Edit", "Discard", "Edit", "Hide", "Retry", "Edit", "Discard", "Retry", "Edit", "Discard",
+    ]);
     actions[0].click();
     actions[3].click();
     actions[4].click();
+    actions[7].click();
+    expect(postMessage).toHaveBeenCalledWith({ type: "retrySubmitted", clientRequestId: "ios-signed-out" });
     expect(postMessage).toHaveBeenCalledWith({ type: "editSubmitted", clientRequestId: "ios-failed" });
     expect(postMessage).toHaveBeenCalledWith({ type: "discardSubmitted", clientRequestId: "ios-no-answer" });
     expect(postMessage).toHaveBeenCalledWith({ type: "retrySubmitted", clientRequestId: "ios-not-sent" });

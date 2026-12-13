@@ -107,7 +107,9 @@ export function submitted(item: TranscriptItem): string {
   const id = escapeHtml(item.id);
   // The same actions, under the same names, as the web transcript row. A send
   // that may have reached the agent is hidden, never discarded or retried; one
-  // that never reached Longhouse can be retried under its own request id.
+  // that never reached Longhouse can be retried under its own request id, and
+  // a failure the provider reported before reading it (`canRetry`, e.g. a
+  // signed-out agent) is retried by the app as a new request.
   const button = (action: "edit" | "discard" | "retry", label: string) =>
     `<button type="button" data-submitted-action="${action}" data-client-request-id="${id}">${label}</button>`;
   const buttons =
@@ -115,8 +117,10 @@ export function submitted(item: TranscriptItem): string {
       ? [button("edit", "Edit"), button("discard", "Hide")]
       : item.status === "notSent"
         ? [button("retry", "Retry"), button("edit", "Edit"), button("discard", "Discard")]
-        : item.status === "failed" || item.status === "needsUserDecision"
-          ? [button("edit", "Edit"), button("discard", "Discard")]
+        : item.status === "failed" && item.canRetry === true
+          ? [button("retry", "Retry"), button("edit", "Edit"), button("discard", "Discard")]
+          : item.status === "failed" || item.status === "needsUserDecision"
+            ? [button("edit", "Edit"), button("discard", "Discard")]
           : [];
   const actions = buttons.length > 0 ? `<div class="submitted-actions">${buttons.join("")}</div>` : "";
   return `

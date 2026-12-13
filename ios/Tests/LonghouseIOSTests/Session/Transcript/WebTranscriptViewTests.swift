@@ -134,7 +134,8 @@ final class WebTranscriptViewTests: XCTestCase {
 
     /// The document draws actions from the row status
     /// (web/src/embeds/ios-transcript/rows.ts): Edit and Hide for `noAnswer`,
-    /// Retry, Edit and Discard for `notSent`, Edit and Discard for `failed`.
+    /// Retry, Edit and Discard for `notSent`, Edit and Discard for `failed`
+    /// (plus Retry when the row says `canRetry`).
     /// A send Longhouse has or may have shows none.
     func testOnlySettledFailuresCarryActionStatuses() {
         func status(_ phase: SubmittedInputPhase) -> String? {
@@ -150,6 +151,25 @@ final class WebTranscriptViewTests: XCTestCase {
         XCTAssertEqual(status(.noAnswer), "noAnswer")
         XCTAssertEqual(status(.notSent), "notSent")
         XCTAssertEqual(status(.failed), "failed")
+    }
+
+    /// A failed row offers Retry only when the provider failed before it
+    /// could read the message (a signed-out agent, a launch failure).
+    func testFailedRowOffersRetryOnlyForPreDeliveryFailures() {
+        func canRetry(_ phase: SubmittedInputPhase, code: String?, placed: Bool = false) -> Bool? {
+            var input = makeSubmittedInput(text: "t", clientRequestId: "r", serverInputId: nil, phase: phase, lastError: "x")
+            input.failureCode = code
+            input.placedAtSendTime = placed
+            return WebTranscriptView.overlayRows(projectionItems: [], submittedInputs: [input]).first?.row.canRetry
+        }
+        XCTAssertEqual(canRetry(.failed, code: "provider_auth_required"), true)
+        XCTAssertEqual(canRetry(.failed, code: "provider_launch_failed"), true)
+        XCTAssertNil(canRetry(.failed, code: "provider_quota_exceeded"))
+        XCTAssertNil(canRetry(.failed, code: nil))
+        XCTAssertNil(canRetry(.failed, code: "provider_auth_required", placed: true))
+        XCTAssertNil(canRetry(.noAnswer, code: "provider_auth_required"))
+        XCTAssertEqual(SubmittedInput.failureCode(code: nil, stored: "provider_auth_required: sign in"), "provider_auth_required")
+        XCTAssertNil(SubmittedInput.failureCode(code: nil, stored: "Codex needs you to sign in. Then: send"))
     }
 
     /// The label says where the message is. Web keeps the same strings

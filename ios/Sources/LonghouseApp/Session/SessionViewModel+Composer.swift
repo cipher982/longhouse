@@ -117,6 +117,38 @@ extension SessionViewModel {
         return result.isSuccessfulHandoff
 
     }
+    /// Retry from a transcript row. A send that never reached Longhouse
+    /// re-sends under its own id; a failed send the provider never read (a
+    /// signed-out agent, a launch failure) goes out again as a new request,
+    /// because the server answers its old id with the stored failure.
+    func retrySubmittedInput(
+        clientRequestId: String,
+        sessionId: String,
+        appState: AppState
+    ) async -> Bool {
+        guard let row = submittedInputs.first(where: { $0.clientRequestId == clientRequestId }) else { return false }
+        guard row.phase == .failed else {
+            return await retryPendingInput(clientRequestId: clientRequestId, sessionId: sessionId, appState: appState)
+        }
+        guard row.canRetryAsFreshSend,
+              !isSending,
+              let pending = pendingInput(clientRequestId: clientRequestId, sessionId: sessionId, appState: appState)
+        else { return false }
+        lastSendOutcome = nil
+        errorMessage = nil
+        refreshErrorMessage = nil
+        let result = await sendResult(
+            text: pending.text,
+            sessionId: sessionId,
+            appState: appState,
+            intent: pending.intent == "steer" ? "auto" : pending.intent,
+            model: pending.model,
+            attachments: pending.composerAttachments(),
+            replacingClientRequestId: clientRequestId
+        )
+        return result.isSuccessfulHandoff
+    }
+
     func pendingInput(
         clientRequestId: String,
         sessionId: String,
@@ -272,7 +304,8 @@ extension SessionViewModel {
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
                         appliedIntent: receipt.intent,
-                        lastError: lastError
+                        lastError: lastError,
+                        failureCode: cancelled ? nil : SubmittedInput.failureCode(code: receipt.errorCode, stored: receipt.error)
                     )
                 case .rejected:
                     // Failed/cancelled payloads remain editable until the user
@@ -285,7 +318,8 @@ extension SessionViewModel {
                         turnId: receipt.turn?.turnId,
                         runId: receipt.turn?.runId,
                         deliveryStatus: receipt.deliveryStatus,
-                        lastError: receipt.displayError ?? "The server rejected this input."
+                        lastError: receipt.displayError ?? "The server rejected this input.",
+                        failureCode: SubmittedInput.failureCode(code: receipt.errorCode, stored: receipt.error)
                     )
                 case .unknown:
                     // Still pending; the next poll asks again.
@@ -631,7 +665,8 @@ extension SessionViewModel {
                 turnId: inputError.turn?.turnId,
                 runId: inputError.turn?.runId,
                 deliveryStatus: inputError.deliveryStatus,
-                lastError: failed ? inputError.message : nil
+                lastError: failed ? inputError.message : nil,
+                failureCode: cancelled ? nil : SubmittedInput.failureCode(code: inputError.errorCode, stored: nil)
             )
             if inputError.disposition == .unknown || ambiguousDelivery {
                 return .unknown
@@ -818,9 +853,11 @@ extension SessionViewModel {
         appliedIntent: String? = nil,
         linkedEventId: String? = nil,
         linkedEventAt: Date? = nil,
-        lastError: String?
+        lastError: String?,
+        failureCode: String? = nil
     ) {
         guard let index = submittedInputs.firstIndex(where: { $0.id == id }) else { return }
+        submittedInputs[index].failureCode = phase == .failed ? failureCode : nil
         submittedInputs[index].phase = phase
         submittedInputs[index].serverInputId = serverInputId
         if let liveInputId { submittedInputs[index].liveInputId = liveInputId }

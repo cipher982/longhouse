@@ -179,7 +179,8 @@ extension WebTranscriptView {
                 // A placed receipt is not this phone's to edit or discard: the
                 // extra class keeps its styling and drops the row's actions.
                 status: input.placedAtSendTime ? "\(input.phase.rawValue) placed" : input.phase.rawValue,
-                attachments: input.attachmentSummaries
+                attachments: input.attachmentSummaries,
+                canRetry: input.canRetryAsFreshSend ? true : nil
             )
         }
         return WebTranscriptOverlayRow(
@@ -279,6 +280,8 @@ struct WebTranscriptOverlayItem: Encodable {
     var wake: Bool? = nil
     /// Bounded attachment metadata; full bytes never cross the WebView boundary.
     var attachments: [SubmittedInputAttachmentSummary]? = nil
+    /// A failed send the provider never read, so the row offers Retry.
+    var canRetry: Bool? = nil
     let collapsed = false
     let calls: [String] = []
 }

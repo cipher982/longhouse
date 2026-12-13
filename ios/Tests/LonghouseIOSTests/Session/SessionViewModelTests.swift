@@ -1319,6 +1319,88 @@ struct SessionViewModelTests {
     }
 
     @Test
+    func signedOutFailureRetriesAsAFreshSendAndReplacesTheRow() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        await api.setSendSteps([
+            .inputOperationError(status: 409, code: "provider_auth_required", disposition: .rejected),
+        ])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-signed-out-retry-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = PendingInputStore(directory: directory)
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: store
+        )
+        await model.start(sessionId: "session-1", appState: appState)
+
+        let first = await model.sendResult(
+            text: "dive into the app",
+            sessionId: "session-1",
+            appState: appState
+        )
+        #expect(first == .rejected)
+        let failed = try #require(model.submittedInputs.first)
+        #expect(failed.phase == .failed)
+        #expect(failed.failureCode == "provider_auth_required")
+        #expect(failed.canRetryAsFreshSend)
+
+        let retried = await model.retrySubmittedInput(
+            clientRequestId: failed.clientRequestId,
+            sessionId: "session-1",
+            appState: appState
+        )
+        #expect(retried)
+        let ids = await api.sentRequestIds()
+        #expect(ids.count == 2)
+        #expect(ids.last != failed.clientRequestId)
+        #expect(await api.sendRequests().last == "dive into the app:auto")
+        #expect(model.submittedInputs.map(\.clientRequestId) == [ids.last])
+        #expect(model.submittedInputs.first?.phase != .failed)
+        let authGeneration = SharedAuthStore.authGeneration(for: appState.serverURL)
+        #expect(!store.load(
+            serverURL: appState.serverURL,
+            sessionId: "session-1",
+            authGeneration: authGeneration
+        ).contains { $0.clientRequestId == failed.clientRequestId })
+    }
+
+    @Test
+    func failureAfterDeliveryOffersNoRetry() async throws {
+        let before = try makeWorkspace(eventId: 10, content: "Before send")
+        let api = FakeSessionWorkspaceClient(workspaces: [before])
+        await api.setSendSteps([
+            .inputOperationError(status: 409, code: "provider_quota_exceeded", disposition: .rejected),
+        ])
+        let appState = AppState()
+        appState.serverURL = "https://example.longhouse.ai"
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lh-no-retry-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let model = SessionViewModel(
+            apiFactory: { _ in api },
+            enableRealtime: false,
+            pendingInputStore: PendingInputStore(directory: directory)
+        )
+        await model.start(sessionId: "session-1", appState: appState)
+
+        _ = await model.sendResult(text: "summarise", sessionId: "session-1", appState: appState)
+        let failed = try #require(model.submittedInputs.first)
+        #expect(failed.phase == .failed)
+        #expect(!failed.canRetryAsFreshSend)
+        #expect(await model.retrySubmittedInput(
+            clientRequestId: failed.clientRequestId,
+            sessionId: "session-1",
+            appState: appState
+        ) == false)
+        #expect(await api.sentRequestIds().count == 1)
+    }
+
+    @Test
     func missingReceiptCannotDowngradeRetriedActiveConsoleTurn() async throws {
         let before = try makeWorkspace(eventId: 10, content: "Before send")
         let api = FakeSessionWorkspaceClient(workspaces: [before])

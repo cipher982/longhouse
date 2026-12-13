@@ -82,6 +82,8 @@ export interface TranscriptItem {
   media?: MediaRef[] | null;
   /** Bounded attachment metadata for optimistic submitted rows; bytes stay native. */
   attachments?: AttachmentSummary[] | null;
+  /** A failed submitted row the provider never read: the app can send it again. */
+  canRetry?: boolean | null;
   attachedImages?: number | null;
   attachmentThumbs?: string[] | null;
   failurePreview?: string | null;

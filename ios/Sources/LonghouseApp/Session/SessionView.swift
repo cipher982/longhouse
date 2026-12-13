@@ -833,7 +833,7 @@ struct SessionView: View {
                     },
                     onRetrySubmittedInput: { clientRequestId in
                         Task {
-                            _ = await viewModel.retryPendingInput(
+                            _ = await viewModel.retrySubmittedInput(
                                 clientRequestId: clientRequestId,
                                 sessionId: sessionId,
                                 appState: appState
