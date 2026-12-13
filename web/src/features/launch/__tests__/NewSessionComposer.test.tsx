@@ -1,3 +1,4 @@
+import { ConfirmProvider } from "@/shared/ui/confirm";
 import { LaunchDraft } from "../LaunchDraft";
 import NewSessionPage from "../NewSessionPage";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -1222,7 +1223,7 @@ describe("NewSessionComposer", () => {
     const client = new QueryClient();
     const shell = (open: boolean) => (
       <QueryClientProvider client={client}>
-        <MemoryRouter><LaunchDraft>{open && <NewSessionPage />}</LaunchDraft></MemoryRouter>
+        <MemoryRouter><ConfirmProvider><LaunchDraft>{open && <NewSessionPage />}</LaunchDraft></ConfirmProvider></MemoryRouter>
       </QueryClientProvider>
     );
     const page = render(shell(true));
@@ -1239,13 +1240,14 @@ describe("NewSessionComposer", () => {
     expect(await screen.findByRole("img", { name: "shot.png" })).toBeInTheDocument();
     expect(screen.getByTestId("launch-prompt")).toHaveValue("first\nsecond");
     expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/tmp/project");
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
-    fireEvent.click(screen.getByText("Discard draft"));
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Discard draft"));
+    await user.click(screen.getByText("Keep editing"));
     expect(screen.getByTestId("launch-prompt")).toHaveValue("first\nsecond");
-    fireEvent.click(screen.getByText("Discard draft"));
+    await user.click(screen.getByText("Discard draft"));
+    await user.click(screen.getByText("Discard"));
     expect(screen.getByTestId("launch-prompt")).toHaveValue("");
     expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
-    confirm.mockRestore();
   });
 
   it.each([true, false])("matches home-relative paths without guessing another folder (match %s)", async (match) => {

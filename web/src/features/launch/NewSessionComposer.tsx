@@ -8,6 +8,7 @@
  * dropped on the prompt go with the first message. Only the Start button
  * starts a session; Enter in the prompt is a newline.
  */
+import { useConfirm } from "@/shared/ui/confirm";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
@@ -92,6 +93,7 @@ export function RoutedDraft({ target, reset, reportDraft }: {
   reset: () => void;
   reportDraft: (dirty: boolean) => void;
 }) {
+  const confirm = useConfirm();
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
@@ -111,7 +113,16 @@ export function RoutedDraft({ target, reset, reportDraft }: {
   const dirty = Boolean(form.prompt || form.displayName || form.attachments.attachments.length || form.attachments.isCompressing);
   useEffect(() => reportDraft(dirty), [dirty, reportDraft]);
   if (!target) return null;
-  return createPortal(<ComposerView form={form} discard={reset} />, target);
+  const discard = async () => {
+    if (await confirm({
+      title: "Discard this draft?",
+      message: "This removes your prompt, images and launch choices.",
+      confirmLabel: "Discard",
+      cancelLabel: "Keep editing",
+      variant: "danger",
+    })) reset();
+  };
+  return createPortal(<ComposerView form={form} discard={discard} />, target);
 }
 
 function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; discard?: () => void}) {
@@ -500,10 +511,11 @@ function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; 
                 </div>
               </details>
 
-              {discard && <button type="button" className="new-session__discard"
-                disabled={form.submitting} onClick={() => {
-                  if (window.confirm("Discard this draft, including the prompt, images and launch choices?")) discard();
-                }}>Discard draft</button>}
+              {discard && (
+                <button type="button" className="new-session__discard" disabled={form.submitting} onClick={discard}>
+                  Discard draft
+                </button>
+              )}
               <button
                 type="submit"
                 className="new-session__start"
