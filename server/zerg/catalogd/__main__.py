@@ -35,6 +35,10 @@ def _operator_parser() -> argparse.ArgumentParser:
     verify = commands.add_parser("verify", help="verify a published catalog snapshot and object set")
     verify.add_argument("--manifest", type=Path, required=True)
     verify.add_argument("--data-root", type=Path, required=True)
+    staged = commands.add_parser("verify-staged", help="check a frozen catalog and staged v2 objects against a trusted catalog digest")
+    staged.add_argument("--catalog", type=Path, required=True)
+    staged.add_argument("--sha256", required=True)
+    staged.add_argument("--data-root", type=Path, required=True)
     restore = commands.add_parser("restore-rehearsal", help="copy critical files into a blank root and verify them")
     restore.add_argument("--manifest", type=Path, required=True)
     restore.add_argument("--source-data-root", type=Path, required=True)
@@ -65,7 +69,11 @@ def main() -> int:
     from zerg.catalogd.backup import restore_rehearsal
     from zerg.catalogd.backup import verify_restore_point
 
-    if args.command == "backup":
+    if args.command == "verify-staged":
+        from zerg.catalogd.backup import verify_staged
+
+        result = verify_staged(snapshot=args.catalog, data_root=args.data_root, expected_sha256=args.sha256)
+    elif args.command == "backup":
         result = asyncio.run(_request_backup(args))
     elif args.command == "verify":
         result = verify_restore_point(manifest_path=args.manifest, data_root=args.data_root)

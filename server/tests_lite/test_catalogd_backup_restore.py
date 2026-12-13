@@ -10,11 +10,14 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
+from tests_lite.test_storage_v2_object_store import real_b2_store_or_skip
 from zerg.catalogd.backup import BackupProofError
 from zerg.catalogd.backup import restore_rehearsal
 from zerg.catalogd.backup import verify_restore_point
+from zerg.catalogd.backup import verify_staged
 from zerg.catalogd.client import CatalogClient
-from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import resolve_live_database_url
 from zerg.config import sqlite_file_path
 from zerg.storage_v2.media_objects import MediaObjectSpec
@@ -31,8 +34,6 @@ from zerg.storage_v2.render_objects import RenderObjectSpec
 from zerg.storage_v2.render_objects import RenderRecord
 from zerg.storage_v2.render_objects import read_render_object
 from zerg.storage_v2.render_objects import seal_render_object
-
-from tests_lite.test_storage_v2_object_store import real_b2_store_or_skip
 
 
 @pytest.fixture
@@ -220,6 +221,9 @@ async def test_exact_backup_verify_and_blank_root_restore_without_monolith(backu
     assert manifest["objects"] == sorted(manifest["objects"], key=lambda item: (item["path"], item["kind"], item["sha256"]))
     assert {item["kind"] for item in manifest["objects"]} == {"raw", "render", "media"}
     assert "created_at" not in manifest
+    staged = verify_staged(snapshot=restore_point / "catalog.db", data_root=data_root, expected_sha256=manifest["catalog"]["sha256"])
+    assert staged["objects"] == {"raw": 1, "media": 1, "render": 1}
+    assert staged["object_bytes"] == sum(item["size"] for item in manifest["objects"])
     proof = verify_restore_point(manifest_path=manifest_path, data_root=data_root)
     assert proof["ok"] is True and proof["object_count"] == 3
 
@@ -375,3 +379,106 @@ async def test_exact_backup_verify_and_blank_root_restore_without_monolith(backu
     raw_path.write_bytes(original + b"corrupt")
     with pytest.raises(BackupProofError, match="raw object is missing or truncated"):
         verify_restore_point(manifest_path=manifest_path, data_root=data_root)
+
+
+@pytest.mark.asyncio
+async def test_write_completes_during_frozen_snapshot(backup_root: Path) -> None:
+    import asyncio
+    import sqlite3
+    import time
+
+    database = backup_root / "live.db"
+    socket = backup_root / "writer.sock"
+    output = backup_root / "snapshot"
+    with sqlite3.connect(database) as seed:
+        seed.execute("CREATE TABLE padding(data BLOB)")
+        seed.execute("INSERT INTO padding VALUES (zeroblob(33554432))")
+    seed.close()
+    daemon = CatalogDaemon(database_path=database, socket_path=socket)
+    await daemon.start()
+    client = CatalogClient(socket)
+    writer = CatalogClient(socket)
+    start = time.monotonic()
+    task = asyncio.create_task(
+        client.call("backup.snapshot.create.v2", {"output_dir": str(output), "data_root": str(backup_root)}, timeout_seconds=15)
+    )
+    try:
+        async with asyncio.timeout(10):
+            while not any(p.stat().st_size > 0 for p in output.glob(".catalog-snapshot-*.db")):
+                if task.done():
+                    await task
+                    pytest.fail("snapshot finished before the overlap test")
+                await asyncio.sleep(0.001)
+        email = "during-copy@example.test"
+        sent = time.monotonic()
+        await writer.call(
+            "auth.user.resolve_local.v2",
+            {
+                "email": email,
+                "provider": "local",
+                "provider_user_id": email,
+                "role": "USER",
+                "adopt_existing": False,
+                "require_email_match": False,
+                "max_users": None,
+                "promote_role": True,
+            },
+            timeout_seconds=10,
+        )
+        elapsed = time.monotonic() - sent
+        overlap = not (output / "catalog.db").exists()
+        await task
+        print(f"snapshot_ms={(time.monotonic() - start) * 1000:.1f} writer_ms={elapsed * 1000:.1f} overlapped={overlap}")
+        for path, expected in [(database, 1), (output / "catalog.db", 0)]:
+            with sqlite3.connect(path) as db:
+                assert db.execute("SELECT count(*) FROM users WHERE email=?", (email,)).fetchone()[0] == expected
+            db.close()
+        assert overlap
+    finally:
+        await asyncio.gather(task, return_exceptions=True)
+        await client.close()
+        await writer.close()
+        await daemon.close()
+
+
+@pytest.mark.asyncio
+async def test_snapshot_requires_superseded_raw_until_reclaimed(backup_root: Path) -> None:
+    from tests_lite.test_reclaim_retired_raw import _replace
+
+    socket = backup_root / "writer.sock"
+    output = backup_root / "snapshot"
+    daemon = CatalogDaemon(database_path=backup_root / "live.db", socket_path=socket)
+    await daemon.start()
+    client = CatalogClient(socket)
+    try:
+        previous, _ = await _replace(
+            client, backup_root, source="rewritten", old=(b"unique history\n",), new=(b"replacement\n",), now=datetime.now(UTC)
+        )
+        result = await client.call(
+            "backup.snapshot.create.v2", {"output_dir": str(output), "data_root": str(backup_root)}, timeout_seconds=10
+        )
+        assert result["object_count"] == 2
+    finally:
+        await client.close()
+        await daemon.close()
+
+    manifest = output / "restore-manifest.json"
+    assert verify_restore_point(manifest_path=manifest, data_root=backup_root)["ok"]
+    catalog = output / "catalog.db"
+    digest = json.loads(manifest.read_text())["catalog"]["sha256"]
+    with pytest.raises(BackupProofError, match="catalog snapshot hash mismatch"):
+        verify_staged(snapshot=catalog, data_root=backup_root, expected_sha256="0" * 64)
+    wal = output / "catalog.db-wal"
+    wal.write_bytes(b"pending")
+    with pytest.raises(BackupProofError, match="standalone"):
+        verify_staged(snapshot=catalog, data_root=backup_root, expected_sha256=digest)
+    wal.unlink()
+    old = backup_root / previous["object_path"]
+    old.write_bytes(b"x" * old.stat().st_size)
+    with pytest.raises(BackupProofError, match="raw object hash mismatch"):
+        verify_staged(snapshot=catalog, data_root=backup_root, expected_sha256=digest)
+    old.unlink()
+    with pytest.raises(BackupProofError, match="raw object is missing or truncated"):
+        verify_staged(snapshot=catalog, data_root=backup_root, expected_sha256=digest)
+    with pytest.raises(BackupProofError, match="raw object is missing or truncated"):
+        verify_restore_point(manifest_path=manifest, data_root=backup_root)

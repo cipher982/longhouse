@@ -145,7 +145,11 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
         let mut stmt = conn
             .prepare(
                 "SELECT object_path, object_hash, compressed_size \
-                 FROM raw_objects WHERE retired_at IS NULL \
+                 FROM raw_objects AS raw \
+                 WHERE raw.reclaimed_at IS NULL \
+                   AND (raw.retired_at IS NULL OR NOT EXISTS ( \
+                       SELECT 1 FROM session_tombstones AS t WHERE t.session_id = raw.session_id \
+                   )) \
                  ORDER BY object_path, object_hash",
             )
             .map_err(|e| BackupError::Proof(e.to_string()))?;
@@ -321,56 +325,74 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
     }))
 }
 
-impl CatalogWriteStore {
-    /// Take an online SQLite backup of the live catalog into `output_dir/catalog.db`.
-    pub fn create_catalog_snapshot(&mut self, output_dir: &Path) -> Result<PathBuf, BackupError> {
-        fs::create_dir_all(output_dir)
-            .map_err(|e| BackupError::Proof(format!("create output_dir: {e}")))?;
-        let _ = fs::set_permissions(output_dir, fs::Permissions::from_mode(0o700));
-        let snapshot = output_dir.join(CATALOG_NAME);
-        let manifest_path = output_dir.join(MANIFEST_NAME);
-        if snapshot.exists() || manifest_path.exists() {
-            return Err(BackupError::Proof(
-                "restore-point output must not contain catalog.db or restore-manifest.json".into(),
-            ));
-        }
-
-        let tmp = output_dir.join(format!(".catalog-snapshot-{}.db", Uuid::new_v4()));
-        let res = (|| -> Result<(), BackupError> {
-            let mut target = Connection::open(&tmp)
-                .map_err(|e| BackupError::Proof(format!("open snapshot target: {e}")))?;
-            {
-                let backup = Backup::new(&self.conn, &mut target)
-                    .map_err(|e| BackupError::Proof(format!("init sqlite backup: {e}")))?;
-                backup
-                    .run_to_completion(256, Duration::from_millis(5), None)
-                    .map_err(|e| BackupError::Proof(format!("sqlite backup failed: {e}")))?;
-            }
-            let _ = target.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-            drop(target);
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
-                .map_err(|e| BackupError::Proof(format!("chmod snapshot: {e}")))?;
-            let f = File::open(&tmp)
-                .map_err(|e| BackupError::Proof(format!("open snapshot for fsync: {e}")))?;
-            f.sync_all()
-                .map_err(|e| BackupError::Proof(format!("fsync snapshot: {e}")))?;
-            drop(f);
-            fs::rename(&tmp, &snapshot)
-                .map_err(|e| BackupError::Proof(format!("rename snapshot: {e}")))?;
-            fsync_dir(output_dir)?;
-            Ok(())
-        })();
-        if res.is_err() {
-            let _ = fs::remove_file(&tmp);
-            let tmp_s = tmp.to_string_lossy();
-            let _ = fs::remove_file(format!("{tmp_s}-wal"));
-            let _ = fs::remove_file(format!("{tmp_s}-shm"));
-            let _ = fs::remove_file(format!("{tmp_s}-journal"));
-            res?;
-        }
-        Ok(snapshot)
+/// Take an online SQLite backup of the live catalog into `output_dir/catalog.db`.
+pub fn create_catalog_snapshot(
+    source: &Connection,
+    output_dir: &Path,
+    deadline_mono_ns: Option<u128>,
+) -> Result<PathBuf, BackupError> {
+    fs::create_dir_all(output_dir)
+        .map_err(|e| BackupError::Proof(format!("create output_dir: {e}")))?;
+    let _ = fs::set_permissions(output_dir, fs::Permissions::from_mode(0o700));
+    let snapshot = output_dir.join(CATALOG_NAME);
+    let manifest_path = output_dir.join(MANIFEST_NAME);
+    if snapshot.exists() || manifest_path.exists() {
+        return Err(BackupError::Proof(
+            "restore-point output must not contain catalog.db or restore-manifest.json".into(),
+        ));
     }
 
+    let tmp = output_dir.join(format!(".catalog-snapshot-{}.db", Uuid::new_v4()));
+    let res = (|| -> Result<(), BackupError> {
+        let mut target = Connection::open(&tmp)
+            .map_err(|e| BackupError::Proof(format!("open snapshot target: {e}")))?;
+        {
+            let backup = Backup::new(source, &mut target)
+                .map_err(|e| BackupError::Proof(format!("init sqlite backup: {e}")))?;
+            loop {
+                if deadline_mono_ns.is_some_and(|d| {
+                    u128::from(longhouse_core::catalog_rpc::monotonic_ns_now()) >= d
+                }) {
+                    return Err(BackupError::Store(StoreError::DeadlineExceeded));
+                }
+                match backup
+                    .step(256)
+                    .map_err(|e| BackupError::Proof(format!("sqlite backup failed: {e}")))?
+                {
+                    rusqlite::backup::StepResult::Done => break,
+                    rusqlite::backup::StepResult::More => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    _ => return Err(BackupError::Proof("snapshot database busy".into())),
+                }
+            }
+        }
+        let _ = target.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        drop(target);
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))
+            .map_err(|e| BackupError::Proof(format!("chmod snapshot: {e}")))?;
+        let f = File::open(&tmp)
+            .map_err(|e| BackupError::Proof(format!("open snapshot for fsync: {e}")))?;
+        f.sync_all()
+            .map_err(|e| BackupError::Proof(format!("fsync snapshot: {e}")))?;
+        drop(f);
+        fs::rename(&tmp, &snapshot)
+            .map_err(|e| BackupError::Proof(format!("rename snapshot: {e}")))?;
+        fsync_dir(output_dir)?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+        let tmp_s = tmp.to_string_lossy();
+        let _ = fs::remove_file(format!("{tmp_s}-wal"));
+        let _ = fs::remove_file(format!("{tmp_s}-shm"));
+        let _ = fs::remove_file(format!("{tmp_s}-journal"));
+        res?;
+    }
+    Ok(snapshot)
+}
+
+impl CatalogWriteStore {
     pub fn set_device_automation(
         &mut self,
         owner_id: i64,

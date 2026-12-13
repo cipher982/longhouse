@@ -13,8 +13,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::dispatch::{error_response, ok_response};
-use crate::dispatch_writer::{map_writer_err, parse_dt, WriterContext};
-use crate::store_ops_admin::{publish_restore_point, BackupError};
+use crate::dispatch_writer::{map_read_err, map_writer_err, parse_dt, WriterContext};
+use crate::store_ops_admin::{create_catalog_snapshot, publish_restore_point, BackupError};
 
 pub async fn try_dispatch_ops_admin_request(
     ctx: Arc<WriterContext>,
@@ -79,30 +79,36 @@ async fn handle_create_backup_snapshot(
         Err(m) => return error_response(id, "invalid_request", m, false, None),
     };
 
-    let snap_res = ctx
-        .writer
-        .submit(
-            "create_catalog_snapshot",
-            WriterLane::Primary,
-            deadline_mono_ns,
-            move |store| {
-                Ok(store
-                    .create_catalog_snapshot(&output_dir)
-                    .map_err(|e| match e {
-                        BackupError::Proof(m) => m,
-                        BackupError::Store(se) => format!("{se:?}"),
-                    }))
-            },
-        )
-        .await;
-
-    let snapshot_path = match snap_res {
-        Ok(Ok(path)) => path,
-        Ok(Err(msg)) => return error_response(id, "backup_incomplete", msg, false, None),
-        Err(err) => return map_writer_err(id, err),
+    // Bound disk traffic and keep concurrent requests from publishing to the same directory.
+    static SNAPSHOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let Ok(permit) = SNAPSHOTS.try_acquire() else {
+        return error_response(
+            id,
+            "backup_incomplete",
+            "snapshot already running",
+            true,
+            None,
+        );
     };
-
     let pub_res = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let snapshot_path = ctx
+            .read_store
+            .with_snapshot(deadline_mono_ns, |source| {
+                // Pin the WAL end mark before stepping the backup. BEGIN alone is deferred.
+                source.query_row(
+                    "SELECT commit_seq FROM catalog_meta WHERE singleton = 1",
+                    [],
+                    |_| Ok(()),
+                )?;
+                Ok(create_catalog_snapshot(
+                    source,
+                    &output_dir,
+                    deadline_mono_ns,
+                ))
+            })
+            .map_err(BackupError::Store)??;
+        // Release the live read transaction before hashing objects.
         publish_restore_point(&snapshot_path, &data_root)
     })
     .await;
@@ -112,9 +118,7 @@ async fn handle_create_backup_snapshot(
         Ok(Err(BackupError::Proof(msg))) => {
             error_response(id, "backup_incomplete", msg, false, None)
         }
-        Ok(Err(BackupError::Store(se))) => {
-            error_response(id, "internal", format!("{se:?}"), false, None)
-        }
+        Ok(Err(BackupError::Store(se))) => map_read_err(id, se),
         Err(err) => error_response(id, "internal", err.to_string(), false, None),
     }
 }

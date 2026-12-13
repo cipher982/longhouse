@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 from sqlalchemy import Engine
@@ -72,6 +73,92 @@ def _snapshot_database(engine: Engine, destination: Path) -> None:
             temporary.unlink(missing_ok=True)
 
 
+def _required_objects(connection: sqlite3.Connection) -> Iterator[dict[str, object]]:
+    # Replacing a source can leave unique records behind until reclamation proves redundancy.
+    for row in connection.execute(
+        """
+        SELECT object_path AS path, object_hash AS sha256, compressed_size AS size
+        FROM raw_objects AS raw
+        WHERE raw.reclaimed_at IS NULL
+          AND (raw.retired_at IS NULL OR NOT EXISTS (
+              SELECT 1 FROM session_tombstones AS t WHERE t.session_id = raw.session_id
+          ))
+        """
+    ):
+        yield {"kind": "raw", "path": row["path"], "sha256": row["sha256"], "size": row["size"]}
+    for row in connection.execute(
+        """
+        SELECT object_path AS path, object_hash AS sha256, compressed_size AS size
+        FROM render_objects
+        WHERE retired_at IS NULL
+        """
+    ):
+        yield {"kind": "render", "path": row["path"], "sha256": row["sha256"], "size": row["size"]}
+    for row in connection.execute(
+        """
+        SELECT media.object_path AS path, media.media_hash AS sha256, media.byte_size AS size
+        FROM media_objects AS media
+        WHERE media.state = 'present' AND media.deleted_at IS NULL
+          AND EXISTS (
+              SELECT 1 FROM session_media_refs AS ref WHERE ref.media_hash = media.media_hash
+                AND ref.state = 'active' AND ref.retired_at IS NULL
+          )
+        """
+    ):
+        yield {"kind": "media", "path": row["path"], "sha256": row["sha256"], "size": row["size"]}
+
+
+def _verify_object(root: Path, item: dict[str, object]) -> None:
+    relative = _safe_relative_path(item.get("path"))
+    expected_hash = _canonical_hash(item.get("sha256"), "object sha256")
+    path = root / relative
+    if path.resolve() != path:
+        raise BackupProofError(f"required object uses a symlink: {relative}")
+    if not path.is_file() or path.stat().st_size != int(item.get("size", -1)):
+        raise BackupProofError(f"required {item.get('kind')} object is missing or truncated: {relative}")
+    if _sha256(path) != expected_hash:
+        raise BackupProofError(f"required {item.get('kind')} object hash mismatch: {relative}")
+
+
+def verify_staged(*, snapshot: Path, data_root: Path, expected_sha256: str) -> dict[str, object]:
+    """Check a standalone frozen catalog and staged v2 objects without materializing a manifest."""
+    snapshot = snapshot.expanduser().resolve()
+    root = data_root.expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise BackupProofError("object root must be a directory")
+    for suffix in ("-wal", "-journal"):
+        sidecar = snapshot.with_name(snapshot.name + suffix)
+        if sidecar.exists() and sidecar.stat().st_size:
+            raise BackupProofError("staged catalog requires a standalone snapshot")
+    if _sha256(snapshot) != _canonical_hash(expected_sha256, "catalog sha256"):
+        raise BackupProofError("catalog snapshot hash mismatch")
+    connection = sqlite3.connect(f"{snapshot.as_uri()}?mode=ro&immutable=1", uri=True)
+    connection.row_factory = sqlite3.Row
+    try:
+        integrity = connection.execute("PRAGMA quick_check").fetchone()
+        if not integrity or integrity[0] != "ok":
+            raise BackupProofError("catalog quick check failed")
+        meta = connection.execute("SELECT catalog_id, commit_seq FROM catalog_meta WHERE singleton = 1").fetchone()
+        if meta is None:
+            raise BackupProofError("catalog metadata is missing")
+        counts = {"raw": 0, "media": 0, "render": 0}
+        total = 0
+        for item in _required_objects(connection):
+            _verify_object(root, item)
+            counts[str(item["kind"])] += 1
+            total += int(item["size"])
+        return {
+            "ok": True,
+            "catalog_sha256": expected_sha256,
+            "catalog_id": str(meta["catalog_id"]),
+            "commit_seq": str(meta["commit_seq"]),
+            "objects": counts,
+            "object_bytes": total,
+        }
+    finally:
+        connection.close()
+
+
 def _snapshot_manifest(snapshot: Path) -> tuple[dict[str, object], list[dict[str, object]]]:
     connection = sqlite3.connect(f"file:{snapshot}?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
@@ -82,38 +169,7 @@ def _snapshot_manifest(snapshot: Path) -> tuple[dict[str, object], list[dict[str
         meta = connection.execute("SELECT catalog_id, schema_version, commit_seq FROM catalog_meta WHERE singleton = 1").fetchone()
         if meta is None:
             raise BackupProofError("catalog metadata is missing")
-        objects: list[dict[str, object]] = []
-        for row in connection.execute(
-            """
-            SELECT object_path AS path, object_hash AS sha256, compressed_size AS size
-            FROM raw_objects
-            WHERE retired_at IS NULL
-            ORDER BY object_path, object_hash
-            """
-        ):
-            objects.append({"kind": "raw", "path": row["path"], "sha256": row["sha256"], "size": row["size"]})
-        for row in connection.execute(
-            """
-            SELECT object_path AS path, object_hash AS sha256, compressed_size AS size
-            FROM render_objects
-            WHERE retired_at IS NULL
-            ORDER BY object_path, object_hash
-            """
-        ):
-            objects.append({"kind": "render", "path": row["path"], "sha256": row["sha256"], "size": row["size"]})
-        for row in connection.execute(
-            """
-            SELECT DISTINCT media.object_path AS path, media.media_hash AS sha256, media.byte_size AS size
-            FROM media_objects AS media
-            JOIN session_media_refs AS ref ON ref.media_hash = media.media_hash
-            WHERE ref.state = 'active'
-              AND ref.retired_at IS NULL
-              AND media.state = 'present'
-              AND media.deleted_at IS NULL
-            ORDER BY media.object_path, media.media_hash
-            """
-        ):
-            objects.append({"kind": "media", "path": row["path"], "sha256": row["sha256"], "size": row["size"]})
+        objects = list(_required_objects(connection))
         objects.sort(key=lambda item: (str(item["path"]), str(item["kind"]), str(item["sha256"])))
         return (
             {
@@ -236,13 +292,7 @@ def verify_restore_point(
         raise BackupProofError("catalog snapshot object set does not match manifest")
     root = data_root.expanduser().resolve()
     for item in objects:
-        relative = _safe_relative_path(item.get("path"))
-        expected_hash = _canonical_hash(item.get("sha256"), "object sha256")
-        path = root / relative
-        if not path.is_file() or path.stat().st_size != int(item.get("size", -1)):
-            raise BackupProofError(f"required {item.get('kind')} object is missing or truncated: {relative}")
-        if _sha256(path) != expected_hash:
-            raise BackupProofError(f"required {item.get('kind')} object hash mismatch: {relative}")
+        _verify_object(root, item)
     return {
         "ok": True,
         "catalog_sha256": expected_catalog_hash,
