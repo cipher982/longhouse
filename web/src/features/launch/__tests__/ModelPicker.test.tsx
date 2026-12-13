@@ -81,6 +81,25 @@ describe("ModelPicker", () => {
     expect(picker.open).toBe(false);
   });
 
+  it("uses the full route from history when Enter selects a partial match", async () => {
+    const model = "amazon-bedrock/global.openai.gpt-6.3-astra";
+    fetchMachineModelsMock.mockResolvedValue({
+      providers: [{
+        provider: "omp",
+        multi_provider: true,
+        models: [{ source: "history", model, label: "global.openai.gpt-6.3-astra", upstream_provider: "bedrock" }],
+      }],
+    });
+    const user = userEvent.setup();
+    const { onChange } = renderPicker();
+    await user.click(screen.getByTestId("test-model-picker").querySelector("summary")!);
+    await screen.findByRole("option", { name: /astra/i });
+    await user.type(screen.getByTestId("test-model-picker-input"), "astra");
+    expect(screen.queryByTestId("test-model-picker-custom")).toBeNull();
+    await user.keyboard("{Enter}");
+    expect(onChange).toHaveBeenCalledWith(model);
+  });
+
   it("populates the search box with the active model id on Tab", async () => {
     const user = userEvent.setup();
     const { onChange } = renderPicker();

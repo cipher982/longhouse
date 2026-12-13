@@ -627,3 +627,15 @@ button.launch-machine-row:focus-visible {
   font-weight: 600;
   color: var(--color-text-primary);
 }
+
+.new-session__discard {
+  background: transparent;
+  border: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.new-session__discard:hover {
+  color: inherit;
+  text-decoration: underline;
+}

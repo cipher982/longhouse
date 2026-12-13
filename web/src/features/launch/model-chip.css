@@ -218,9 +218,9 @@
 }
 
 .model-chip__option-title-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .model-chip__dot {
@@ -500,9 +500,9 @@
 }
 
 .model-chip__option-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 14px;
 }
 
@@ -511,9 +511,9 @@
 }
 
 .model-chip__option small {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
   font-size: 12px;
   color: var(--color-text-muted);
 }

@@ -11,6 +11,7 @@
  * extra fetch when the user arrives from an unfiltered timeline.
  */
 import {
+  useContext,
   useCallback,
   useEffect,
   useMemo,
@@ -21,6 +22,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
+import { HasLaunchDraft } from "@/features/launch/LaunchDraft";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router";
 import type { TimelineSessionCard } from "@/shared/api/agents";
@@ -356,8 +358,12 @@ function SessionRail({
     [activeSessionId, navigate, returnTo],
   );
 
+  const hasDraft = useContext(HasLaunchDraft);
   const openNewSession = useCallback(() => {
-    if (location.pathname === NEW_SESSION_PATH) return;
+    if (location.pathname === NEW_SESSION_PATH) {
+      document.querySelector<HTMLTextAreaElement>(".new-session textarea")?.focus();
+      return;
+    }
     navigate(NEW_SESSION_PATH, { state: { from: returnTo } });
   }, [location.pathname, navigate, returnTo]);
 
@@ -553,6 +559,7 @@ function SessionRail({
         >
           <PlusIcon width={14} height={14} />
           <span>New session</span>
+          {hasDraft && !onNewSession && <small>Draft</small>}
           <kbd className="session-rail__new-key">{newSessionKey}</kbd>
         </button>
       )}

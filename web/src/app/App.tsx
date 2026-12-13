@@ -1,3 +1,4 @@
+import { LaunchDraft } from "@/features/launch/LaunchDraft";
 import { lazy, Suspense } from "react";
 import { useRoutes, Outlet, Navigate } from "react-router";
 import Layout from "./Layout";
@@ -69,7 +70,7 @@ function AuthenticatedApp() {
     <AuthGuard clientId={config.googleClientId}>
       <Layout>
         <AmbientSessionAttentionCue />
-        <PageOutlet />
+        <LaunchDraft><PageOutlet /></LaunchDraft>
       </Layout>
     </AuthGuard>
   );
@@ -82,7 +83,7 @@ function DemoApp() {
       <DemoBanner />
       <Layout>
         <AmbientSessionAttentionCue />
-        <PageOutlet />
+        <LaunchDraft><PageOutlet /></LaunchDraft>
       </Layout>
     </>
   );

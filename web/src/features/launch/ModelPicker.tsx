@@ -593,7 +593,7 @@ export default function ModelPicker({
             {defaultOptions.map(renderOption)}
             {listedOptions.length ? <Group label={listedHeading} /> : null}
             {listedOptions.map(renderOption)}
-            {historyOptions.length ? <Group label="Used before" /> : null}
+            {historyOptions.length ? <Group label="Used before · availability unverified" /> : null}
             {historyOptions.map(renderOption)}
             {customOptions.length && options.length > 1 ? <div className="model-chip__divider" /> : null}
             {customOptions.map(renderOption)}

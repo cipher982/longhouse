@@ -2015,13 +2015,13 @@ async function captureBundle(
     await page.getByRole("option", { name: /gpt-6\.2-sol/ }).click();
   }
 
-  // A mistyped id: the listed spelling is offered first, the typed one last
-  // with its caution.
+  // A search fragment should offer the matching model without a custom id warning.
   if (scene === "launch-model-search") {
     await openLaunchSheet(page, "[data-testid='launch-model-select']");
     await page.click("[data-testid='launch-model-select'] summary");
-    await page.fill("[data-testid='launch-model-select-input']", "gpt-6.2.sol");
-    await page.waitForSelector("[data-testid='launch-model-select-custom']", { timeout: 5000 });
+    await page.fill("[data-testid='launch-model-select-input']", "sol");
+    await page.getByRole("option", { name: /gpt-6.2-sol/i }).first().waitFor({ timeout: 5000 });
+    if (await page.getByTestId("launch-model-select-custom").count()) throw new Error("Unexpected custom model");
   }
 
   // Long workspace list with a deep worktree path and long branch name so

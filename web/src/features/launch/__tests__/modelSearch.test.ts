@@ -30,15 +30,16 @@ describe("searchModels", () => {
   });
 
   it("matches ids and labels in their forgiving form", () => {
+    expect(searchModels(rows, "Fable").custom).toBeNull();
     expect(searchModels(rows, "5.5").matches.map((r) => r.model)).toEqual(["claude-opus-5-5", "claude-sonnet-5-5"]);
     expect(searchModels(rows, "Fable").matches.map((r) => r.model)).toEqual(["claude-fable-5-2"]);
   });
 
-  it("offers the listed spelling of a mistyped id and keeps the typed one as a custom choice", () => {
+  it("offers the listed spelling of a mistyped id without suggesting a second id", () => {
     const result = searchModels(rows, "claude-opus-5.5");
     expect(result.didYouMean?.model).toBe("claude-opus-5-5");
     expect(result.matches).not.toContain(result.didYouMean);
-    expect(result.custom).toBe("claude-opus-5.5");
+    expect(result.custom).toBeNull();
   });
 
   it("has no custom choice when the query is a listed id", () => {

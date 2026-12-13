@@ -8,8 +8,9 @@
  * dropped on the prompt go with the first message. Only the Start button
  * starts a session; Enter in the prompt is a newline.
  */
+import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import { Link } from "react-router";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 
 import type { MachineDirectoryEntry } from "@/shared/api/index";
 import { Spinner } from "@/shared/ui";
@@ -81,14 +82,39 @@ function CheckIcon() {
   );
 }
 
-export default function NewSessionComposer({
-  initialDeviceId,
-  onLaunched,
-}: {
-  initialDeviceId?: string;
-  onLaunched: (sessionId: string) => void;
+export default function NewSessionComposer(props: Parameters<typeof useLaunchForm>[0]) {
+  const form = useLaunchForm(props);
+  return <ComposerView form={form} />;
+}
+
+export function RoutedDraft({ target, reset, reportDraft }: {
+  target: HTMLDivElement | null;
+  reset: () => void;
+  reportDraft: (dirty: boolean) => void;
 }) {
-  const form = useLaunchForm({ initialDeviceId, onLaunched });
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [params] = useSearchParams();
+
+  const machine = params.get("machine") ?? undefined;
+  // Back goes where the user came from (a filtered Timeline keeps its filters).
+  const from = (location.state as { from?: unknown } | null)?.from;
+  const returnTo = typeof from === "string" && from ? from : "/timeline";
+  const onLaunched = useCallback(
+    (sessionId: string) => {
+      reset();
+      if (target?.isConnected) navigate(`/timeline/${sessionId}`, { state: { from: returnTo } });
+    },
+    [navigate, returnTo, reset, target],
+  );
+  const form = useLaunchForm({ initialDeviceId: machine, onLaunched });
+  const dirty = Boolean(form.prompt || form.displayName || form.attachments.attachments.length || form.attachments.isCompressing);
+  useEffect(() => reportDraft(dirty), [dirty, reportDraft]);
+  if (!target) return null;
+  return createPortal(<ComposerView form={form} discard={reset} />, target);
+}
+
+function ComposerView({form, discard}: {form: ReturnType<typeof useLaunchForm>; discard?: () => void}) {
   const machinePickerRef = useRef<HTMLDetailsElement | null>(null);
   const providerPickerRef = useRef<HTMLDetailsElement | null>(null);
   const modelPickerRef = useRef<HTMLDetailsElement | null>(null);
@@ -189,6 +215,7 @@ export default function NewSessionComposer({
         ) : (
           <form
             className="new-session__box"
+            inert={form.submitting}
             onSubmit={(event) => {
               event.preventDefault();
               void form.submit();
@@ -309,7 +336,7 @@ export default function NewSessionComposer({
               <details ref={workspacePickerRef} className="launch-chip" data-testid="launch-workspace-select">
                 <summary aria-label={`Workspace: ${form.cwd || "choose"}`} title={form.cwd || undefined}>
                   <span className="launch-chip__key">in</span>
-                  <span className="launch-chip__value">{workspaceTitle(form.cwd)}</span>
+                  <span className="launch-chip__value">{form.pendingPath && !form.cwd ? "Choose folder for " + workspaceTitle(form.pendingPath) : workspaceTitle(form.cwd)}</span>
                   <Caret />
                 </summary>
                 <div className="launch-chip__panel launch-workspace-panel" data-popover-panel>
@@ -473,6 +500,10 @@ export default function NewSessionComposer({
                 </div>
               </details>
 
+              {discard && <button type="button" className="new-session__discard"
+                disabled={form.submitting} onClick={() => {
+                  if (window.confirm("Discard this draft, including the prompt, images and launch choices?")) discard();
+                }}>Discard draft</button>}
               <button
                 type="submit"
                 className="new-session__start"

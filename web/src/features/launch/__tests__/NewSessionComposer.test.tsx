@@ -1,3 +1,5 @@
+import { LaunchDraft } from "../LaunchDraft";
+import NewSessionPage from "../NewSessionPage";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -348,7 +350,7 @@ describe("NewSessionComposer", () => {
     const modelPicker = await screen.findByTestId("launch-model-select");
     await user.click(modelPicker.querySelector("summary")!);
     expect(screen.getByRole("option", { name: /gpt-5\.6-luna/ })).toBeInTheDocument();
-    expect(screen.getByText("Used before")).toBeInTheDocument();
+    expect(screen.getByText("Used before · availability unverified")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /gpt-5\.5/ })).toBeInTheDocument();
     await user.click(screen.getByRole("option", { name: /gpt-5\.6-luna/ }));
 
@@ -996,7 +998,7 @@ describe("NewSessionComposer", () => {
     expect(screen.getByRole("option", { name: /^Default opus 5\.5/ })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("On cube-ws")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /^sonnet/ })).toBeInTheDocument();
-    expect(screen.getByText("Used before")).toBeInTheDocument();
+    expect(screen.getByText("Used before · availability unverified")).toBeInTheDocument();
     expect(screen.getByRole("option", { name: /fable 5\.2/ })).toHaveTextContent("on cinder");
     expect(screen.getByTestId("launch-model-select-input")).toHaveAttribute("placeholder", "Search or enter a model id");
 
@@ -1213,6 +1215,53 @@ describe("NewSessionComposer", () => {
     await user.click(machineChip.querySelector("summary")!);
     await user.click(screen.getByRole("option", { name: /cinder/i }));
     expect(screen.getByTestId("launch-provider-select").querySelector("summary")).toHaveTextContent("Claude");
+  });
+
+  it("keeps the draft across route unmounts until confirmed discard", async () => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine()] });
+    const client = new QueryClient();
+    const shell = (open: boolean) => (
+      <QueryClientProvider client={client}>
+        <MemoryRouter><LaunchDraft>{open && <NewSessionPage />}</LaunchDraft></MemoryRouter>
+      </QueryClientProvider>
+    );
+    const page = render(shell(true));
+    fireEvent.change(await screen.findByTestId("launch-cwd-input"), { target: { value: "/tmp/project" } });
+    const prompt = screen.getByTestId("launch-prompt");
+    fireEvent.change(prompt, { target: { value: "first\nsecond" } });
+    const shot = new File(["image"], "shot.png", { type: "image/png" });
+    fireEvent.paste(prompt, {
+      clipboardData: { items: [{ kind: "file", type: "image/png", getAsFile: () => shot }] },
+    });
+    page.rerender(shell(false));
+    expect(screen.queryByTestId("launch-prompt")).toBeNull();
+    page.rerender(shell(true));
+    expect(await screen.findByRole("img", { name: "shot.png" })).toBeInTheDocument();
+    expect(screen.getByTestId("launch-prompt")).toHaveValue("first\nsecond");
+    expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/tmp/project");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fireEvent.click(screen.getByText("Discard draft"));
+    expect(screen.getByTestId("launch-prompt")).toHaveValue("first\nsecond");
+    fireEvent.click(screen.getByText("Discard draft"));
+    expect(screen.getByTestId("launch-prompt")).toHaveValue("");
+    expect(screen.queryByRole("img", { name: "shot.png" })).toBeNull();
+    confirm.mockRestore();
+  });
+
+  it.each([true, false])("matches home-relative paths without guessing another folder (match %s)", async (match) => {
+    apiMocks.listMachines.mockResolvedValue({ machines: [machine(), machine({device_id: "other", machine_name: "other"})] });
+    apiMocks.fetchWorkspaceSuggestions.mockImplementation(async (id: string) => ({
+      device_id: id,
+      workspaces: (id === "other" ? ["/tmp/unrelated", ...(match ? ["/home/user/project"] : [])] : ["/Users/user/project"])
+        .map(path => ({path, label: path})),
+    }));
+    renderModal();
+    await waitFor(() => expect(screen.getByTestId("launch-cwd-input")).toHaveValue("/Users/user/project"));
+    fireEvent.click(screen.getByTestId("launch-machine-select").querySelector("summary")!);
+    fireEvent.click(screen.getByRole("option", { name: /other/i }));
+    await screen.findByText(/unrelated/);
+    expect(screen.getByTestId("launch-cwd-input")).toHaveValue(match ? "/home/user/project" : "");
+    if (!match) expect(screen.getByTestId("launch-submit")).toBeDisabled();
   });
 
   it("sends a pasted screenshot with the first message", async () => {

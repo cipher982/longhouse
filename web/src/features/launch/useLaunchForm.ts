@@ -31,14 +31,15 @@ import { CONSOLE_EFFORT_LEVELS, initialConsoleEffort, rememberConsoleEffort } fr
 const WORKSPACE_LIMIT = 12;
 const LAST_LAUNCH_KEY = "longhouse:launch:last";
 
-/**
- * Where the last successful launch ran, so the next one starts there. Agent
- * and model are not kept here: the server's recency ranking and the recent
- * models list already follow every session, not just launches from this browser.
- */
+// Restore launch choices only when reopening the same machine and folder.
 export interface LastLaunch {
   deviceId: string;
   cwd: string;
+  selection?: { provider: string; model: string; effort: string | null };
+}
+
+function portablePath(path: string) {
+  return path.trim().replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~").replace(/\/+$/, "");
 }
 
 function normalizeGitRepo(gitRepo: string | null | undefined): string | null {
@@ -66,7 +67,14 @@ export function readLastLaunch(): LastLaunch | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<LastLaunch>;
     if (typeof value.deviceId !== "string" || !value.deviceId) return null;
-    return { deviceId: value.deviceId, cwd: typeof value.cwd === "string" ? value.cwd : "" };
+    const { selection } = value;
+    const valid = typeof selection?.provider === "string" && typeof selection.model === "string"
+      && (selection.effort === null || typeof selection.effort === "string");
+    return {
+      deviceId: value.deviceId,
+      cwd: typeof value.cwd === "string" ? value.cwd : "",
+      selection: valid ? selection : undefined,
+    };
   } catch {
     return null;
   }
@@ -153,6 +161,7 @@ export function useLaunchForm({
   const [error, setError] = useState<string | null>(null);
   const [firstInputFailure, setFirstInputFailure] = useState<FirstInputFailure | null>(null);
   const autoSelectedDeviceRef = useRef<string | null>(null);
+  const [pendingPath, setPendingPath] = useState("");
   const preferredRepoRef = useRef<string | null>(null);
   // The agent the reader is on, by choice or by default. A machine that cannot
   // run it falls back to its own default, and the next machine that can run
@@ -217,7 +226,13 @@ export function useLaunchForm({
     const find = (id: string | undefined) => (id ? launchable.find((m) => m.device_id === id) : undefined);
     const machine = find(initialDeviceId) ?? find(last?.deviceId) ?? launchable[0];
     setDeviceId(machine.device_id);
-    const chosenProvider = defaultProvider(machine);
+    const saved = last?.deviceId === machine.device_id && last.cwd ? last.selection : undefined;
+    const chosenProvider = pickProvider(machine, saved?.provider);
+    if (saved && saved.provider === chosenProvider) {
+      setModelState(saved.model);
+      setModelByProvider({ [chosenProvider]: saved.model });
+      setEffortByProvider({ [chosenProvider]: saved.effort });
+    }
     preferredProviderRef.current = chosenProvider;
     setProvider(chosenProvider);
     if (last && last.deviceId === machine.device_id && last.cwd) {
@@ -243,7 +258,7 @@ export function useLaunchForm({
   // agent: clearing the box afterwards is the reader's call.
   useEffect(() => {
     if (!provider || autoModelProviderRef.current === provider) return;
-    if (model) {
+    if (model || Object.hasOwn(modelByProvider, provider)) {
       autoModelProviderRef.current = provider;
       return;
     }
@@ -253,7 +268,7 @@ export function useLaunchForm({
     if (!data || data.default) return;
     const start = data.models.find((row) => row.source === "history") ?? data.models[0];
     if (start) setModelState(start.model);
-  }, [provider, model, modelsQuery.isSuccess, modelsQuery.isError, modelsQuery.data]);
+  }, [provider, model, modelByProvider, modelsQuery.isSuccess, modelsQuery.isError, modelsQuery.data]);
 
   // Auto-select a workspace once per machine when suggestions arrive (preferring
   // the same git_repo across a machine switch). Never fight the user clearing "Other path".
@@ -263,11 +278,19 @@ export function useLaunchForm({
     autoSelectedDeviceRef.current = deviceId;
     if (cwd.trim()) return;
     const targetRepo = preferredRepoRef.current;
-    const matched = targetRepo
-      ? workspaces.find((w) => normalizeGitRepo(w.git_repo) === targetRepo)
-      : undefined;
-    setCwd((matched ?? workspaces[0]).path);
-  }, [deviceId, cwd, workspaces]);
+    if (!pendingPath) {
+      setCwd(workspaces[0].path);
+      return;
+    }
+    const sameRepo = targetRepo ? workspaces.filter(w => normalizeGitRepo(w.git_repo) === targetRepo) : [];
+    const candidates = sameRepo.length ? sameRepo : workspaces.filter(w => !targetRepo || !normalizeGitRepo(w.git_repo));
+    const samePath = candidates.filter(w => portablePath(w.path) === portablePath(pendingPath));
+    const match = samePath.length === 1 ? samePath[0] : sameRepo.length === 1 ? sameRepo[0] : undefined;
+    if (match) {
+      setCwd(match.path);
+      setPendingPath("");
+    }
+  }, [deviceId, cwd, workspaces, pendingPath]);
 
   // After a first message failed, changing anything the launch sends means a
   // new launch: the started session stays reachable from the error's link.
@@ -278,7 +301,11 @@ export function useLaunchForm({
   const chooseMachine = useCallback(
     (machine: MachineDirectoryEntry) => {
       const currentRepo = normalizeGitRepo(workspaces.find((w) => w.path === cwd)?.git_repo);
-      preferredRepoRef.current = currentRepo;
+      if (machine.device_id === deviceId) return;
+      if (cwd.trim()) {
+        preferredRepoRef.current = currentRepo;
+        setPendingPath(cwd);
+      }
       autoSelectedDeviceRef.current = null;
       const nextProvider = pickProvider(machine, preferredProviderRef.current, provider);
       setDeviceId(machine.device_id);
@@ -291,11 +318,12 @@ export function useLaunchForm({
       setWorkspaceSearch("");
       setError(null);
     },
-    [cwd, model, modelByProvider, provider, workspaces],
+    [deviceId, cwd, model, modelByProvider, provider, workspaces],
   );
 
   const chooseProvider = useCallback(
     (next: string) => {
+      if (provider === next) return;
       if (provider) {
         setModelByProvider((prev) => ({ ...prev, [provider]: model }));
       }
@@ -308,9 +336,11 @@ export function useLaunchForm({
   );
 
   const chooseWorkspace = useCallback((path: string) => {
+    autoSelectedDeviceRef.current = deviceId;
+    setPendingPath("");
     setCwd(path);
     setError(null);
-  }, []);
+  }, [deviceId]);
 
   const submit = useCallback(async () => {
     if (!canSubmit) return;
@@ -351,7 +381,7 @@ export function useLaunchForm({
       setSubmitting(false);
       return;
     }
-    writeLastLaunch({ deviceId, cwd: cwd.trim() });
+
     const text = prompt.trim();
     const images = attachments.attachments.map(({ blob, filename }) => ({ blob, filename }));
     if (text || images.length) {
@@ -376,6 +406,7 @@ export function useLaunchForm({
         return;
       }
     }
+    writeLastLaunch({ deviceId, cwd: cwd.trim(), selection: { provider, model: model.trim(), effort } });
     attachments.clear();
     setSubmitting(false);
     onLaunched(sessionId);
@@ -394,7 +425,8 @@ export function useLaunchForm({
     effort,
     setEffort,
     cwd,
-    setCwd,
+    pendingPath,
+    setCwd: chooseWorkspace,
     prompt,
     setPrompt,
     attachments,
