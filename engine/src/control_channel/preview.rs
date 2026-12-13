@@ -93,16 +93,29 @@ fn read(home: &Path, cwd: &Path, path: &str) -> Option<Vec<u8>> {
 
 pub(super) async fn preview(
     payload: serde_json::Value,
+    session: String,
+    config: &crate::config::ShipperConfig,
 ) -> Result<serde_json::Value, super::CommandError> {
     use base64::Engine as _;
+    let db = crate::state::db::resolve_db_path(config.db_path.as_deref()).ok();
     tokio::task::spawn_blocking(move || {
+        static BUSY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = BUSY.try_lock().ok()?;
         let home = std::env::var_os("HOME")?;
-        let bytes = read(
-            Path::new(&home),
-            Path::new(payload["cwd"].as_str()?),
-            payload["path"].as_str()?,
-        )?;
-        Some(serde_json::json!({"preview_base64":base64::engine::general_purpose::STANDARD.encode(bytes)}))
+        let home = Path::new(&home);
+        let path = payload["path"].as_str()?;
+        if path.len() > 4096 {
+            return None;
+        }
+        let conn =
+            rusqlite::Connection::open_with_flags(db?, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .ok()?;
+        let cwd = crate::state::preview_links::authorized_cwd(&conn, home, &session, path);
+        let bytes = cwd.and_then(|cwd| read(home, Path::new(&cwd), path));
+        tracing::info!(session_id=%session, allowed=bytes.is_some(),"Session file preview");
+        let bytes = bytes?;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        Some(serde_json::json!({"preview_base64":encoded}))
     })
     .await
     .ok()

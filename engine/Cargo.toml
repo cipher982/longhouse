@@ -106,6 +106,8 @@ thiserror = "2"
 
 # File traversal
 walkdir = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+percent-encoding = { version = "2", default-features = false }
 
 # sha2 0.10 uses the ARMv8 SHA-256 instructions only with `asm`; without it
 # every digest (evidence identities, file hashes, signatures) ran the

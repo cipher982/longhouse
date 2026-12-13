@@ -837,6 +837,7 @@ fn prepare_file_envelope(
         }
         return Ok(None);
     }
+    crate::state::preview_links::observe(conn, &session_id, &parse_result);
     if let Err(error) =
         crate::state::session_title::observe_parse_result(conn, &session_id, &parse_result)
     {

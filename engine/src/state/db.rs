@@ -306,6 +306,17 @@ pub fn open_db(db_path: Option<&Path>) -> Result<Connection> {
             PRIMARY KEY (source_epoch, range_start)
         );
 
+        CREATE TABLE IF NOT EXISTS preview_workspace (
+            session_id TEXT PRIMARY KEY,
+            cwd TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS preview_link (
+            session_id TEXT NOT NULL,
+            digest BLOB NOT NULL,
+            PRIMARY KEY (session_id, digest)
+        );
+
         CREATE TABLE IF NOT EXISTS session_title_state (
             session_id TEXT PRIMARY KEY,
             title TEXT NOT NULL,

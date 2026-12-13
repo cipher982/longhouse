@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -10,7 +11,8 @@ from fastapi import Response
 from zerg.routers import timeline
 
 
-def test_preview_uses_owned_session_machine(monkeypatch):
+def test_preview_uses_owned_session_machine(monkeypatch, caplog):
+    caplog.set_level(logging.INFO, logger=timeline.__name__)
     session_id = uuid4()
     caller = SimpleNamespace(owner_id=7)
     session = SimpleNamespace(device_id="source", cwd="/project")
@@ -29,12 +31,20 @@ def test_preview_uses_owned_session_machine(monkeypatch):
         owner_id=7,
         session_id=str(session_id),
         device_id="source",
-        payload={"path": "a.md", "cwd": "/project"},
-        command_type="session.preview_file",
+        payload={"path": "a.md"},
+        command_type="session.preview_link",
         timeout_secs=10,
     )
+    assert "File preview served" in caplog.text
+    command.return_value = SimpleNamespace(transport_ok=True, message={"ok": False, "error": "private.md"})
+    with pytest.raises(HTTPException) as denied:
+        asyncio.run(timeline.preview_session_file(session_id, response, "private.md", caller))
+    assert denied.value.status_code == 404
+    assert "File preview denied" in caplog.text
+    assert "private.md" not in caplog.text
+    assert "b2s=" not in caplog.text
     session = None
     with pytest.raises(HTTPException) as error:
         asyncio.run(timeline.preview_session_file(session_id, response, "a.md", caller))
     assert error.value.status_code == 404
-    assert command.await_count == 1
+    assert command.await_count == 2

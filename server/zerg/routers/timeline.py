@@ -752,16 +752,20 @@ async def preview_session_file(
         owner_id=owner_id,
         device_id=session.device_id,
         session_id=str(session_id),
-        command_type="session.preview_file",
-        payload={"cwd": session.cwd or "", "path": path},
+        command_type="session.preview_link",
+        payload={"path": path},
         timeout_secs=10,
     )
     if not command.transport_ok:
+        logger.info("File preview unavailable owner=%s session=%s", owner_id, session_id)
         raise HTTPException(503, "Source machine unavailable")
     message = command.message or {}
-    data = (message.get("result") or {}).get("preview_base64")
+    result = message.get("result")
+    data = result.get("preview_base64") if isinstance(result, dict) else None
     if not message.get("ok") or not isinstance(data, str) or len(data) > 4 * ((512 * 1024 + 2) // 3):
+        logger.info("File preview denied owner=%s session=%s", owner_id, session_id)
         raise HTTPException(404, "File unavailable, restricted, or larger than 512 KiB")
+    logger.info("File preview served owner=%s session=%s", owner_id, session_id)
     response.headers["Cache-Control"] = "private, no-store"
     return {"data": data}
 
