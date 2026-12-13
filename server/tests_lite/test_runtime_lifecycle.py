@@ -142,6 +142,11 @@ class _Socket:
     async def accept(self) -> None:
         return None
 
+    async def receive(self):
+        if self.messages:
+            return {"type": "websocket.receive", "text": json.dumps(self.messages.pop(0))}
+        return {"type": "websocket.disconnect", "code": 1000}
+
     async def receive_json(self):
         if self.messages:
             return self.messages.pop(0)
