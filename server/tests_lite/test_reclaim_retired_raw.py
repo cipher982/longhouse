@@ -16,8 +16,8 @@ from sqlalchemy import text
 from tests_lite._storage_v2_helpers import _catalog_client
 from tests_lite._storage_v2_helpers import _raw_params
 from tests_lite._storage_v2_helpers import daemon_paths  # noqa: F401
-from zerg.catalogd.schema import create_catalog_engine
 from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
+from zerg.catalogd.schema import create_catalog_engine
 from zerg.services.raw_reclaim import reclaim_cutoff
 from zerg.services.raw_reclaim import reclaim_retired_raw
 from zerg.storage_v2.object_store import FilesystemImmutableObjectStore
@@ -164,13 +164,14 @@ async def test_mark_refuses_a_proof_that_was_retired(daemon_paths, tmp_path):  #
     try:
         old, _new = await _replace(client, root, source="x.jsonl", old=(b"a\n",), new=(b"a\n",), now=now)
         retired_before = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
-        # The old object itself is retired, so it cannot prove anything.
-        stale = await client.call(
-            "storage.raw.reclaim.mark.v2",
-            {"retired_before": retired_before, "envelope_ids": [old["envelope_id"]], "proof_envelope_ids": [old["envelope_id"]]},
-        )
-        assert stale == {"marked": [], "stale_proof": True}
-        assert _rows(database_path)[old["envelope_id"]] == (1, 0)
+        _, unrelated = await _replace(client, root, source="other.jsonl", old=(b"a\n",), new=(b"a\n",), now=now)
+        for proofs in ([], [old["envelope_id"]], [unrelated["envelope_id"]]):
+            stale = await client.call(
+                "storage.raw.reclaim.mark.v2",
+                {"retired_before": retired_before, "envelope_ids": [old["envelope_id"]], "proof_envelope_ids": proofs},
+            )
+            assert stale == {"marked": [], "stale_proof": True}
+            assert _rows(database_path)[old["envelope_id"]] == (1, 0)
     finally:
         await client.close()
         await daemon.close()
@@ -187,3 +188,29 @@ def test_cutoff_stops_at_the_oldest_recovery_point(tmp_path):
         os.utime(point, (stamp, stamp))
     (folder / "older.digests.json").write_text("{}")
     assert reclaim_cutoff(tmp_path, now=now) == now - timedelta(days=20)
+
+
+def test_proof_preserves_order_multiplicity_and_session_identity(tmp_path):
+    from zerg.services.raw_reclaim import _prove_source
+
+    store = FilesystemImmutableObjectStore(tmp_path)
+    session = uuid4()
+
+    def seal(*records, owner=session):
+        return _sealed(tmp_path, epoch=uuid4(), session_id=owner, records=records, sealed_at=datetime.now(UTC), source="same")
+
+    original = seal(b"a", b"a", b"b")
+    source = {"machine_id": original["machine_id"], "provider": "codex", "opaque_source_id": "same", "candidates": [original]}
+    for live in (
+        [seal(b"a", b"b")],
+        [seal(b"a", b"b", b"a")],
+        [seal(b"a", b"a", b"b", owner=uuid4())],
+        [seal(b"a", b"a", b"x"), seal(b"x", b"x", b"b")],
+    ):
+        covered, counts = _prove_source(store, {**source, "live": live})
+        assert not covered and counts["objects_unique"] == 1
+    exact = seal(b"a", b"a", b"b", b"new")
+    assert _prove_source(store, {**source, "live": [exact]})[0] == [original]
+    wrong = {**exact, "envelope_id": original["envelope_id"]}
+    covered, counts = _prove_source(store, {**source, "live": [wrong]})
+    assert not covered and counts["live_unreadable"] == 1

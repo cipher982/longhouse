@@ -990,22 +990,37 @@ impl CatalogWriteStore {
             .collect();
 
         self.with_write_tx(|conn| {
-            let mut live_proofs: usize = 0;
-            for chunk in unique_proofs.chunks(500) {
-                let ph: String = (0..chunk.len())
-                    .map(|i| format!("?{}", i + 1))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let q = format!(
-                    "SELECT COUNT(*) FROM raw_objects WHERE envelope_id IN ({ph}) AND retired_at IS NULL"
-                );
-                let cnt: i64 = conn
-                    .query_row(&q, rusqlite::params_from_iter(chunk.iter()), |r| r.get(0))
-                    .map_err(StoreError::from)?;
-                live_proofs += cnt as usize;
-            }
-            if live_proofs != unique_proofs.len() {
-                return Ok(json!({ "marked": [], "stale_proof": true }));
+            // The caller proves payload equality. Recheck membership under the
+            // writer lock before marking anything, including across SQL chunks.
+            let mut live_scopes = HashSet::new();
+            for (ids, proving) in [(unique_proofs.as_slice(), true), (envelope_ids, false)] {
+                for chunk in ids.chunks(500) {
+                    let ph = vec!["?"; chunk.len()].join(",");
+                    let q = format!(
+                        "SELECT tenant_id, machine_id, provider, opaque_source_id, session_id, \
+                                range_kind, provenance_kind, retired_at IS NULL \
+                         FROM raw_objects WHERE envelope_id IN ({ph})"
+                    );
+                    let mut stmt = conn.prepare(&q)?;
+                    let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
+                    let mut found = 0;
+                    while let Some(row) = rows.next()? {
+                        found += 1;
+                        let scope: [String; 7] = [
+                            row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?,
+                            row.get(4)?, row.get(5)?, row.get(6)?,
+                        ];
+                        let live: bool = row.get(7)?;
+                        if proving && live {
+                            live_scopes.insert(scope);
+                        } else if proving || !live_scopes.contains(&scope) {
+                            return Ok(json!({ "marked": [], "stale_proof": true }));
+                        }
+                    }
+                    if found != chunk.len() {
+                        return Ok(json!({ "marked": [], "stale_proof": true }));
+                    }
+                }
             }
 
             let mut marked: Vec<Value> = Vec::new();

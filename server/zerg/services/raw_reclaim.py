@@ -6,8 +6,8 @@ whole history; a status-file flip re-shipped one transcript 146 times), so the
 retired copy is a byte-for-byte duplicate. Some replacements drop records, and
 then the retired object is the only copy of them (146 Codex prompts on
 david010). Raw history is never junk, so a retired object's file is deleted
-only when every one of its records, compared as exact bytes, is in a live raw
-object of the same source (same machine, provider and opaque source id). Its
+only when one live epoch of the same source and session holds each record
+at its original position. This preserves order and repeated messages. Its
 row stays, marked ``reclaimed_at``: it still turns away a stale re-ship, and
 generation restore reads ``retired_at``, not the bytes.
 
@@ -77,24 +77,35 @@ def reclaim_cutoff(data_root: Path, *, min_age_days: int = DEFAULT_MIN_AGE_DAYS,
     return min(cutoff, floor) if floor is not None else cutoff
 
 
-def _record_digests(store: FilesystemImmutableObjectStore, ref: dict) -> list[bytes]:
+def _record_digests(store: FilesystemImmutableObjectStore, source: dict, ref: dict) -> tuple[tuple, set[tuple[int, bytes]]]:
     decoded = read_raw_object_from_store(
         store,
         ref["object_path"],
         expected_object_hash=ref["object_hash"],
         expected_tenant_id=_TENANT,
     )
-    return [hashlib.sha256(record.data).digest() for record in decoded.spec.records]
+    spec = decoded.spec
+    if decoded.envelope_id != ref["envelope_id"] or (spec.machine_id, spec.provider, spec.opaque_source_id) != (
+        source["machine_id"],
+        source["provider"],
+        source["opaque_source_id"],
+    ):
+        raise RawObjectError("raw proof does not match its catalog source")
+    identity = (spec.tenant_id, spec.session_id, spec.range_kind, spec.provenance_kind, spec.source_epoch)
+    return identity, {(record.source_position, hashlib.sha256(record.data).digest()) for record in spec.records}
 
 
 def _prove_source(store: FilesystemImmutableObjectStore, source: dict) -> tuple[list[dict], dict]:
     """The candidates whose every record is in a live object, and counts of the rest."""
 
     counts = {"objects_unique": 0, "objects_unreadable": 0, "live_unreadable": 0}
-    live: set[bytes] = set()
+    # One proof per epoch. Combining pieces from different versions could
+    # certify a transcript that no single version contains.
+    live: dict[tuple, set[tuple[int, bytes]]] = {}
     for ref in source["live"]:
         try:
-            live.update(_record_digests(store, ref))
+            identity, records = _record_digests(store, source, ref)
+            live.setdefault(identity, set()).update(records)
         except (ObjectStoreError, RawObjectError):
             counts["live_unreadable"] += 1
     if counts["live_unreadable"]:
@@ -105,11 +116,11 @@ def _prove_source(store: FilesystemImmutableObjectStore, source: dict) -> tuple[
     covered: list[dict] = []
     for ref in source["candidates"]:
         try:
-            digests = _record_digests(store, ref)
+            identity, records = _record_digests(store, source, ref)
         except (ObjectStoreError, RawObjectError):
             counts["objects_unreadable"] += 1
             continue
-        if all(digest in live for digest in digests):
+        if records and any(key[:-1] == identity[:-1] and records <= indexed for key, indexed in live.items()):
             covered.append(ref)
         else:
             counts["objects_unique"] += 1
@@ -210,6 +221,9 @@ async def reclaim_retired_raw(
                         totals["files_missing"] += 1
                 if pause_seconds:
                     await asyncio.sleep(pause_seconds)
+            if max_sources is not None and totals["sources_checked"] >= max_sources:
+                # A bounded sample can stop partway through the final page.
+                break
             after_source = page["next_source"]
             if page["done"] or after_source is None:
                 totals["complete"] = True

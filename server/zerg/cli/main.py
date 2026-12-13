@@ -359,7 +359,7 @@ def db_reclaim_retired_raw(
         8.0, "--max-read-mb-per-second", min=0.0, help="Pace the proof's reads (0: unpaced). nice/ionice do not order NVMe reads."
     ),
 ) -> None:
-    """Delete files of retired raw objects whose every record is in live raw of the same source.
+    """Reclaim retired files only when one live source epoch preserves every record in place.
 
     Rows stay, marked reclaimed. Only rows retired before the oldest recovery
     point and at least --min-age-days ago are considered. Prints totals as
@@ -396,7 +396,7 @@ def db_reclaim_retired_raw(
 
     result = asyncio.run(execute())
     typer.echo(json.dumps(result, indent=2, sort_keys=True))
-    if result.get("error") or result.get("files_unverifiable"):
+    if any(result.get(key) for key in ("error", "files_unverifiable", "objects_unreadable", "sources_live_unreadable", "files_missing")):
         raise typer.Exit(code=1)
 
 
