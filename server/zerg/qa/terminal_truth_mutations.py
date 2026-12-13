@@ -493,10 +493,13 @@ MUTATIONS: tuple[Mutation, ...] = (
     Mutation(
         "cursor-host-publish",
         "the host stops publishing Cursor Console's live text, as before it streamed a preview",
+        # The gate that admits Cursor reply text to the live publish at all. Removing cursor from the provider set in
+        # _live_transcript_preview_payload tested nothing: an event that carries live_text is published by that
+        # function's generic fallback anyway, so that mutation passed every night from 2026-12-08.
         "server",
         "server/zerg/routers/runtime.py",
-        '(event.provider or "").strip().lower() in {"pi", "omp", "opencode", "cursor"}',
-        '(event.provider or "").strip().lower() in {"pi", "omp", "opencode"}',
+        "    return _is_bridge_transcript_event(event)\n",
+        '    return _is_bridge_transcript_event(event) and (event.provider or "").strip().lower() != "cursor"\n',
         "cursor/console",
         ("host_published",),
     ),
