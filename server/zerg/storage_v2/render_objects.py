@@ -7,8 +7,8 @@ import json
 import os
 import re
 import tempfile
-from dataclasses import asdict
 from dataclasses import dataclass
+from dataclasses import fields
 from datetime import UTC
 from datetime import datetime
 from datetime import timedelta
@@ -169,7 +169,9 @@ class DecodedRenderObject:
 def seal_render_object(root: Path, spec: RenderObjectSpec) -> SealedRenderObject:
     payload = encode_render_object(spec)
     payload_hash = hashlib.sha256(payload).hexdigest()
-    compressed = zstandard.ZstdCompressor(level=3, write_checksum=True, write_content_size=True).compress(payload)
+    # Spend extra CPU only on larger batches. Most interactive writes are small.
+    level = 7 if len(payload) >= 64 * 1024 else 3
+    compressed = zstandard.ZstdCompressor(level=level, write_checksum=True, write_content_size=True).compress(payload)
     if len(compressed) > MAX_RENDER_COMPRESSED_BYTES:
         raise RenderObjectValidationError("compressed render object exceeds 8 MiB")
     object_hash = hashlib.sha256(compressed).hexdigest()
@@ -242,11 +244,13 @@ def encode_render_object(spec: RenderObjectSpec) -> bytes:
     return encoded
 
 
+_RECORD_FIELDS = tuple(field.name for field in fields(RenderRecord))
+
+
 def _record_payload(record: RenderRecord) -> dict[str, object]:
-    payload = asdict(record)
-    if payload["item"] is None:
-        del payload["item"]
-    return payload
+    # The readers default absent optional fields to None. Keep nested JSON
+    # intact, including explicit nulls in tool inputs, without a deep copy.
+    return {key: value for key in _RECORD_FIELDS if (value := getattr(record, key)) is not None}
 
 
 def _is_compaction_id(value: object) -> bool:

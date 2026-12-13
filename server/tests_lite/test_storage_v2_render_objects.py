@@ -78,6 +78,20 @@ def _spec() -> RenderObjectSpec:
     )
 
 
+def test_sparse_render_preserves_explicit_tool_values_and_reads_dense_history(tmp_path):
+    base = _spec()
+    tool = replace(base.records[1], tool_input_json={"missing": None, "flag": False, "n": 0}, tool_output_text="x" * 70000)
+    spec = replace(base, records=(replace(base.records[0], content_text=""), tool))
+    payload = json.loads(encode_render_object(spec))
+    assert "tool_name" not in payload["records"][0]
+    assert payload["records"][0]["content_text"] == ""
+    assert payload["records"][1]["tool_input_json"] == tool.tool_input_json
+    payload["records"][0]["tool_name"] = None
+    assert decode_render_object(json.dumps(payload).encode()) == spec
+    sealed = seal_render_object(tmp_path, spec)
+    assert read_render_object(tmp_path, sealed.object_path, expected_object_hash=sealed.object_hash).spec == spec
+
+
 def test_render_object_is_deterministic_verified_and_summarized(tmp_path):
     spec = _spec()
     sealed = seal_render_object(tmp_path, spec)

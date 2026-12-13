@@ -187,3 +187,9 @@ def test_record_ordinal_positions_must_match_the_declared_range_exactly():
             ),
         )
     )
+
+
+def test_large_raw_preserves_exact_record_bytes(tmp_path):
+    spec = _spec(records=(RawRecord(source_position=0, data=b"tool output\r\n" * 8000),))
+    sealed = seal_raw_object(tmp_path, spec)
+    assert read_raw_object(tmp_path, sealed.object_path, expected_object_hash=sealed.object_hash).spec == spec

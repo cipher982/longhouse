@@ -191,7 +191,7 @@ def test_cutoff_stops_at_the_oldest_recovery_point(tmp_path):
 
 
 def test_proof_preserves_order_multiplicity_and_session_identity(tmp_path):
-    from zerg.services.raw_reclaim import _prove_source
+    from zerg.services.raw_reclaim import prove_source
 
     store = FilesystemImmutableObjectStore(tmp_path)
     session = uuid4()
@@ -207,10 +207,10 @@ def test_proof_preserves_order_multiplicity_and_session_identity(tmp_path):
         [seal(b"a", b"a", b"b", owner=uuid4())],
         [seal(b"a", b"a", b"x"), seal(b"x", b"x", b"b")],
     ):
-        covered, counts = _prove_source(store, {**source, "live": live})
+        covered, counts = prove_source(store, {**source, "live": live})
         assert not covered and counts["objects_unique"] == 1
     exact = seal(b"a", b"a", b"b", b"new")
-    assert _prove_source(store, {**source, "live": [exact]})[0] == [original]
+    assert prove_source(store, {**source, "live": [exact]})[0] == [original]
     wrong = {**exact, "envelope_id": original["envelope_id"]}
-    covered, counts = _prove_source(store, {**source, "live": [wrong]})
+    covered, counts = prove_source(store, {**source, "live": [wrong]})
     assert not covered and counts["live_unreadable"] == 1

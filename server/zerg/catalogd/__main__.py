@@ -39,6 +39,11 @@ def _operator_parser() -> argparse.ArgumentParser:
     staged.add_argument("--catalog", type=Path, required=True)
     staged.add_argument("--sha256", required=True)
     staged.add_argument("--data-root", type=Path, required=True)
+    transfer = commands.add_parser("prepare-transfer", help="prepare a separate catalog and NUL-delimited v2 object list for rsync --from0")
+    transfer.add_argument("--catalog", type=Path, required=True, help="frozen standalone catalog")
+    transfer.add_argument("--sha256", required=True)
+    transfer.add_argument("--data-root", type=Path, required=True)
+    transfer.add_argument("--output", type=Path, required=True, help="new directory outside the object root")
     restore = commands.add_parser("restore-rehearsal", help="copy critical files into a blank root and verify them")
     restore.add_argument("--manifest", type=Path, required=True)
     restore.add_argument("--source-data-root", type=Path, required=True)
@@ -69,7 +74,11 @@ def main() -> int:
     from zerg.catalogd.backup import restore_rehearsal
     from zerg.catalogd.backup import verify_restore_point
 
-    if args.command == "verify-staged":
+    if args.command == "prepare-transfer":
+        from zerg.catalogd.transfer import prepare_transfer
+
+        result = prepare_transfer(snapshot=args.catalog, data_root=args.data_root, expected_sha256=args.sha256, output=args.output)
+    elif args.command == "verify-staged":
         from zerg.catalogd.backup import verify_staged
 
         result = verify_staged(snapshot=args.catalog, data_root=args.data_root, expected_sha256=args.sha256)

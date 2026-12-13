@@ -95,7 +95,7 @@ def _record_digests(store: FilesystemImmutableObjectStore, source: dict, ref: di
     return identity, {(record.source_position, hashlib.sha256(record.data).digest()) for record in spec.records}
 
 
-def _prove_source(store: FilesystemImmutableObjectStore, source: dict) -> tuple[list[dict], dict]:
+def prove_source(store: FilesystemImmutableObjectStore, source: dict) -> tuple[list[dict], dict]:
     """The candidates whose every record is in a live object, and counts of the rest."""
 
     counts = {"objects_unique": 0, "objects_unreadable": 0, "live_unreadable": 0}
@@ -174,7 +174,7 @@ async def reclaim_retired_raw(
                     break
                 totals["sources_checked"] += 1
                 totals["objects_checked"] += len(source["candidates"])
-                covered, counts = await asyncio.to_thread(_prove_source, store, source)
+                covered, counts = await asyncio.to_thread(prove_source, store, source)
                 totals["bytes_read"] += sum(int(ref["compressed_size"]) for ref in (*source["live"], *source["candidates"]))
                 if max_read_bytes_per_second:
                     ahead = totals["bytes_read"] / max_read_bytes_per_second - (time.monotonic() - started)
@@ -234,4 +234,11 @@ async def reclaim_retired_raw(
     return totals
 
 
-__all__ = ["DEFAULT_MAX_READ_BYTES_PER_SECOND", "DEFAULT_MIN_AGE_DAYS", "reclaim_cutoff", "reclaim_retired_raw", "recovery_point_floor"]
+__all__ = [
+    "DEFAULT_MAX_READ_BYTES_PER_SECOND",
+    "DEFAULT_MIN_AGE_DAYS",
+    "prove_source",
+    "reclaim_cutoff",
+    "reclaim_retired_raw",
+    "recovery_point_floor",
+]

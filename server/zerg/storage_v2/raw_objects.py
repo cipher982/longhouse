@@ -89,7 +89,9 @@ def seal_raw_object(root: Path, spec: RawObjectSpec) -> SealedRawObject:
 def seal_raw_object_to_store(store: ImmutableObjectStore, spec: RawObjectSpec) -> SealedRawObject:
     payload, identity, record_hash_values = encode_raw_object(spec)
     payload_hash = hashlib.sha256(payload).hexdigest()
-    compressed = zstandard.ZstdCompressor(level=3, write_checksum=True, write_content_size=True).compress(payload)
+    # Spend extra CPU only on larger batches. Most interactive writes are small.
+    level = 5 if len(payload) >= 64 * 1024 else 3
+    compressed = zstandard.ZstdCompressor(level=level, write_checksum=True, write_content_size=True).compress(payload)
     if len(compressed) > MAX_COMPRESSED_BYTES:
         raise RawObjectValidationError("compressed raw object exceeds 40 MiB")
     compressed_hash = hashlib.sha256(compressed).hexdigest()

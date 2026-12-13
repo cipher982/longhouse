@@ -482,3 +482,62 @@ async def test_snapshot_requires_superseded_raw_until_reclaimed(backup_root: Pat
         verify_staged(snapshot=catalog, data_root=backup_root, expected_sha256=digest)
     with pytest.raises(BackupProofError, match="raw object is missing or truncated"):
         verify_restore_point(manifest_path=manifest, data_root=backup_root)
+
+
+@pytest.mark.asyncio
+async def test_transfer_omits_only_proven_duplicates_and_boots_without_source(backup_root: Path) -> None:
+    from tests_lite.test_reclaim_retired_raw import _replace
+    from zerg.catalogd.transfer import prepare_transfer
+    from zerg.storage_v2.raw_objects import read_raw_object
+
+    root = backup_root / "objects"
+    root.mkdir()
+    frozen = backup_root / "snapshot"
+    socket = backup_root / "writer.sock"
+    daemon = CatalogDaemon(database_path=backup_root / "live.db", socket_path=socket)
+    await daemon.start()
+    client = CatalogClient(socket)
+    try:
+        now = datetime.now(UTC)
+        duplicate, live = await _replace(client, root, source="dup", old=(b"a\n", b"a\n"), new=(b"a\n", b"a\n", b"b\n"), now=now)
+        unique, other = await _replace(client, root, source="unique", old=(b"a\n", b"lost\n"), new=(b"a\n",), now=now)
+        await client.call("backup.snapshot.create.v2", {"output_dir": str(frozen), "data_root": str(root)}, timeout_seconds=10)
+    finally:
+        await client.close()
+        await daemon.close()
+    catalog = frozen / "catalog.db"
+    digest = hashlib.sha256(catalog.read_bytes()).hexdigest()
+    output = backup_root / "out"
+    args = dict(snapshot=catalog, data_root=root, expected_sha256=digest, output=output)
+    result = prepare_transfer(**args)
+    assert result["duplicates_omitted"] == 1
+    assert result["bytes_avoided"] == duplicate["compressed_size"]
+    assert verify_staged(snapshot=catalog, data_root=root, expected_sha256=digest)["objects"]["raw"] == 4
+    with pytest.raises(BackupProofError, match="new output"):
+        prepare_transfer(**args)
+    paths = (output / "objects.list").read_bytes().decode().split("\0")
+    assert paths.pop() == ""
+    assert sorted(paths) == sorted(item["object_path"] for item in (live, unique, other))
+    target = output / "objects"
+    for path in paths:
+        (target / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(root / path, target / path)
+    (root / duplicate["object_path"]).write_bytes(b"broken")
+    with pytest.raises(BackupProofError, match="unreadable raw"):
+        prepare_transfer(**{**args, "output": backup_root / "failed"})
+    assert not (backup_root / "failed").exists()
+    shutil.rmtree(root)
+    staged = output / "catalog.db"
+    verified = verify_staged(snapshot=staged, data_root=target, expected_sha256=result["catalog_sha256"])
+    assert verified["object_bytes"] == result["object_bytes"]
+    assert verified["objects"]["raw"] == 3
+    assert read_raw_object(target, unique["object_path"], expected_object_hash=unique["object_hash"]).spec.records[-1].data == b"lost\n"
+    daemon = CatalogDaemon(database_path=staged, socket_path=socket)
+    await daemon.start()
+    client = CatalogClient(socket)
+    try:
+        for item in (live, other):
+            assert (await client.call("storage.session.read.v2", {"session_id": item["session_id"]}))["found"]
+    finally:
+        await client.close()
+        await daemon.close()

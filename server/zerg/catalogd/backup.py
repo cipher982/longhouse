@@ -128,18 +128,22 @@ def _verify_object(root: Path, item: dict[str, object]) -> int:
     return size
 
 
-def verify_staged(*, snapshot: Path, data_root: Path, expected_sha256: str) -> dict[str, object]:
-    """Check a standalone frozen catalog and staged v2 objects without materializing a manifest."""
-    snapshot = snapshot.expanduser().resolve()
-    root = data_root.expanduser().resolve(strict=True)
-    if not root.is_dir():
-        raise BackupProofError("object root must be a directory")
+def check_frozen_catalog(snapshot: Path, expected_sha256: str) -> None:
     for suffix in ("-wal", "-journal"):
         sidecar = snapshot.with_name(snapshot.name + suffix)
         if sidecar.exists() and sidecar.stat().st_size:
             raise BackupProofError("staged catalog requires a standalone snapshot")
     if _sha256(snapshot) != _canonical_hash(expected_sha256, "catalog sha256"):
         raise BackupProofError("catalog snapshot hash mismatch")
+
+
+def verify_staged(*, snapshot: Path, data_root: Path, expected_sha256: str) -> dict[str, object]:
+    """Check a standalone frozen catalog and staged v2 objects without materializing a manifest."""
+    snapshot = snapshot.expanduser().resolve()
+    root = data_root.expanduser().resolve(strict=True)
+    if not root.is_dir():
+        raise BackupProofError("object root must be a directory")
+    check_frozen_catalog(snapshot, expected_sha256)
     connection = sqlite3.connect(f"{snapshot.as_uri()}?mode=ro&immutable=1", uri=True)
     connection.row_factory = sqlite3.Row
     try:
