@@ -152,7 +152,7 @@ def _normalized_provider_models(payload: Mapping[str, Any] | None) -> Mapping[st
             label = _clean_text(raw_default.get("label"), 120)
             upstream = _clean_text(raw_default.get("upstream_provider"), 64)
             effort = _clean_text(raw_default.get("effort"), 32)
-            if model or label or effort:
+            if model or label or effort or upstream:
                 default = {
                     "model": model,
                     "label": label,

@@ -1345,7 +1345,8 @@ async def _session_workspace_stream(
                 break
 
             consumed_preview_payload = _workspace_transcript_preview_from_payload(consumed_payload)
-            if previous_sig is not None and current_sig == previous_sig:
+            is_config_wake = isinstance(consumed_payload, dict) and consumed_payload.get("source") == "session_config"
+            if previous_sig is not None and current_sig == previous_sig and not is_config_wake:
                 if consumed_preview_payload is not None:
                     now = datetime.now(timezone.utc)
                     yield {

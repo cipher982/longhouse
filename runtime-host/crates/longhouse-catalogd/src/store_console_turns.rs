@@ -928,13 +928,19 @@ impl CatalogWriteStore {
                         }
                     }
                 }
+            } else if let Some(e) = turn_effort.as_deref() {
+                if effective_pconf.get("effort").and_then(Value::as_str) != Some(e) {
+                    effective_pconf.insert("effort".to_string(), Value::String(e.to_string()));
+                    config_changed = true;
+                }
             }
             let effective_pconf_json: Option<String> = if effective_pconf.is_empty() {
                 None
             } else {
                 Some(serde_json::to_string(&Value::Object(effective_pconf)).unwrap_or_default())
             };
-            if config_changed || has_model_key || has_effort_key {
+            let enqueue_is_newest = config_updated_at.map(|dt| created_at >= dt).unwrap_or(true);
+            if enqueue_is_newest && (config_changed || has_model_key || has_effort_key) {
                 conn.execute(
                     "UPDATE live_session_threads \
                      SET provider_config_json = ?1, config_updated_at = ?2, updated_at = ?2 \
@@ -1266,17 +1272,17 @@ impl CatalogWriteStore {
         let now_ts = format_sqlite_naive_utc(updated_at);
 
         self.with_write_tx(|conn| {
-            let sess_row: Option<(Option<String>, Option<String>, String)> = conn
+            let sess_row: Option<(Option<String>, Option<String>, Option<String>, String)> = conn
                 .query_row(
-                    "SELECT primary_thread_id, closed_at, provider \
+                    "SELECT primary_thread_id, closed_at, origin_kind, provider \
                      FROM live_session_catalog WHERE session_id = ?1 LIMIT 1",
                     [session_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()
                 .map_err(StoreError::from)?;
-            let Some((Some(thread_id), closed_at, provider)) =
-                sess_row.filter(|(th, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
+            let Some((Some(thread_id), closed_at, origin_kind, provider)) =
+                sess_row.filter(|(th, _, _, _)| th.as_deref().map(|s| !s.is_empty()).unwrap_or(false))
             else {
                 return Ok(json!({ "found": false }));
             };
@@ -1286,6 +1292,37 @@ impl CatalogWriteStore {
             }
             if closed_at.is_some() {
                 return Ok(json!({ "found": true, "unavailable": "session_closed" }));
+            }
+
+            let is_console_origin = origin_kind
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("console");
+            if !is_console_origin {
+                let latest_origin: Option<Option<String>> = conn
+                    .query_row(
+                        "SELECT launch_origin FROM live_session_runs \
+                         WHERE thread_id = ?1 \
+                         ORDER BY started_at DESC, (ended_at IS NULL) DESC, ended_at DESC, id DESC \
+                         LIMIT 1",
+                        [&thread_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(StoreError::from)?;
+                let is_managed = latest_origin
+                    .flatten()
+                    .map(|o| {
+                        matches!(
+                            o.as_str(),
+                            "longhouse_spawned" | "longhouse_continued" | "console_turn"
+                        )
+                    })
+                    .unwrap_or(false);
+                if !is_managed {
+                    return Ok(json!({ "found": true, "unavailable": "not_console_session" }));
+                }
             }
 
             let requested_effort = if has_effort_key {
@@ -1310,7 +1347,7 @@ impl CatalogWriteStore {
                 .optional()
                 .map_err(StoreError::from)?;
             let Some((pconf_raw, config_updated_at_raw)) = thr_row else {
-                return Ok(json!({ "found": false }));
+                return Ok(json!({ "found": true, "unavailable": "execution_target_missing" }));
             };
 
             let mut pconf: Map<String, Value> = pconf_raw
@@ -1318,6 +1355,29 @@ impl CatalogWriteStore {
                 .and_then(|s| serde_json::from_str::<Value>(s).ok())
                 .and_then(|v| v.as_object().cloned())
                 .unwrap_or_default();
+
+            // Monotonic guard: an earlier-sampled PATCH arriving after a newer
+            // enqueue or PATCH must not overwrite the newer config or roll
+            // config_updated_at backwards.
+            if let Some(existing_dt) = config_updated_at_raw.as_deref().and_then(parse_sqlite_utc) {
+                if updated_at < existing_dt {
+                    let selected_model = pconf
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let selected_effort = pconf
+                        .get("effort")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let commit_seq = Self::current_commit_seq(conn)?;
+                    return Ok(json!({
+                        "found": true,
+                        "selected_model": selected_model,
+                        "selected_effort": selected_effort,
+                        "commit_seq": commit_seq.to_string(),
+                    }));
+                }
+            }
 
             // If this is a legacy thread whose config_updated_at was never stamped,
             // carry forward its latest turn's model/effort for whichever field the

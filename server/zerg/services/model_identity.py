@@ -19,11 +19,20 @@ from typing import Mapping
 def _load_model_capabilities() -> dict[str, Any]:
     """Load the canonical harness capabilities contract from config/model-capabilities.json."""
     here = Path(__file__).resolve()
-    for parent in here.parents:
-        candidate = parent / "config" / "model-capabilities.json"
+    candidates: list[Path] = [
+        here.parents[1] / "_config" / "model-capabilities.json",
+        Path("/config/model-capabilities.json"),
+        *(parent / "config" / "model-capabilities.json" for parent in here.parents),
+    ]
+    for candidate in candidates:
         if candidate.is_file():
-            return json.loads(candidate.read_text(encoding="utf-8"))
-    # Fallback when packaged without the repo-root config/ directory.
+            try:
+                loaded = json.loads(candidate.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("harnesses"), dict):
+                    return loaded
+            except (OSError, ValueError):
+                continue
+    # Fallback when packaged without the config file.
     return {
         "version": 1,
         "canonical_effort_order": ["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto"],

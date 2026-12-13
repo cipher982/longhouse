@@ -366,6 +366,7 @@ struct MachinesTests {
         #expect(ompChip.title == "global.openai.gpt-6.2-sol")
         #expect(ompChip.route == "bedrock")
         #expect(ompChip.effort == "xhigh")
+        #expect(ompChip.pinnedEffort == "xhigh")
         #expect(ompChip.efforts == ["low", "medium", "high", "xhigh"])
         #expect(ompChip.isVariantEffort == false)
         #expect(ompChip.isUnlisted == false)
@@ -381,6 +382,7 @@ struct MachinesTests {
         #expect(bareOmpChip.title == "global.openai.gpt-6.2-sol")
         #expect(bareOmpChip.route == "bedrock")
         #expect(bareOmpChip.effort == "high")
+        #expect(bareOmpChip.pinnedEffort == nil)
         #expect(bareOmpChip.isUnlisted == false)
 
         // Antigravity variant-encoded model is matched (never flagged unlisted) and resolves effort from variant wire id.
@@ -397,6 +399,7 @@ struct MachinesTests {
         )
         #expect(agyChip.title == "gemini-4-neon")
         #expect(agyChip.effort == "xhigh")
+        #expect(agyChip.pinnedEffort == "xhigh")
         #expect(agyChip.efforts == ["low", "medium", "high", "xhigh"])
         #expect(agyChip.isVariantEffort == true)
         #expect(agyChip.isUnlisted == false)
@@ -405,6 +408,7 @@ struct MachinesTests {
         let agyDefaultChip = ModelChipDisplay.resolve(model: nil, effort: nil, choices: agy, noModelTitle: "Default")
         #expect(agyDefaultChip.title == "Gemini 4 Neon")
         #expect(agyDefaultChip.effort == "high")
+        #expect(agyDefaultChip.pinnedEffort == nil)
         #expect(agyDefaultChip.efforts == ["low", "medium", "high", "xhigh"])
 
         // Tapping Default on Antigravity must NEVER emit an orthogonal effort (server rejects with 400).

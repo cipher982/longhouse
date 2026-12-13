@@ -372,7 +372,11 @@ struct SessionView: View {
             }
         }
         if !composerEffortWasChosen {
-            let rawEffort = detail.selectedEffort ?? detail.usageLatest?.effort ?? ""
+            // On Console sessions, detail.selectedEffort is authoritative (nil means
+            // CLI default); falling back to usageLatest.effort would undo a Default reset.
+            let rawEffort = detail.sendsViaConsole
+                ? (detail.selectedEffort ?? "")
+                : (detail.selectedEffort ?? detail.usageLatest?.effort ?? "")
             let cleanedEffort = rawEffort.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let selectedEffort = cleanedEffort.isEmpty ? nil : cleanedEffort
             if composerEffort != selectedEffort {

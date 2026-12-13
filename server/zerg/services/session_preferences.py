@@ -60,7 +60,7 @@ async def update_session_config(
     result = await catalogd.call(
         "session.console.config.update.v2",
         {"config": payload},
-        timeout_seconds=1.0,
+        timeout_seconds=3.0,
     )
     if result.get("found") is not True:
         return SessionConfigUpdateResult(found=False)

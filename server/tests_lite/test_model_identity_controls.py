@@ -14,6 +14,7 @@ from tests_lite.live_catalog_harness import RustCatalogDaemon
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.schema import create_catalog_engine
 from zerg.catalogd.schema import initialize_catalog_schema
+from zerg.models.live_store import LiveSession
 from zerg.models.live_store import LiveSessionCatalog
 from zerg.models.live_store import LiveSessionRun
 from zerg.models.live_store import LiveSessionThread
@@ -600,7 +601,7 @@ def test_model_capabilities_contract_in_sync_across_python_web_rust():
     fn_match = re.search(r"fn validate_console_effort.*?^\}", rs_turns, re.DOTALL | re.MULTILINE)
     assert fn_match is not None
     for prov, raw_arr in re.findall(r'"(\w+)"\s*=>\s*Some\(&(\[[^\]]+\])\)', fn_match.group(0)):
-        assert json.loads(raw_arr) == harnesses[prov]["efforts"]
+        assert re.findall(r'"([^"]+)"', raw_arr) == harnesses[prov]["efforts"]
 
     # Rust engine provider_models effort constants match contract
     rs_engine = (repo_root / "engine" / "src" / "provider_models.rs").read_text(encoding="utf-8")
@@ -729,9 +730,49 @@ async def test_catalogd_queued_turn_effort_isolation_and_config_update(tmp_path:
     thread_id = str(uuid4())
     agy_session_id = str(uuid4())
     agy_thread_id = str(uuid4())
+    unmanaged_id = str(uuid4())
+    unmanaged_thread_id = str(uuid4())
     try:
         with Session(seed_engine) as db:
             db.add(LiveUser(id=1, email="owner@example.com", role="USER", is_active=True, created_at=now))
+            db.add(
+                LiveSession(
+                    session_id=unmanaged_id,
+                    owner_id="1",
+                    provider="claude",
+                    device_id="workbench",
+                    state="idle",
+                    started_at=now,
+                    last_seen_at=now,
+                    updated_at=now,
+                )
+            )
+            db.add(
+                LiveSessionCatalog(
+                    session_id=unmanaged_id,
+                    provider="claude",
+                    environment="production",
+                    device_id="workbench",
+                    cwd="/tmp/repo",
+                    started_at=now,
+                    last_activity_at=now,
+                    primary_thread_id=unmanaged_thread_id,
+                    origin_kind="shadow",
+                )
+            )
+            db.add(
+                LiveSessionThread(
+                    id=unmanaged_thread_id,
+                    session_id=unmanaged_id,
+                    provider="claude",
+                    device_id="workbench",
+                    cwd="/tmp/repo",
+                    origin_kind="shadow",
+                    is_primary=1,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
             db.commit()
     finally:
         seed_engine.dispose()
@@ -901,6 +942,38 @@ async def test_catalogd_queued_turn_effort_isolation_and_config_update(tmp_path:
             },
         )
         assert bad_agy.get("invalid_effort")
+
+        # 4. Stale earlier-timestamped config update does not overwrite newer state (monotonic config_updated_at).
+        stale_cfg = await client.call(
+            "session.console.config.update.v2",
+            {
+                "config": {
+                    "session_id": session_id,
+                    "owner_id": 1,
+                    "model": "stale-model",
+                    "effort": "low",
+                    "updated_at": (now + timedelta(seconds=5)).isoformat(),
+                }
+            },
+        )
+        assert stale_cfg["found"] is True
+        assert stale_cfg["selected_model"] is None
+        assert stale_cfg["selected_effort"] is None
+
+        # 5. Non-console / unmanaged session rejects config updates with not_console_session.
+        unmanaged_cfg = await client.call(
+            "session.console.config.update.v2",
+            {
+                "config": {
+                    "session_id": unmanaged_id,
+                    "owner_id": 1,
+                    "model": "opus",
+                    "updated_at": (now + timedelta(seconds=8)).isoformat(),
+                }
+            },
+        )
+        assert unmanaged_cfg["found"] is True
+        assert unmanaged_cfg.get("unavailable") == "not_console_session"
     finally:
         await client.close()
         await daemon.close()

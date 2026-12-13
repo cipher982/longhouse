@@ -17,11 +17,12 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  fetchMachineModels,
   updateSessionConfig,
   type AgentSession,
   type SessionConfigUpdate,
   type SessionContinuationTarget,
-} from "@/shared/api/agents";
+} from "@/shared/api/index";
 import type {
   ManagedLaunchSuggestion,
   TimelineItem,
@@ -196,10 +197,14 @@ export function SessionChat({
     sessionId: session.id,
     explicit: false,
   });
-  const initialSessionEffort =
-    session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null;
+  // On Console sessions, selected_effort is authoritative (null means CLI default).
+  // Falling back to usage_latest.effort there would undo an explicit "Default" reset.
+  const sessionConfiguredEffort =
+    session.session_state.mode === "console"
+      ? (session.selected_effort?.trim() || null)
+      : (session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null);
   const [selectedEffort, setSelectedEffort] = useState<string | null>(
-    () => initialSessionEffort,
+    () => sessionConfiguredEffort,
   );
   const [selectedEffortExplicit, setSelectedEffortExplicit] = useState(false);
   const selectedEffortChoiceRef = useRef({
@@ -315,11 +320,9 @@ export function SessionChat({
     setSelectedModel(session.selected_model?.trim() ?? "");
     selectedEffortChoiceRef.current = { sessionId: session.id, explicit: false };
     setSelectedEffortExplicit(false);
-    setSelectedEffort(
-      session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null,
-    );
+    setSelectedEffort(sessionConfiguredEffort);
     setContinuationModelResetToMachine(null);
-  }, [session.id, session.selected_model, session.selected_effort, session.usage_latest?.effort]);
+  }, [session.id, session.selected_model, sessionConfiguredEffort]);
   const clearModelForContinuation = useCallback(
     (targetMachineName: string) => {
       const hadModel = selectedModel.trim() !== "";
@@ -363,11 +366,9 @@ export function SessionChat({
       setSelectedEffortExplicit(false);
     }
     if (!selectedEffortChoiceRef.current.explicit) {
-      setSelectedEffort(
-        session.selected_effort?.trim() || session.usage_latest?.effort?.trim() || null,
-      );
+      setSelectedEffort(sessionConfiguredEffort);
     }
-  }, [session.id, session.selected_effort, session.usage_latest?.effort]);
+  }, [session.id, sessionConfiguredEffort]);
 
   const {
     selectedTargetDeviceId,
@@ -404,6 +405,16 @@ export function SessionChat({
     onContinued,
   });
 
+  useEffect(() => {
+    if (!machinePopoverOpen || otherAvailableTargets.length === 0) return;
+    for (const target of otherAvailableTargets) {
+      void queryClient.prefetchQuery({
+        queryKey: ["machine-models", target.device_id],
+        queryFn: () => fetchMachineModels(target.device_id),
+        staleTime: 60_000,
+      });
+    }
+  }, [machinePopoverOpen, otherAvailableTargets, queryClient]);
   const isOriginComposerDisabled = Boolean(composerDisabledReason);
   const isComposerDisabled = isRelocatedTarget ? false : isOriginComposerDisabled;
   const attachImagesEnabled =

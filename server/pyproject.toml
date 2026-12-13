@@ -137,6 +137,7 @@ exclude = [
 # Bundle the shared model routing config so source/wheel installs can start
 # without requiring a sibling monorepo checkout.
 "../config/models.json" = "zerg/_config/models.json"
+"../config/model-capabilities.json" = "zerg/_config/model-capabilities.json"
 "../config/tool-tiers.json" = "zerg/_config/tool-tiers.json"
 "../config/speed-slos.toml" = "zerg/_config/speed-slos.toml"
 # The Antigravity hook body; `longhouse-server onboard` installs it and the
@@ -158,6 +159,7 @@ exclude = [
 "../desktop/LonghouseMenuBarHarness/Sources" = "zerg/_desktop/LonghouseMenuBarHarness/Sources"
 "../desktop/LonghouseMenuBarHarness/Fixtures" = "zerg/_desktop/LonghouseMenuBarHarness/Fixtures"
 "../config/models.json" = "zerg/_config/models.json"
+"../config/model-capabilities.json" = "zerg/_config/model-capabilities.json"
 "../config/tool-tiers.json" = "zerg/_config/tool-tiers.json"
 "../config/speed-slos.toml" = "zerg/_config/speed-slos.toml"
 

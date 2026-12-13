@@ -11,7 +11,7 @@ async function enrollMachine(
   const response = await request.post("/api/devices/tokens", {
     data: { device_id: deviceId },
   });
-  expect(response.ok(), await response.text()).toBe(true);
+  expect(response.ok(), `device enrollment failed (${response.status()})`).toBe(true);
   const body = await response.json();
   return body.token;
 }
@@ -30,11 +30,16 @@ async function connectCatalogMachine(
       () => reject(new Error("machine control websocket timed out")),
       5_000,
     );
-    socket.once("error", (error) => {
-      clearTimeout(timeout);
-      reject(error);
+    let settled = false;
+    socket.on("error", (error) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timeout);
+        reject(error);
+      }
     });
     socket.once("open", () => {
+      settled = true;
       clearTimeout(timeout);
       socket.send(
         JSON.stringify({
@@ -135,8 +140,9 @@ test.describe("Model, route, and reasoning controls", () => {
     await resetDatabase(request);
   });
 
-  test("split capsule, popover mutual exclusion, route tabs, effort reset, and reload persistence", async ({
+  test("split capsule, popover mutual exclusion, route tabs, live SSE sync, effort reset, and reload persistence", async ({
     page,
+    context,
     request,
     backendUrl,
     workerId,
@@ -149,6 +155,7 @@ test.describe("Model, route, and reasoning controls", () => {
       deviceId,
       token,
     );
+    const tab2 = await context.newPage();
 
     try {
       await expect
@@ -181,6 +188,13 @@ test.describe("Model, route, and reasoning controls", () => {
       await expect(modelChip.locator("summary")).toContainText("gemini-4-hydrogen");
       await expect(effortChip.locator("summary")).toContainText("xhigh");
 
+      // Open a second tab on the same session to verify live SSE fan-out on PATCH /config.
+      await tab2.goto(`/timeline/${agy.session_id}`);
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
+        "gemini-4-hydrogen",
+      );
+      await expect(tab2.getByTestId("session-effort").locator("summary")).toContainText("xhigh");
+
       // Popover mutual exclusion: opening Model then Effort closes Model.
       await modelChip.locator("summary").click();
       await expect(modelChip).toHaveAttribute("open", "");
@@ -188,7 +202,8 @@ test.describe("Model, route, and reasoning controls", () => {
       await expect(effortChip).toHaveAttribute("open", "");
       await expect(modelChip).not.toHaveAttribute("open", "");
 
-      // Switch to gemini-4-neon -> medium via inline effort pill; verify PATCH /config persists across reload.
+      // Switch to gemini-4-neon -> medium via inline effort pill; verify PATCH /config
+      // fans out live to Tab 2 over SSE and persists across reload.
       await modelChip.locator("summary").click();
       const neonRow = modelChip.locator(".model-chip__option", {
         hasText: "gemini-4-neon",
@@ -204,6 +219,10 @@ test.describe("Model, route, and reasoning controls", () => {
       await patchPromise;
       await expect(modelChip.locator("summary")).toContainText("gemini-4-neon");
       await expect(effortChip.locator("summary")).toContainText("medium");
+      await expect(tab2.getByTestId("session-model-select").locator("summary")).toContainText(
+        "gemini-4-neon",
+      );
+      await expect(tab2.getByTestId("session-effort").locator("summary")).toContainText("medium");
 
       await page.reload();
       await expect(
@@ -311,6 +330,7 @@ test.describe("Model, route, and reasoning controls", () => {
         page.getByTestId("session-effort").locator("summary"),
       ).toContainText("default");
     } finally {
+      await tab2.close();
       await machine.close();
     }
   });

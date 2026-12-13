@@ -1112,15 +1112,6 @@ pub(crate) fn assemble_session_facts(
             "SELECT id, session_id, provider, device_id, cwd, provider_config_json, \
                     parent_thread_id, parent_session_id, parent_event_id, branch_kind, \
                     origin_kind, hidden_from_default_timeline, is_primary, created_at, updated_at, \
-                    (SELECT ct.model FROM live_console_turns ct \
-                     WHERE ct.thread_id = live_session_threads.id \
-                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_model, \
-                    (SELECT ct.effort FROM live_console_turns ct \
-                     WHERE ct.thread_id = live_session_threads.id \
-                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_effort, \
-                    (SELECT ct.created_at FROM live_console_turns ct \
-                     WHERE ct.thread_id = live_session_threads.id \
-                     ORDER BY ct.created_at DESC, ct.id DESC LIMIT 1) AS latest_turn_created_at, \
                     config_updated_at \
              FROM live_session_threads WHERE session_id IN ({ph}) \
              ORDER BY created_at ASC, id ASC"
@@ -1147,10 +1138,10 @@ pub(crate) fn assemble_session_facts(
                         "is_primary": row_i64_or(r, 12, 0)?,
                         "created_at": encode_opt_dt(row_opt_str(r, 13)?.as_deref()),
                         "updated_at": encode_opt_dt(row_opt_str(r, 14)?.as_deref()),
-                        "latest_turn_model": row_opt_str(r, 15)?,
-                        "latest_turn_effort": row_opt_str(r, 16)?,
-                        "latest_turn_created_at": encode_opt_dt(row_opt_str(r, 17)?.as_deref()),
-                        "config_updated_at": encode_opt_dt(row_opt_str(r, 18)?.as_deref()),
+                        "latest_turn_model": Value::Null,
+                        "latest_turn_effort": Value::Null,
+                        "latest_turn_created_at": Value::Null,
+                        "config_updated_at": encode_opt_dt(row_opt_str(r, 15)?.as_deref()),
                     }),
                 ))
             })
@@ -1161,6 +1152,7 @@ pub(crate) fn assemble_session_facts(
         }
     }
     let mut primary_by_sid: HashMap<String, Value> = HashMap::new();
+    let mut primary_tids: Vec<String> = Vec::new();
     for (sid, rows) in threads_by_sid {
         let req_ptid = catalogs
             .get(&sid)
@@ -1172,7 +1164,57 @@ pub(crate) fn assemble_session_facts(
             .or_else(|| rows.first())
             .cloned();
         if let Some(c) = chosen {
+            if let Some(tid) = c.get("id").and_then(Value::as_str) {
+                primary_tids.push(tid.to_string());
+            }
             primary_by_sid.insert(sid, c);
+        }
+    }
+    if !primary_tids.is_empty() {
+        // Single batch lookup for the newest Console turn per primary thread
+        // (avoids 3 correlated subqueries per thread row).
+        let mut latest_by_tid: HashMap<String, (Option<String>, Option<String>, Option<String>)> =
+            HashMap::new();
+        for chunk in primary_tids.chunks(500) {
+            let ph = in_placeholders(1, chunk.len());
+            let sql = format!(
+                "SELECT thread_id, model, effort, created_at \
+                 FROM live_console_turns \
+                 WHERE thread_id IN ({ph}) \
+                 ORDER BY thread_id ASC, created_at DESC, id DESC"
+            );
+            let mut stmt = conn.prepare(&sql).map_err(StoreError::from)?;
+            let rows = stmt
+                .query_map(params_from_iter(chunk.iter()), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        row_opt_str(r, 1)?,
+                        row_opt_str(r, 2)?,
+                        row_opt_str(r, 3)?,
+                    ))
+                })
+                .map_err(StoreError::from)?;
+            for r in rows {
+                let (tid, model, effort, created_at) = r.map_err(StoreError::from)?;
+                latest_by_tid
+                    .entry(tid)
+                    .or_insert((model, effort, created_at));
+            }
+        }
+        for val in primary_by_sid.values_mut() {
+            let tid_opt = val.get("id").and_then(Value::as_str).map(str::to_string);
+            if let Some(tid) = tid_opt {
+                if let Some((model, effort, created_at)) = latest_by_tid.get(&tid) {
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("latest_turn_model".to_string(), json!(model));
+                        obj.insert("latest_turn_effort".to_string(), json!(effort));
+                        obj.insert(
+                            "latest_turn_created_at".to_string(),
+                            encode_opt_dt(created_at.as_deref()),
+                        );
+                    }
+                }
+            }
         }
     }
 

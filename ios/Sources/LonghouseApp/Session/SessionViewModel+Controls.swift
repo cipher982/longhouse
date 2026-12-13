@@ -261,7 +261,7 @@ extension SessionViewModel {
                 includeEffort: includeEffort,
                 effort: effort
             )
-            if var updated = detail {
+            if var updated = detail, updated.id == sessionId {
                 updated.selectedModel = saved.selectedModel
                 updated.selectedEffort = saved.selectedEffort
                 detail = updated

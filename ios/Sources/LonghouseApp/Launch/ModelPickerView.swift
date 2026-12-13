@@ -119,6 +119,7 @@ struct ModelChipDisplay: Equatable {
     let title: String
     let route: String?
     let effort: String?
+    let pinnedEffort: String?
     let efforts: [String]
     let isVariantEffort: Bool
     let isUnlisted: Bool
@@ -127,6 +128,7 @@ struct ModelChipDisplay: Equatable {
         title: String,
         route: String? = nil,
         effort: String? = nil,
+        pinnedEffort: String? = nil,
         efforts: [String] = [],
         isVariantEffort: Bool = false,
         isUnlisted: Bool
@@ -134,6 +136,7 @@ struct ModelChipDisplay: Equatable {
         self.title = title
         self.route = route
         self.effort = effort
+        self.pinnedEffort = pinnedEffort
         self.efforts = efforts
         self.isVariantEffort = isVariantEffort
         self.isUnlisted = isUnlisted
@@ -146,8 +149,10 @@ struct ModelChipDisplay: Equatable {
         noModelTitle: String
     ) -> ModelChipDisplay {
         let value = model?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let rawPinned = effort?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let pinnedEffort = rawPinned.isEmpty ? nil : rawPinned
         let efforts = ModelEffortStyle.availableEfforts(for: value.isEmpty ? nil : value, in: choices)
-        let resolvedEffort = choices.resolvedEffort(for: value.isEmpty ? nil : value, explicitEffort: effort)
+        let resolvedEffort = choices.resolvedEffort(for: value.isEmpty ? nil : value, explicitEffort: pinnedEffort)
 
         guard !value.isEmpty else {
             let defaultRow = ModelEffortStyle.defaultMatchingRow(in: choices)
@@ -158,6 +163,7 @@ struct ModelChipDisplay: Equatable {
                 title: defaultTitle,
                 route: defaultRoute,
                 effort: resolvedEffort ?? defaultRow?.defaultEffort,
+                pinnedEffort: pinnedEffort,
                 efforts: efforts,
                 isVariantEffort: isVariant,
                 isUnlisted: false
@@ -169,6 +175,7 @@ struct ModelChipDisplay: Equatable {
                 title: row.label,
                 route: row.upstreamProvider,
                 effort: resolvedEffort,
+                pinnedEffort: pinnedEffort,
                 efforts: efforts,
                 isVariantEffort: isVariant,
                 isUnlisted: false
@@ -179,6 +186,7 @@ struct ModelChipDisplay: Equatable {
             title: value,
             route: nil,
             effort: resolvedEffort,
+            pinnedEffort: pinnedEffort,
             efforts: efforts,
             isVariantEffort: false,
             isUnlisted: !choices.models.isEmpty
@@ -875,7 +883,7 @@ struct ModelChip: View {
                         Button {
                             onEffortSelect(nil)
                         } label: {
-                            if display.effort == nil {
+                            if display.pinnedEffort == nil || display.effort == nil {
                                 Label("Default", systemImage: "checkmark")
                             } else {
                                 Text("Default")
@@ -884,7 +892,9 @@ struct ModelChip: View {
                         Divider()
                     }
                     ForEach(display.efforts, id: \.self) { level in
-                        let isSelected = display.effort == level
+                        let isSelected = display.isVariantEffort
+                            ? (display.effort == level)
+                            : (display.pinnedEffort != nil && display.effort == level)
                         Button {
                             onEffortSelect(level)
                         } label: {

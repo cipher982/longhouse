@@ -2666,6 +2666,21 @@ struct SessionModelsTests {
         let newRun = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-b"))
         #expect(newRun.preservingOptionalEnrichment(from: previous).stateFacts.delegation == nil)
     }
+
+    @Test
+    func preservingOptionalEnrichmentDoesNotResurrectClearedSelectedModelOrEffort() throws {
+        var previous = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-a"))
+        previous.selectedModel = "opus"
+        previous.selectedEffort = "xhigh"
+
+        let cleared = try makeDetail(facts: makeSessionStateFacts(activity: "quiescent", runId: "run-a"))
+        #expect(cleared.selectedModel == nil)
+        #expect(cleared.selectedEffort == nil)
+
+        let merged = cleared.preservingOptionalEnrichment(from: previous)
+        #expect(merged.selectedModel == nil)
+        #expect(merged.selectedEffort == nil)
+    }
 }
 
 struct BranchAvailabilityTests {

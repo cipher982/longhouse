@@ -192,8 +192,10 @@ type Fingerprint = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 /// Last result per provider, keyed by its input files' mtime and size: the
 /// capabilities refresh runs every minute, and the OpenCode and Codex caches
 /// are megabytes of JSON that rarely change.
-static MEMO: Mutex<Option<HashMap<(&'static str, Vec<PathBuf>), (Fingerprint, ProviderModels)>>> =
-    Mutex::new(None);
+/// Last result per provider, keyed by its input files' paths, mtime, and size:
+/// the capabilities refresh runs every minute, and the OpenCode and Codex caches
+/// are megabytes of JSON that rarely change. Bounded to `READERS.len()` entries.
+static MEMO: Mutex<Option<HashMap<&'static str, (Fingerprint, ProviderModels)>>> = Mutex::new(None);
 
 fn fingerprint(paths: &[PathBuf]) -> Fingerprint {
     paths
@@ -215,12 +217,11 @@ pub fn snapshot(roots: &Roots) -> Value {
     for reader in READERS {
         let paths = (reader.inputs)(roots);
         let print = fingerprint(&paths);
-        let key = (reader.provider, paths);
-        let models = match memo.get(&key) {
+        let models = match memo.get(reader.provider) {
             Some((seen, models)) if *seen == print => models.clone(),
             _ => {
                 let models = (reader.read)(roots);
-                memo.insert(key, (print, models.clone()));
+                memo.insert(reader.provider, (print, models.clone()));
                 models
             }
         };
@@ -349,11 +350,9 @@ fn codex_row_efforts(row: &Value) -> Option<Vec<String>> {
 fn codex_upstream_route(toml_text: &str) -> Option<String> {
     let provider_name = toml_top_level_string(toml_text, "model_provider")
         .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())?;
-    if provider_name == "openai" {
-        return None;
-    }
-    let section = format!("[model_providers.{provider_name}]");
+        .filter(|s| !s.is_empty());
+    let section_name = provider_name.as_deref().unwrap_or("openai");
+    let section = format!("[model_providers.{section_name}]");
     if let Some(base_url) = toml_section_string(toml_text, &section, "base_url") {
         let low = base_url.to_ascii_lowercase();
         if low.contains("openrouter.ai") {
@@ -366,7 +365,10 @@ fn codex_upstream_route(toml_text: &str) -> Option<String> {
             return Some("ollama".to_string());
         }
     }
-    Some(provider_name)
+    match provider_name.as_deref() {
+        None | Some("openai") => None,
+        Some(other) => Some(other.to_string()),
+    }
 }
 
 /// `models_cache.json` is the account's model list Codex fetches for its own

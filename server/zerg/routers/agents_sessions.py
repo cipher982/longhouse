@@ -1032,18 +1032,34 @@ async def patch_session_config(
 
     model_clean = body.model.strip() or None if isinstance(body.model, str) else None
     effort_clean = body.effort.strip().lower() or None if isinstance(body.effort, str) else None
-    result = await update_session_config(
-        session_id,
-        owner_id=owner_id,
-        has_model=has_model,
-        model=model_clean,
-        has_effort=has_effort,
-        effort=effort_clean,
-    )
+    try:
+        result = await update_session_config(
+            session_id,
+            owner_id=owner_id,
+            has_model=has_model,
+            model=model_clean,
+            has_effort=has_effort,
+            effort=effort_clean,
+        )
+    except (CatalogUnavailable, CatalogRemoteError, RuntimeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Live session catalog is temporarily unavailable",
+        ) from exc
     if not result.found:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
     if result.unavailable == "session_closed":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Session is closed")
+    if result.unavailable == "not_console_session":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session does not accept Console config overrides",
+        )
+    if result.unavailable == "execution_target_missing":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Session execution target is missing",
+        )
     if result.invalid_effort:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=result.invalid_effort)
 

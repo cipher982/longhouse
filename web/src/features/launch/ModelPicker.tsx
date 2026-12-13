@@ -611,7 +611,7 @@ export default function ModelPicker({
       {showEffortSegment ? (
         <details ref={effortDetailsRef} className="effort-chip" data-testid={effortTestId}>
           <summary
-            aria-haspopup="listbox"
+            aria-haspopup="menu"
             aria-label={`Reasoning effort: ${effortTriggerLabel}`}
             title={`Reasoning effort: ${effortTriggerLabel}`}
           >
@@ -630,8 +630,8 @@ export default function ModelPicker({
               {!(selectedRow?.effort_variants || (!selectedModel && defaultMatchingRow?.effort_variants)) ? (
                 <button
                   type="button"
-                  aria-pressed={!effort}
-                  className={`model-chip__option effort-chip__option${!effort ? " is-selected" : ""}`}
+                  aria-pressed={!effort || !activeEffort}
+                  className={`model-chip__option effort-chip__option${!effort || !activeEffort ? " is-selected" : ""}`}
                   onClick={() => handleEffortSelect(null)}
                 >
                   <EffortBars level={effectiveDefaultEffort ?? "medium"} />
@@ -640,7 +640,7 @@ export default function ModelPicker({
                     {effectiveDefaultEffort ? formatEffortLabel(effectiveDefaultEffort) : "CLI default"}
                   </span>
                   <span className="model-chip__option-mark" aria-hidden="true">
-                    {!effort ? <CheckIcon /> : null}
+                    {!effort || !activeEffort ? <CheckIcon /> : null}
                   </span>
                 </button>
               ) : null}
@@ -873,11 +873,21 @@ function useDismissOnOutsideOrEscape(detailsRef: RefObject<HTMLDetailsElement | 
         }
       }
     };
+    const onFocusOut = (event: FocusEvent) => {
+      const details = detailsRef.current;
+      if (!details?.open) return;
+      if (event.relatedTarget instanceof Node && !details.contains(event.relatedTarget)) {
+        details.open = false;
+      }
+    };
+    const detailsEl = detailsRef.current;
     document.addEventListener("pointerdown", close);
     document.addEventListener("keydown", close);
+    detailsEl?.addEventListener("focusout", onFocusOut);
     return () => {
       document.removeEventListener("pointerdown", close);
       document.removeEventListener("keydown", close);
+      detailsEl?.removeEventListener("focusout", onFocusOut);
     };
   }, [detailsRef]);
 }

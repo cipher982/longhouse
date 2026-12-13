@@ -442,10 +442,10 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 4px;
   width: 100%;
   min-height: 46px;
-  padding: 6px 8px 6px 10px;
+  padding: 0 6px 0 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
@@ -453,6 +453,11 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
+}
+
+.effort-chip__option {
+  gap: 10px;
+  padding: 6px 8px 6px 10px;
 }
 
 .model-chip__option.is-active {
@@ -475,8 +480,15 @@
   align-items: center;
   gap: 10px;
   width: 100%;
+  min-height: 46px;
   min-width: 0;
+  padding: 6px 6px 6px 10px;
   cursor: pointer;
+}
+
+.model-chip__option-body > .model-chip__inline-efforts {
+  padding: 0 6px 6px 10px;
+  margin-top: -2px;
 }
 
 .model-chip__option-copy {

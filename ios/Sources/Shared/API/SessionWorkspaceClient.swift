@@ -226,11 +226,7 @@ extension SessionWorkspaceClient {
         includeEffort: Bool,
         effort: String?
     ) async throws -> SessionConfigUpdateResponse {
-        SessionConfigUpdateResponse(
-            sessionId: id,
-            selectedModel: includeModel ? model : nil,
-            selectedEffort: includeEffort ? effort : nil
-        )
+        throw LonghouseAPIError.requestFailed
     }
 
     func postClientDiagnostics(_ payload: ClientDiagnosticsPayload) async {}

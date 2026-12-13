@@ -1226,17 +1226,17 @@ impl CatalogReadStore {
                     }
                 }
 
-                // Also include explicit models from live_console_turns. Parse
-                // timestamps in Rust rather than SQL MAX(created_at) so mixed
-                // ISO/naive string formats compare chronologically.
+                // Also include explicit models from live_console_turns (catalogd
+                // writes created_at in uniform naive UTC format).
                 let turn_ph: String = (0..owner_device_ids.len())
                     .map(|i| format!("?{}", i + 1))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let turn_sql = format!(
-                    "SELECT provider, model, created_at, device_id \
+                    "SELECT provider, model, MAX(created_at), device_id \
                      FROM live_console_turns \
-                     WHERE device_id IN ({turn_ph}) AND model IS NOT NULL"
+                     WHERE device_id IN ({turn_ph}) AND model IS NOT NULL \
+                     GROUP BY provider, model, device_id"
                 );
                 let mut tbinds: Vec<&dyn rusqlite::ToSql> =
                     Vec::with_capacity(owner_device_ids.len());

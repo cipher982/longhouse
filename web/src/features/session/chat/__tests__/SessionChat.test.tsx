@@ -6343,7 +6343,7 @@ describe("SessionChat composer status", () => {
     expect(sentPaths[0].path).toBe("/sessions/sess-ask-mode-relocate/continuations");
   });
 
-  it("persists mid-session model and effort changes via PATCH /config and syncs remote SSE updates", async () => {
+  it("persists mid-session model and effort changes via PATCH /config, updates on server props, and keeps Default cleared despite usage_latest", async () => {
     const configPatches: Array<{ path: string; body: Record<string, unknown> }> = [];
     requestMock.mockImplementation((path: string, init?: RequestInit) => {
       if (String(path).endsWith("/lock")) return Promise.resolve({ locked: false, fork_available: false });
@@ -6386,8 +6386,8 @@ describe("SessionChat composer status", () => {
         configPatches.push({ path: String(path), body: parsed });
         return Promise.resolve({
           session_id: "sess-config-sync",
-          selected_model: (parsed.model as string | null) ?? "opus",
-          selected_effort: (parsed.effort as string | null) ?? null,
+          selected_model: "model" in parsed ? (parsed.model as string | null) : "opus",
+          selected_effort: "effort" in parsed ? (parsed.effort as string | null) : null,
         });
       }
       return Promise.reject(new Error(`Unexpected request: ${path}`));
@@ -6400,6 +6400,11 @@ describe("SessionChat composer status", () => {
       provider: "claude",
       selected_model: "opus",
       selected_effort: "high",
+      usage_latest: {
+        model: "opus",
+        effort: "high",
+        context_tokens: 12000,
+      },
       session_state: makeSessionStateFacts({ access: "live_control", mode: "console" }),
     });
     const view = renderSessionChat({
@@ -6415,7 +6420,7 @@ describe("SessionChat composer status", () => {
     expect(configPatches[0].path).toBe("/timeline/sessions/sess-config-sync/config");
     expect(configPatches[0].body).toEqual({ effort: "low" });
 
-    // Once persisted, another device changing model+effort via SSE updates this tab cleanly.
+    // Once persisted, server-authoritative session props update this tab cleanly.
     view.rerender(
       <QueryClientProvider client={view.queryClient}>
         <SessionChat
@@ -6428,6 +6433,26 @@ describe("SessionChat composer status", () => {
     await waitFor(() => {
       expect(screen.getByTestId("session-model-select")).toHaveTextContent("sonnet");
       expect(screen.getByTestId("session-effort")).toHaveTextContent("xhigh");
+    });
+
+    // Clearing effort back to Default on a Console session must NOT snap back to usage_latest.effort ("high").
+    const refreshedEffortChip = screen.getByTestId("session-effort") as HTMLDetailsElement;
+    await user.click(refreshedEffortChip.querySelector("summary")!);
+    await user.click(within(refreshedEffortChip).getByRole("button", { name: /^Default/ }));
+    await waitFor(() => expect(configPatches).toHaveLength(2));
+    expect(configPatches[1].body).toEqual({ effort: null });
+
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <SessionChat
+          chatMode="managed_local"
+          session={{ ...baseSession, selected_model: "sonnet", selected_effort: null }}
+          onOutboxChange={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("session-effort").querySelector("summary")).toHaveTextContent("default");
     });
   });
 });

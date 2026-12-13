@@ -410,8 +410,9 @@ struct SessionDetail: Codable, Identifiable, Sendable {
         copy.recap = recap ?? previous.recap
         copy.checklist = checklist ?? previous.checklist
         copy.usageLatest = usageLatest ?? previous.usageLatest
-        copy.selectedModel = selectedModel ?? previous.selectedModel
-        copy.selectedEffort = selectedEffort ?? previous.selectedEffort
+        // selectedModel and selectedEffort are authoritative per response
+        // (explicit JSON null means cleared to CLI default), so never coalesce
+        // stale values from a prior snapshot.
         copy.permissionMode = permissionMode ?? previous.permissionMode
         copy.providerTitle = providerTitle ?? previous.providerTitle
         copy.worktree = worktree ?? previous.worktree
