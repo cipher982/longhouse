@@ -28,6 +28,32 @@ pub enum BackupError {
     Store(StoreError),
 }
 
+// Field order is part of the canonical object-set digest. Keep one sorted
+// inventory and serialize it directly to the hasher and the manifest file.
+#[derive(serde::Serialize)]
+struct BackupObject {
+    kind: &'static str,
+    path: String,
+    sha256: String,
+    size: i64,
+}
+
+#[derive(serde::Serialize)]
+struct RestoreManifest<'a> {
+    catalog: Value,
+    format: &'static str,
+    object_set_sha256: &'a str,
+    objects: &'a [BackupObject],
+    version: i64,
+}
+
+fn object_set_digest(objects: &[BackupObject]) -> Result<String, BackupError> {
+    let mut hasher = Sha256::new();
+    serde_json::to_writer(&mut hasher, objects)
+        .map_err(|e| BackupError::Proof(format!("hash object set: {e}")))?;
+    Ok(hex_lower(&hasher.finalize()))
+}
+
 fn sha256_file(path: &Path) -> Result<String, BackupError> {
     let mut file = File::open(path)
         .map_err(|e| BackupError::Proof(format!("failed to read {}: {e}", path.display())))?;
@@ -201,93 +227,64 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
         return Err(BackupError::Proof("catalog metadata is missing".into()));
     };
 
-    let mut objects: Vec<(String, String, String, i64)> = Vec::new();
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT object_path, object_hash, compressed_size \
+    let mut objects = Vec::new();
+    for (kind, sql) in [
+        (
+            "raw",
+            "SELECT object_path, object_hash, compressed_size \
                  FROM raw_objects AS raw \
                  WHERE raw.reclaimed_at IS NULL \
                    AND (raw.retired_at IS NULL OR NOT EXISTS ( \
                        SELECT 1 FROM session_tombstones AS t WHERE t.session_id = raw.session_id \
-                   )) \
-                 ORDER BY object_path, object_hash",
-            )
-            .map_err(|e| BackupError::Proof(e.to_string()))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(|e| BackupError::Proof(e.to_string()))?;
-        for r in rows {
-            let (p, h, sz) = r.map_err(|e| BackupError::Proof(e.to_string()))?;
-            objects.push(("raw".into(), p, h, sz));
-        }
-    }
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT object_path, object_hash, compressed_size \
-                 FROM render_objects WHERE retired_at IS NULL \
-                 ORDER BY object_path, object_hash",
-            )
-            .map_err(|e| BackupError::Proof(e.to_string()))?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(|e| BackupError::Proof(e.to_string()))?;
-        for r in rows {
-            let (p, h, sz) = r.map_err(|e| BackupError::Proof(e.to_string()))?;
-            objects.push(("render".into(), p, h, sz));
-        }
-    }
-    {
-        let mut stmt = conn
-            .prepare(
-                "SELECT DISTINCT media.object_path, media.media_hash, media.byte_size \
+                   ))",
+        ),
+        (
+            "render",
+            "SELECT object_path, object_hash, compressed_size \
+                 FROM render_objects WHERE retired_at IS NULL",
+        ),
+        (
+            "media",
+            "SELECT DISTINCT media.object_path, media.media_hash, media.byte_size \
                  FROM media_objects AS media \
                  JOIN session_media_refs AS ref ON ref.media_hash = media.media_hash \
                  WHERE ref.state = 'active' AND ref.retired_at IS NULL \
-                   AND media.state = 'present' AND media.deleted_at IS NULL \
-                 ORDER BY media.object_path, media.media_hash",
-            )
+                   AND media.state = 'present' AND media.deleted_at IS NULL",
+        ),
+    ] {
+        let mut stmt = conn
+            .prepare(sql)
             .map_err(|e| BackupError::Proof(e.to_string()))?;
         let rows = stmt
             .query_map([], |r| {
-                Ok((
-                    r.get::<_, Option<String>>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, Option<i64>>(2)?,
-                ))
+                Ok(BackupObject {
+                    kind,
+                    path: r.get(0)?,
+                    sha256: r.get(1)?,
+                    size: r.get(2)?,
+                })
             })
             .map_err(|e| BackupError::Proof(e.to_string()))?;
-        for r in rows {
-            let (p_opt, h, sz_opt) = r.map_err(|e| BackupError::Proof(e.to_string()))?;
-            let p = p_opt.unwrap_or_default();
-            let sz = sz_opt.unwrap_or(-1);
-            objects.push(("media".into(), p, h, sz));
+        for row in rows {
+            objects.push(row.map_err(|e| BackupError::Proof(e.to_string()))?);
         }
     }
     drop(conn);
-
-    objects.sort_by(|a, b| {
-        a.1.cmp(&b.1)
-            .then_with(|| a.0.cmp(&b.0))
-            .then_with(|| a.2.cmp(&b.2))
+    objects.sort_unstable_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.kind.cmp(b.kind))
+            .then_with(|| a.sha256.cmp(&b.sha256))
     });
 
     let mut indexes = BTreeMap::new();
-    let mut object_values: Vec<Value> = Vec::with_capacity(objects.len());
-    for (kind, rel_str, expected_hash, expected_size) in &objects {
+    for BackupObject {
+        kind,
+        path: rel_str,
+        sha256: expected_hash,
+        size: expected_size,
+    } in &objects
+    {
         if !is_lower_sha256(expected_hash) {
             return Err(BackupError::Proof(
                 "object sha256 is not lowercase SHA-256 hex".into(),
@@ -328,42 +325,28 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
                 )));
             }
         }
-        object_values.push(json!({
-            "kind": kind,
-            "path": rel_str,
-            "sha256": expected_hash,
-            "size": expected_size,
-        }));
     }
 
-    let object_set_json = canonical_json_compact(&Value::Array(object_values.clone()));
-    let mut set_hasher = Sha256::new();
-    set_hasher.update(object_set_json.as_bytes());
-    let object_set_sha256 = hex_lower(&set_hasher.finalize());
-
+    let object_set_sha256 = object_set_digest(&objects)?;
     let catalog_sha256 = sha256_file(snapshot)?;
     let catalog_size = fs::metadata(snapshot)
         .map_err(|e| BackupError::Proof(format!("stat snapshot: {e}")))?
         .len();
 
-    let manifest = sort_value_keys(&json!({
-        "format": "longhouse-restore",
-        "version": MANIFEST_VERSION,
-        "catalog": {
+    let manifest = RestoreManifest {
+        format: "longhouse-restore",
+        version: MANIFEST_VERSION,
+        catalog: sort_value_keys(&json!({
             "catalog_id": catalog_id,
             "schema_version": schema_version,
             "commit_seq": commit_seq.to_string(),
             "path": CATALOG_NAME,
             "sha256": catalog_sha256,
             "size": catalog_size,
-        },
-        "objects": object_values,
-        "object_set_sha256": object_set_sha256,
-    }));
-
-    let mut encoded = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| BackupError::Proof(format!("encode manifest: {e}")))?;
-    encoded.push('\n');
+        })),
+        objects: &objects,
+        object_set_sha256: &object_set_sha256,
+    };
 
     let tmp_path = output_dir.join(format!(".{MANIFEST_NAME}.tmp-{}", std::process::id()));
     let write_res = (|| -> Result<(), BackupError> {
@@ -374,8 +357,14 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
             .open(&tmp_path)
             .map_err(|e| BackupError::Proof(format!("create temp manifest: {e}")))?;
         use std::io::Write;
-        f.write_all(encoded.as_bytes())
+        let mut writer = std::io::BufWriter::new(&mut f);
+        serde_json::to_writer_pretty(&mut writer, &manifest)
+            .map_err(|e| BackupError::Proof(format!("encode manifest: {e}")))?;
+        writer
+            .write_all(b"\n")
+            .and_then(|_| writer.flush())
             .map_err(|e| BackupError::Proof(format!("write temp manifest: {e}")))?;
+        drop(writer);
         fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))
             .map_err(|e| BackupError::Proof(format!("chmod temp manifest: {e}")))?;
         f.sync_all()
@@ -1012,5 +1001,48 @@ impl CatalogWriteStore {
             "reset": true,
             "tables_cleared": cleared,
         }))
+    }
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+
+    #[test]
+    fn streamed_inventory_matches_v1_canonical_json() {
+        let objects = [
+            BackupObject {
+                kind: "media",
+                path: "media/a".into(),
+                sha256: "a".repeat(64),
+                size: 0,
+            },
+            BackupObject {
+                kind: "raw",
+                path: "raw/b".into(),
+                sha256: "b".repeat(64),
+                size: 123,
+            },
+        ];
+        for entries in [&objects[..0], &objects[..1], &objects[..]] {
+            let original = Value::Array(
+                entries
+                    .iter()
+                    .map(|o| {
+                        json!({
+                            "path": o.path, "kind": o.kind, "size": o.size, "sha256": o.sha256
+                        })
+                    })
+                    .collect(),
+            );
+            let expected = hex_lower(&Sha256::digest(
+                canonical_json_compact(&original).as_bytes(),
+            ));
+            assert_eq!(object_set_digest(entries).unwrap(), expected);
+            assert_eq!(
+                serde_json::to_vec_pretty(entries).unwrap(),
+                serde_json::to_vec_pretty(&sort_value_keys(&original)).unwrap()
+            );
+        }
     }
 }
