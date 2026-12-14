@@ -17,7 +17,6 @@ import socket
 import sqlite3
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 from collections.abc import Iterator
@@ -167,19 +166,6 @@ def run_catalogd(
     scratch = Path(tempfile.mkdtemp(prefix="lh-catalogd-", dir="/tmp"))
     handle = CatalogdHandle(database_path=database_path or scratch / "live.db", socket_path=scratch / "catalogd.sock")
     environment = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [str(server_root), os.environ.get("PYTHONPATH", "")]))}
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "zerg.catalogd",
-            "init-schema",
-            "--database",
-            str(handle.database_path),
-        ],
-        cwd=server_root,
-        env=environment,
-        check=True,
-    )
     catalogd_bin = _find_rust_catalogd_binary(server_root)
     log = (scratch / "catalogd.log").open("ab")
     process = subprocess.Popen(

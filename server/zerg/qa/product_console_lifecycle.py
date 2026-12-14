@@ -121,7 +121,7 @@ def _project(store: _CatalogRpcStore, session_id: str, *, registry: _ConsoleRegi
     primary_thread = facts.get("primary_thread")
     latest_run = facts.get("latest_run")
     latest_turn = facts.get("latest_console_turn")
-    runtime_row = facts.get("runtime") or {}
+    runtime_row = facts.get("runtime_state") or facts.get("runtime") or {}
     owner_id = int(facts.get("owner_id") or 1)
     device_id = str((primary_thread or catalog_row).get("device_id") or "").strip()
     provider = str(catalog_row.get("provider") or "").strip().lower()
@@ -160,7 +160,10 @@ def _project(store: _CatalogRpcStore, session_id: str, *, registry: _ConsoleRegi
     else:
         run_state = {"id": latest_run.get("id") or latest_run.get("run_id"), "lifecycle": "active"}
 
-    if runtime_phase in {"thinking", "executing", "running", "tool_calling"}:
+    if run_state is not None and run_state["lifecycle"] == "ended":
+        activity_state = "idle"
+        runtime_phase = "idle"
+    elif runtime_phase in {"thinking", "executing", "running", "tool_calling"}:
         activity_state = "thinking" if runtime_phase == "thinking" else "executing"
     elif turn_state in {"starting", "active"}:
         activity_state = "executing"
