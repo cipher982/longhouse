@@ -58,8 +58,36 @@ def _omit_duplicates(source: sqlite3.Connection, target: sqlite3.Connection, roo
     return count, saved
 
 
+def _omit_old_renders(db: sqlite3.Connection) -> int:
+    """On a private transfer copy only. Leave pending work and any generation
+    with missing source evidence intact. Never retire the selected generation.
+    """
+    db.execute("""
+        CREATE TEMP TABLE omitted_generations AS
+        SELECT g.generation_id
+          FROM render_generations g
+          JOIN sessions s ON s.session_id=g.session_id
+          JOIN render_generations active ON active.generation_id=s.current_render_generation
+              AND active.session_id=s.session_id AND active.state='current'
+         WHERE g.state='superseded' AND s.render_state='ready'
+           AND g.generation_id<>s.current_render_generation
+           AND NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id=s.session_id)
+           AND NOT EXISTS (
+               SELECT 1 FROM render_objects o
+               LEFT JOIN raw_objects r ON r.envelope_id=o.source_envelope_id
+                    AND r.session_id=s.session_id AND r.reclaimed_at IS NULL
+               WHERE o.generation_id=g.generation_id
+                 AND (o.session_id<>s.session_id OR r.envelope_id IS NULL)
+           )
+    """)
+    count = db.execute("DELETE FROM render_objects WHERE generation_id IN (SELECT generation_id FROM omitted_generations)").rowcount
+    db.execute("DELETE FROM render_generations WHERE generation_id IN (SELECT generation_id FROM omitted_generations)")
+    db.execute("DROP TABLE omitted_generations")
+    return count
+
+
 def prepare_transfer(*, snapshot: Path, data_root: Path, expected_sha256: str, output: Path) -> dict:
-    """Only the new catalog loses duplicate references. Run verify-staged after copying the listed objects."""
+    """Only the new catalog loses duplicates and superseded projections. Run verify-staged after copying the listed objects."""
     snapshot = snapshot.expanduser().resolve(strict=True)
     root = data_root.expanduser().resolve(strict=True)
     output = output.expanduser().absolute()
@@ -72,18 +100,19 @@ def prepare_transfer(*, snapshot: Path, data_root: Path, expected_sha256: str, o
         catalog.touch(mode=0o600, exist_ok=False)
         with closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro&immutable=1", uri=True)) as source:
             source.row_factory = sqlite3.Row
-            # Rebuild the private copy directly, avoiding a second full-size
-            # scratch catalog. Transfer starts with no in-flight rowid cursors.
+            # Compact only after pruning. Transfer starts with no in-flight rowid cursors.
             # Immutable connections report DELETE even for WAL snapshots.
             # SQLite stores the write/read format versions at offsets 18/19.
             with snapshot.open("rb") as handle:
                 wal = handle.read(20)[18:20] == b"\x02\x02"
-            source.execute("VACUUM INTO ?", (str(catalog),))
             with closing(sqlite3.connect(catalog)) as target:
+                source.backup(target)
                 target.row_factory = sqlite3.Row
                 target.execute("PRAGMA journal_mode=DELETE")
                 with target:
                     omitted, saved = _omit_duplicates(source, target, root)
+                    old_renders = _omit_old_renders(target)
+                target.execute("VACUUM")
                 if wal:
                     target.execute("PRAGMA journal_mode=WAL")
                 count = total = 0
@@ -103,6 +132,7 @@ def prepare_transfer(*, snapshot: Path, data_root: Path, expected_sha256: str, o
         "catalog_sha256": digest,
         "object_count": count,
         "object_bytes": total,
+        "superseded_renders_omitted": old_renders,
         "duplicates_omitted": omitted,
         "bytes_avoided": saved,
     }

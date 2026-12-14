@@ -76,3 +76,29 @@ def test_shared_media_nested_legacy_and_corrupt_layer(tmp_path):
         db.commit()
     with pytest.raises(ObjectStoreCorruptError):
         store.read_verified(**args)
+
+
+def test_transfer_requires_source_for_every_superseded_object():
+    from zerg.catalogd.transfer import _omit_old_renders
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+        CREATE TABLE sessions(session_id,current_render_generation,render_state);
+        CREATE TABLE session_tombstones(session_id);
+        CREATE TABLE render_generations(generation_id,session_id,state);
+        CREATE TABLE render_objects(generation_id,session_id,source_envelope_id);
+        CREATE TABLE raw_objects(envelope_id,session_id,reclaimed_at);
+        INSERT INTO sessions VALUES (1,'active','ready'),(2,'working','pending');
+        INSERT INTO render_generations VALUES
+         ('active',1,'current'),('old',1,'superseded'),('partial',1,'superseded'),
+         ('building',1,'pending'),('working',2,'current'),('only',2,'superseded');
+        INSERT INTO render_objects VALUES
+         ('active',1,'a'),('old',1,'a'),('partial',1,'a'),('partial',1,'b'),
+         ('building',1,'a'),('working',2,'c'),('only',2,'c');
+        INSERT INTO raw_objects VALUES ('a',1,NULL),('b',1,1),('c',2,NULL);
+        """)
+        assert _omit_old_renders(db) == 1
+        assert _omit_old_renders(db) == 0
+        assert db.execute("SELECT count(*) FROM render_objects").fetchone() == (6,)
+        assert db.execute("SELECT count(*) FROM render_generations WHERE generation_id='old'").fetchone() == (0,)
+        assert db.execute("SELECT count(*) FROM raw_objects").fetchone() == (3,)
