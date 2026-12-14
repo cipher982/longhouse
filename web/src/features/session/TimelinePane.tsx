@@ -84,6 +84,9 @@ interface TimelinePaneProps {
   liveness?: TimelineLiveness | null;
   topBanner?: ReactNode;
   subagents?: readonly SubagentChild[];
+  /** Remembers where the reader left this transcript (the session id), so
+   *  coming back opens there. Null for a transcript with no session to key. */
+  readingKey?: string | null;
 }
 
 const EMPTY_OUTBOX: OutboxEntry[] = [];
@@ -120,6 +123,7 @@ export const TimelinePane = memo(function TimelinePane({
   liveness = null,
   topBanner = null,
   subagents = [],
+  readingKey = null,
 }: TimelinePaneProps) {
   const [eventFilter, setEventFilter] = useState<EventFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -172,6 +176,7 @@ export const TimelinePane = memo(function TimelinePane({
     isScrolledAway,
     handleJumpToBottom,
   } = useTimelineScroll({
+    readingKey,
     items,
     loadedEntries,
     hasPreviousPage,

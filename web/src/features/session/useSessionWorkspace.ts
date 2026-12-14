@@ -77,7 +77,6 @@ const WAKE_ROWS_MAX_WAITING = 8;
 export const BASE_REFRESH_MIN_INTERVAL_MS = 1_000;
 const INITIAL_EVENTS_PAGE_SIZE = 200;
 const AUTO_SCROLL_MAX_ATTEMPTS = 12;
-const AUTO_SCROLL_EPSILON_PX = 1;
 /** Fallback polling interval when SSE stream is disconnected.
  *  Short so a broken stream still delivers updates within SLA ceiling. */
 const WORKSPACE_FALLBACK_REFRESH_MS =
@@ -1411,26 +1410,10 @@ export function useSessionWorkspace(
       attempts += 1;
 
       if (!selectedKey) {
-        const list = timelineListElement;
-        if (list instanceof HTMLElement) {
-          const maxScrollTop = Math.max(
-            0,
-            list.scrollHeight - list.clientHeight,
-          );
-          if (maxScrollTop > AUTO_SCROLL_EPSILON_PX) {
-            list.scrollTop = maxScrollTop;
-            if (list.scrollTop > AUTO_SCROLL_EPSILON_PX) {
-              autoScrolledSelectionRef.current = true;
-              return;
-            }
-          }
-
-          if (attempts >= AUTO_SCROLL_MAX_ATTEMPTS) {
-            autoScrolledSelectionRef.current =
-              maxScrollTop <= AUTO_SCROLL_EPSILON_PX;
-            return;
-          }
-        }
+        // TimelinePane places the reader on open: the tail, or where they
+        // left this session (timeline/readingMemory.ts).
+        autoScrolledSelectionRef.current = true;
+        return;
       } else {
         if (!selection) return;
         const target = document.getElementById(selection.rowId);

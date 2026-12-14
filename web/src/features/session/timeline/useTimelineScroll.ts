@@ -4,8 +4,11 @@ import { timelineItemIdentity } from "@/shared/session/model";
 import { useScrollToLoad } from "../useScrollToLoad";
 import type { OutboxEntry } from "../OutboxRow";
 import { type EventFilter, timelineItemRowId, timelineRowTop } from "./timelineHelpers";
+import { newestItemTime, recallReading, rememberReading, type ReadingMemory, unseenStart } from "./readingMemory";
 
 interface UseTimelineScrollOptions {
+  /** Keys the reader's place across visits (the session id); null keeps none. */
+  readingKey?: string | null;
   items: TimelineItem[];
   loadedEntries: number;
   hasPreviousPage: boolean;
@@ -20,6 +23,10 @@ interface UseTimelineScrollOptions {
 }
 
 const STICK_THRESHOLD = 24;
+/** How long after opening a remembered session its catch-up rows may still place the reader. */
+const RETURN_WINDOW_MS = 8_000;
+/** Space left above the row a return opens at. */
+const RETURN_TOP_GAP = 12;
 /** Rows remembered after the reader's top row, so a row that vanishes has a successor. */
 const ANCHOR_FALLBACK_ROWS = 4;
 
@@ -92,6 +99,7 @@ function holdReadingAnchor(container: HTMLElement, rows: HTMLElement, anchors: R
 }
 
 export function useTimelineScroll({
+  readingKey = null,
   items,
   loadedEntries,
   hasPreviousPage,
@@ -113,6 +121,24 @@ export function useTimelineScroll({
   // anchoring is off on the list (session-workspace.css): it would correct
   // the same shift this does, a second time.
   const anchorsRef = useRef<ReadingAnchor[]>([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  // Coming back to a session (readingMemory.ts). The rule:
+  // - left scrolled away from the tail: open on the same row at the same place;
+  // - left following the tail and rows arrived since: open with the first row
+  //   they have not seen at the top, or the message they sent that started its
+  //   turn when that message sits within most of a screen above it, so a reply
+  //   reads from its start;
+  // - left following the tail and nothing arrived: open at the tail.
+  // The rows that arrived often come a moment after the cached transcript
+  // draws, so the return stays armed for RETURN_WINDOW_MS until they do, and
+  // any input from the reader (wheel, touch, key, pointer) disarms it.
+  const returnRef = useRef<(ReadingMemory & { until: number }) | null | undefined>(undefined);
+  if (returnRef.current === undefined) {
+    const saved = readingKey ? recallReading(readingKey) : undefined;
+    returnRef.current = saved ? { ...saved, until: Date.now() + RETURN_WINDOW_MS } : null;
+  }
+  const seenThroughRef = useRef<number | null>(returnRef.current?.seenThrough ?? null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const stripHoldRef = useRef(0);
@@ -178,6 +204,73 @@ export function useTimelineScroll({
   const holdReaderPlace = useCallback((container: HTMLDivElement): boolean => {
     const rows = rowsRef.current;
     return !wasAtBottomRef.current && rows !== null && holdReadingAnchor(container, rows, anchorsRef.current);
+  }, []);
+
+  /** Writes where the reader is now, for the next visit. */
+  const rememberPlace = useCallback(
+    (container: HTMLDivElement) => {
+      if (!readingKey) return;
+      if (wasAtBottomRef.current && !returnRef.current) {
+        seenThroughRef.current = newestItemTime(itemsRef.current) ?? seenThroughRef.current;
+      }
+      const anchor = wasAtBottomRef.current ? undefined : anchorsRef.current[0];
+      // Away from the tail with no row measured yet (the rows element is not
+      // in state on the first commit): keep the place already remembered.
+      if (!wasAtBottomRef.current && !anchor) return;
+      rememberReading(readingKey, {
+        atBottom: wasAtBottomRef.current,
+        seenThrough: seenThroughRef.current,
+        rowId: anchor?.id || null,
+        rowOffset: anchor ? anchor.offset - container.scrollTop : 0,
+      });
+    },
+    [readingKey],
+  );
+
+  /**
+   * Places a returning reader (the rule above). True when it moved the list;
+   * false leaves the caller's placement, and the return stays armed only while
+   * it waits for the rows that arrived to draw.
+   */
+  const placeReturningReader = useCallback((container: HTMLDivElement): boolean => {
+    const memory = returnRef.current;
+    // The rows element reaches state a commit after the first rows draw;
+    // the scroller holds them either way.
+    const rows = rowsRef.current ?? container;
+    if (!memory) return false;
+    if (Date.now() > memory.until) {
+      returnRef.current = null;
+      return false;
+    }
+    const viewTop = container.getBoundingClientRect().top;
+    const drawn = (id: string | null) => {
+      const node = id ? document.getElementById(id) : null;
+      return node && rows.contains(node) && node.getBoundingClientRect().height > 0 ? node : null;
+    };
+    let target: HTMLElement | null = null;
+    let gap = RETURN_TOP_GAP;
+    if (!memory.atBottom) {
+      returnRef.current = null;
+      target = drawn(memory.rowId);
+      gap = memory.rowOffset;
+    } else {
+      const items = itemsRef.current;
+      const unseen = unseenStart(items, memory.seenThrough);
+      if (!unseen) return false;
+      returnRef.current = null;
+      const first = drawn(timelineItemRowId(items[unseen.first]));
+      const turn = unseen.turnStart === null ? null : drawn(timelineItemRowId(items[unseen.turnStart]));
+      target = first ?? turn;
+      if (first && turn && first.getBoundingClientRect().top - turn.getBoundingClientRect().top <= container.clientHeight * 0.75) {
+        target = turn;
+      }
+    }
+    if (!target) return false;
+    container.scrollTop += target.getBoundingClientRect().top - viewTop - gap;
+    wasAtBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < STICK_THRESHOLD;
+    scrollingToBottomRef.current = false;
+    setIsScrolledAway(!wasAtBottomRef.current && container.scrollHeight - container.scrollTop - container.clientHeight > 240);
+    return true;
   }, []);
 
   const pinToBottom = useCallback(
@@ -385,9 +478,9 @@ export function useTimelineScroll({
     }
 
     if (previousCount === 0 && items.length > 0) {
-      // Initial load — scroll to bottom so the most recent activity is
-      // visible out of the box.
-      pinToBottom(container);
+      // Initial load: where the reader left this session, else the tail so
+      // the most recent activity is visible out of the box.
+      if (!placeReturningReader(container)) pinToBottom(container);
     } else {
       // Away from the bottom, the reader's row holds still whatever changed
       // above it: older pages arriving, a row folding into its card, a group
@@ -416,10 +509,14 @@ export function useTimelineScroll({
       } else if (appendedCount > 0) {
         setUnreadCount((prev) => prev + appendedCount);
       }
+      // The rows that arrived while a returning reader was away, drawn after
+      // the cached transcript: place the reader at them instead of the tail.
+      if (returnRef.current) placeReturningReader(container);
     }
 
     recordScrollGeometry(container);
     captureReadingAnchor(container);
+    rememberPlace(container);
     prevScrollHeightRef.current = newScrollHeight;
     prevItemCountRef.current = items.length;
     prevFirstItemKeyRef.current = currentFirstKey;
@@ -428,7 +525,7 @@ export function useTimelineScroll({
     prevFirstRowIdRef.current =
       (rowsElement?.firstElementChild as HTMLElement | null)?.id || (items.length > 0 ? timelineItemRowId(items[0]) : null);
     prevFirstRowTopRef.current = timelineRowTop(prevFirstRowIdRef.current);
-  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement, holdReaderPlace, captureReadingAnchor]);
+  }, [items, loadedEntries, pinToBottom, recordScrollGeometry, rowsElement, holdReaderPlace, captureReadingAnchor, placeReturningReader, rememberPlace]);
 
   // Keep the viewport glued to the bottom whenever the scroller shrinks (e.g.
   // dock grows when Thinking/composer/attachments appear, or window resizes)
@@ -503,6 +600,7 @@ export function useTimelineScroll({
 
       recordScrollGeometry(container);
       captureReadingAnchor(container);
+      rememberPlace(container);
       setIsScrolledAway(!wasAtBottomRef.current && distance > 240);
       const anchorTop = timelineRowTop(prevFirstRowIdRef.current);
       if (anchorTop !== null) prevFirstRowTopRef.current = anchorTop;
@@ -517,13 +615,20 @@ export function useTimelineScroll({
         pinToBottom(container);
       }
     };
+    // The reader taking the wheel ends a pending return placement.
+    const onInput = () => {
+      returnRef.current = null;
+    };
+    const inputs = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
     container.addEventListener("scroll", onScroll, { passive: true });
     container.addEventListener("scrollend", onScrollEnd, { passive: true });
+    for (const type of inputs) container.addEventListener(type, onInput, { passive: true });
     return () => {
       container.removeEventListener("scroll", onScroll);
       container.removeEventListener("scrollend", onScrollEnd);
+      for (const type of inputs) container.removeEventListener(type, onInput);
     };
-  }, [pinToBottom, recordScrollGeometry, captureReadingAnchor]);
+  }, [pinToBottom, recordScrollGeometry, captureReadingAnchor, rememberPlace]);
 
   // A new send always brings the tail into view, wherever the reader was:
   // the user just acted and expects to see their message land. Filtered or
@@ -541,6 +646,7 @@ export function useTimelineScroll({
     const prevCount = prevOutboxCountRef.current;
     prevOutboxCountRef.current = tailOutboxCount;
     if (!container || !outboxVisible || tailOutboxCount <= prevCount) return;
+    returnRef.current = null;
     pinToBottom(container);
     setUnreadCount(0);
     setIsScrolledAway(false);

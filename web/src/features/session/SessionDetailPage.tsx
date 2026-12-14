@@ -1207,6 +1207,7 @@ function SessionDetailWorkspaceRoute({
       <div className="session-workspace-body">
         <div className="session-workspace-shell">
           <TimelinePane
+            readingKey={highlightEventId == null ? sessionId : null}
             items={items}
             continueSessionId={composerDisabledReason ? null : sessionChatTarget.id}
             subagents={subagents}

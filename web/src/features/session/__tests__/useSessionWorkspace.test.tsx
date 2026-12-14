@@ -154,51 +154,6 @@ function seedHookMocks(eventCount: number = 80, sessionOverrides: Record<string,
   });
 }
 
-function makeScrollableTimelineList({
-  clientHeight,
-  scrollHeight,
-}: {
-  clientHeight: number;
-  scrollHeight: number;
-}) {
-  const element = document.createElement("div");
-  let currentClientHeight = clientHeight;
-  let currentScrollHeight = scrollHeight;
-  let currentScrollTop = 0;
-
-  Object.defineProperty(element, "clientHeight", {
-    configurable: true,
-    get: () => currentClientHeight,
-  });
-  Object.defineProperty(element, "scrollHeight", {
-    configurable: true,
-    get: () => currentScrollHeight,
-  });
-  Object.defineProperty(element, "scrollTop", {
-    configurable: true,
-    get: () => currentScrollTop,
-    set: (value: number) => {
-      const maxScrollTop = Math.max(0, currentScrollHeight - currentClientHeight);
-      currentScrollTop = Math.max(0, Math.min(value, maxScrollTop));
-    },
-  });
-
-  return {
-    element,
-    get scrollTop() {
-      return currentScrollTop;
-    },
-    setLayout(nextLayout: { clientHeight?: number; scrollHeight?: number }) {
-      if (typeof nextLayout.clientHeight === "number") {
-        currentClientHeight = nextLayout.clientHeight;
-      }
-      if (typeof nextLayout.scrollHeight === "number") {
-        currentScrollHeight = nextLayout.scrollHeight;
-      }
-    },
-  };
-}
-
 describe("useSessionWorkspace", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -317,24 +272,6 @@ describe("useSessionWorkspace", () => {
       "worker B task",
       "parent follow-up",
     ]);
-  });
-
-  it("scrolls the timeline list to the latest context when the container is already scrollable", async () => {
-    const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
-    const list = makeScrollableTimelineList({
-      clientHeight: 320,
-      scrollHeight: 1800,
-    });
-
-    document.body.appendChild(list.element);
-
-    act(() => {
-      result.current.registerTimelineList(list.element);
-    });
-
-    await waitFor(() => {
-      expect(list.scrollTop).toBeGreaterThan(0);
-    });
   });
 
   it("keeps polling visible, open sessions to refresh workspace runtime metadata", () => {
@@ -1851,58 +1788,6 @@ describe("useSessionWorkspace", () => {
         },
       }),
     ).toBe(false);
-  });
-
-  it("retries auto-scroll until the timeline list becomes scrollable", async () => {
-    const queuedFrames = new Map<number, FrameRequestCallback>();
-    let nextFrameId = 1;
-    const requestAnimationFrameSpy = vi
-      .spyOn(window, "requestAnimationFrame")
-      .mockImplementation((callback: FrameRequestCallback) => {
-        const frameId = nextFrameId++;
-        queuedFrames.set(frameId, callback);
-        return frameId;
-      });
-    const cancelAnimationFrameSpy = vi
-      .spyOn(window, "cancelAnimationFrame")
-      .mockImplementation((frameId: number) => {
-        queuedFrames.delete(frameId);
-      });
-
-    try {
-      const { result } = renderHook(() => useSessionWorkspace(baseSession.id));
-      const list = makeScrollableTimelineList({
-        clientHeight: 320,
-        scrollHeight: 320,
-      });
-
-      document.body.appendChild(list.element);
-
-      act(() => {
-        result.current.registerTimelineList(list.element);
-      });
-
-      expect(list.scrollTop).toBe(0);
-      expect(queuedFrames.size).toBeGreaterThan(0);
-
-      list.setLayout({ scrollHeight: 1800 });
-
-      act(() => {
-        const [frameId, nextFrame] = queuedFrames.entries().next().value ?? [];
-        if (!nextFrame || typeof frameId !== "number") {
-          throw new Error("Expected a queued animation frame callback");
-        }
-        queuedFrames.delete(frameId);
-        nextFrame(16);
-      });
-
-      await waitFor(() => {
-        expect(list.scrollTop).toBeGreaterThan(0);
-      });
-    } finally {
-      requestAnimationFrameSpy.mockRestore();
-      cancelAnimationFrameSpy.mockRestore();
-    }
   });
 
   it("builds a stitched seam row for cloud child sessions", () => {
