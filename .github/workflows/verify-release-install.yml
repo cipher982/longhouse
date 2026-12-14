@@ -50,8 +50,7 @@ jobs:
           ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Python
-        # setup-python on a self-hosted Mac tries to create /Users/runner for its tool cache; there
-        # uv fetches the interpreter the wheel needs into the scratch HOME instead.
+        # Skipped on macOS: uv fetches the 3.12 the uv steps below ask for.
         if: ${{ runner.os != 'macOS' }}
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
@@ -72,7 +71,9 @@ jobs:
             --repo "${{ github.repository }}"
           wheel="$(ls "$work"/longhouse-*-py3-none-any.whl | head -1)"
           echo "Installing $wheel"
-          uv tool install --force --no-cache "$wheel"
+          # The documented install pins 3.12 (README, install.sh). Without it uv takes the
+          # runner's newest Python (3.15 on macos-26), which onnxruntime has no wheel for.
+          uv tool install --python 3.12 --force --no-cache "$wheel"
           echo "LONGHOUSE_VERIFY_WHEEL=$wheel" >> "$GITHUB_ENV"
 
       - name: Verify installed CLI version matches release tag
@@ -165,7 +166,7 @@ jobs:
           sys.argv = [script, *sys.argv[1:]]
           runpy.run_path(script, run_name="__main__")
           PY
-          uv tool run --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/authed-runtime-artifact-smoke.py" \
+          uv tool run --python 3.12 --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/authed-runtime-artifact-smoke.py" \
             --component engine \
             --overwrite \
             --expected-build-commit "$expected_commit" \
@@ -203,4 +204,4 @@ jobs:
               subprocess.run([str(path), "--help"], check=True, capture_output=True)
               print(f"{component.value}: {path}")
           PY
-          uv tool run --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/fetch-runtime-daemons.py"
+          uv tool run --python 3.12 --from "$LONGHOUSE_VERIFY_WHEEL" python "$RUNNER_TEMP/fetch-runtime-daemons.py"
