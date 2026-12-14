@@ -99,7 +99,17 @@ pub struct AppState {
     pub default_list_days_back: i64,
 }
 
-async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
+async fn metrics_handler(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    ext: axum::http::Extensions,
+) -> Response {
+    let peer = ext
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0);
+    if !routes_utility::metrics_access_allowed(&headers, peer, &state) {
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
     let calls = state.metrics.rust_timeline_calls.load(Ordering::Relaxed);
     let rust_us = state.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
     Json(json!({
@@ -112,10 +122,14 @@ async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
         "rust_timeline_calls": calls,
         "rust_timeline_mean_ms": if calls > 0 { (rust_us as f64) / (calls as f64) / 1000.0 } else { 0.0 },
     }))
+    .into_response()
 }
 
 async fn runtime_header_middleware(
-    State((metrics, projectors)): State<(Arc<RuntimeMetrics>, Arc<projectors::ProjectorsRuntimeState>)>,
+    State((metrics, projectors)): State<(
+        Arc<RuntimeMetrics>,
+        Arc<projectors::ProjectorsRuntimeState>,
+    )>,
     req: Request,
     next: Next,
 ) -> Response {
@@ -245,7 +259,10 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
         router = router
             .route("/api/livez", get(routes_health::livez_handler))
             .route("/api/health", get(routes_health::health_handler))
-            .route("/api/health/served", get(routes_health::health_served_handler))
+            .route(
+                "/api/health/served",
+                get(routes_health::health_served_handler),
+            )
             .route("/api/health/db", get(routes_health::health_db_handler))
             .route("/api/readyz", get(routes_health::readyz_handler))
             .route(
@@ -254,7 +271,8 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
             )
             .route(
                 "/api/agents/runtime/events/batch",
-                post(routes_agents::runtime_events_batch_handler),
+                post(routes_agents::runtime_events_batch_handler)
+                    .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
             )
             .route(
                 "/api/agents/sessions/stream",
@@ -285,7 +303,6 @@ pub(crate) fn build_router(state: AppState, enforce_local_host: bool) -> Router 
 
     router
         .with_state(state)
-        .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(
             (metrics, projectors_state),
             runtime_header_middleware,

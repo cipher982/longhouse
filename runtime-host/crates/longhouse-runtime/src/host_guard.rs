@@ -59,17 +59,16 @@ fn request_host(req: &Request) -> Option<String> {
 }
 
 /// Axum middleware. `enforce` is true when auth is disabled and the operator
-/// has not opted into public no-auth serving.
+/// has not opted into public no-auth serving. Fail-closed when Host is absent.
 pub async fn host_guard(State(enforce): State<bool>, req: Request, next: Next) -> Response {
     if enforce {
-        if let Some(host) = request_host(&req) {
-            if !is_rebinding_safe_host(&host) {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"detail": "Invalid host header"})),
-                )
-                    .into_response();
-            }
+        let valid = request_host(&req).is_some_and(|host| is_rebinding_safe_host(&host));
+        if !valid {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"detail": "Invalid host header"})),
+            )
+                .into_response();
         }
     }
     next.run(req).await
@@ -142,5 +141,15 @@ mod tests {
         assert_eq!(status_for(true, "127.0.0.1:8088").await, StatusCode::OK);
         assert_eq!(status_for(true, "localhost:8088").await, StatusCode::OK);
         assert_eq!(status_for(false, "evil.example:8088").await, StatusCode::OK);
+
+        // Missing Host header fails closed when enforcing.
+        let no_host = Request::builder()
+            .uri("/api/timeline/sessions")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app(true).oneshot(no_host).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
     }
 }

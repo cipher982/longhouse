@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::header::{self, HeaderName, HeaderValue};
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -110,7 +110,8 @@ const MACHINE_SUMMARY_KEY_PURPOSE: &[u8] = b"longhouse/machine-summary-token/v1"
 
 const FUNNEL_SCHEMA: &str = "longhouse.tenant-funnel.v1";
 
-const BACKUP_RETENTION_NOTE: &str = "Encrypted off-site backups of hosted workspaces are not edited. \
+const BACKUP_RETENTION_NOTE: &str =
+    "Encrypted off-site backups of hosted workspaces are not edited. \
 Snapshots keep 14 daily, 8 weekly, 12 monthly and 2 annual copies, so deleted data can remain in a \
 backup for up to about two years. Deleted data is never restored into the service.";
 
@@ -233,7 +234,8 @@ pub struct UtilityConfig {
 
 impl Default for UtilityConfig {
     fn default() -> Self {
-        let (models, _, embeddings_configured) = parse_models_catalog(DEFAULT_MODELS_JSON, |_| false);
+        let (models, _, embeddings_configured) =
+            parse_models_catalog(DEFAULT_MODELS_JSON, |_| false);
         Self {
             environment: String::new(),
             testing: false,
@@ -451,7 +453,10 @@ where
             .and_then(Value::as_str)
             .unwrap_or(model_id)
             .to_string();
-        let capabilities = info.get("capabilities").cloned().unwrap_or_else(|| json!({}));
+        let capabilities = info
+            .get("capabilities")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
         if let Some(env_var) = info
             .get("apiKeyEnvVar")
             .and_then(Value::as_str)
@@ -514,7 +519,10 @@ pub struct ExportStatus {
 impl ExportStatus {
     fn to_api_json(&self) -> Value {
         let download_url = if self.state == "ready" {
-            Some(format!("/api/user-data/exports/{}/download", self.export_id))
+            Some(format!(
+                "/api/user-data/exports/{}/download",
+                self.export_id
+            ))
         } else {
             None
         };
@@ -660,7 +668,8 @@ impl TelemetryState {
             .copied()
             .unwrap_or((TELEMETRY_BUCKET_CAPACITY, now));
         let elapsed = now.saturating_duration_since(last).as_secs_f64();
-        tokens = (tokens + elapsed * TELEMETRY_BUCKET_REFILL_PER_SEC).min(TELEMETRY_BUCKET_CAPACITY);
+        tokens =
+            (tokens + elapsed * TELEMETRY_BUCKET_REFILL_PER_SEC).min(TELEMETRY_BUCKET_CAPACITY);
         if tokens < 1.0 {
             self.ip_buckets.insert(ip.to_string(), (tokens, now));
             return false;
@@ -973,7 +982,13 @@ struct AccountRateLimiter {
 }
 
 impl AccountRateLimiter {
-    fn check(&mut self, key: &str, limit: usize, window_secs: u64, now: Instant) -> Result<(), u64> {
+    fn check(
+        &mut self,
+        key: &str,
+        limit: usize,
+        window_secs: u64,
+        now: Instant,
+    ) -> Result<(), u64> {
         let window = Duration::from_secs(window_secs);
         let cutoff = now.checked_sub(window).unwrap_or(now);
         if self.buckets.len() > MAX_ACCOUNT_RATE_BUCKETS {
@@ -1095,10 +1110,7 @@ pub fn router() -> Router<AppState> {
             "/api/telemetry/canary-observation",
             post(canary_observation_handler).layer(DefaultBodyLimit::max(16 * 1024)),
         )
-        .route(
-            "/api/telemetry/canary-session",
-            get(canary_session_handler),
-        )
+        .route("/api/telemetry/canary-session", get(canary_session_handler))
         .route(
             "/api/telemetry/client-diagnostics",
             post(client_diagnostics_handler).layer(DefaultBodyLimit::max(256 * 1024)),
@@ -1115,10 +1127,7 @@ pub fn router() -> Router<AppState> {
             "/api/telemetry/latency-summary",
             get(latency_summary_handler),
         )
-        .route(
-            "/api/telemetry/selfcheck",
-            get(telemetry_selfcheck_handler),
-        )
+        .route("/api/telemetry/selfcheck", get(telemetry_selfcheck_handler))
         .route(
             "/api/telemetry/timeline-paint",
             post(timeline_paint_handler).layer(DefaultBodyLimit::max(64 * 1024)),
@@ -1329,11 +1338,7 @@ fn json_err(code: StatusCode, detail: impl Into<String>) -> Response {
 }
 
 fn is_safe_export_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 fn is_safe_report_filename(name: &str) -> bool {
@@ -1358,9 +1363,7 @@ fn write_private_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
     fs::create_dir_all(parent)?;
     let tmp_name = format!(
         ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("file"),
+        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
         Uuid::new_v4().simple()
     );
     let tmp_path = parent.join(tmp_name);
@@ -1531,8 +1534,8 @@ impl StoredZipWriter {
             return Err("ZIP entry count exceeds 65535".to_string());
         }
         let name_bytes = name.as_bytes();
-        let name_len =
-            u16::try_from(name_bytes.len()).map_err(|_| "ZIP entry filename exceeds 65535 bytes")?;
+        let name_len = u16::try_from(name_bytes.len())
+            .map_err(|_| "ZIP entry filename exceeds 65535 bytes")?;
         let data_len =
             u32::try_from(data.len()).map_err(|_| "ZIP entry exceeds 4 GiB stored limit")?;
         let local_offset =
@@ -1568,8 +1571,8 @@ impl StoredZipWriter {
     pub fn finish(mut self) -> Result<Vec<u8>, String> {
         let cd_offset = u32::try_from(self.buf.len())
             .map_err(|_| "ZIP central directory offset exceeds 4 GiB")?;
-        let entry_count = u16::try_from(self.entries.len())
-            .map_err(|_| "ZIP entry count exceeds 65535")?;
+        let entry_count =
+            u16::try_from(self.entries.len()).map_err(|_| "ZIP entry count exceeds 65535")?;
 
         for entry in &self.entries {
             let name_len = entry.name.len() as u16;
@@ -1588,7 +1591,8 @@ impl StoredZipWriter {
             self.buf.extend_from_slice(&0u16.to_le_bytes()); // comment len
             self.buf.extend_from_slice(&0u16.to_le_bytes()); // disk number start
             self.buf.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-            self.buf.extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // external attrs
+            self.buf
+                .extend_from_slice(&(0o100644u32 << 16).to_le_bytes()); // external attrs
             self.buf
                 .extend_from_slice(&entry.local_header_offset.to_le_bytes());
             self.buf.extend_from_slice(&entry.name);
@@ -1659,7 +1663,8 @@ fn normalize_export_status(
         if let Some(ref exp_raw) = status.expires_at {
             if let Ok(exp_dt) = DateTime::parse_from_rfc3339(exp_raw) {
                 if exp_dt.with_timezone(&Utc) <= Utc::now() {
-                    let _ = fs::remove_file(export_zip_path(state, status.owner_id, &status.export_id));
+                    let _ =
+                        fs::remove_file(export_zip_path(state, status.owner_id, &status.export_id));
                     status.state = "expired".to_string();
                     status.filename = None;
                     changed = true;
@@ -1851,7 +1856,11 @@ fn build_deletion_tiers(
         tier("live_catalog", live_touched, &["catalog"]),
         tier("search_index", search_touched, &["search index"]),
         tier("object_store", object_touched, &["object file"]),
-        tier("media_objects", media_touched, &["media object", "media file"]),
+        tier(
+            "media_objects",
+            media_touched,
+            &["media object", "media file"],
+        ),
         tier(
             "archive_database",
             archive_db_touched,
@@ -1931,13 +1940,16 @@ async fn delete_owned_session_impl(
     } else {
         match state
             .search
-            .call("search.session.delete.v2", json!({"session_id": session_id}))
+            .call(
+                "search.session.delete.v2",
+                json!({"session_id": session_id}),
+            )
             .await
         {
             Ok(_) => report.search_index_removed = true,
-            Err(err) => report
-                .partial
-                .push(format!("the search index and embeddings were not deleted: {err}")),
+            Err(err) => report.partial.push(format!(
+                "the search index and embeddings were not deleted: {err}"
+            )),
         }
     }
 
@@ -2141,7 +2153,9 @@ async fn delete_user_session_handler(
     if let Err(resp) = refuse_device_credential(&caller, "delete a session") {
         return resp;
     }
-    if let Err(resp) = enforce_account_rate_limit(&state, "session-delete", caller.owner_id, 120, 60) {
+    if let Err(resp) =
+        enforce_account_rate_limit(&state, "session-delete", caller.owner_id, 120, 60)
+    {
         return resp;
     }
     let session_uuid = match Uuid::parse_str(session_id_raw.trim()) {
@@ -2191,18 +2205,17 @@ async fn delete_user_session_handler(
         );
     }
 
-    let already_deleted = head.get("deleted").and_then(Value::as_bool).unwrap_or(false);
-    let mut report = match delete_owned_session_impl(
-        &state,
-        &session_uuid,
-        caller.owner_id,
-        already_deleted,
-    )
-    .await
-    {
-        Ok(r) => r,
-        Err((code, msg)) => return json_err(code, msg),
-    };
+    let already_deleted = head
+        .get("deleted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut report =
+        match delete_owned_session_impl(&state, &session_uuid, caller.owner_id, already_deleted)
+            .await
+        {
+            Ok(r) => r,
+            Err((code, msg)) => return json_err(code, msg),
+        };
 
     if let Err(err) = delete_all_owner_exports(&state, caller.owner_id) {
         report.partial.push(err);
@@ -2440,7 +2453,10 @@ async fn delete_user_account_handler(
         state.utility.config.instance_id.as_deref(),
         state.internal_api_secret.as_deref(),
     ) {
-        let url = format!("{}/api/tenant/{tenant}/close-account", cp_url.trim_end_matches('/'));
+        let url = format!(
+            "{}/api/tenant/{tenant}/close-account",
+            cp_url.trim_end_matches('/')
+        );
         match state
             .http
             .post(&url)
@@ -2465,7 +2481,8 @@ async fn delete_user_account_handler(
     } else {
         (
             "not_applicable".to_string(),
-            "This is not a hosted workspace, so there is no hosted workspace to remove.".to_string(),
+            "This is not a hosted workspace, so there is no hosted workspace to remove."
+                .to_string(),
         )
     };
 
@@ -2538,7 +2555,8 @@ async fn start_user_export_handler(
     if let Err(resp) = require_recent_login(&caller, "export your data") {
         return resp;
     }
-    if let Err(resp) = enforce_account_rate_limit(&state, "export-start", caller.owner_id, 5, 3600) {
+    if let Err(resp) = enforce_account_rate_limit(&state, "export-start", caller.owner_id, 5, 3600)
+    {
         return resp;
     }
 
@@ -2573,7 +2591,9 @@ async fn start_user_export_handler(
         if let Some(existing) = guard
             .records
             .values()
-            .find(|e| e.owner_id == caller.owner_id && (e.state == "queued" || e.state == "running"))
+            .find(|e| {
+                e.owner_id == caller.owner_id && (e.state == "queued" || e.state == "running")
+            })
             .cloned()
         {
             return (StatusCode::ACCEPTED, Json(existing.to_api_json())).into_response();
@@ -2594,10 +2614,7 @@ async fn start_user_export_handler(
     (StatusCode::ACCEPTED, Json(status.to_api_json())).into_response()
 }
 
-async fn wait_export_cancelled(
-    state: &AppState,
-    mut job_cancel: watch::Receiver<bool>,
-) {
+async fn wait_export_cancelled(state: &AppState, mut job_cancel: watch::Receiver<bool>) {
     let tenant_cancel = state.lifecycle.cancel.clone();
     tokio::select! {
         _ = tenant_cancel.cancelled() => {},
@@ -2643,7 +2660,8 @@ async fn run_export_job(
                     status.filename = Some(filename);
                     status.zip_bytes = Some(zip_bytes.len() as u64);
                     status.finished_at = Some(now.to_rfc3339());
-                    status.expires_at = Some((now + ChronoDuration::hours(EXPORT_TTL_HOURS)).to_rfc3339());
+                    status.expires_at =
+                        Some((now + ChronoDuration::hours(EXPORT_TTL_HOURS)).to_rfc3339());
                     write_export_status_disk(&state, &status);
                     if let Ok(mut guard) = state.utility.exports.lock() {
                         guard.active_cancels.remove(&export_id);
@@ -2804,8 +2822,14 @@ async fn build_export_archive(
                 .unwrap_or_default();
             for item in &objects {
                 ordinal += 1;
-                let obj_path = item.get("object_path").and_then(Value::as_str).unwrap_or("");
-                let obj_hash = item.get("object_hash").and_then(Value::as_str).unwrap_or("");
+                let obj_path = item
+                    .get("object_path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let obj_hash = item
+                    .get("object_hash")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let tenant = item.get("tenant_id").and_then(Value::as_str);
                 if let Ok(decoded) =
                     read_raw_object(&state.objects_root, obj_path, obj_hash, tenant)
@@ -2817,7 +2841,10 @@ async fn build_export_archive(
                             body.push(b'\n');
                         }
                     }
-                    let env_id = item.get("envelope_id").and_then(Value::as_str).unwrap_or("env");
+                    let env_id = item
+                        .get("envelope_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("env");
                     let short_env: String = env_id.chars().take(16).collect();
                     let rel_file = format!("{ordinal:06}-{short_env}.jsonl");
                     zip.add_file(&format!("{prefix}/raw/{rel_file}"), &body)?;
@@ -2908,7 +2935,8 @@ async fn build_export_archive(
                 ) else {
                     continue;
                 };
-                if let Ok(data) = store.read_verified_bytes(obj_path, hash, EXPORT_MAX_MEDIA_BYTES) {
+                if let Ok(data) = store.read_verified_bytes(obj_path, hash, EXPORT_MAX_MEDIA_BYTES)
+                {
                     zip.add_file(&format!("{prefix}/media/{key}.bin"), &data)?;
                     status.files_written += 1;
                     status.bytes_written += data.len() as u64;
@@ -3136,10 +3164,7 @@ async fn download_user_export_handler(
             h.insert(header::CONTENT_LENGTH, v);
         }
     }
-    h.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         HeaderName::from_static("x-content-type-options"),
         HeaderValue::from_static("nosniff"),
@@ -3405,8 +3430,12 @@ fn compute_report_payload_sha256(
 }
 
 fn read_report_manifest_disk(state: &AppState, report_id: &str, owner_id: i64) -> Option<Value> {
-    let canonical_id = Uuid::parse_str(report_id.trim()).ok()?.hyphenated().to_string();
-    let bytes = read_safe_regular_file_under(&bug_report_root(state), &[&canonical_id, "manifest.json"])?;
+    let canonical_id = Uuid::parse_str(report_id.trim())
+        .ok()?
+        .hyphenated()
+        .to_string();
+    let bytes =
+        read_safe_regular_file_under(&bug_report_root(state), &[&canonical_id, "manifest.json"])?;
     let manifest: Value = serde_json::from_slice(&bytes).ok()?;
     let manifest_owner = manifest.get("owner_id").and_then(Value::as_i64)?;
     if manifest_owner != owner_id {
@@ -3416,13 +3445,9 @@ fn read_report_manifest_disk(state: &AppState, report_id: &str, owner_id: i64) -
 }
 
 /// `POST /api/reports`
-async fn upload_bug_report_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-    body: Bytes,
-) -> Response {
-    let peer = peer_from_extensions(&ext);
+async fn upload_bug_report_handler(State(state): State<AppState>, req: Request) -> Response {
+    let peer = peer_from_extensions(req.extensions());
+    let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, peer, &state, true).await {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -3435,6 +3460,16 @@ async fn upload_bug_report_handler(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
+    let body = match axum::body::to_bytes(req.into_body(), MAX_REPORT_MULTIPART_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return report_error(
+                "report_too_large",
+                "Bug report upload exceeds the maximum size.",
+                StatusCode::PAYLOAD_TOO_LARGE,
+            );
+        }
+    };
     let form = match parse_report_multipart(ct, &body) {
         Ok(f) => f,
         Err(resp) => return resp,
@@ -3456,20 +3491,21 @@ async fn upload_bug_report_handler(
         );
     }
 
-    let parsed_ctx: Value = match serde_json::from_str::<Value>(if form.context_json.trim().is_empty() {
-        "{}"
-    } else {
-        &form.context_json
-    }) {
-        Ok(v) if v.is_object() => canonical_json_value(&v),
-        _ => {
-            return report_error(
-                "report_context_invalid",
-                "The report context is invalid.",
-                StatusCode::BAD_REQUEST,
-            );
-        }
-    };
+    let parsed_ctx: Value =
+        match serde_json::from_str::<Value>(if form.context_json.trim().is_empty() {
+            "{}"
+        } else {
+            &form.context_json
+        }) {
+            Ok(v) if v.is_object() => canonical_json_value(&v),
+            _ => {
+                return report_error(
+                    "report_context_invalid",
+                    "The report context is invalid.",
+                    StatusCode::BAD_REQUEST,
+                );
+            }
+        };
     let context_bytes = serde_json::to_vec(&parsed_ctx).unwrap_or_else(|_| b"{}".to_vec());
     if context_bytes.len() > MAX_REPORT_CONTEXT_BYTES {
         return report_error(
@@ -3675,7 +3711,10 @@ async fn upload_bug_report_handler(
                 &legacy_sha256,
             );
         }
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Failed publishing bug report");
+        return json_err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed publishing bug report",
+        );
     }
 
     (
@@ -3772,7 +3811,8 @@ async fn get_bug_report_file_handler(
     else {
         return json_err(StatusCode::NOT_FOUND, "report file not found");
     };
-    let Some(manifest) = read_report_manifest_disk(&state, &canonical_id, principal.owner_id) else {
+    let Some(manifest) = read_report_manifest_disk(&state, &canonical_id, principal.owner_id)
+    else {
         return json_err(StatusCode::NOT_FOUND, "report file not found");
     };
     let Some(entry) = manifest
@@ -3876,10 +3916,7 @@ async fn canary_observation_handler(
 }
 
 /// `GET /api/telemetry/canary-session`
-async fn canary_session_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+async fn canary_session_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = require_canary_token(&headers, &state.utility.config) {
         return resp;
     }
@@ -3910,7 +3947,9 @@ async fn canary_session_handler(
     };
 
     match result.get("session_id") {
-        None | Some(Value::Null) => (StatusCode::OK, Json(json!({"session_id": Value::Null}))).into_response(),
+        None | Some(Value::Null) => {
+            (StatusCode::OK, Json(json!({"session_id": Value::Null}))).into_response()
+        }
         Some(Value::String(s)) => match Uuid::parse_str(s) {
             Ok(u) if u.hyphenated().to_string() == *s => {
                 (StatusCode::OK, Json(json!({"session_id": s}))).into_response()
@@ -4026,7 +4065,11 @@ async fn client_diagnostics_handler(
             "detail": safe_detail,
         }));
     }
-    (StatusCode::OK, Json(json!({ "accepted": batch.entries.len() }))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({ "accepted": batch.entries.len() })),
+    )
+        .into_response()
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -4111,8 +4154,10 @@ async fn client_render_handler(
             return json_err(StatusCode::UNPROCESSABLE_ENTITY, "Invalid render beacon");
         }
         if let Some(ref wk) = b.webkit {
-            if !matches!(wk.stage.as_str(), "queued" | "rendered" | "failed" | "duplicate")
-                || wk.payload_byte_size > 5_000_000
+            if !matches!(
+                wk.stage.as_str(),
+                "queued" | "rendered" | "failed" | "duplicate"
+            ) || wk.payload_byte_size > 5_000_000
                 || wk.row_count > 50_000
             {
                 return json_err(
@@ -4788,7 +4833,11 @@ async fn admin_reset_database_handler(
         );
     }
 
-    let catalog_result = match state.catalog.call("test.user_data.reset.v2", json!({})).await {
+    let catalog_result = match state
+        .catalog
+        .call("test.user_data.reset.v2", json!({}))
+        .await
+    {
         Ok(v) => v,
         Err(err) => {
             return json_err(
@@ -4798,7 +4847,11 @@ async fn admin_reset_database_handler(
         }
     };
     let search_result = if state.search.is_enabled() {
-        match state.search.call("test.user_data.reset.v2", json!({})).await {
+        match state
+            .search
+            .call("test.user_data.reset.v2", json!({}))
+            .await
+        {
             Ok(v) => v,
             Err(err) => {
                 return json_err(
@@ -5197,12 +5250,18 @@ async fn observability_session_titles_handler(
             )
         }
     } else {
-        ("ok", "Session title generation dependency is healthy.".to_string())
+        (
+            "ok",
+            "Session title generation dependency is healthy.".to_string(),
+        )
     };
 
     let mut signals = Map::new();
     signals.insert("open_dependencies".to_string(), json!(opened));
-    signals.insert("open_availability_dependencies".to_string(), json!(open_avail));
+    signals.insert(
+        "open_availability_dependencies".to_string(),
+        json!(open_avail),
+    );
     signals.insert(
         "open_authentication_dependencies".to_string(),
         json!(open_auth),
@@ -6149,28 +6208,31 @@ async fn read_speed_handler(
         ])
     });
 
-    let transcript_path = speed_snap.get("transcript_path").cloned().unwrap_or_else(|| {
-        if wake_to_rows.is_empty() && commit_to_paint.is_empty() {
-            json!([])
-        } else {
-            json!([
-                make_hop(
-                    "wake_to_rows",
-                    "Wake to rows",
-                    "transcript_latency_seconds{hop=wake_to_rows}",
-                    &wake_to_rows,
-                    Some("browser clock"),
-                ),
-                make_hop(
-                    "commit_to_paint",
-                    "Commit to paint",
-                    "transcript_latency_seconds{hop=commit_to_paint}",
-                    &commit_to_paint,
-                    Some("browser clock"),
-                ),
-            ])
-        }
-    });
+    let transcript_path = speed_snap
+        .get("transcript_path")
+        .cloned()
+        .unwrap_or_else(|| {
+            if wake_to_rows.is_empty() && commit_to_paint.is_empty() {
+                json!([])
+            } else {
+                json!([
+                    make_hop(
+                        "wake_to_rows",
+                        "Wake to rows",
+                        "transcript_latency_seconds{hop=wake_to_rows}",
+                        &wake_to_rows,
+                        Some("browser clock"),
+                    ),
+                    make_hop(
+                        "commit_to_paint",
+                        "Commit to paint",
+                        "transcript_latency_seconds{hop=commit_to_paint}",
+                        &commit_to_paint,
+                        Some("browser clock"),
+                    ),
+                ])
+            }
+        });
 
     (
         StatusCode::OK,
@@ -6302,10 +6364,7 @@ async fn system_seed_demo_sessions_handler(
 }
 
 /// `GET /api/internal/funnel`
-async fn internal_funnel_handler(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-) -> Response {
+async fn internal_funnel_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Err(resp) = require_internal_token(&headers, &state) {
         return resp;
     }
@@ -6396,7 +6455,10 @@ async fn internal_funnel_handler(
                 .cloned()
                 .unwrap_or(Value::Null),
         });
-        doc["daily_usage"] = side.get("daily_usage").cloned().unwrap_or_else(|| json!([]));
+        doc["daily_usage"] = side
+            .get("daily_usage")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
         doc["console_turns"] = catalog_facts
             .get("console_turns")
             .cloned()
@@ -6495,7 +6557,7 @@ async fn internal_machine_summary_token_handler(
         .into_response()
 }
 
-fn metrics_access_allowed(
+pub(crate) fn metrics_access_allowed(
     headers: &HeaderMap,
     peer: Option<SocketAddr>,
     state: &AppState,
@@ -6553,7 +6615,9 @@ async fn prometheus_metrics_handler(
 
     let mut out = String::with_capacity(2048);
 
-    out.push_str("# HELP build_identity_info Build identity metadata for this Longhouse runtime.\n");
+    out.push_str(
+        "# HELP build_identity_info Build identity metadata for this Longhouse runtime.\n",
+    );
     out.push_str("# TYPE build_identity_info gauge\n");
     out.push_str(&format!(
         "build_identity_info{{version=\"{}\",commit=\"{}\",channel=\"{}\",dirty=\"{}\"}} 1\n",
@@ -6602,7 +6666,9 @@ async fn prometheus_metrics_handler(
         (tl_us as f64) / 1_000_000.0
     ));
 
-    out.push_str("# HELP longhouse_embedder_ready Local embedder readiness (1 = ready, 0 = not ready).\n");
+    out.push_str(
+        "# HELP longhouse_embedder_ready Local embedder readiness (1 = ready, 0 = not ready).\n",
+    );
     out.push_str("# TYPE longhouse_embedder_ready gauge\n");
     out.push_str(&format!(
         "longhouse_embedder_ready{{mode=\"{}\",model=\"{}\"}} {}\n",
@@ -6611,7 +6677,9 @@ async fn prometheus_metrics_handler(
         if embed.ready { 1 } else { 0 }
     ));
 
-    out.push_str("# HELP longhouse_storage_telemetry_available Storage telemetry snapshot availability.\n");
+    out.push_str(
+        "# HELP longhouse_storage_telemetry_available Storage telemetry snapshot availability.\n",
+    );
     out.push_str("# TYPE longhouse_storage_telemetry_available gauge\n");
     out.push_str(&format!(
         "longhouse_storage_telemetry_available {}\n",
@@ -6619,7 +6687,9 @@ async fn prometheus_metrics_handler(
     ));
     if let Some(ref st) = storage_tel {
         if let Some(total_bytes) = st.get("total_bytes").and_then(Value::as_u64) {
-            out.push_str("# HELP longhouse_storage_bytes_total Total bytes tracked by storage telemetry.\n");
+            out.push_str(
+                "# HELP longhouse_storage_bytes_total Total bytes tracked by storage telemetry.\n",
+            );
             out.push_str("# TYPE longhouse_storage_bytes_total gauge\n");
             out.push_str(&format!("longhouse_storage_bytes_total {total_bytes}\n"));
         }
@@ -6876,21 +6946,23 @@ mod tests {
         let mut pos = cd_offset;
         for _ in 0..entry_count {
             assert_eq!(&zip[pos..pos + 4], &0x0201_4b50u32.to_le_bytes());
-            let crc = u32::from_le_bytes([zip[pos + 16], zip[pos + 17], zip[pos + 18], zip[pos + 19]]);
-            let size = u32::from_le_bytes([zip[pos + 24], zip[pos + 25], zip[pos + 26], zip[pos + 27]])
-                as usize;
+            let crc =
+                u32::from_le_bytes([zip[pos + 16], zip[pos + 17], zip[pos + 18], zip[pos + 19]]);
+            let size =
+                u32::from_le_bytes([zip[pos + 24], zip[pos + 25], zip[pos + 26], zip[pos + 27]])
+                    as usize;
             let name_len = u16::from_le_bytes([zip[pos + 28], zip[pos + 29]]) as usize;
-            let local_off = u32::from_le_bytes([
-                zip[pos + 42],
-                zip[pos + 43],
-                zip[pos + 44],
-                zip[pos + 45],
-            ]) as usize;
+            let local_off =
+                u32::from_le_bytes([zip[pos + 42], zip[pos + 43], zip[pos + 44], zip[pos + 45]])
+                    as usize;
             let name = String::from_utf8(zip[pos + 46..pos + 46 + name_len].to_vec()).unwrap();
             pos += 46 + name_len;
 
             // Verify local file header matches central directory
-            assert_eq!(&zip[local_off..local_off + 4], &0x0403_4b50u32.to_le_bytes());
+            assert_eq!(
+                &zip[local_off..local_off + 4],
+                &0x0403_4b50u32.to_le_bytes()
+            );
             let local_name_len =
                 u16::from_le_bytes([zip[local_off + 26], zip[local_off + 27]]) as usize;
             let data_start = local_off + 30 + local_name_len;
@@ -6972,7 +7044,10 @@ mod tests {
         )
         .await;
         assert_eq!(st_dl, StatusCode::OK);
-        assert_eq!(hdrs_dl.get(header::CONTENT_TYPE).unwrap(), "application/zip");
+        assert_eq!(
+            hdrs_dl.get(header::CONTENT_TYPE).unwrap(),
+            "application/zip"
+        );
         let parsed = parse_stored_zip(&zip_bytes);
         assert!(parsed.contains_key("README.txt"));
         assert!(parsed.contains_key("manifest.json"));
@@ -7106,7 +7181,12 @@ mod tests {
                 .unwrap(),
         )
         .await;
-        assert_eq!(st, StatusCode::OK, "body={}", String::from_utf8_lossy(&body));
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "body={}",
+            String::from_utf8_lossy(&body)
+        );
         let created: Value = serde_json::from_slice(&body).unwrap();
         let report_id = created["report_id"].as_str().unwrap().to_string();
         assert_eq!(created["files"].as_array().unwrap().len(), 3);
@@ -7164,7 +7244,8 @@ mod tests {
 
         let tenant = open_test_tenant("telemetry", false, cfg, None, false);
         let owner_id = seed_owner(&tenant.state, "owner@test.local", "ADMIN").await;
-        let admin_jwt = sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
+        let admin_jwt =
+            sign_session_jwt(&tenant.jwt_secret, owner_id, Some(Utc::now().timestamp()));
 
         let now_ms = Utc::now().timestamp_millis();
         // 1. Client render beacon (public, no auth)
@@ -7271,7 +7352,10 @@ mod tests {
         )
         .await;
         assert_eq!(st_cd, StatusCode::OK);
-        assert_eq!(serde_json::from_slice::<Value>(&b_cd).unwrap()["accepted"], 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&b_cd).unwrap()["accepted"],
+            1
+        );
 
         // 3. Web vitals
         let (st_wv, _, b_wv) = send_req(
@@ -7291,7 +7375,10 @@ mod tests {
         )
         .await;
         assert_eq!(st_wv, StatusCode::OK);
-        assert_eq!(serde_json::from_slice::<Value>(&b_wv).unwrap()["accepted"], 2);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&b_wv).unwrap()["accepted"],
+            2
+        );
 
         // 4. Usage beacon (browser authenticated)
         let (st_u, _, _) = send_req(
@@ -7385,7 +7472,11 @@ mod tests {
         // e2e_reset_enabled = false -> must refuse reset with 403
         let tenant_prod = open_test_tenant("admin-prod", false, cfg.clone(), None, false);
         let admin_id = seed_owner(&tenant_prod.state, "boss@test.local", "ADMIN").await;
-        let admin_jwt = sign_session_jwt(&tenant_prod.jwt_secret, admin_id, Some(Utc::now().timestamp()));
+        let admin_jwt = sign_session_jwt(
+            &tenant_prod.jwt_secret,
+            admin_id,
+            Some(Utc::now().timestamp()),
+        );
 
         // Unauthenticated -> 401
         let (st_unauth, _, _) = send_req(
@@ -7430,8 +7521,11 @@ mod tests {
         // e2e_reset_enabled = true -> allowed
         let tenant_e2e = open_test_tenant("admin-e2e", false, cfg, None, true);
         let e2e_admin_id = seed_owner(&tenant_e2e.state, "boss@test.local", "ADMIN").await;
-        let e2e_jwt =
-            sign_session_jwt(&tenant_e2e.jwt_secret, e2e_admin_id, Some(Utc::now().timestamp()));
+        let e2e_jwt = sign_session_jwt(
+            &tenant_e2e.jwt_secret,
+            e2e_admin_id,
+            Some(Utc::now().timestamp()),
+        );
 
         // Configure test session runtime in test:e2e
         let test_sid = Uuid::new_v4().hyphenated().to_string();
@@ -7442,11 +7536,18 @@ mod tests {
                 .uri(format!("/api/admin/test/sessions/{test_sid}/runtime"))
                 .header(header::AUTHORIZATION, format!("Bearer {e2e_jwt}"))
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"provider": "codex", "project": "e2e"}).to_string()))
+                .body(Body::from(
+                    json!({"provider": "codex", "project": "e2e"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await;
-        assert_eq!(st_rt, StatusCode::OK, "body={}", String::from_utf8_lossy(&b_rt));
+        assert_eq!(
+            st_rt,
+            StatusCode::OK,
+            "body={}",
+            String::from_utf8_lossy(&b_rt)
+        );
         assert_eq!(
             serde_json::from_slice::<Value>(&b_rt).unwrap()["execution_home"],
             "managed_local"
@@ -7462,7 +7563,12 @@ mod tests {
                 .unwrap(),
         )
         .await;
-        assert_eq!(st_ok, StatusCode::OK, "body={}", String::from_utf8_lossy(&b_ok));
+        assert_eq!(
+            st_ok,
+            StatusCode::OK,
+            "body={}",
+            String::from_utf8_lossy(&b_ok)
+        );
         assert_eq!(
             serde_json::from_slice::<Value>(&b_ok).unwrap()["operation"],
             "clear_data"
@@ -7687,7 +7793,9 @@ mod tests {
                 .method(Method::POST)
                 .uri("/api/ops/beacon")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({"msg": "tenant-a-only-error"}).to_string()))
+                .body(Body::from(
+                    json!({"msg": "tenant-a-only-error"}).to_string(),
+                ))
                 .unwrap(),
         )
         .await;
@@ -7881,7 +7989,10 @@ mod tests {
         assert_eq!(mh["total"], 0);
 
         // 3. System reset-sessions & seed-demo-sessions require admin and return 503 outside prod
-        for path in ["/api/system/reset-sessions", "/api/system/seed-demo-sessions"] {
+        for path in [
+            "/api/system/reset-sessions",
+            "/api/system/seed-demo-sessions",
+        ] {
             let (st_noauth, _, _) = send_req(
                 &tenant.router,
                 Request::builder()

@@ -60,7 +60,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 .into_response();
         }
     };
-    let payload: Value = match serde_json::from_slice(&body_bytes) {
+    let mut payload: Value = match serde_json::from_slice(&body_bytes) {
         Ok(v) => v,
         Err(err) => {
             return (
@@ -70,7 +70,7 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 .into_response();
         }
     };
-    let Some(events_arr) = payload.get("events").and_then(Value::as_array) else {
+    let Some(events_arr) = payload.get_mut("events").and_then(Value::as_array_mut) else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"detail": {"code": "invalid_runtime_batch", "message": "events must be a non-empty list"}})),
@@ -83,6 +83,44 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
             Json(json!({"detail": {"code": "invalid_runtime_batch", "message": "events must contain at least 1 item"}})),
         )
             .into_response();
+    }
+    // Enforce device binding for device-token callers so a token for machine A cannot
+    // spoof runtime events claiming machine B.
+    if !state.auth.auth_disabled {
+        if let Some(tok_dev) = principal
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            for ev in events_arr.iter_mut() {
+                if let Some(obj) = ev.as_object_mut() {
+                    let ev_dev = obj
+                        .get("device_id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    match ev_dev {
+                        Some(d) if d != tok_dev => {
+                            return (
+                                StatusCode::FORBIDDEN,
+                                Json(json!({
+                                    "detail": {
+                                        "code": "device_token_wrong_machine",
+                                        "message": "A device token can only report runtime events for its own machine.",
+                                    }
+                                })),
+                            )
+                                .into_response();
+                        }
+                        None => {
+                            obj.insert("device_id".to_string(), json!(tok_dev));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
     if let Some(ref th) = principal.token_hash {
         let lifecycle = events_arr.iter().any(|ev| {
@@ -101,12 +139,30 @@ pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Re
                 .into_response();
         }
     }
+    if let Some(obj) = payload.as_object_mut() {
+        obj.insert("owner_id".to_string(), json!(principal.owner_id));
+    }
     match state
         .catalog
         .call("session.runtime.apply.v2", payload)
         .await
     {
         Ok(val) => {
+            if val.get("forbidden").and_then(Value::as_bool) == Some(true) {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "detail": {
+                            "code": "session_owner_mismatch",
+                            "message": val
+                                .get("message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("Runtime event targets a session owned by a different user."),
+                        }
+                    })),
+                )
+                    .into_response();
+            }
             if let Some(next_turns) = val.get("console_next_turns").and_then(Value::as_array) {
                 if !next_turns.is_empty() {
                     crate::control_dispatch::trigger_console_next_turns(
@@ -258,5 +314,274 @@ pub async fn search_coverage_handler(State(state): State<AppState>, req: Request
             Json(json!({"detail": {"code": "search_unavailable", "message": err}})),
         )
             .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::{header, Request as HttpRequest, StatusCode};
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    use crate::auth::AuthConfig;
+    use crate::build_router;
+    use crate::context::{CatalogConfig, HostContext, SearchConfig, TenantConfig, TenantContext};
+    use crate::routes_auth::sha256_hex;
+
+    async fn setup_hardening_tenant(
+        public_origin_configured: bool,
+    ) -> (TenantContext, std::path::PathBuf) {
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-sec-hardening-{}",
+            Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let db_path = tmp.join("longhouse.db");
+        let objects_root = tmp.join("objects-v2");
+        fs::create_dir_all(&objects_root).unwrap();
+
+        let host = Arc::new(HostContext::from_env().unwrap());
+        let tenant = TenantContext::open(
+            host,
+            TenantConfig {
+                tenant_id: "sec-test".to_string(),
+                catalog: CatalogConfig::InProcess {
+                    database_path: db_path,
+                    runtime_boot_id: Some("sec-boot".to_string()),
+                    embedding_projector_id: None,
+                    writer_max_depth: 64,
+                    writer_derived_max_depth: 16,
+                    e2e_reset_enabled: false,
+                },
+                search: SearchConfig::Disabled,
+                objects_root,
+                data_dir: tmp.clone(),
+                upstream: None,
+                auth: AuthConfig {
+                    auth_disabled: false,
+                    jwt_secret: Some("unit-test-jwt-secret-0123456789".to_string()),
+                    default_owner_id: 1,
+                    control_plane_auth: false,
+                },
+                agents_rate_limit_max_requests: 600,
+                default_list_days_back: 14,
+                internal_api_secret: Some("unit-internal-secret".to_string()),
+                public_origin_configured,
+                projectors: crate::projectors::ProjectorsConfig::default(),
+                utility: crate::routes_utility::UtilityConfig::default(),
+            },
+        )
+        .unwrap();
+        (tenant, tmp)
+    }
+
+    #[tokio::test]
+    async fn runtime_events_enforce_device_id_and_owner_and_routes_enforce_limits_and_gates() {
+        let (tenant, tmp) = setup_hardening_tenant(true).await;
+        let state = tenant.app_state();
+
+        // Create two distinct users (owner 1 and owner 2).
+        let u1 = state
+            .catalog
+            .call(
+                "auth.single_tenant.ensure.v2",
+                json!({
+                    "email": "owner1@example.com",
+                    "provider": "local",
+                    "provider_user_id": "owner-1",
+                }),
+            )
+            .await
+            .unwrap();
+        let owner1_id = u1["user"]["id"].as_i64().unwrap();
+
+        // Mint a device token for owner 1 bound to machine "mac-a".
+        let raw_token = "zdt_sec_test_token_owner1_maca_0123456789";
+        state
+            .catalog
+            .call(
+                "auth.device.create.v2",
+                json!({
+                    "owner_id": owner1_id,
+                    "token_id": Uuid::new_v4().hyphenated().to_string(),
+                    "device_id": "mac-a",
+                    "token_hash": sha256_hex(raw_token),
+                }),
+            )
+            .await
+            .unwrap();
+
+        // Insert owner 2 and a session owned by owner 2 directly in catalog SQLite.
+        let owner2_sid = Uuid::new_v4().hyphenated().to_string();
+        {
+            let conn = rusqlite::Connection::open(tmp.join("longhouse.db")).unwrap();
+            let now = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
+            conn.execute(
+                "INSERT INTO users (email, provider, provider_user_id, display_name, is_active, role, created_at, updated_at) \
+                 VALUES ('owner2@example.com', 'google', 'owner-2', 'Owner Two', 1, 'USER', ?1, ?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+            let owner2_id = conn.last_insert_rowid();
+            assert_ne!(owner1_id, owner2_id);
+            conn.execute(
+                "INSERT INTO sessions \
+                 (session_id, tenant_id, owner_id, provider, machine_id, environment, render_state, user_messages, started_at, last_activity_at, commit_seq, created_at, updated_at) \
+                 VALUES (?1, 'default', ?2, 'codex', 'mac-b', 'development', 'ready', 1, ?3, ?3, 1, ?3, ?3)",
+                rusqlite::params![owner2_sid, owner2_id.to_string(), now],
+            )
+            .unwrap();
+        }
+
+        let app = build_router(state, false);
+
+        // 1. Spoofing another device_id in runtime events batch -> 403 device_token_wrong_machine
+        let spoof_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/agents/runtime/events/batch")
+                    .header("x-agents-token", raw_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "events": [{
+                                "runtime_key": "codex:spoof",
+                                "kind": "phase_signal",
+                                "provider": "codex",
+                                "device_id": "mac-b",
+                                "phase": "running",
+                                "source": "codex_hook",
+                                "occurred_at": chrono::Utc::now().to_rfc3339(),
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(spoof_resp.status(), StatusCode::FORBIDDEN);
+        let spoof_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(spoof_resp.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(spoof_body["detail"]["code"], "device_token_wrong_machine");
+
+        // 2. Targeting owner 2's session_id with owner 1's device token -> 403 session_owner_mismatch
+        let cross_owner_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/agents/runtime/events/batch")
+                    .header("x-agents-token", raw_token)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "events": [{
+                                "runtime_key": format!("codex:{owner2_sid}"),
+                                "session_id": owner2_sid,
+                                "kind": "phase_signal",
+                                "provider": "codex",
+                                "device_id": "mac-a",
+                                "phase": "running",
+                                "source": "codex_hook",
+                                "dedupe_key": "sec-test-cross-owner-1",
+                                "occurred_at": chrono::Utc::now().to_rfc3339(),
+                            }]
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(cross_owner_resp.status(), StatusCode::FORBIDDEN);
+        let cross_body: Value = serde_json::from_slice(
+            &axum::body::to_bytes(cross_owner_resp.into_body(), 8192)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cross_body["detail"]["code"], "session_owner_mismatch");
+
+        // 3. Machine device token refused on /api/devices/apns-register -> 403
+        let apns_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/devices/apns-register")
+                    .header(header::AUTHORIZATION, format!("Bearer {raw_token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "device_token": "a".repeat(64),
+                            "platform": "ios",
+                            "push_environment": "production",
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(apns_resp.status(), StatusCode::FORBIDDEN);
+
+        // 4. Oversized body (> 64 KiB) on /api/auth/password -> 413 PAYLOAD_TOO_LARGE
+        let oversized = vec![b'a'; 80 * 1024];
+        let auth_big_resp = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("POST")
+                    .uri("/api/auth/password")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(oversized))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth_big_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+        // 5. /_rust/metrics gated when public_origin_configured = true -> 404 without token, 200 with internal token
+        let unauth_metrics = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/_rust/metrics")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_metrics.status(), StatusCode::NOT_FOUND);
+
+        let auth_metrics = app
+            .clone()
+            .oneshot(
+                HttpRequest::builder()
+                    .method("GET")
+                    .uri("/_rust/metrics")
+                    .header("x-internal-token", "unit-internal-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(auth_metrics.status(), StatusCode::OK);
+
+        tenant.shutdown();
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

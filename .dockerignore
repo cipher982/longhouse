@@ -92,3 +92,5 @@ web/playwright-report
 web/playwright-report/**
 web/test-results
 web/test-results/**
+**/.env
+**/.env.*

@@ -129,11 +129,9 @@ pub fn dispatch_reader_request(
     ) {
         return resp;
     }
-    if let Some(resp) = crate::dispatch_timeline::try_dispatch_timeline_reader(
-        store,
-        request,
-        deadline_mono_ns,
-    ) {
+    if let Some(resp) =
+        crate::dispatch_timeline::try_dispatch_timeline_reader(store, request, deadline_mono_ns)
+    {
         return resp;
     }
 
@@ -747,17 +745,72 @@ pub fn dispatch_reader_request(
         }
 
         "storage.source_epoch.manifest.v2" => {
-            let map = match require_exact_keys(
-                &request.params,
-                &["after_position", "limit", "source_epoch"],
-                "storage.source_epoch.manifest.v2 has invalid parameters",
-            ) {
-                Ok(m) => m,
-                Err(e) => return map_validation_err(request.id.clone(), e),
+            let Some(map) = request.params.as_object() else {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.source_epoch.manifest.v2 has invalid parameters",
+                    false,
+                    None,
+                );
             };
+            if !map.contains_key("source_epoch")
+                || !map.contains_key("after_position")
+                || !map.contains_key("limit")
+                || !map.keys().all(|k| {
+                    matches!(
+                        k.as_str(),
+                        "after_position" | "limit" | "source_epoch" | "owner_id"
+                    )
+                })
+            {
+                return error_response(
+                    request.id.clone(),
+                    "invalid_request",
+                    "storage.source_epoch.manifest.v2 has invalid parameters",
+                    false,
+                    None,
+                );
+            }
             let source_epoch = match canonical_uuid(&map["source_epoch"], "source_epoch") {
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
+            };
+            let owner_id: Option<i64> = match map.get("owner_id") {
+                None | Some(Value::Null) => None,
+                Some(Value::Number(n)) => match n.as_i64().filter(|&v| v > 0) {
+                    Some(v) => Some(v),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "owner_id must be a positive integer",
+                            false,
+                            None,
+                        );
+                    }
+                },
+                Some(Value::String(s)) => match s.trim().parse::<i64>().ok().filter(|&v| v > 0) {
+                    Some(v) => Some(v),
+                    None => {
+                        return error_response(
+                            request.id.clone(),
+                            "invalid_request",
+                            "owner_id must be a positive integer",
+                            false,
+                            None,
+                        );
+                    }
+                },
+                _ => {
+                    return error_response(
+                        request.id.clone(),
+                        "invalid_request",
+                        "owner_id must be a positive integer",
+                        false,
+                        None,
+                    );
+                }
             };
             let after_position = if map["after_position"].is_null() {
                 None
@@ -784,7 +837,13 @@ pub fn dispatch_reader_request(
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
-            store.read_source_epoch_manifest(&source_epoch, after_position, limit, deadline_mono_ns)
+            store.read_source_epoch_manifest(
+                &source_epoch,
+                after_position,
+                limit,
+                owner_id,
+                deadline_mono_ns,
+            )
         }
 
         "storage.source_resume.read.v2" => {
@@ -2043,12 +2102,7 @@ pub fn dispatch_reader_request(
                     None,
                 );
             };
-            let limit = match bounded_int(
-                &map["limit"],
-                1,
-                100,
-                "include_test/limit are invalid",
-            ) {
+            let limit = match bounded_int(&map["limit"], 1, 100, "include_test/limit are invalid") {
                 Ok(v) => v as usize,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
@@ -2225,7 +2279,10 @@ pub fn dispatch_reader_request(
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
-            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+            let Some(device_id) = map["device_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 255)
+            else {
                 return error_response(
                     request.id.clone(),
                     "invalid_request",
@@ -2234,7 +2291,10 @@ pub fn dispatch_reader_request(
                     None,
                 );
             };
-            let Some(provider) = map["provider"].as_str().filter(|s| !s.is_empty() && s.len() <= 64) else {
+            let Some(provider) = map["provider"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+            else {
                 return error_response(
                     request.id.clone(),
                     "invalid_request",
@@ -2261,7 +2321,13 @@ pub fn dispatch_reader_request(
                     None,
                 );
             }
-            store.read_control_grant(&session_id, device_id, provider, capability, deadline_mono_ns)
+            store.read_control_grant(
+                &session_id,
+                device_id,
+                provider,
+                capability,
+                deadline_mono_ns,
+            )
         }
 
         "machine.workspace.list.v2" => {
@@ -2282,7 +2348,10 @@ pub fn dispatch_reader_request(
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
-            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+            let Some(device_id) = map["device_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 255)
+            else {
                 return error_response(
                     request.id.clone(),
                     "invalid_request",
@@ -2397,7 +2466,10 @@ pub fn dispatch_reader_request(
                 Ok(v) => v,
                 Err(e) => return map_validation_err(request.id.clone(), e),
             };
-            let Some(device_id) = map["device_id"].as_str().filter(|s| !s.is_empty() && s.len() <= 255) else {
+            let Some(device_id) = map["device_id"]
+                .as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 255)
+            else {
                 return error_response(
                     request.id.clone(),
                     "invalid_request",

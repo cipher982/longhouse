@@ -1648,9 +1648,11 @@ fn redact_url_opt(val: &Option<String>) -> Value {
     if let Some((scheme, rest)) = without_query.split_once("://") {
         let authority_end = rest.find('/').unwrap_or(rest.len());
         let (authority, tail) = rest.split_at(authority_end);
+        let safe_tail = if tail.len() > 1 { "/<redacted>" } else { tail };
         if let Some((_, host_port)) = authority.rsplit_once('@') {
-            return Value::String(format!("{scheme}://<redacted>@{host_port}{tail}"));
+            return Value::String(format!("{scheme}://<redacted>@{host_port}{safe_tail}"));
         }
+        return Value::String(format!("{scheme}://{authority}{safe_tail}"));
     }
     Value::String(without_query.to_string())
 }
@@ -2783,6 +2785,9 @@ mod tests {
         tenant_cfg.projectors.apns_private_key_p8 = Some(secret_val.clone());
         tenant_cfg.utility.canary_token = Some(secret_val.clone());
         tenant_cfg.utility.metrics_token = Some(secret_val.clone());
+        tenant_cfg.projectors.control_plane_url = Some(format!(
+            "https://user:{secret_val}@cp.example.com/internal/{secret_val}?key={secret_val}"
+        ));
 
         let rendered =
             serde_json::to_string(&redacted_config_json(&host_cfg, &tenant_cfg)).unwrap();
@@ -2791,6 +2796,18 @@ mod tests {
             "secret leaked into config show"
         );
         assert!(rendered.contains("<redacted>"));
+        assert_eq!(
+            redact_url_opt(&Some("https://user:pw@example.com/secret/path?q=1".into())),
+            json!("https://<redacted>@example.com/<redacted>")
+        );
+        assert_eq!(
+            redact_url_opt(&Some("https://example.com/webhook/token123".into())),
+            json!("https://example.com/<redacted>")
+        );
+        assert_eq!(
+            redact_url_opt(&Some("https://example.com/".into())),
+            json!("https://example.com/")
+        );
     }
 
     #[test]

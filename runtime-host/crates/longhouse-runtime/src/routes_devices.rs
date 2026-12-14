@@ -14,8 +14,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::{header, Extensions, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -28,7 +27,6 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::cp_jwks::resolve_data_dir;
 use crate::routes_auth::{
     authenticate_user, constant_time_eq, random_urlsafe_token, rate_limited_response,
     refuse_device_credential, reject_cross_origin_form_post, require_recent_login, sha256_hex,
@@ -397,7 +395,11 @@ pub async fn list_device_tokens_handler(
         Err(resp) => return resp,
     };
     let total = tokens.len();
-    (StatusCode::OK, Json(json!({"tokens": tokens, "total": total}))).into_response()
+    (
+        StatusCode::OK,
+        Json(json!({"tokens": tokens, "total": total})),
+    )
+        .into_response()
 }
 
 /// `POST /api/devices/tokens`
@@ -690,11 +692,11 @@ pub async fn create_connect_code_handler(
         )
             .into_response();
     }
-    match state
-        .auth_runtime
-        .connect_codes
-        .insert(caller.owner_id, body.device_id, body.code_challenge)
-    {
+    match state.auth_runtime.connect_codes.insert(
+        caller.owner_id,
+        body.device_id,
+        body.code_challenge,
+    ) {
         Ok((code, expires_in)) => (
             StatusCode::CREATED,
             Json(json!({"code": code, "expires_in": expires_in})),
@@ -718,9 +720,7 @@ pub async fn redeem_connect_code_handler(
     State(state): State<AppState>,
     Json(body): Json<ConnectCodeRedeemRequest>,
 ) -> Response {
-    if body.code.is_empty()
-        || body.code.len() > 128
-        || !is_valid_pkce_verifier(&body.code_verifier)
+    if body.code.is_empty() || body.code.len() > 128 || !is_valid_pkce_verifier(&body.code_verifier)
     {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -774,6 +774,9 @@ pub async fn register_apns_device_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = refuse_device_credential(&caller, "register an APNs push token") {
+        return resp;
+    }
     if !is_ascii_hex_token(&body.device_token)
         || !matches!(body.platform.as_str(), "ios" | "ios_widget")
         || !matches!(body.push_environment.as_str(), "sandbox" | "production")
@@ -850,6 +853,9 @@ pub async fn register_apns_live_activity_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = refuse_device_credential(&caller, "register an APNs Live Activity token") {
+        return resp;
+    }
     let session_id = body.session_id.trim();
     let activity_id = body.activity_id.trim();
     if session_id.is_empty()
@@ -934,6 +940,9 @@ pub async fn end_apns_live_activity_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    if let Err(resp) = refuse_device_credential(&caller, "end an APNs Live Activity token") {
+        return resp;
+    }
     let activity_id = body.activity_id.trim();
     if activity_id.is_empty() || activity_id.chars().count() > 255 {
         return (
@@ -1144,7 +1153,11 @@ pub async fn read_current_user_notifications_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
-    (StatusCode::OK, Json(load_notification_prefs_json(&caller.user))).into_response()
+    (
+        StatusCode::OK,
+        Json(load_notification_prefs_json(&caller.user)),
+    )
+        .into_response()
 }
 
 /// `PATCH /api/users/me/notifications`
@@ -1176,7 +1189,11 @@ pub async fn update_current_user_notifications_handler(
     ];
     let has_updates = allowed_keys.iter().any(|k| obj.contains_key(*k));
     if !has_updates {
-        return (StatusCode::OK, Json(load_notification_prefs_json(&caller.user))).into_response();
+        return (
+            StatusCode::OK,
+            Json(load_notification_prefs_json(&caller.user)),
+        )
+            .into_response();
     }
 
     let mut prefs: Map<String, Value> = caller
@@ -1186,7 +1203,11 @@ pub async fn update_current_user_notifications_handler(
         .cloned()
         .unwrap_or_default();
 
-    for key in ["apns_enabled", "notify_only_when_away", "time_sensitive_blocked"] {
+    for key in [
+        "apns_enabled",
+        "notify_only_when_away",
+        "time_sensitive_blocked",
+    ] {
         if let Some(val) = obj.get(key) {
             let Some(b) = val.as_bool() else {
                 return (
@@ -1241,7 +1262,11 @@ pub async fn update_current_user_notifications_handler(
     if let Some(obj_mut) = caller.user.as_object_mut() {
         obj_mut.insert("prefs".to_string(), Value::Object(prefs));
     }
-    (StatusCode::OK, Json(load_notification_prefs_json(&caller.user))).into_response()
+    (
+        StatusCode::OK,
+        Json(load_notification_prefs_json(&caller.user)),
+    )
+        .into_response()
 }
 
 /// `POST /api/users/me/client-presence`
@@ -1258,7 +1283,10 @@ pub async fn update_current_user_client_presence_handler(
     let cid_len = body.client_id.chars().count();
     if !(8..=128).contains(&cid_len)
         || body.client_type != "web"
-        || body.route.as_deref().is_some_and(|s| s.chars().count() > 512)
+        || body
+            .route
+            .as_deref()
+            .is_some_and(|s| s.chars().count() > 512)
         || body
             .session_id
             .as_deref()
@@ -1404,7 +1432,12 @@ fn parse_multipart_file_field(
                     matches_name = true;
                 }
             } else if k_lower == "content-type" {
-                part_ct = v_trim.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+                part_ct = v_trim
+                    .split(';')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
             }
         }
         if matches_name {
@@ -1415,6 +1448,33 @@ fn parse_multipart_file_field(
         }
     }
     None
+}
+
+fn avatar_magic_matches(content_type: &str, data: &[u8]) -> bool {
+    match content_type {
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => data.starts_with(&[0xff, 0xd8, 0xff]),
+        "image/webp" => data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP",
+        _ => false,
+    }
+}
+
+fn remove_previous_avatar(avatars_dir: &Path, old_avatar_url: Option<&str>) {
+    let Some(old_url) = old_avatar_url else {
+        return;
+    };
+    let Some(name) = old_url.strip_prefix("/static/avatars/") else {
+        return;
+    };
+    if name.is_empty()
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+    {
+        return;
+    }
+    let _ = fs::remove_file(avatars_dir.join(name));
 }
 
 fn store_avatar_bytes(
@@ -1441,6 +1501,13 @@ fn store_avatar_bytes(
         )
             .into_response());
     }
+    if !avatar_magic_matches(content_type, data) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"detail": "Invalid image file contents"})),
+        )
+            .into_response());
+    }
     let unique_name = format!("{}.{ext}", Uuid::new_v4().simple());
     let dest = avatars_dir.join(&unique_name);
     if let Err(err) = fs::create_dir_all(avatars_dir).and_then(|_| fs::write(&dest, data)) {
@@ -1456,11 +1523,10 @@ fn store_avatar_bytes(
 /// `POST /api/users/me/avatar`
 pub async fn upload_current_user_avatar_handler(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    ext: Extensions,
-    body: Bytes,
+    req: Request,
 ) -> Response {
-    let peer = peer_from_extensions(&ext);
+    let peer = peer_from_extensions(req.extensions());
+    let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, peer, &state, true).await {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -1479,6 +1545,16 @@ pub async fn upload_current_user_avatar_handler(
         )
             .into_response();
     };
+    let body = match axum::body::to_bytes(req.into_body(), MAX_AVATAR_BYTES + 64 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(json!({"detail": "File too large"})),
+            )
+                .into_response();
+        }
+    };
     let Some(parsed) = parse_multipart_file_field(ct, &body, "file") else {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -1487,7 +1563,12 @@ pub async fn upload_current_user_avatar_handler(
             .into_response();
     };
 
-    let avatars_dir = resolve_data_dir().join("avatars");
+    let previous_avatar_url = caller
+        .user
+        .get("avatar_url")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let avatars_dir = state.data_dir.join("avatars");
     let avatar_url = match store_avatar_bytes(&avatars_dir, &parsed.content_type, &parsed.data) {
         Ok(url) => url,
         Err(resp) => return resp,
@@ -1508,9 +1589,13 @@ pub async fn upload_current_user_avatar_handler(
         .await
     {
         Ok(v) => v,
-        Err(_) => return catalog_mutation_unavailable(),
+        Err(_) => {
+            remove_previous_avatar(&avatars_dir, Some(&avatar_url));
+            return catalog_mutation_unavailable();
+        }
     };
     if result.get("found").and_then(Value::as_bool) != Some(true) {
+        remove_previous_avatar(&avatars_dir, Some(&avatar_url));
         return (
             StatusCode::NOT_FOUND,
             Json(json!({"detail": "User not found"})),
@@ -1518,8 +1603,12 @@ pub async fn upload_current_user_avatar_handler(
             .into_response();
     }
     let Some(updated) = result.get("user") else {
+        remove_previous_avatar(&avatars_dir, Some(&avatar_url));
         return catalog_mutation_unavailable();
     };
+    if previous_avatar_url.as_deref() != Some(avatar_url.as_str()) {
+        remove_previous_avatar(&avatars_dir, previous_avatar_url.as_deref());
+    }
     (StatusCode::OK, Json(format_user_out(updated))).into_response()
 }
 
@@ -1548,7 +1637,7 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/devices/connect-codes/redeem",
-            post(redeem_connect_code_handler),
+            post(redeem_connect_code_handler).layer(DefaultBodyLimit::max(16 * 1024)),
         )
         .route(
             "/api/devices/apns-register",
@@ -1572,7 +1661,8 @@ pub fn router() -> Router<AppState> {
         )
         .route(
             "/api/users/me/avatar",
-            post(upload_current_user_avatar_handler),
+            post(upload_current_user_avatar_handler)
+                .layer(DefaultBodyLimit::max(MAX_AVATAR_BYTES + 64 * 1024)),
         )
         .route(
             "/api/users/me/client-presence",
@@ -1636,23 +1726,40 @@ mod tests {
     #[test]
     fn multipart_avatar_parser_extracts_file_and_enforces_mime_and_size() {
         let boundary = "----LonghouseBoundary1234";
-        let payload = format!(
-            "--{boundary}\r\n\
-             Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
-             Content-Type: image/png\r\n\r\n\
-             PNGDATA123\r\n\
-             --{boundary}--\r\n"
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            format!(
+                "--{boundary}\r\n\
+                 Content-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\
+                 Content-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
         );
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-body";
+        payload.extend_from_slice(png_bytes);
+        payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let ct = format!("multipart/form-data; boundary={boundary}");
-        let parsed = parse_multipart_file_field(&ct, payload.as_bytes(), "file")
-            .expect("must parse multipart file");
+        let parsed =
+            parse_multipart_file_field(&ct, &payload, "file").expect("must parse multipart file");
         assert_eq!(parsed.content_type, "image/png");
-        assert_eq!(parsed.data, b"PNGDATA123");
+        assert_eq!(parsed.data, png_bytes);
 
         let tmp = std::env::temp_dir().join(format!("lh-avatar-test-{}", Uuid::new_v4()));
         let url = store_avatar_bytes(&tmp, "image/png", &parsed.data).expect("store valid png");
         assert!(url.starts_with("/static/avatars/"));
         assert!(url.ends_with(".png"));
+
+        // Mismatched magic bytes fail with 400.
+        let spoofed = store_avatar_bytes(&tmp, "image/png", b"<html>not-a-png</html>").unwrap_err();
+        assert_eq!(spoofed.status(), StatusCode::BAD_REQUEST);
+
+        // Previous avatar cleanup removes old file and ignores traversal paths.
+        let stored_name = url.strip_prefix("/static/avatars/").unwrap();
+        assert!(tmp.join(stored_name).is_file());
+        remove_previous_avatar(&tmp, Some("/static/avatars/../escape.png"));
+        assert!(tmp.join(stored_name).is_file());
+        remove_previous_avatar(&tmp, Some(&url));
+        assert!(!tmp.join(stored_name).exists());
 
         // Unsupported MIME fails with 400.
         let bad_mime = store_avatar_bytes(&tmp, "image/svg+xml", b"<svg/>").unwrap_err();

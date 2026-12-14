@@ -116,6 +116,7 @@ impl CatalogReadStore {
         source_epoch: &str,
         after_position: Option<u64>,
         limit: i64,
+        owner_id: Option<i64>,
         deadline: Option<u128>,
     ) -> Result<Value, StoreError> {
         let observed_at_iso = format_python_utc_iso(Utc::now());
@@ -134,6 +135,26 @@ impl CatalogReadStore {
                     "observed_at": observed_at_iso,
                 }));
             };
+            if let Some(oid) = owner_id {
+                let expected_owner = oid.to_string();
+                let owned_by_other: bool = conn.query_row(
+                    "SELECT EXISTS(\
+                            SELECT 1 FROM raw_objects ro \
+                            JOIN sessions s ON s.session_id = ro.session_id \
+                            WHERE ro.source_epoch = ?1 AND s.owner_id IS NOT NULL \
+                              AND s.owner_id != '' AND s.owner_id != ?2\
+                         )",
+                    params![source_epoch, expected_owner],
+                    |r| r.get(0),
+                )?;
+                if owned_by_other {
+                    return Ok(json!({
+                        "found": false,
+                        "commit_seq": commit_seq.to_string(),
+                        "observed_at": observed_at_iso,
+                    }));
+                }
+            }
 
             let objects: Vec<Value> = if let Some(pos) = after_position {
                 let key = u64_key(pos);

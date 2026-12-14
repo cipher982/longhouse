@@ -396,6 +396,7 @@ pub async fn storage_v2_source_epoch_manifest_handler(
                 "source_epoch": source_epoch,
                 "after_position": query.after_position,
                 "limit": limit,
+                "owner_id": principal.owner_id,
             }),
         )
         .await

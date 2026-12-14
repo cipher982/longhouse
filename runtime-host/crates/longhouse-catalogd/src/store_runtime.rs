@@ -1407,7 +1407,10 @@ fn settle_console_turns_from_runtime(
             // settling so the run's own failure notice survives delivery.
             if let (Some(receipt), Some(event_id)) = (
                 turn.receipt_id.as_deref(),
-                event.payload.get("transcript_event_id").and_then(Value::as_str)
+                event
+                    .payload
+                    .get("transcript_event_id")
+                    .and_then(Value::as_str)
                     .filter(|id| !id.is_empty() && id.len() <= 128),
             ) {
                 crate::store_inputs::link_by_identity(conn, receipt, sid, event_id, observed_at)?;
@@ -1441,13 +1444,20 @@ fn settle_console_turns_from_runtime(
 fn apply_cwd_and_branch_updates(
     conn: &Connection,
     events: &[RuntimeEventInput],
+    owner_id: Option<i64>,
 ) -> Result<(), StoreError> {
     let mut sorted: Vec<&RuntimeEventInput> = events.iter().collect();
     sorted.sort_by_key(|e| e.occurred_at);
+    let owner_str = owner_id.map(|id| id.to_string());
     for event in sorted {
         let Some(ref sid) = event.session_id else {
             continue;
         };
+        if let Some(ref ostr) = owner_str {
+            if session_belongs_to_other_owner(conn, sid, ostr)? {
+                continue;
+            }
+        }
         let new_cwd: String = event
             .payload
             .get("cwd")
@@ -1493,7 +1503,27 @@ fn apply_cwd_and_branch_updates(
             .get("hook_event_name")
             .and_then(|v| v.as_str())
             == Some("CwdChanged");
-        if is_cwd_changed && !new_cwd.is_empty() && !new_branch.is_empty() {
+        if let Some(ref ostr) = owner_str {
+            if is_cwd_changed && !new_cwd.is_empty() && !new_branch.is_empty() {
+                conn.execute(
+                    "UPDATE sessions SET cwd = ?1, git_branch = ?2 WHERE session_id = ?3 AND owner_id = ?4",
+                    params![new_cwd, new_branch, sid, ostr],
+                )
+                .map_err(StoreError::from)?;
+            } else if is_cwd_changed && !new_cwd.is_empty() {
+                conn.execute(
+                    "UPDATE sessions SET cwd = ?1 WHERE session_id = ?2 AND owner_id = ?3",
+                    params![new_cwd, sid, ostr],
+                )
+                .map_err(StoreError::from)?;
+            } else if !new_branch.is_empty() {
+                conn.execute(
+                    "UPDATE sessions SET git_branch = ?1 WHERE session_id = ?2 AND owner_id = ?3",
+                    params![new_branch, sid, ostr],
+                )
+                .map_err(StoreError::from)?;
+            }
+        } else if is_cwd_changed && !new_cwd.is_empty() && !new_branch.is_empty() {
             conn.execute(
                 "UPDATE sessions SET cwd = ?1, git_branch = ?2 WHERE session_id = ?3",
                 params![new_cwd, new_branch, sid],
@@ -1514,6 +1544,20 @@ fn apply_cwd_and_branch_updates(
         }
     }
     Ok(())
+}
+
+fn session_belongs_to_other_owner(
+    conn: &Connection,
+    session_id: &str,
+    expected_owner: &str,
+) -> Result<bool, StoreError> {
+    if let Some(existing) = resolve_session_owner_id(conn, session_id)? {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() && trimmed != expected_owner {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn is_run_bound_to_session(
@@ -3026,7 +3070,24 @@ impl CatalogWriteStore {
     pub fn apply_session_runtime(
         conn: &Connection,
         events: &[RuntimeEventInput],
+        owner_id: Option<i64>,
     ) -> Result<Value, StoreError> {
+        if let Some(oid) = owner_id {
+            let expected = oid.to_string();
+            let mut checked: HashSet<&str> = HashSet::new();
+            for event in events {
+                if let Some(ref sid) = event.session_id {
+                    if checked.insert(sid.as_str())
+                        && session_belongs_to_other_owner(conn, sid, &expected)?
+                    {
+                        return Ok(json!({
+                            "forbidden": true,
+                            "message": "Runtime event targets a session owned by a different user.",
+                        }));
+                    }
+                }
+            }
+        }
         let observed_at = Utc::now();
         let now_ts = format_sqlite_naive_utc(observed_at);
 
@@ -3078,15 +3139,14 @@ impl CatalogWriteStore {
         let liveness_events: Vec<&RuntimeEventInput> = events
             .iter()
             .filter(|e| {
-                is_known_runtime_event_kind(&e.kind)
-                    && !is_stateless_runtime_event_kind(&e.kind)
+                is_known_runtime_event_kind(&e.kind) && !is_stateless_runtime_event_kind(&e.kind)
             })
             .collect();
         touch_live_sessions_from_runtime_events(conn, &liveness_events, observed_at)?;
 
         upsert_binding_aliases(conn, events, observed_at)?;
         let console_next_turns = settle_console_turns_from_runtime(conn, events, observed_at)?;
-        apply_cwd_and_branch_updates(conn, events)?;
+        apply_cwd_and_branch_updates(conn, events, owner_id)?;
 
         let commit_seq = CatalogWriteStore::advance_commit_seq(conn, observed_at)?;
         let updated_set: HashSet<String> = updated_runtime_keys.iter().cloned().collect();
@@ -3095,9 +3155,8 @@ impl CatalogWriteStore {
         let meta_facts = build_runtime_meta_facts(conn, events)?;
         let delegation_promoted = delegation_facts.len();
 
-        let mut all_facts: Vec<ReducerFact> = Vec::with_capacity(
-            activity_facts.len() + delegation_facts.len() + meta_facts.len(),
-        );
+        let mut all_facts: Vec<ReducerFact> =
+            Vec::with_capacity(activity_facts.len() + delegation_facts.len() + meta_facts.len());
         all_facts.extend(activity_facts);
         all_facts.extend(delegation_facts);
         all_facts.extend(meta_facts);

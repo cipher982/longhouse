@@ -33,15 +33,18 @@ fn opt_uuid_str(obj: &Map<String, Value>, key: &str) -> Result<Option<String>, S
             if trimmed.is_empty() {
                 return Ok(None);
             }
-            let u = Uuid::parse_str(trimmed)
-                .map_err(|_| format!("{key} must be a valid UUID"))?;
+            let u = Uuid::parse_str(trimmed).map_err(|_| format!("{key} must be a valid UUID"))?;
             Ok(Some(u.to_string()))
         }
         _ => Err(format!("{key} must be a UUID string")),
     }
 }
 
-fn opt_str_max(obj: &Map<String, Value>, key: &str, max_len: usize) -> Result<Option<String>, String> {
+fn opt_str_max(
+    obj: &Map<String, Value>,
+    key: &str,
+    max_len: usize,
+) -> Result<Option<String>, String> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
@@ -122,10 +125,22 @@ pub async fn try_dispatch_runtime_request(
     }
     let id = request.id.clone();
     let Some(obj) = request.params.as_object() else {
-        return Some(error_response(id, "invalid_request", "params must be an object", false, None));
+        return Some(error_response(
+            id,
+            "invalid_request",
+            "params must be an object",
+            false,
+            None,
+        ));
     };
     let Some(raw_events) = obj.get("events").and_then(|v| v.as_array()) else {
-        return Some(error_response(id, "invalid_request", "events must be a list", false, None));
+        return Some(error_response(
+            id,
+            "invalid_request",
+            "events must be a list",
+            false,
+            None,
+        ));
     };
     if raw_events.len() > CATALOG_RUNTIME_APPLY_LIMIT {
         return Some(error_response(
@@ -136,6 +151,42 @@ pub async fn try_dispatch_runtime_request(
             None,
         ));
     }
+    let owner_id: Option<i64> = match obj.get("owner_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(n)) => match n.as_i64().filter(|&v| v > 0) {
+            Some(v) => Some(v),
+            None => {
+                return Some(error_response(
+                    id,
+                    "invalid_request",
+                    "owner_id must be a positive integer",
+                    false,
+                    None,
+                ));
+            }
+        },
+        Some(Value::String(s)) => match s.trim().parse::<i64>().ok().filter(|&v| v > 0) {
+            Some(v) => Some(v),
+            None => {
+                return Some(error_response(
+                    id,
+                    "invalid_request",
+                    "owner_id must be a positive integer",
+                    false,
+                    None,
+                ));
+            }
+        },
+        _ => {
+            return Some(error_response(
+                id,
+                "invalid_request",
+                "owner_id must be a positive integer",
+                false,
+                None,
+            ));
+        }
+    };
     let mut events = Vec::with_capacity(raw_events.len());
     for raw in raw_events {
         match parse_runtime_event(raw) {
@@ -146,7 +197,7 @@ pub async fn try_dispatch_runtime_request(
     let res = ctx
         .writer
         .submit_runtime(deadline_mono_ns, move |conn| {
-            crate::writer_runtime::CatalogWriteStore::apply_session_runtime(conn, &events)
+            crate::writer_runtime::CatalogWriteStore::apply_session_runtime(conn, &events, owner_id)
         })
         .await;
     Some(match res {

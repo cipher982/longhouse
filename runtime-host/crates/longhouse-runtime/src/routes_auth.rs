@@ -475,15 +475,16 @@ fn rate_limit_digest(value: &str) -> String {
     full[..32].to_string()
 }
 
+/// Length-independent constant-time byte comparison using SHA-256 digests so
+/// mismatched input lengths do not return early or leak secret length via timing.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
+    let da = Sha256::digest(a);
+    let db = Sha256::digest(b);
     let mut diff: u8 = 0;
-    for (&x, &y) in a.iter().zip(b.iter()) {
+    for (&x, &y) in da.iter().zip(db.iter()) {
         diff |= std::hint::black_box(x ^ y);
     }
-    std::hint::black_box(diff) == 0
+    std::hint::black_box(diff) == 0 && a.len() == b.len()
 }
 
 pub fn random_urlsafe_token(num_bytes: usize) -> String {
@@ -4484,6 +4485,7 @@ pub fn router() -> Router<AppState> {
             "/api/auth/revoke-native-session",
             post(revoke_native_session_handler),
         )
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
 }
 
 // ---------------------------------------------------------------------------
@@ -4493,6 +4495,14 @@ pub fn router() -> Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn constant_time_eq_handles_equal_and_different_lengths() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token", b"secret-token"));
+        assert!(!constant_time_eq(b"secret-token", b"secret-tokeN"));
+        assert!(!constant_time_eq(b"short", b"longer-value"));
+    }
 
     #[test]
     fn pbkdf2_sha256_matches_python_hashlib_vector() {

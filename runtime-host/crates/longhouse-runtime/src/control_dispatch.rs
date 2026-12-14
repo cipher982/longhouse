@@ -3380,6 +3380,17 @@ pub async fn preview_session_file_handler(
     else {
         return json_err(StatusCode::NOT_FOUND, "No source machine for this session");
     };
+    if let Some(ref dc) = caller.device_credential {
+        if dc.device_id != device_id {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": "device_token_wrong_machine",
+                    "message": "A device token can only preview files for sessions on its own machine.",
+                }),
+            );
+        }
+    }
 
     let ticket = Uuid::new_v4().hyphenated().to_string();
     let (size, first) = match pull_file_block(
@@ -4307,6 +4318,15 @@ pub async fn create_agent_console_session_handler(
         return json_err(
             StatusCode::BAD_REQUEST,
             "provider, device_id, and absolute or home-relative cwd are required",
+        );
+    }
+    if !state.auth.auth_disabled && principal.device_id.as_deref() != Some(device_id) {
+        return json_err(
+            StatusCode::FORBIDDEN,
+            json!({
+                "code": "device_token_wrong_machine",
+                "message": "A device token can only start console sessions on its own machine.",
+            }),
         );
     }
 

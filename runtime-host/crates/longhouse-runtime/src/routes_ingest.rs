@@ -279,15 +279,23 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route(
             "/api/agents/storage/v2/envelopes",
-            post(commit_storage_v2_envelope_handler),
+            post(commit_storage_v2_envelope_handler).layer(axum::extract::DefaultBodyLimit::max(
+                MAX_WIRE_BODY_BYTES + 64 * 1024,
+            )),
         )
         .route(
             "/api/agents/storage/v2/media/claims",
-            post(claim_storage_v2_media_handler),
+            post(claim_storage_v2_media_handler).layer(axum::extract::DefaultBodyLimit::max(
+                MAX_WIRE_BODY_BYTES + 64 * 1024,
+            )),
         )
         .route(
             "/api/agents/storage/v2/media/{media_hash}",
-            head(head_storage_v2_media_handler).put(put_storage_v2_media_handler),
+            head(head_storage_v2_media_handler)
+                .put(put_storage_v2_media_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    MAX_MEDIA_BYTES + 64 * 1024,
+                )),
         )
         .route(
             "/api/agents/storage/v2/media/{media_hash}/blob",
@@ -313,7 +321,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/agents/storage/v2/sessions/{session_id}/native-state",
             get(get_storage_v2_session_native_state_handler)
-                .put(put_storage_v2_session_native_state_handler),
+                .put(put_storage_v2_session_native_state_handler)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    MAX_NATIVE_STATE_COMPRESSED_BYTES + 64 * 1024,
+                )),
         )
         .route("/api/agents/ingest-health", get(get_ingest_health_handler))
 }

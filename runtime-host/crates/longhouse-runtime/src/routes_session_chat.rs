@@ -28,8 +28,7 @@ use std::net::SocketAddr;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path as AxumPath, Query, State};
+use axum::extract::{ConnectInfo, Path as AxumPath, Query, Request, State};
 use axum::http::{header, Extensions, HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -2439,6 +2438,17 @@ pub async fn create_console_session_handler(
             "device_id, provider, and cwd must not be blank",
         );
     }
+    if let Some(ref dc) = caller.device_credential {
+        if dc.device_id != device_id {
+            return json_err(
+                StatusCode::FORBIDDEN,
+                json!({
+                    "code": "device_token_wrong_machine",
+                    "message": "A device token can only start console sessions on its own machine.",
+                }),
+            );
+        }
+    }
 
     let capability = format!("{provider}.turn_start");
     if !machine_supports_capability(&state, caller.owner_id, device_id, &capability).await {
@@ -4607,6 +4617,9 @@ pub async fn create_session_input_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+        return resp;
+    }
     let resp = handle_unified_session_input(&state, &session, caller.owner_id, &req, None).await;
     stamp_owner_input_soon(&state, &session.id, caller.owner_id);
     resp
@@ -4646,11 +4659,10 @@ pub async fn create_session_input_agents_handler(
 pub async fn create_session_input_multipart_handler(
     State(state): State<AppState>,
     AxumPath(session_id): AxumPath<String>,
-    headers: HeaderMap,
-    ext: Extensions,
-    body: Bytes,
+    req: Request,
 ) -> Response {
-    let peer = peer_from_extensions(&ext);
+    let peer = peer_from_extensions(req.extensions());
+    let headers = req.headers().clone();
     let caller = match authenticate_user(&headers, peer, &state, true).await {
         Ok(c) => c,
         Err(resp) => return resp,
@@ -4658,6 +4670,24 @@ pub async fn create_session_input_multipart_handler(
     if let Err(resp) = reject_cross_origin_form_post(&headers, peer, &state.auth) {
         return resp;
     }
+
+    let body = match axum::body::to_bytes(req.into_body(), MAX_MULTIPART_BODY_BYTES).await {
+        Ok(b) => b,
+        Err(_) => {
+            return json_err(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                input_error_detail(
+                    "payload_too_large",
+                    "multipart body exceeds size limit",
+                    "rejected",
+                    None,
+                    None,
+                    None,
+                    None,
+                ),
+            );
+        }
+    };
 
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -4745,6 +4775,9 @@ pub async fn create_session_input_multipart_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send input") {
+        return resp;
+    }
 
     let uploads = InputUploads::build(&text, &intent, parsed.files);
     let model = parsed.fields.get("model").cloned();
@@ -4917,6 +4950,9 @@ pub async fn cancel_live_session_input_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "cancel live input") {
+        return resp;
+    }
     let receipt_uuid = match parse_uuid_400(&live_input_id, "live_input_id") {
         Ok(u) => u.hyphenated().to_string(),
         Err(r) => return r,
@@ -4970,6 +5006,9 @@ pub async fn cancel_session_input_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "cancel input") {
+        return resp;
+    }
     let rows = match list_recent_input_summaries(&state, &session.id, caller.owner_id).await {
         Ok(r) => r,
         Err(_) => {
@@ -5248,9 +5287,14 @@ pub async fn fetch_attachment_blob_handler(
         None => return json_err(StatusCode::NOT_FOUND, "not found"),
     };
 
+    let (served_mime, safety_headers) = media_safety_headers(Some(mime_type));
     let mut resp = (StatusCode::OK, bytes).into_response();
-    if let Ok(hv) = HeaderValue::from_str(mime_type) {
-        resp.headers_mut().insert(header::CONTENT_TYPE, hv);
+    resp.headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(served_mime));
+    for (k, v) in safety_headers {
+        if let Ok(name) = HeaderName::from_bytes(k.as_bytes()) {
+            resp.headers_mut().insert(name, HeaderValue::from_static(v));
+        }
     }
     if let Ok(hv) = HeaderValue::from_str(sha256) {
         resp.headers_mut()
@@ -5445,6 +5489,13 @@ pub async fn send_to_live_session_handler(
         Ok(c) => c,
         Err(resp) => return resp,
     };
+    let session = match load_owned_session(&state, &session_id, caller.owner_id).await {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    if let Err(resp) = require_browser_caller_own_device(&caller, &session, "send live input") {
+        return resp;
+    }
     send_live_impl(&state, caller.owner_id, &session_id, body).await
 }
 
@@ -8093,6 +8144,11 @@ pub async fn release_session_lock_handler(
         Ok(s) => s,
         Err(resp) => return resp,
     };
+    if let Err(resp) =
+        require_browser_caller_own_device(&caller, &session, "release a session lock")
+    {
+        return resp;
+    }
     let released = state.session_chat.locks.release(&session.id, None).await;
     (
         StatusCode::OK,

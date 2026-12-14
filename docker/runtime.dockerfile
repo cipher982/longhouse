@@ -326,7 +326,7 @@ RUN chmod +x /entrypoint.sh
 RUN mkdir -p /data /app/zerg \
     && ln -sf /app/build_identity.json /app/zerg/build_identity.json \
     && chown -R longhouse:longhouse /data /app/zerg \
-    && chmod 755 /data
+    && chmod 700 /data
 
 USER longhouse
 

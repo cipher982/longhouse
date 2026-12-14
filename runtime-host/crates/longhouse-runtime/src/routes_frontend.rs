@@ -158,8 +158,10 @@ impl FrontendConfig {
         });
         let google_client_id = non_empty_opt(lookup("GOOGLE_CLIENT_ID"));
 
-        let umami_website_id = env_or_fallback(&mut lookup, "UMAMI_WEBSITE_ID", "VITE_UMAMI_WEBSITE_ID");
-        let umami_script_src = env_or_fallback(&mut lookup, "UMAMI_SCRIPT_SRC", "VITE_UMAMI_SCRIPT_SRC");
+        let umami_website_id =
+            env_or_fallback(&mut lookup, "UMAMI_WEBSITE_ID", "VITE_UMAMI_WEBSITE_ID");
+        let umami_script_src =
+            env_or_fallback(&mut lookup, "UMAMI_SCRIPT_SRC", "VITE_UMAMI_SCRIPT_SRC");
         let umami_domains = env_or_fallback(&mut lookup, "UMAMI_DOMAINS", "VITE_UMAMI_DOMAINS");
         let umami_tag = env_or_fallback(&mut lookup, "UMAMI_TAG", "VITE_UMAMI_TAG")
             .filter(|s| !s.is_empty())
@@ -260,7 +262,11 @@ pub fn render_config_js(cfg: &FrontendConfig) -> String {
         String::new()
     };
 
-    let google_client_id = if cfg.control_plane_url.as_deref().is_some_and(|s| !s.is_empty()) {
+    let google_client_id = if cfg
+        .control_plane_url
+        .as_deref()
+        .is_some_and(|s| !s.is_empty())
+    {
         ""
     } else {
         cfg.google_client_id.as_deref().unwrap_or("")
@@ -567,10 +573,12 @@ enum BrowserAuthResult {
 async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
     match authenticate_headers(headers, &state.auth) {
         AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Owner(owner_id),
-        AuthOutcome::DeviceToken(raw_token) => match resolve_device_token_raw(&raw_token, state).await {
-            Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-            Err((code, body)) => BrowserAuthResult::Http(code, body),
-        },
+        AuthOutcome::DeviceToken(raw_token) => {
+            match resolve_device_token_raw(&raw_token, state).await {
+                Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
+                Err((code, body)) => BrowserAuthResult::Http(code, body),
+            }
+        }
         AuthOutcome::DelegateToUpstream => {
             if state.upstream.is_some() {
                 BrowserAuthResult::DelegateToUpstream
@@ -732,10 +740,8 @@ pub async fn short_session_link_preview_handler(
     });
 
     let mut resp = (StatusCode::OK, Json(payload)).into_response();
-    resp.headers_mut().insert(
-        CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
-    );
+    resp.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
     resp
 }
 
@@ -778,9 +784,7 @@ fn validate_relative_segments(raw_rel_path: &str) -> Result<Vec<&str>, StatusCod
     if raw_rel_path.starts_with('/')
         || raw_rel_path.contains('\0')
         || raw_rel_path.contains('\\')
-        || raw_rel_path
-            .bytes()
-            .any(|b| b < 0x20 || b == 0x7f)
+        || raw_rel_path.bytes().any(|b| b < 0x20 || b == 0x7f)
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -900,6 +904,34 @@ pub fn if_none_match_matches(headers: &HeaderMap, etag: &str) -> bool {
     false
 }
 
+const HTML_CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; connect-src 'self' ws: wss: https:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+
+fn apply_html_security_headers(
+    mut builder: axum::http::response::Builder,
+    content_type: &str,
+) -> axum::http::response::Builder {
+    if content_type.starts_with("text/html") {
+        builder = builder
+            .header(
+                HeaderName::from_static("x-frame-options"),
+                HeaderValue::from_static("DENY"),
+            )
+            .header(
+                HeaderName::from_static("referrer-policy"),
+                HeaderValue::from_static("strict-origin-when-cross-origin"),
+            )
+            .header(
+                HeaderName::from_static("permissions-policy"),
+                HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
+            )
+            .header(
+                HeaderName::from_static("content-security-policy"),
+                HeaderValue::from_static(HTML_CONTENT_SECURITY_POLICY),
+            );
+    }
+    builder
+}
+
 fn build_bytes_response(
     bytes: Vec<u8>,
     content_type: &'static str,
@@ -909,14 +941,18 @@ fn build_bytes_response(
 ) -> Response {
     let etag = compute_etag(&bytes);
     if if_none_match_matches(headers, &etag) {
-        return Response::builder()
-            .status(StatusCode::NOT_MODIFIED)
-            .header(ETAG, etag)
-            .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
-            .header(
-                HeaderName::from_static("x-content-type-options"),
-                HeaderValue::from_static("nosniff"),
-            )
+        let builder = apply_html_security_headers(
+            Response::builder()
+                .status(StatusCode::NOT_MODIFIED)
+                .header(ETAG, etag)
+                .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+                .header(
+                    HeaderName::from_static("x-content-type-options"),
+                    HeaderValue::from_static("nosniff"),
+                ),
+            content_type,
+        );
+        return builder
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response());
     }
@@ -928,18 +964,21 @@ fn build_bytes_response(
         Body::from(bytes)
     };
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(CONTENT_TYPE, HeaderValue::from_static(content_type))
-        .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
-        .header(ETAG, etag)
-        .header(
-            HeaderName::from_static("x-content-type-options"),
-            HeaderValue::from_static("nosniff"),
-        )
-        .header(CONTENT_LENGTH, len)
-        .body(body)
-        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+    apply_html_security_headers(
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(CONTENT_TYPE, HeaderValue::from_static(content_type))
+            .header(CACHE_CONTROL, HeaderValue::from_static(cache_control))
+            .header(ETAG, etag)
+            .header(
+                HeaderName::from_static("x-content-type-options"),
+                HeaderValue::from_static("nosniff"),
+            )
+            .header(CONTENT_LENGTH, len),
+        content_type,
+    )
+    .body(body)
+    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 async fn serve_resolved_file(
@@ -964,11 +1003,19 @@ pub async fn serve_static_from_dir(
     method: &Method,
     headers: &HeaderMap,
 ) -> Response {
-    let resolved = tokio::task::spawn_blocking(move || resolve_safe_static_path(&root, &rel_path))
-        .await;
+    let resolved =
+        tokio::task::spawn_blocking(move || resolve_safe_static_path(&root, &rel_path)).await;
     match resolved {
         Ok(Ok(file_path)) => serve_resolved_file(file_path, cache_control, method, headers).await,
-        Ok(Err(code)) => (code, if code == StatusCode::FORBIDDEN { "Forbidden" } else { "Not Found" }).into_response(),
+        Ok(Err(code)) => (
+            code,
+            if code == StatusCode::FORBIDDEN {
+                "Forbidden"
+            } else {
+                "Not Found"
+            },
+        )
+            .into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -984,22 +1031,6 @@ fn resolve_static_dir() -> Option<PathBuf> {
     candidates.push(PathBuf::from("/app/static"));
     candidates.push(PathBuf::from("static"));
     candidates.into_iter().find(|d| d.is_dir())
-}
-
-fn resolve_avatars_dir() -> Option<PathBuf> {
-    if let Ok(raw) = std::env::var("LONGHOUSE_DATA_DIR") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed).join("avatars");
-            return p.is_dir().then_some(p);
-        }
-    }
-    let docker_avatars = PathBuf::from("/data/avatars");
-    if docker_avatars.is_dir() {
-        return Some(docker_avatars);
-    }
-    let local_avatars = PathBuf::from("data/avatars");
-    local_avatars.is_dir().then_some(local_avatars)
 }
 
 /// `GET/HEAD /assets/{*path}` -> Vite hashed bundle assets with immutable 1-year caching.
@@ -1035,15 +1066,17 @@ pub async fn frontend_static_handler(
     serve_static_from_dir(dist_dir, path, cache, &method, &headers).await
 }
 
-/// `GET/HEAD /static/avatars/{*path}` -> user-uploaded avatars under `<data_dir>/avatars`.
+/// `GET/HEAD /static/avatars/{*path}` -> user-uploaded avatars under `<tenant_data_dir>/avatars`.
 pub async fn static_avatars_handler(
+    State(state): State<AppState>,
     AxumPath(path): AxumPath<String>,
     method: Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(avatars_dir) = resolve_avatars_dir() else {
+    let avatars_dir = state.data_dir.join("avatars");
+    if !avatars_dir.is_dir() {
         return (StatusCode::NOT_FOUND, "Not Found").into_response();
-    };
+    }
     serve_static_from_dir(avatars_dir, path, CACHE_CONTROL_STATIC, &method, &headers).await
 }
 
@@ -1223,10 +1256,7 @@ async fn serve_app_shell_file(
 }
 
 fn is_api_or_ws_path(path: &str) -> bool {
-    path == "/api"
-        || path.starts_with("/api/")
-        || path == "/ws"
-        || path.starts_with("/ws/")
+    path == "/api" || path.starts_with("/api/") || path == "/ws" || path.starts_with("/ws/")
 }
 
 fn is_static_mount_path(path: &str) -> bool {
@@ -1254,8 +1284,8 @@ async fn serve_root_with(
         }
     }
 
-    let body = serde_json::to_vec(&json!({"message": "Longhouse API is running"}))
-        .unwrap_or_default();
+    let body =
+        serde_json::to_vec(&json!({"message": "Longhouse API is running"})).unwrap_or_default();
     let len = body.len();
     let resp_body = if *method == Method::HEAD {
         Body::empty()
@@ -1264,10 +1294,7 @@ async fn serve_root_with(
     };
     Response::builder()
         .status(StatusCode::OK)
-        .header(
-            CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        )
+        .header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
         .header(CONTENT_LENGTH, len)
         .body(resp_body)
         .unwrap_or_else(|_| StatusCode::OK.into_response())
@@ -1372,7 +1399,10 @@ pub fn frontend_routes() -> Router<AppState> {
         .route("/sitemap.xml", get(sitemap_xml_handler))
         .route("/download/macos", get(download_macos_handler))
         .route("/s/{prefix}", get(short_session_link_handler))
-        .route("/s/{prefix}/preview", get(short_session_link_preview_handler))
+        .route(
+            "/s/{prefix}/preview",
+            get(short_session_link_preview_handler),
+        )
         .route("/assets/{*path}", get(assets_static_handler))
         .route("/frontend-static/{*path}", get(frontend_static_handler))
         .route("/static/avatars/{*path}", get(static_avatars_handler))
@@ -1445,11 +1475,17 @@ mod tests {
     #[test]
     fn config_js_matches_python_contract_and_escapes_xss() {
         let mut env_map = HashMap::new();
-        env_map.insert("APP_PUBLIC_URL", "https://longhouse.ai/timeline".to_string());
+        env_map.insert(
+            "APP_PUBLIC_URL",
+            "https://longhouse.ai/timeline".to_string(),
+        );
         env_map.insert("GOOGLE_CLIENT_ID", "gid-</script><img src=x>".to_string());
         env_map.insert("SINGLE_TENANT", "1".to_string());
         env_map.insert("UMAMI_WEBSITE_ID", "site-123".to_string());
-        env_map.insert("UMAMI_SCRIPT_SRC", "https://u.example/s.js?a=1&b=2".to_string());
+        env_map.insert(
+            "UMAMI_SCRIPT_SRC",
+            "https://u.example/s.js?a=1&b=2".to_string(),
+        );
         env_map.insert("UMAMI_DOMAINS", "longhouse.ai".to_string());
         env_map.insert("UMAMI_TAG", "prod".to_string());
 
@@ -1573,13 +1609,22 @@ mod tests {
             content_type_for_path(Path::new("app.js.map")),
             "application/json; charset=utf-8"
         );
-        assert_eq!(content_type_for_path(Path::new("logo.svg")), "image/svg+xml");
+        assert_eq!(
+            content_type_for_path(Path::new("logo.svg")),
+            "image/svg+xml"
+        );
         assert_eq!(content_type_for_path(Path::new("pic.png")), "image/png");
         assert_eq!(content_type_for_path(Path::new("a.jpg")), "image/jpeg");
         assert_eq!(content_type_for_path(Path::new("b.jpeg")), "image/jpeg");
         assert_eq!(content_type_for_path(Path::new("hero.webp")), "image/webp");
-        assert_eq!(content_type_for_path(Path::new("favicon.ico")), "image/x-icon");
-        assert_eq!(content_type_for_path(Path::new("inter.woff2")), "font/woff2");
+        assert_eq!(
+            content_type_for_path(Path::new("favicon.ico")),
+            "image/x-icon"
+        );
+        assert_eq!(
+            content_type_for_path(Path::new("inter.woff2")),
+            "font/woff2"
+        );
         assert_eq!(content_type_for_path(Path::new("inter.woff")), "font/woff");
         assert_eq!(
             content_type_for_path(Path::new("core.wasm")),
@@ -1618,7 +1663,13 @@ mod tests {
             resp.headers().get(CACHE_CONTROL).unwrap(),
             "public, max-age=31536000, immutable"
         );
-        let etag = resp.headers().get(ETAG).unwrap().to_str().unwrap().to_string();
+        let etag = resp
+            .headers()
+            .get(ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
         assert!(etag.starts_with('"') && etag.ends_with('"'));
         let body = to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(body.as_ref(), b"console.log('ok');");
@@ -1636,7 +1687,10 @@ mod tests {
         .await;
         assert_eq!(resp_304.status(), StatusCode::NOT_MODIFIED);
         assert_eq!(resp_304.headers().get(ETAG).unwrap(), etag.as_str());
-        assert!(to_bytes(resp_304.into_body(), 1024).await.unwrap().is_empty());
+        assert!(to_bytes(resp_304.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
 
         // Weak ETag comparison also returns 304.
         let mut weak_headers = HeaderMap::new();
@@ -1664,11 +1718,11 @@ mod tests {
         )
         .await;
         assert_eq!(head_resp.status(), StatusCode::OK);
-        assert_eq!(
-            head_resp.headers().get(CONTENT_LENGTH).unwrap(),
-            "18"
-        );
-        assert!(to_bytes(head_resp.into_body(), 1024).await.unwrap().is_empty());
+        assert_eq!(head_resp.headers().get(CONTENT_LENGTH).unwrap(), "18");
+        assert!(to_bytes(head_resp.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(&dist);
     }
@@ -1680,23 +1734,39 @@ mod tests {
 
         // Runtime Host (production / non-demo)
         let prod_cfg = FrontendConfig::from_lookup(|_| None, false, false);
-        let robots_get = robots_txt_response(&Method::GET, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
+        let robots_get =
+            robots_txt_response(&Method::GET, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
         assert_eq!(robots_get.status(), StatusCode::OK);
-        assert_eq!(robots_get.headers().get("x-robots-tag").unwrap(), "noindex, nofollow");
         assert_eq!(
-            to_bytes(robots_get.into_body(), 1024).await.unwrap().as_ref(),
+            robots_get.headers().get("x-robots-tag").unwrap(),
+            "noindex, nofollow"
+        );
+        assert_eq!(
+            to_bytes(robots_get.into_body(), 1024)
+                .await
+                .unwrap()
+                .as_ref(),
             b"User-agent: *\nDisallow: /\n"
         );
 
-        let robots_head = robots_txt_response(&Method::HEAD, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
+        let robots_head =
+            robots_txt_response(&Method::HEAD, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
         assert_eq!(robots_head.status(), StatusCode::OK);
-        assert!(to_bytes(robots_head.into_body(), 1024).await.unwrap().is_empty());
+        assert!(to_bytes(robots_head.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
 
-        let sitemap_get = sitemap_xml_response(&Method::GET, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
+        let sitemap_get =
+            sitemap_xml_response(&Method::GET, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
         assert_eq!(sitemap_get.status(), StatusCode::NOT_FOUND);
-        let sitemap_head = sitemap_xml_response(&Method::HEAD, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
+        let sitemap_head =
+            sitemap_xml_response(&Method::HEAD, &HeaderMap::new(), &prod_cfg, Some(&dist)).await;
         assert_eq!(sitemap_head.status(), StatusCode::NOT_FOUND);
-        assert!(to_bytes(sitemap_head.into_body(), 1024).await.unwrap().is_empty());
+        assert!(to_bytes(sitemap_head.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
 
         // Demo / public site mode serves dist/robots.txt and dist/sitemap.xml
         let demo_cfg = FrontendConfig::from_lookup(
@@ -1704,24 +1774,33 @@ mod tests {
             false,
             false,
         );
-        let demo_robots = robots_txt_response(&Method::GET, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
+        let demo_robots =
+            robots_txt_response(&Method::GET, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
         assert_eq!(demo_robots.status(), StatusCode::OK);
         assert!(demo_robots.headers().get("x-robots-tag").is_none());
         assert_eq!(
-            to_bytes(demo_robots.into_body(), 1024).await.unwrap().as_ref(),
+            to_bytes(demo_robots.into_body(), 1024)
+                .await
+                .unwrap()
+                .as_ref(),
             b"User-agent: *\nAllow: /\n"
         );
 
-        let demo_sitemap = sitemap_xml_response(&Method::GET, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
+        let demo_sitemap =
+            sitemap_xml_response(&Method::GET, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
         assert_eq!(demo_sitemap.status(), StatusCode::OK);
         assert_eq!(
             demo_sitemap.headers().get(CONTENT_TYPE).unwrap(),
             "application/xml; charset=utf-8"
         );
 
-        let demo_sitemap_head = sitemap_xml_response(&Method::HEAD, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
+        let demo_sitemap_head =
+            sitemap_xml_response(&Method::HEAD, &HeaderMap::new(), &demo_cfg, Some(&dist)).await;
         assert_eq!(demo_sitemap_head.status(), StatusCode::OK);
-        assert!(to_bytes(demo_sitemap_head.into_body(), 1024).await.unwrap().is_empty());
+        assert!(to_bytes(demo_sitemap_head.into_body(), 1024)
+            .await
+            .unwrap()
+            .is_empty());
 
         let _ = std::fs::remove_dir_all(&dist);
     }
@@ -1735,9 +1814,14 @@ mod tests {
 
         // Client-side SPA route -> stripped app shell with no-cache / no-store
         let empty_headers = HeaderMap::new();
-        let resp =
-            serve_spa_fallback_with(Some(&dist), &prod_cfg, &Method::GET, "/timeline/123", &empty_headers)
-                .await;
+        let resp = serve_spa_fallback_with(
+            Some(&dist),
+            &prod_cfg,
+            &Method::GET,
+            "/timeline/123",
+            &empty_headers,
+        )
+        .await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
             resp.headers().get(CONTENT_TYPE).unwrap(),
@@ -1750,7 +1834,8 @@ mod tests {
             .to_str()
             .unwrap()
             .contains("no-cache"));
-        let html = String::from_utf8(to_bytes(resp.into_body(), 8192).await.unwrap().to_vec()).unwrap();
+        let html =
+            String::from_utf8(to_bytes(resp.into_body(), 8192).await.unwrap().to_vec()).unwrap();
         assert!(html.contains("<title>Longhouse</title>"));
         assert!(!html.contains("Marketing copy here."));
         assert!(!html.contains("og:title"));
@@ -1758,11 +1843,19 @@ mod tests {
         assert!(html.contains("theme-color"));
 
         // Concrete static file in dist root -> served with static cache header
-        let favicon_resp =
-            serve_spa_fallback_with(Some(&dist), &prod_cfg, &Method::GET, "/favicon.ico", &empty_headers)
-                .await;
+        let favicon_resp = serve_spa_fallback_with(
+            Some(&dist),
+            &prod_cfg,
+            &Method::GET,
+            "/favicon.ico",
+            &empty_headers,
+        )
+        .await;
         assert_eq!(favicon_resp.status(), StatusCode::OK);
-        assert_eq!(favicon_resp.headers().get(CONTENT_TYPE).unwrap(), "image/x-icon");
+        assert_eq!(
+            favicon_resp.headers().get(CONTENT_TYPE).unwrap(),
+            "image/x-icon"
+        );
         assert_eq!(
             favicon_resp.headers().get(CACHE_CONTROL).unwrap(),
             CACHE_CONTROL_STATIC
@@ -1783,9 +1876,13 @@ mod tests {
         )
         .await;
         assert_eq!(docs_resp.status(), StatusCode::OK);
-        let docs_html =
-            String::from_utf8(to_bytes(docs_resp.into_body(), 8192).await.unwrap().to_vec())
-                .unwrap();
+        let docs_html = String::from_utf8(
+            to_bytes(docs_resp.into_body(), 8192)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
         assert!(docs_html.contains("<title>Quickstart</title>"));
 
         // CRITICAL: /api/*, /ws, and missing /assets/* MUST return 404 (never index.html)
@@ -1814,17 +1911,21 @@ mod tests {
         }
 
         // Backend-only mode (no FRONTEND_DIST_DIR): root returns JSON banner, fallback returns 404
-        let root_no_dist =
-            serve_root_with(None, &prod_cfg, &Method::GET, &HeaderMap::new()).await;
+        let root_no_dist = serve_root_with(None, &prod_cfg, &Method::GET, &HeaderMap::new()).await;
         assert_eq!(root_no_dist.status(), StatusCode::OK);
         let root_json: Value =
             serde_json::from_slice(&to_bytes(root_no_dist.into_body(), 1024).await.unwrap())
                 .unwrap();
         assert_eq!(root_json["message"], "Longhouse API is running");
 
-        let spa_no_dist =
-            serve_spa_fallback_with(None, &prod_cfg, &Method::GET, "/timeline/123", &empty_headers)
-                .await;
+        let spa_no_dist = serve_spa_fallback_with(
+            None,
+            &prod_cfg,
+            &Method::GET,
+            "/timeline/123",
+            &empty_headers,
+        )
+        .await;
         assert_eq!(spa_no_dist.status(), StatusCode::NOT_FOUND);
 
         let _ = std::fs::remove_dir_all(&dist);
@@ -1899,8 +2000,7 @@ mod tests {
         );
 
         // 3. Returns 503 with structured detail when all candidates fail
-        let fail_resp =
-            download_macos_from_base_url(&client, &format!("http://{addr}/none")).await;
+        let fail_resp = download_macos_from_base_url(&client, &format!("http://{addr}/none")).await;
         assert_eq!(fail_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
         let body: Value =
             serde_json::from_slice(&to_bytes(fail_resp.into_body(), 1024).await.unwrap()).unwrap();
@@ -1918,15 +2018,18 @@ mod tests {
         std::fs::write(base.join("secret.txt"), "nope").unwrap();
 
         let assets_clone = assets.clone();
-        let app = Router::new().route(
-            "/assets/{*path}",
-            get(move |AxumPath(p): AxumPath<String>, m: Method, h: HeaderMap| {
-                let dir = assets_clone.clone();
-                async move {
-                    serve_static_from_dir(dir, p, CACHE_CONTROL_IMMUTABLE, &m, &h).await
-                }
-            }),
-        );
+        let app =
+            Router::new().route(
+                "/assets/{*path}",
+                get(
+                    move |AxumPath(p): AxumPath<String>, m: Method, h: HeaderMap| {
+                        let dir = assets_clone.clone();
+                        async move {
+                            serve_static_from_dir(dir, p, CACHE_CONTROL_IMMUTABLE, &m, &h).await
+                        }
+                    },
+                ),
+            );
 
         let ok = app
             .clone()
@@ -2205,5 +2308,43 @@ mod tests {
 
         state.catalog.shutdown();
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn html_responses_carry_security_headers_while_js_does_not_get_html_csp() {
+        let html_resp = build_bytes_response(
+            b"<!doctype html><html></html>".to_vec(),
+            "text/html; charset=utf-8",
+            CACHE_CONTROL_NO_STORE,
+            &Method::GET,
+            &HeaderMap::new(),
+        );
+        assert_eq!(html_resp.headers().get("x-frame-options").unwrap(), "DENY");
+        assert_eq!(
+            html_resp.headers().get("referrer-policy").unwrap(),
+            "strict-origin-when-cross-origin"
+        );
+        assert!(html_resp.headers().get("permissions-policy").is_some());
+        let csp = html_resp
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("frame-ancestors 'none'"));
+        assert!(csp.contains("object-src 'none'"));
+
+        let js_resp = build_bytes_response(
+            b"console.log(1);".to_vec(),
+            "application/javascript; charset=utf-8",
+            CACHE_CONTROL_IMMUTABLE,
+            &Method::GET,
+            &HeaderMap::new(),
+        );
+        assert!(js_resp.headers().get("content-security-policy").is_none());
+        assert_eq!(
+            js_resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
     }
 }
