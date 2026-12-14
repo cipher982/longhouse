@@ -27,10 +27,11 @@ export const deviceTokenKeys = {
 // Hooks
 // ---------------------------------------------------------------------------
 
-export function useDeviceTokens() {
+export function useDeviceTokens({ enabled = true } = {}) {
   return useQuery<DeviceTokenList, Error>({
     queryKey: deviceTokenKeys.list(),
     queryFn: () => listDeviceTokens(),
+    enabled,
   });
 }
 

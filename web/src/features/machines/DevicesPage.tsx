@@ -7,6 +7,7 @@
  */
 
 import { useState, type FormEvent } from "react";
+import { Link } from "react-router";
 import { createPortal } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -66,7 +67,6 @@ export default function DevicesPage() {
   const [newToken, setNewToken] = useState<DeviceTokenCreated | null>(null);
   const [handoffStalled, setHandoffStalled] = useState(false);
 
-  const { data, isLoading, error } = useDeviceTokens();
   const createToken = useCreateDeviceToken();
   const auth = useAuth();
   const revokeMachine = useRevokeMachine();
@@ -102,6 +102,8 @@ export default function DevicesPage() {
     if (value === "0") return { ok: false as const, reason: CONNECT_FAILURE_REASONS[params.get("reason") ?? ""] };
     return null;
   })();
+
+  const { data, isLoading, error } = useDeviceTokens({ enabled: !connectRequest && !connectOutcome });
 
   // Ready signal for tests
   useReadinessFlag({ ready: !isLoading });
@@ -179,6 +181,70 @@ export default function DevicesPage() {
     }
   };
 
+  // The installer opens a separate browser tab. Keep it focused on approval,
+  // even if the independent token management screen is unavailable.
+  if (connectRequest || connectOutcome) {
+    return (
+      <PageShell size="narrow" className="devices-page-container">
+        {connectOutcome && (
+          <div className="device-setup" role="status">
+            <h1>{connectOutcome.ok ? "Device connected" : "Device connection failed"}</h1>
+            <p className="token-reveal-hint">
+              {connectOutcome.ok
+                ? "Let setup finish on your computer. Open the timeline to see your sessions as they arrive or start a new one."
+                : `${connectOutcome.reason ?? "The device could not finish connecting."} Check the terminal where you ran longhouse auth, then run it again.`}
+            </p>
+            {connectOutcome.ok && <Link className="device-setup-link" to="/timeline" state={{ setupApproved: true }}>Open timeline</Link>}
+          </div>
+        )}
+
+        {!connectOutcome && connectRequest && !connectRequest.challenge && (
+          <div className="device-setup" role="alert">
+            <h1>Update Longhouse on {connectRequest.device}</h1>
+            <p className="token-reveal-hint">
+              That Longhouse CLI is too old to connect through this page. Update it, then run longhouse auth again.
+            </p>
+          </div>
+        )}
+
+        {!connectOutcome && connectRequest?.challenge && (
+          <div className="device-setup">
+            <h1>Connect {connectRequest.device}</h1>
+            <p className="token-reveal-hint">Only approve this request if you started setup on this computer. Longhouse will import the sessions you selected and let you run agents on this machine.</p>
+            <Button
+              variant="primary"
+              onClick={() => connectDevice.mutate(connectRequest)}
+              disabled={connectDevice.isPending || connectDevice.isSuccess}
+            >
+              {handoffStalled
+                ? "Not connected"
+                : connectDevice.isPending || connectDevice.isSuccess
+                  ? "Connecting…"
+                  : "Connect this device"}
+            </Button>
+            {handoffStalled && (
+              <p className="token-reveal-hint" role="alert">
+                This browser could not reach longhouse auth on {connectRequest.device}. Make sure it is still running in
+                your terminal; if it exited, run it again. No token was created.
+              </p>
+            )}
+            {connectDevice.isError && !isReauthRequired(connectDevice.error) && (
+              <p className="token-reveal-hint" role="alert">
+                Could not approve this device: {connectDevice.error.message}. Try again, or run longhouse auth again.
+              </p>
+            )}
+            {connectDevice.isError && isReauthRequired(connectDevice.error) && (
+              <div className="token-reveal-hint" role="alert">
+                <p>Sign in again to connect {connectRequest.device}. This keeps a stolen browser session from adding a device.</p>
+                <Button onClick={signInAgain}>Sign in again</Button>
+              </div>
+            )}
+          </div>
+        )}
+      </PageShell>
+    );
+  }
+
   if (error) {
     return (
       <PageShell size="narrow" className="devices-page-container">
@@ -201,61 +267,6 @@ export default function DevicesPage() {
         title="Devices"
         description="Each machine or script that talks to this Longhouse signs in with its own token. Revoke a device to cut it off."
       />
-
-      {connectOutcome && (
-        <div className="token-reveal" role="status">
-          <h4>{connectOutcome.ok ? "Device connected" : "Device connection failed"}</h4>
-          <p className="token-reveal-hint">
-            {connectOutcome.ok
-              ? "The Longhouse CLI on that device has stored its token. You can close this tab."
-              : `${connectOutcome.reason ?? "The device could not finish connecting."} Check the terminal where you ran longhouse auth, then run it again.`}
-          </p>
-        </div>
-      )}
-
-      {connectRequest && !connectRequest.challenge && (
-        <div className="token-reveal" role="alert">
-          <h4>Update Longhouse on {connectRequest.device}</h4>
-          <p className="token-reveal-hint">
-            That Longhouse CLI is too old to connect through this page. Update it, then run longhouse auth again.
-          </p>
-        </div>
-      )}
-
-      {connectRequest?.challenge && (
-        <div className="token-reveal">
-          <h4>Connect {connectRequest.device}</h4>
-          <p className="token-reveal-hint">Approve this browser request to authorize the native Longhouse client on that device.</p>
-          <Button
-            variant="primary"
-            onClick={() => connectDevice.mutate(connectRequest)}
-            disabled={connectDevice.isPending || connectDevice.isSuccess}
-          >
-            {handoffStalled
-              ? "Not connected"
-              : connectDevice.isPending || connectDevice.isSuccess
-                ? "Connecting…"
-                : "Connect this device"}
-          </Button>
-          {handoffStalled && (
-            <p className="token-reveal-hint" role="alert">
-              This browser could not reach longhouse auth on {connectRequest.device}. Make sure it is still running in
-              your terminal; if it exited, run it again. No token was created.
-            </p>
-          )}
-          {connectDevice.isError && !isReauthRequired(connectDevice.error) && (
-            <p className="token-reveal-hint" role="alert">
-              Could not approve this device: {connectDevice.error.message}. Try again, or run longhouse auth again.
-            </p>
-          )}
-          {connectDevice.isError && isReauthRequired(connectDevice.error) && (
-            <div className="token-reveal-hint" role="alert">
-              <p>Sign in again to connect {connectRequest.device}. This keeps a stolen browser session from adding a device.</p>
-              <Button onClick={signInAgain}>Sign in again</Button>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* Newly created token — shown once */}
       {newToken && (

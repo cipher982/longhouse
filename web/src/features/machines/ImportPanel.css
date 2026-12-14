@@ -71,15 +71,20 @@
 .import-bar-fill {
   display: block;
   height: 100%;
-  width: 35%;
+  width: 0;
   border-radius: 3px;
   background: var(--color-brand-primary);
   transition: width 600ms ease;
 }
 
-/* No total yet: a static partial bar, not an endless animation. */
-.import-bar[data-indeterminate="true"] .import-bar-fill {
+/* A striped track means discovery has no measured percentage yet. */
+.import-bar[data-indeterminate="true"] {
+  background-image: repeating-linear-gradient(110deg, var(--color-brand-primary) 0 4px, transparent 4px 8px);
   opacity: 0.45;
+}
+
+.import-bar[data-indeterminate="true"] .import-bar-fill {
+  display: none;
 }
 
 .import-machine[data-state="waiting_for_machine"] .import-bar-fill,

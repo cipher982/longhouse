@@ -6,56 +6,80 @@ import { Button } from "@/shared/ui";
 import { MAC_DOWNLOAD_URL } from "@/features/marketing/landing/links";
 import "./ConnectMachine.css";
 
-/**
- * The one way to connect a machine's Machine Agent to this Runtime Host: a
- * command carrying this host's address that installs Longhouse and opens this
- * site to approve the machine. A machine with no browser takes the token line
- * from Settings, Devices instead.
- */
-export default function ConnectMachine() {
-  const command = connectMachineCommand();
-  const insecureNote = insecureHttpNote();
-  const [copied, setCopied] = useState(false);
+function CopyLine({ terminal }: { terminal: boolean }) {
+  const value = terminal ? connectMachineCommand() : window.location.origin;
+  const [result, setResult] = useState<"idle" | "copied" | "failed">("idle");
+  const label = terminal ? "command" : "address";
+  return (
+    <>
+      <div className="connect-machine-command">
+        <code data-testid={terminal ? "connect-machine-command" : "connect-machine-address"}>{value}</code>
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={async () => setResult((await copyToClipboard(value)) ? "copied" : "failed")}
+          data-testid="connect-machine-copy"
+          aria-label={`Copy ${label}`}
+        >
+          {result === "copied" ? "Copied" : "Copy"}
+        </Button>
+      </div>
+      <div role="status" className="connect-machine-feedback">
+        {result === "failed" && `Select the ${label} above and copy it manually.`}
+        {result === "copied" && (terminal
+          ? "Command copied. Paste it into your terminal and press Enter."
+          : "Address copied. Paste it into the Longhouse app.")}
+      </div>
+    </>
+  );
+}
 
-  const handleCopy = async () => {
-    if (!(await copyToClipboard(command))) return;
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  };
+export default function ConnectMachine() {
+  const [terminal, setTerminal] = useState(true);
+  const insecureNote = insecureHttpNote();
 
   return (
     <div className="connect-machine">
-      <p className="connect-machine-label">
-        Run this in a terminal on the machine where you use Claude Code, Codex, Cursor, OpenCode, Antigravity, Pi, or OMP:
-      </p>
-      <div className="connect-machine-command">
-        <code data-testid="connect-machine-command">{command}</code>
-        <Button variant="primary" size="sm" onClick={handleCopy} data-testid="connect-machine-copy">
-          {copied ? "Copied" : "Copy"}
-        </Button>
+      <div className="connect-machine-choices" role="group" aria-label="Installation method">
+        <button type="button" aria-pressed={terminal} onClick={() => setTerminal(true)}>Terminal</button>
+        <button type="button" aria-pressed={!terminal} onClick={() => setTerminal(false)}>Mac app</button>
       </div>
-      {insecureNote && (
-        <p className="connect-machine-hint" data-testid="insecure-http-note">
-          {insecureNote}
-        </p>
+      {terminal ? (
+        <ol className="connect-machine-steps">
+          <li>
+            <strong>Run this on the computer where you code</strong>
+            <p>Use a terminal on Linux, an Apple silicon Mac or Windows with WSL.</p>
+            <CopyLine key="command" terminal />
+            {insecureNote && <p data-testid="insecure-http-note">{insecureNote}</p>}
+          </li>
+          <li>
+            <strong>Choose which sessions to upload</strong>
+            <p>On a new install, choose all history, a start date or new sessions only.
+              Old transcripts can contain code and secrets.</p>
+          </li>
+          <li>
+            <strong>Approve the machine in your browser</strong>
+            <p>Select “Connect this device” to start importing your newest sessions first.</p>
+          </li>
+        </ol>
+      ) : (
+        <ol className="connect-machine-steps" data-testid="connect-machine-mac-app">
+          <li>
+            <strong>Download the <a href={MAC_DOWNLOAD_URL}>Longhouse app</a></strong>
+            <p>For an Apple silicon Mac with macOS 14 or later. Open the disk image and move Longhouse to Applications.</p>
+          </li>
+          <li>
+            <strong>Open Longhouse and choose which sessions to upload</strong>
+            <p>Follow the setup prompts in Terminal. Old transcripts can contain code and secrets.</p>
+          </li>
+          <li>
+            <strong>Enter this address and approve this Mac</strong>
+            <CopyLine key="address" terminal={false} />
+          </li>
+        </ol>
       )}
       <p className="connect-machine-hint">
-        It installs Longhouse and opens this site so you can approve the machine. Sessions appear here as
-        they import.
-      </p>
-      <p className="connect-machine-hint">
-        It asks how much of the history already on the machine to import: all of it, everything since a date, or
-        only new sessions. Imports run newest first and stop at this workspace&apos;s import limit if it has one.
-        Change it later with <code>longhouse machine scope</code>.
-      </p>
-      <p className="connect-machine-hint" data-testid="connect-machine-mac-app">
-        On an Apple silicon Mac with macOS 14 or later you can use the{" "}
-        <a href={MAC_DOWNLOAD_URL}>Longhouse app</a> instead of the command: open it and enter{" "}
-        <code>{window.location.origin}</code>.
-      </p>
-      <p className="connect-machine-hint">
-        No browser on that machine? <Link to="/settings/devices">Create a server command</Link> under Settings,
-        Devices.
+        No browser? <Link to="/settings/devices">Create a server command</Link>
       </p>
     </div>
   );

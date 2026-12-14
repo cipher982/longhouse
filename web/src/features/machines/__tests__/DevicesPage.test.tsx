@@ -103,6 +103,7 @@ describe("DevicesPage device-auth callback", () => {
       device_id: "This Mac",
       code_challenge: CHALLENGE,
     });
+    expect(deviceApiMocks.listDeviceTokens).not.toHaveBeenCalled();
     // Approving must not mint a token in the browser.
     expect(deviceApiMocks.createDeviceToken).not.toHaveBeenCalled();
 
@@ -171,11 +172,16 @@ describe("DevicesPage device-auth callback", () => {
   });
 
   it("reports the outcome the engine's 303 redirect carries back", async () => {
-    renderDevicesPage("?connected=1");
+    const connected = renderDevicesPage("?connected=1");
     expect(await screen.findByText(/device connected/i)).toBeInTheDocument();
+
+    expect(screen.getByRole("link", { name: "Open timeline" })).toHaveAttribute("href", "/timeline");
+    expect(deviceApiMocks.listDeviceTokens).not.toHaveBeenCalled();
+    connected.unmount();
 
     renderDevicesPage("?connected=0");
     expect(await screen.findByText(/device connection failed/i)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open timeline" })).toBeNull();
   });
 
   it("names why the device failed after approval, from known reason codes only", async () => {

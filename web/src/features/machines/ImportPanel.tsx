@@ -70,7 +70,7 @@ function indexingLine(indexing: ImportIndexing | null | undefined): string | nul
   return `Search is catching up: ${count(indexing.indexed_sessions)} of ${count(indexing.indexed_sessions + indexing.lagging_sessions)} sessions searchable.`;
 }
 
-function MachineImport({ item }: { item: MachineImportStatus }) {
+export function MachineImport({ item }: { item: MachineImportStatus }) {
   const percent = item.percent ?? null;
   const found = item.sessions_found;
   const shipped = found != null && item.sessions_shipped != null ? Math.min(item.sessions_shipped, found) : item.sessions_shipped;
@@ -92,7 +92,7 @@ function MachineImport({ item }: { item: MachineImportStatus }) {
         aria-valuetext={percent != null ? `${Math.floor(percent)} percent` : "Starting"}
         data-indeterminate={percent == null ? "true" : undefined}
       >
-        <span className="import-bar-fill" style={percent != null ? { width: `${Math.max(1, Math.min(100, percent))}%` } : undefined} />
+        <span className="import-bar-fill" style={percent != null ? { width: `${Math.max(0, Math.min(100, percent))}%` } : undefined} />
       </div>
       <p className="import-machine-line">{importStateLine(item)}</p>
     </li>

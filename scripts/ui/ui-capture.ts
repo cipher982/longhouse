@@ -218,6 +218,9 @@ const SCENES = [
   "provider-support",
   "first-run",
   "first-run-machine",
+  "first-import",
+  "first-ready",
+  "device-approved",
   "first-run-sync-stopped",
   "login",
   "devices-revoke",
@@ -269,7 +272,7 @@ const DEVICES_REVOKE_SCENE: SceneName = "devices-revoke";
 // The same Devices page at rest, nothing opened, so the sweep reaches its
 // Create Token dialog.
 const DEVICES_LIST_SCENE: SceneName = "devices-list";
-const DEVICES_SCENES: readonly SceneName[] = [DEVICES_REVOKE_SCENE, DEVICES_LIST_SCENE];
+const DEVICES_SCENES: readonly SceneName[] = [DEVICES_REVOKE_SCENE, DEVICES_LIST_SCENE, "device-approved"];
 // A personal fleet (live Mac, signed-out bench box, idle box, a server with no
 // live connection, quiet machines) for PAGE=machines and PAGE=machine-detail;
 // machines-unavailable serves the same directory but fails the summary read.
@@ -535,6 +538,7 @@ function sceneUsesMockApi(scene: SceneName): boolean {
     scene === DEMO_SHELL_SCENE ||
     scene === FIRST_RUN_SCENE ||
     scene === FIRST_RUN_MACHINE_SCENE ||
+    scene === "first-import" || scene === "first-ready" ||
     scene === SYNC_STOPPED_SCENE ||
     scene === LOGIN_SCENE ||
     DEVICES_SCENES.includes(scene) ||
@@ -1298,7 +1302,7 @@ export async function installSceneMocks(
     return;
   }
 
-  if (scene === FIRST_RUN_MACHINE_SCENE || scene === LOGIN_SCENE) {
+  if (scene === FIRST_RUN_MACHINE_SCENE || scene === LOGIN_SCENE || scene === "first-import" || scene === "first-ready") {
     const firstRun = buildFirstRunMachineFixture();
     const json = (body: unknown) => ({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
     await context.route(`${appOrigin}/api/**`, async (route) => {
@@ -1310,6 +1314,28 @@ export async function installSceneMocks(
         if (pathname === "/api/auth/methods") return route.fulfill(json({ google: false, password: true, sso: false, sso_url: null }));
         if (pathname === "/api/auth/refresh") return route.fulfill({ status: 401, contentType: "application/json", body: "{}" });
       } else {
+        if (scene === "first-import" || scene === "first-ready") {
+          const machine = firstRun.machines.machines[0];
+          if (pathname === `/api/timeline/machines/${machine.device_id}/models`) {
+            return route.fulfill(json({ device_id: machine.device_id, providers: [] }));
+          }
+          if (pathname === `/api/timeline/machines/${machine.device_id}/workspaces`) {
+            return route.fulfill(json({ device_id: machine.device_id, workspaces: [] }));
+          }
+          if (pathname === "/api/timeline/sessions") {
+            return route.fulfill(json({ ...firstRun.sessions, sessions: [], total: 0, has_real_sessions: false }));
+          }
+          if (pathname === "/api/timeline/machines/import-status") {
+            const active = scene === "first-import";
+            return route.fulfill(json({
+              active, generated_at: new Date(FIRST_RUN_NOW).toISOString(),
+              machines: [{
+                device_id: machine.device_id, machine_name: machine.machine_name,
+                state: active ? "discovering" : "current", sessions_found: active ? 128 : 0, sessions_shipped: 0,
+              }],
+            }));
+          }
+        }
         if (pathname === "/api/timeline/sessions") return route.fulfill(json(firstRun.sessions));
         if (pathname === "/api/timeline/filters") return route.fulfill(json(firstRun.filters));
         if (pathname === "/api/timeline/machines") return route.fulfill(json(firstRun.machines));
@@ -1366,7 +1392,7 @@ export async function installSceneMocks(
       });
       return;
     }
-    if (scene === FIRST_RUN_SCENE && pathname === "/api/timeline/sessions") {
+    if ((scene === FIRST_RUN_SCENE || scene === "device-approved") && pathname === "/api/timeline/sessions") {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -1393,7 +1419,7 @@ export async function installSceneMocks(
       return;
     }
 
-    if (scene === FIRST_RUN_SCENE && pathname === "/api/timeline/machines") {
+    if ((scene === FIRST_RUN_SCENE || scene === "device-approved") && pathname === "/api/timeline/machines") {
       await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ machines: [] }) });
       return;
     }
@@ -1877,6 +1903,7 @@ async function installScenePageOverrides(page: Page, scene: SceneName, pageName:
     scene === "launch-no-machines" ||
     scene === FIRST_RUN_SCENE ||
     scene === FIRST_RUN_MACHINE_SCENE ||
+    scene === "first-import" || scene === "first-ready" ||
     scene === SYNC_STOPPED_SCENE ||
     LANDING_TIMELINE_SCENES.includes(scene)
   ) {
@@ -1913,7 +1940,7 @@ async function captureBundle(
   actions: string[] = [],
   sweep = false,
 ): Promise<CaptureResult> {
-  const query = scene === "landing-search" ? `?query=${encodeURIComponent(LANDING_SEARCH_QUERY)}` : "";
+  const query = scene === "device-approved" ? "?connected=1" : scene === "landing-search" ? `?query=${encodeURIComponent(LANDING_SEARCH_QUERY)}` : "";
   // The first-run fixture's only machine is alex-macbook, not cinder.
   const pagePath =
     pageName === "machine-detail" && scene === FIRST_RUN_MACHINE_SCENE

@@ -7,13 +7,6 @@
     min-width: 0;
   }
 
-  .connect-machine-label {
-    margin: 0;
-    font-size: var(--font-size-sm);
-    font-weight: var(--font-weight-medium);
-    color: var(--color-text-primary);
-  }
-
   .connect-machine-command {
     display: flex;
     align-items: center;
@@ -47,9 +40,92 @@
     color: var(--color-text-secondary);
   }
 
-  .connect-machine-hint a {
+  .connect-machine a {
     color: var(--color-brand-primary);
     text-decoration: underline;
     text-underline-offset: 2px;
+  }
+
+  .connect-machine-choices {
+    display: flex;
+    gap: var(--space-5);
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .connect-machine-choices button {
+    font: inherit;
+    font-size: var(--font-size-sm);
+    font-weight: var(--font-weight-medium);
+    padding: var(--space-2) 0 var(--space-3);
+    background: none;
+    color: var(--color-text-secondary);
+    border: none;
+    border-bottom: 2px solid transparent;
+    cursor: pointer;
+  }
+
+  .connect-machine-choices button[aria-pressed="true"] {
+    color: var(--color-brand-primary);
+    border-bottom-color: currentColor;
+  }
+
+  .connect-machine-choices button:hover { color: var(--color-text-primary); }
+
+  .connect-machine-steps {
+    display: grid;
+    gap: var(--space-4);
+    padding: 0;
+    margin: var(--space-2) 0;
+    list-style: none;
+    counter-reset: step;
+    font-size: var(--font-size-sm);
+    line-height: var(--font-line-height-relaxed);
+  }
+
+  .connect-machine-steps li {
+    position: relative;
+    padding-left: 2rem;
+    min-width: 0;
+    counter-increment: step;
+  }
+
+  .connect-machine-steps li::before {
+    content: counter(step);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1.4rem;
+    line-height: 1.4rem;
+    text-align: center;
+    border-radius: 50%;
+    background: var(--surface-glass-1);
+    border: 1px solid var(--color-border-primary);
+    color: var(--color-brand-primary);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .connect-machine-steps strong { color: var(--color-text-primary); }
+  .connect-machine-steps p,
+  .connect-machine-feedback:not(:empty) {
+    margin: var(--space-1) 0 0;
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .connect-machine-steps .connect-machine-command { margin-top: var(--space-2); }
+
+  @media (max-width: 520px) {
+    .connect-machine-command {
+      margin-left: -2rem;
+      flex-direction: column;
+      align-items: stretch;
+      gap: var(--space-2);
+    }
+    .connect-machine-command code { font-size: 0.8125rem; }
+    .connect-machine-command .ui-button { min-height: 2.5rem; }
+  }
+  .connect-machine-hint {
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--color-border-subtle);
   }
 }

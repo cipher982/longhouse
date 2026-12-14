@@ -17,6 +17,7 @@ import type {
 } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
 import { TestRouter } from "@/shared/test/test-utils";
+import { MACHINE_DIRECTORY_QUERY_KEY } from "@/features/machines/useMachines";
 import SessionsPage from "../SessionsPage";
 import { ApiError } from "@/shared/api/base";
 
@@ -25,6 +26,7 @@ const hookMocks = vi.hoisted(() => ({
   useAgentFilters: vi.fn(),
   useRecall: vi.fn(),
   useRecallContext: vi.fn(),
+  useImportStatus: vi.fn(),
 }));
 
 const timelineStreamMocks = vi.hoisted(() => ({
@@ -46,7 +48,7 @@ vi.mock("@/features/session/rail/useSessionFollow", () => ({
 }));
 
 vi.mock("@/features/machines/useImportStatus", () => ({
-  useImportStatus: () => ({ data: undefined }),
+  useImportStatus: hookMocks.useImportStatus,
 }));
 
 vi.mock("../useTimelineSessionStream", () => ({
@@ -193,8 +195,14 @@ function createQueryClient() {
   });
 }
 
-function renderSessionsPage(initialEntry = "/timeline", queryClient = createQueryClient()) {
-  const rendered = render(
+function renderSessionsPage(
+  initialEntry: string | { pathname: string; state: { setupApproved: boolean } } = "/timeline",
+  queryClient = createQueryClient(),
+) {
+  if (!queryClient.getQueryData(MACHINE_DIRECTORY_QUERY_KEY)) {
+    queryClient.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, { machines: [] });
+  }
+  const page = () => (
     <QueryClientProvider client={queryClient}>
       <TestRouter initialEntries={[initialEntry]}>
         <Routes>
@@ -221,9 +229,11 @@ function renderSessionsPage(initialEntry = "/timeline", queryClient = createQuer
       </TestRouter>
     </QueryClientProvider>
   );
+  const rendered = render(page());
 
   return {
     ...rendered,
+    updatePage: () => rendered.rerender(page()),
     queryClient,
   };
 }
@@ -253,6 +263,7 @@ describe("SessionsPage", () => {
   beforeEach(() => {
     vi.useRealTimers();
     vi.clearAllMocks();
+    hookMocks.useImportStatus.mockReturnValue({ data: undefined });
     latestFilters = undefined;
     latestRecallFilters = undefined;
     latestSessionOptions = undefined;
@@ -761,7 +772,8 @@ describe("SessionsPage", () => {
     renderSessionsPage("/timeline");
 
     expect(await screen.findByText("Connect your first machine")).toBeInTheDocument();
-    expect(screen.getByText(/on the machine where you use Claude Code/i)).toBeInTheDocument();
+    expect(screen.getByText(/Run this on the computer where you code/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("timeline-empty-start-session")).toBeNull();
     // One command, carrying this Runtime Host's own address.
     expect(screen.getByTestId("connect-machine-command")).toHaveTextContent(
       `curl -fsSL https://get.longhouse.ai/install.sh | LONGHOUSE_URL='${window.location.origin}' bash`,
@@ -771,6 +783,64 @@ describe("SessionsPage", () => {
     expect(document.body).not.toHaveTextContent("LONGHOUSE_DEVICE_TOKEN");
     expect(screen.queryByRole("button", { name: "See setup steps" })).not.toBeInTheDocument();
     expect(screen.queryByText("Welcome to Longhouse")).not.toBeInTheDocument();
+  });
+
+  it("waits for the first connection after approval without telling someone to install twice", async () => {
+    mockUseAgentSessions.mockReturnValue({ data: { sessions: [], total: 0 }, isLoading: false, error: null, refetch: vi.fn() });
+    renderSessionsPage({ pathname: "/timeline", state: { setupApproved: true } });
+    expect(await screen.findByText("Waiting for your machine")).toBeInTheDocument();
+    expect(screen.queryByTestId("connect-machine-command")).toBeNull();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Show setup instructions" }));
+    expect(screen.getByTestId("connect-machine-command")).toBeInTheDocument();
+  });
+
+  it("replaces setup with progress on approval, then shows the first imported result without reloading", async () => {
+    const result = { data: { sessions: [] as TimelineSessionCard[], total: 0, has_real_sessions: false }, isLoading: false, error: null, refetch: vi.fn() };
+    mockUseAgentSessions.mockReturnValue(result);
+    const { queryClient, updatePage } = renderSessionsPage();
+    expect(await screen.findByTestId("connect-machine-command")).toBeInTheDocument();
+    const machine = { device_id: "desk", machine_name: "My laptop", online: true, launch: { providers: [{ provider: "codex" }] }, status: {} };
+    hookMocks.useImportStatus.mockReturnValue({
+      data: { active: true, machines: [{ ...machine, state: "discovering", sessions_shipped: 0, sessions_found: 32 }] },
+    });
+    act(() => { queryClient.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, { machines: [machine] }); });
+    expect(await screen.findByText("My laptop is connected")).toBeInTheDocument();
+    expect(screen.getByText("0 of 32 sessions")).toBeInTheDocument();
+    expect(screen.queryByTestId("connect-machine-command")).toBeNull();
+    expect(document.body).not.toHaveTextContent("already here");
+    result.data = { sessions: [makeTimelineCard({ timeline_title: "Recovered conversation" })], total: 1, has_real_sessions: true };
+    updatePage();
+    expect(await screen.findByText("Recovered conversation")).toBeInTheDocument();
+    expect(screen.queryByText("My laptop is connected")).toBeNull();
+  });
+
+  it("offers a ready machine for a new session without requiring any past history", async () => {
+    mockUseAgentSessions.mockReturnValue({ data: { sessions: [], total: 0 }, isLoading: false, error: null, refetch: vi.fn() });
+    const navigate = vi.fn();
+    vi.spyOn(reactRouterDom, "useNavigate").mockReturnValue(navigate);
+    const client = createQueryClient();
+    client.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, { machines: [
+      { device_id: "offline", online: false, launch: { providers: [] }, status: {} },
+      { device_id: "desk-1", machine_name: "Desk", online: true, launch: { providers: [{ provider: "codex" }] }, status: {} },
+    ] });
+    renderSessionsPage("/timeline", client);
+    expect(await screen.findByText("longhouse machine scope")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Start a session" }));
+    expect(navigate).toHaveBeenCalledWith("/timeline/new?machine=desk-1");
+  });
+
+  it("points a disconnected machine to recovery instead of another install", async () => {
+    mockUseAgentSessions.mockReturnValue({ data: { sessions: [], total: 0 }, isLoading: false, error: null, refetch: vi.fn() });
+    const client = createQueryClient();
+    client.setQueryData(MACHINE_DIRECTORY_QUERY_KEY, { machines: [
+      { device_id: "offline", machine_name: "Laptop", online: false, launch: { providers: [] }, status: { hint: "Wake this computer" } },
+    ] });
+    renderSessionsPage("/timeline", client);
+    expect(await screen.findByText("Laptop is offline")).toBeInTheDocument();
+    expect(screen.getByText("Wake this computer")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Machine details" })).toHaveAttribute("href", "/machines/offline");
+    expect(screen.queryByTestId("connect-machine-command")).toBeNull();
+    expect(screen.queryByTestId("timeline-empty-start-session")).toBeNull();
   });
 
   it("widens to all history when the default 14-day window is empty but older sessions exist", async () => {

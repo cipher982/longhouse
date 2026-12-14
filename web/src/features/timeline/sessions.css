@@ -104,10 +104,32 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--space-5);
-    min-height: calc(100dvh - 160px);
-    padding: var(--space-8) var(--space-4);
+    gap: var(--space-4);
+    min-height: calc(100dvh - 120px);
+    padding: var(--space-5) 0;
+    max-width: 600px;
+    margin: 0 auto;
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+    overflow-wrap: anywhere;
   }
+
+  .sessions-hero-empty > h1 {
+    margin: 0;
+    font: 500 2rem/1.15 var(--font-family-serif);
+    color: var(--color-text-primary);
+    text-align: center;
+  }
+
+  .sessions-hero-empty > p {
+    margin: 0;
+    max-width: 54ch;
+    text-align: center;
+    line-height: var(--font-line-height-relaxed);
+  }
+
+  .sessions-hero-empty > .import-panel { width: 100%; }
+  .sessions-hero-empty > p code { color: var(--color-text-primary); }
 
   /* ---------------------------------------------------------------------------
    * Compact Toolbar
@@ -587,18 +609,18 @@
 
   .sessions-guided-actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    text-align: center;
     gap: var(--space-3);
     align-items: center;
   }
 
-  .sessions-hero-empty > .ui-empty-state {
-    padding-bottom: 0;
-  }
+  .sessions-guided-actions a { color: var(--color-brand-primary); }
 
   .sessions-guided-steps {
     width: 100%;
-    max-width: 640px;
-    padding: var(--space-5);
+    padding: var(--space-3) clamp(var(--space-3), 4vw, var(--space-5)) var(--space-4);
     background: var(--surface-glass-1);
     border: 1px solid var(--border-glass-1);
     border-radius: var(--radius-lg);

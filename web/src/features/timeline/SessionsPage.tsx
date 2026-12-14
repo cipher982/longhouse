@@ -44,7 +44,7 @@ import { TimelineInbox } from "./TimelineInbox";
 import { InboxTuner } from "./InboxTuner";
 import { FilterChip, FilterPopover } from "./SessionsFilter";
 import { NEW_SESSION_PATH } from "@/features/launch/newSessionPath";
-import ConnectMachine from "@/features/machines/ConnectMachine";
+import { TimelineSetup } from "./TimelineSetup";
 import ImportPanel, { INDEX_PAUSED_TEXT } from "@/features/machines/ImportPanel";
 import SyncStoppedNotice from "@/features/machines/SyncStoppedNotice";
 import { Sparkline } from "@/shared/instruments/Sparkline";
@@ -458,25 +458,7 @@ export default function SessionsPage() {
   if (showGuidedEmptyState) {
     return (
       <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
-        <div className="sessions-hero-empty">
-          <EmptyState
-            title="Connect your first machine"
-            description="Longhouse gathers the coding agent sessions from your machines in one place. Connect one to start."
-          />
-          <div className="sessions-guided-steps">
-            <ConnectMachine />
-          </div>
-          <div className="sessions-guided-actions">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => navigate(NEW_SESSION_PATH)}
-              data-testid="timeline-empty-start-session"
-            >
-              Machine already connected? Start a session
-            </Button>
-          </div>
-        </div>
+        <TimelineSetup refreshSessions={refetch} />
       </PageShell>
     );
   }

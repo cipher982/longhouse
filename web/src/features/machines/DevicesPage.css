@@ -280,3 +280,32 @@
   font-size: 0.8125rem;
   color: var(--text-tertiary);
 }
+
+.device-setup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin: 12vh auto 0;
+  max-width: 30rem;
+  overflow-wrap: anywhere;
+}
+
+.device-setup h1 {
+  margin: 0;
+  font: 500 2rem/1.15 var(--font-family-serif);
+  color: var(--color-text-primary);
+}
+
+.device-setup .token-reveal-hint {
+  font-size: var(--font-size-base);
+  color: var(--color-text-secondary);
+  line-height: var(--font-line-height-relaxed);
+}
+
+.device-setup-link {
+  font-weight: var(--font-weight-medium);
+  color: var(--color-brand-primary);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}

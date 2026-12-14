@@ -13,10 +13,11 @@ export const IMPORT_IDLE_POLL_MS = 120_000;
  * so this polls: fast while something is importing, slow otherwise. TanStack
  * pauses intervals while the tab is hidden.
  */
-export function useImportStatus() {
+export function useImportStatus({ enabled = true } = {}) {
   return useQuery({
     queryKey: IMPORT_STATUS_QUERY_KEY,
     queryFn: getImportStatus,
+    enabled,
     refetchInterval: (query) => (query.state.data?.active ? IMPORT_ACTIVE_POLL_MS : IMPORT_IDLE_POLL_MS),
     staleTime: 10_000,
     retry: false,
