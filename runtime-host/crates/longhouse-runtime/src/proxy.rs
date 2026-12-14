@@ -261,6 +261,29 @@ async fn bridge_websockets(
     }
 }
 
+fn is_event_stream(headers: &HeaderMap) -> bool {
+    headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            ct.trim_start()
+                .to_ascii_lowercase()
+                .starts_with("text/event-stream")
+        })
+}
+
+/// Resolves once the runtime starts draining; never if the admission is dropped.
+async fn drain_started(mut drain: tokio::sync::watch::Receiver<bool>) {
+    loop {
+        if *drain.borrow_and_update() {
+            return;
+        }
+        if drain.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
 async fn send_upstream_http(state: &AppState, req: Request) -> Result<reqwest::Response, String> {
     let upstream = state
         .upstream
@@ -329,6 +352,18 @@ pub async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Resp
             let status = resp.status();
             let headers = resp.headers().clone();
             let stream = resp.bytes_stream().map_err(std::io::Error::other);
+            // An event stream never ends on its own, and axum's graceful
+            // shutdown waits for every open response: one browser's SSE held
+            // the draining runtime until serve killed it 5 s later, on every
+            // deploy. A drain ends proxied event streams; the client
+            // reconnects to the next process like after any drop.
+            let body = if is_event_stream(&headers) {
+                Body::from_stream(
+                    stream.take_until(drain_started(state.admission.subscribe_drain())),
+                )
+            } else {
+                Body::from_stream(stream)
+            };
             let mut out = Response::builder().status(status);
             for (k, v) in headers.iter() {
                 if !is_hop_by_hop(k.as_str()) && !k.as_str().eq_ignore_ascii_case("content-length")
@@ -337,7 +372,7 @@ pub async fn proxy_fallback(State(state): State<AppState>, req: Request) -> Resp
                 }
             }
             out = out.header(RUNTIME_HEADER_NAME.clone(), RUNTIME_HEADER_PROXY.clone());
-            out.body(Body::from_stream(stream))
+            out.body(body)
                 .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
         }
         Err(err) => (
@@ -399,6 +434,73 @@ mod tests {
             title_health_cache: Arc::new(RwLock::new(None)),
             metrics: Arc::new(RuntimeMetrics::default()),
         }
+    }
+
+    #[tokio::test]
+    async fn a_drain_ends_proxied_event_streams_so_graceful_shutdown_finishes() {
+        // An upstream SSE that never ends, like /api/timeline/machines/stream.
+        let upstream = Router::new().route(
+            "/api/timeline/machines/stream",
+            get(|| async {
+                let ticks = futures_util::stream::unfold(0u64, |n| async move {
+                    if n > 0 {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                    Some((
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from(": ping\n\n")),
+                        n + 1,
+                    ))
+                });
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(ticks),
+                )
+            }),
+        );
+        let up_addr = spawn_router(upstream).await;
+        let front_state = test_strangler_state(format!("http://{up_addr}"));
+        let admission = front_state.admission.clone();
+        let router = build_router(front_state, false);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let front_addr = listener.local_addr().unwrap();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let served = tokio::spawn(async move {
+            axum::serve(listener, router)
+                .with_graceful_shutdown(async move {
+                    let _ = stop_rx.await;
+                    admission.begin_drain();
+                })
+                .await
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!("http://{front_addr}/api/timeline/machines/stream"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut body = resp.bytes_stream();
+        assert!(body.next().await.unwrap().is_ok());
+
+        stop_tx.send(()).unwrap();
+        let finished = tokio::time::timeout(Duration::from_secs(2), served).await;
+        assert!(
+            finished.is_ok(),
+            "graceful shutdown waited on the open event stream"
+        );
+        let rest = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(chunk) = body.next().await {
+                if chunk.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            rest.is_ok(),
+            "the client's event stream did not end at the drain"
+        );
     }
 
     #[tokio::test]
@@ -647,10 +749,14 @@ mod tests {
         let front_addr = spawn_router(build_router(front_state, false)).await;
 
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let rs256_tok = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjcC0xIiwiZXhwIjo5OTk5OTk5OTk5fQ.sig";
+        let rs256_tok =
+            "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJjcC0xIiwiZXhwIjo5OTk5OTk5OTk5fQ.sig";
 
         let routes = [
-            ("/api/timeline/machines/cube-ws/workspaces?limit=12", "workspaces"),
+            (
+                "/api/timeline/machines/cube-ws/workspaces?limit=12",
+                "workspaces",
+            ),
             ("/api/timeline/filters", "filters"),
             ("/api/timeline/sessions/summary", "summary"),
             ("/api/timeline/sessions/sess-1/turn-index", "turn-index"),
@@ -664,7 +770,11 @@ mod tests {
                 .send()
                 .await
                 .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK, "RS256 cookie failed on {path}");
+            assert_eq!(
+                resp.status(),
+                StatusCode::OK,
+                "RS256 cookie failed on {path}"
+            );
             assert_eq!(
                 resp.headers()
                     .get("x-longhouse-runtime")
