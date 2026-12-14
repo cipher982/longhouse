@@ -1189,7 +1189,17 @@ impl ShipperClient {
             return Err(hold.into());
         }
         let retry_lane = self.history_retry_lane(format!("{ingest_path}#{lane}"));
+        // The ship trace includes this wait in engine_prepare. Distinguish
+        // host-directed cooldowns from slow local writes in the same job.
+        let waiting = Instant::now();
         self.wait_for_retry_after(&retry_lane).await;
+        let retry_wait_ms = waiting.elapsed().as_millis() as u64;
+        if lane == "live" && retry_wait_ms >= 250 {
+            tracing::info!(
+                retry_wait_ms,
+                "Live transcript waited for host retry window"
+            );
+        }
         let url = self.ingest_url.replace("/api/agents/ingest", ingest_path);
         let mut request = self
             .client()

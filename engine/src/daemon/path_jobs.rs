@@ -622,6 +622,7 @@ pub(super) async fn run_path_job(job: PathJob, task_context: PathTaskContext) ->
                     provider = result.job.provider,
                     lane,
                     error = %error,
+                    backpressure_reason = backpressure.map(|value| value.reason.as_str()),
                     "Storage-v2 ship failed; durable cursor remains unchanged"
                 );
             }

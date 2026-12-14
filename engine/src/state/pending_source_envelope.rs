@@ -544,6 +544,7 @@ fn persist(
     byte_limit: u64,
     inline: bool,
 ) -> Result<PendingSourceEnvelope> {
+    let started = std::time::Instant::now();
     // Write and fsync both payload files before taking SQLite's writer lock.
     // Sealing used to happen inside the IMMEDIATE transaction below, so every
     // prepared envelope held the one writer lock across two file writes, two
@@ -568,7 +569,9 @@ fn persist(
         None
     };
 
+    let waiting = std::time::Instant::now();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let acquired = std::time::Instant::now();
     let existing = tx
         .query_row(
             "SELECT source_epoch, source_path, range_start, range_end, envelope_id,
@@ -667,7 +670,21 @@ fn persist(
         )
         .context("reloading persisted storage-v2 envelope")?;
     tx.commit()?;
-    hydrate_media_from(&root, persisted)
+    let committed = std::time::Instant::now();
+    let result = hydrate_media_from(&root, persisted);
+    let done = std::time::Instant::now();
+    if done.duration_since(started).as_millis() >= 250 {
+        tracing::info!(
+            inline,
+            candidate_bytes,
+            preseal_ms = waiting.duration_since(started).as_millis() as u64,
+            writer_wait_ms = acquired.duration_since(waiting).as_millis() as u64,
+            transaction_ms = committed.duration_since(acquired).as_millis() as u64,
+            verify_ms = done.duration_since(committed).as_millis() as u64,
+            "Slow transcript outbox write"
+        );
+    }
+    result
 }
 
 fn candidate_payload_bytes(candidate: &PendingSourceEnvelope) -> Result<u64> {
