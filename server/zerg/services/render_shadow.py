@@ -76,6 +76,8 @@ SWEEP_PACE_SECONDS = 2.0
 # it up again, so one bad session cannot hold the head of the queue.
 SESSION_BACKOFF_SECONDS = 30 * 60.0
 SWEEP_BATCH = 4
+# How long after start the sweep waits before its first candidates call.
+_DEFAULT_BOOT_QUIET_SECONDS = 120.0
 # The sweep is derived work: it runs only while source and control writes
 # (ingest, heartbeats, presence, input receipts) have room in the catalog
 # writer queue. A primary queue deeper than this many writes means the writer
@@ -1057,13 +1059,29 @@ def render_shadow_enabled() -> bool:
     return os.getenv("LONGHOUSE_RENDER_SHADOW", default).strip().lower() not in {"0", "false", "no", "off"}
 
 
+def boot_quiet_seconds() -> float:
+    raw = os.getenv("LONGHOUSE_RENDER_SHADOW_BOOT_QUIET_SECONDS", "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else _DEFAULT_BOOT_QUIET_SECONDS
+    except ValueError:
+        return _DEFAULT_BOOT_QUIET_SECONDS
+
+
 async def _sweep(
     catalog: CatalogClient,
     raw_workers: RawObjectWorkerPool,
     render_workers: RenderObjectWorkerPool,
     worker: NormalizerWorker,
     import_gate: HistoryImportGate | None = None,
+    *,
+    boot_quiet: float = 0.0,
 ) -> None:
+    # The first candidates call after a catalogd start is a full scan of every raw
+    # object (1.5M on david010, about 7 s warm). At boot it ran past the projector
+    # deadline on the throttled container, so catalogd's reader spent 15 s on a scan
+    # it then threw away, beside every reconnecting client's first reads.
+    if boot_quiet > 0:
+        await asyncio.sleep(boot_quiet)
     backoff: dict[str, float] = {}
     while True:
         try:
@@ -1252,6 +1270,7 @@ def start_render_shadow() -> bool:
             _context["render_workers"],
             _worker,
             HistoryImportGate(catalog, label="Render shadow", max_yield_seconds=DERIVED_MAX_YIELD_SECONDS),
+            boot_quiet=boot_quiet_seconds(),
         ),
         name="render-shadow",
     )
