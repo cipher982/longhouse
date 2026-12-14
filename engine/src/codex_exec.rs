@@ -429,7 +429,7 @@ struct AppServerRpc {
     checkpoint_barrier: Option<(u64, u64)>,
     ids: RequestIds,
     seq: u64,
-    /// The worker's process group, when this engine started it: the reader
+    /// The worker's process group, including after adoption. The reader
     /// waits on a file, so only the group says whether anyone will write more.
     process_group: Option<i32>,
 }
@@ -2314,6 +2314,7 @@ async fn recover_live_codex_exec_claims(
             claim.projected_stdout_offset,
             RequestIds::starting_at(recovered_codex_request_id_base()),
             claim.projected_seq,
+            process_group_id,
         ) {
             Ok(rpc) => rpc,
             Err(error) => {
@@ -3612,6 +3613,7 @@ impl AppServerRpc {
         read_offset: u64,
         ids: RequestIds,
         seq: u64,
+        process_group_id: i32,
     ) -> Result<Self> {
         let mut stdout = std::fs::File::open(stdout_path)?;
         stdout.seek(SeekFrom::Start(read_offset))?;
@@ -3626,7 +3628,7 @@ impl AppServerRpc {
             checkpoint_barrier: None,
             ids,
             seq,
-            process_group: None,
+            process_group: Some(process_group_id),
         })
     }
 
@@ -6287,7 +6289,7 @@ for line in sys.stdin:
         // is parked leaves the provider thread owned across tests.
         match scenario {
             LifecycleScenario::Restart => {
-                run_codex_restart_scenario().await;
+                run_codex_restart_scenario(false).await;
                 return ScenarioOutcome::Passed;
             }
             LifecycleScenario::WakeUserSend
@@ -6606,7 +6608,7 @@ for line in sys.stdin:
         .expect("fake Codex process group survived lifecycle close");
     }
 
-    async fn run_codex_restart_scenario() {
+    async fn run_codex_restart_scenario(exit_after_steer: bool) {
         let _guard = crate::console_adapter::agent_state_guard();
         let temp = tempfile::tempdir().unwrap();
         let longhouse_home = temp.path().join("longhouse");
@@ -6656,6 +6658,8 @@ for line in sys.stdin:
         emit({"method": "item/agentMessage/delta", "params": {
             "itemId": "after-restart", "delta": "after-recovery-steer"
         }})
+        if __EXIT_AFTER_STEER__:
+            break
     elif method == "turn/interrupt":
         emit({"id": msg["id"], "result": {}})
         emit({"method": "turn/completed", "params": {"turn": {
@@ -6665,6 +6669,10 @@ for line in sys.stdin:
     elif method == "thread/backgroundTerminals/list":
         emit({"id": msg["id"], "result": {"data": [], "nextCursor": None}})
 "#
+        .replace(
+            "__EXIT_AFTER_STEER__",
+            if exit_after_steer { "True" } else { "False" },
+        )
         .replace(
             "__STEER_LOG__",
             &serde_json::to_string(&steer_log.display().to_string()).unwrap(),
@@ -6744,8 +6752,10 @@ for line in sys.stdin:
                 && event["payload"]["live_text"] == "after-recovery-steer"
         })
         .await;
-        assert_eq!(interrupt_codex_console_turn(&started.run_id).await, Ok(()));
-        wait_for_captured_event(&mut received, &mut events, |event| {
+        if !exit_after_steer {
+            assert_eq!(interrupt_codex_console_turn(&started.run_id).await, Ok(()));
+        }
+        let terminal = wait_for_captured_event(&mut received, &mut events, |event| {
             event["run_id"] == started.run_id && event["kind"] == "terminal_signal"
         })
         .await;
@@ -6753,10 +6763,16 @@ for line in sys.stdin:
 
         let claim = registry.read(&started.run_id).unwrap();
         assert_eq!(claim.state, "terminal");
-        assert_eq!(
-            claim.result.as_ref().unwrap()["terminal_state"],
-            "run_cancelled"
-        );
+        let state = &claim.result.as_ref().unwrap()["terminal_state"];
+        if exit_after_steer {
+            assert_eq!(state, "run_failed");
+            assert!(terminal["payload"]["stderr_tail"]
+                .as_str()
+                .unwrap()
+                .contains("exited before the turn ended"));
+        } else {
+            assert_eq!(state, "run_cancelled");
+        }
         assert_eq!(claim.invocation_state.as_deref(), Some("closed"));
         // The staged image reaches `turn/steer` as a native `localImage` item.
         assert!(fs::read_to_string(steer_log)
@@ -7386,7 +7402,12 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn console_restart_contract() {
-        run_codex_restart_scenario().await;
+        run_codex_restart_scenario(false).await;
+    }
+
+    #[tokio::test]
+    async fn recovered_worker_exit_ends_the_turn_without_a_completion_frame() {
+        run_codex_restart_scenario(true).await;
     }
 
     #[test]
