@@ -1448,9 +1448,9 @@ test-web-send-handoff: ## @internal web-send-handoff's recorded orderings in CI;
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@bun scripts/qa/web-send-handoff.ts --out=artifacts/web-send-handoff
 
-web-history-scroll: ## Scroll a long web transcript up without clicking and leave and return to a session; fail when the reader waits at the top, a row jumps, or the return lands off the reply (ONLY=a,b OUT=dir)
+web-history-scroll: ## Scroll a long web transcript up without clicking and leave and return to a session; fail when the row under the reader's eye moves more than 2 px on its own, the reader waits at the top, or the return lands off the reply (ONLY=a,b OUT=dir BROWSER=webkit REAL=dir of captured sessions)
 	@$(MAKE) --no-print-directory ensure-js-deps
-	@bun scripts/qa/web-history-scroll.ts $(if $(ONLY),--only=$(ONLY),) $(if $(OUT),--out=$(OUT),)
+	@bun scripts/qa/web-history-scroll.ts $(if $(ONLY),--only=$(ONLY),) $(if $(OUT),--out=$(OUT),) $(if $(BROWSER),--browser=$(BROWSER),) $(if $(REAL),--real=$(REAL),)
 
 test-web-history-scroll: ## @internal web-history-scroll in the isolated test container; evidence lands in artifacts/web-history-scroll
 	@$(MAKE) --no-print-directory ensure-js-deps
