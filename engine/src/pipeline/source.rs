@@ -106,7 +106,10 @@ pub trait SourceBytes {
     fn reader(&self, start: u64, end: u64) -> Result<Box<dyn Read + '_>>;
     /// The bytes in `[start, end)`, clamped to the current length.
     fn read_range(&self, start: u64, end: u64) -> Result<Vec<u8>> {
-        let mut out = Vec::new();
+        // Replay windows have known bounds. Allow one extra byte for the
+        // EOF probe, but never reserve an unbounded caller-supplied range.
+        let initial = end.saturating_sub(start).min(1024 * 1024) as usize;
+        let mut out = Vec::with_capacity(initial + 1);
         self.reader(start, end)?.read_to_end(&mut out)?;
         Ok(out)
     }
@@ -166,8 +169,10 @@ impl SourceBytes for FileSource<'_> {
             .len();
         let end = end.min(len);
         let start = start.min(end);
-        file.seek(SeekFrom::Start(start))
-            .with_context(|| format!("Failed to seek {}", self.path.display()))?;
+        if start != 0 {
+            file.seek(SeekFrom::Start(start))
+                .with_context(|| format!("Failed to seek {}", self.path.display()))?;
+        }
         Ok(Box::new(file.take(end - start)))
     }
 
