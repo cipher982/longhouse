@@ -81,10 +81,18 @@ const distAssetsDir = path.join(distDir, 'assets');
 // knip (a dev tool, not shipped) joined web/package.json since the last
 // re-measure. Same margin rule: jsTotalGzip 556.9 + 16.6 = 573.5 -> 575 KiB;
 // totalGzip 625.5 + 16.6 = 642.1 -> 645 KiB.
+//
+// Re-measured 2026-12-14 (CI run 49361416637, 0676d6a66): 565.3 KiB JS total
+// gzip (+8.4 KiB), 150.9 KiB entry JS (+0.8 KiB), 71.9 KiB CSS (+3.3 KiB,
+// 1.9 KiB over the 70.0 KiB cap), 637.2 KiB combined (+11.7 KiB, under the
+// 645 KiB cap) after the slash-command confirmation and active goal UI styles
+// across session chat, workspace, rail and timeline inbox. Zero web/package.json
+// dependency changes. CSS cap bumped from 70 KiB to 76 KiB (71.9 + ~4 KiB
+// headroom, matching the ~3 KiB per-month CSS growth rate).
 const budgets = {
   jsTotalGzip: 575 * 1024,
   entryGzip: 160 * 1024,
-  cssTotalGzip: 70 * 1024,
+  cssTotalGzip: 76 * 1024,
   totalGzip: 645 * 1024,
   largestJsGzip: 280 * 1024,
 };
