@@ -262,6 +262,69 @@
     flex-direction: column;
   }
 
+  .inbox-hit {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 4.5rem;
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .inbox-hit .inbox-row { border-bottom: 0; }
+  .inbox-hit:not(:has(.inbox-hit-toggle)) { grid-template-columns: minmax(0, 1fr); }
+  .inbox-hit .inbox-row-summary--snippet { color: var(--text-secondary); }
+
+  @media (max-width: 940px) {
+    .inbox-hit .inbox-row {
+      grid-template-columns: var(--inbox-col-glyph) minmax(0, 1fr) max-content max-content;
+      grid-template-areas: "glyph main main main" ". activity mode age";
+      height: auto;
+      padding: var(--space-2);
+      gap: 3px var(--space-2);
+    }
+
+    .inbox-hit .inbox-row-source { display: none; }
+    .inbox-hit .inbox-row-main { display: block; }
+    .inbox-hit .inbox-row-title,
+    .inbox-hit .inbox-row-summary--snippet {
+      display: block;
+      max-width: 100%;
+    }
+  }
+
+  .inbox-hit-toggle, .inbox-hit-preview button {
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+    border: none;
+    padding: var(--space-2);
+  }
+
+  .inbox-hit-toggle:hover, .inbox-hit-toggle[aria-expanded="true"],
+  .inbox-hit-preview {
+    background: var(--color-legacy-bg-hover);
+  }
+
+  .inbox-hit-preview {
+    grid-column: 1 / -1;
+    padding: var(--space-3);
+    font-size: 0.8125rem;
+    overflow-wrap: anywhere;
+  }
+
+  .inbox-hit-preview blockquote {
+    white-space: pre-wrap;
+    line-height: 1.55;
+    margin: var(--space-2) 0;
+  }
+
+  .inbox-hit-preview button {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    padding-inline: 0;
+    margin-right: var(--space-4);
+  }
+
   /* ---------- Row ----------
    * Compact, dense, single-line: provider glyph, title+summary,
    * status lamp, mode chip, machine + branch, tabular age. Fixed meta tracks — never

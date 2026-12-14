@@ -938,6 +938,22 @@ describe("SessionsPage", () => {
     });
   });
 
+  it("moves between the query and ranked results without swallowing modified keys", async () => {
+    renderSessionsPage("/timeline?query=needle");
+    const field = await screen.findByPlaceholderText("Search sessions");
+    const [first] = await screen.findAllByTestId("session-row");
+    field.focus();
+    fireEvent.keyDown(field, { key: "ArrowDown", shiftKey: true });
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    expect(field).toHaveFocus();
+    fireEvent.keyDown(field, { key: "ArrowDown" });
+    fireEvent.keyDown(first, { key: "Escape" });
+    expect(field).toHaveFocus();
+  });
+
   it("resets pagination immediately and debounces the query filter", async () => {
     renderSessionsPage("/timeline?limit=150");
 

@@ -2,7 +2,10 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { copyToClipboard } from "@/shared/lib/clipboard";
 import { RecallPanel } from "../RecallPanel";
+
+vi.mock("@/shared/lib/clipboard", () => ({ copyToClipboard: vi.fn(async () => true) }));
 
 const hookMocks = vi.hoisted(() => ({
   useRecall: vi.fn(),
@@ -66,6 +69,17 @@ describe("RecallPanel", () => {
     });
   });
 
+  it("starts with the timeline query and keeps independent edits", async () => {
+    const user = userEvent.setup();
+    const panel = (query: string) => <MemoryRouter><RecallPanel initialQuery={query} /></MemoryRouter>;
+    const { rerender } = render(panel("migration"));
+    const input = screen.getByTestId("recall-search-input");
+    expect(input).toHaveValue("migration");
+    await user.type(input, " error");
+    rerender(panel("new search"));
+    expect(input).toHaveValue("migration error");
+  });
+
   it("renders compact source cards without fetching context", () => {
     render(
       <MemoryRouter>
@@ -79,6 +93,26 @@ describe("RecallPanel", () => {
     expect(screen.getByText(/Index up to date/)).toBeInTheDocument();
     expect(hookMocks.useRecallContext).toHaveBeenCalledWith(null);
     expect(screen.queryByText("The full migration context.")).not.toBeInTheDocument();
+  });
+
+  it("copies only expanded turns with their roles and marks incomplete text", async () => {
+    hookMocks.useRecallContext.mockImplementation((ref) => ({
+      data: { ref, turns: [
+        { role: "user", content_text: "Did it work?" },
+        { role: "assistant", tool_name: "Shell", content_text: "first\nsecond", content_text_truncated: true },
+      ] },
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter><RecallPanel /></MemoryRouter>);
+    expect(screen.queryByText("Copy context")).toBeNull();
+    await user.click(screen.getByText("Show context"));
+    expect(screen.getByText(/truncated/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy Shell message" }));
+    expect(copyToClipboard).toHaveBeenLastCalledWith("first\nsecond [truncated]");
+    await user.click(screen.getByText("Copy context"));
+    expect(copyToClipboard).toHaveBeenCalledWith("User: Did it work?\n\nShell: first\nsecond [truncated]");
+    await user.click(screen.getByText("Hide context"));
+    expect(screen.queryByText("Copy context")).toBeNull();
   });
 
   it("shows lexical rebuild coverage for recall hits", () => {

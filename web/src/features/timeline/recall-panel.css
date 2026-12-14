@@ -148,14 +148,28 @@
 .recall-turn--assistant .recall-turn-role { color: var(--text-secondary); }
 
 .recall-turn-content {
+  flex: 1;
+  min-width: 0;
   color: var(--text-primary);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.recall-turns {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0.25rem;
+  max-height: 45vh;
+  overflow-y: auto;
+}
+
+.recall-turn-role {
+  max-width: 30%;
+  overflow-wrap: anywhere;
 }
 
 .recall-card-evidence {
+  overflow-wrap: anywhere;
   color: var(--text-primary);
   font-size: 0.75rem;
   line-height: 1.4;
@@ -169,12 +183,24 @@
 .recall-card-actions {
   display: flex;
   justify-content: flex-end;
+  gap: 1rem;
+  flex-wrap: wrap;
 }
 
 .recall-card-open {
+  border: 0;
+  padding: 0.5rem 0;
+  background: transparent;
+  cursor: pointer;
   font-size: 0.75rem;
   color: var(--text-secondary);
   text-decoration: none;
+}
+
+.recall-turn .recall-card-open {
+  align-self: flex-start;
+  padding: 0 0.25rem 0.5rem;
+  text-decoration: underline;
 }
 
 .recall-card-open:hover {

@@ -1,9 +1,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { copyToClipboard } from "@/shared/lib/clipboard";
+import { toast } from "react-hot-toast";
+import { fireEvent, waitFor, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import type { TimelineSessionCard } from "@/shared/api/agents";
 import { makeSessionStateFacts } from "@/shared/test/sessionState";
+
+vi.mock("@/shared/lib/clipboard", () => ({ copyToClipboard: vi.fn() }));
 
 vi.mock("@/app/routeChunks", () => ({
   preloadSessionDetailPage: () => {},
@@ -74,6 +78,27 @@ describe("TimelineInbox search results", () => {
     expect(ids).toEqual(["best", "live", "weak"]);
     expect(screen.queryByText("Open")).toBeNull();
     expect(screen.queryByText("History")).toBeNull();
+  });
+
+  it("copies only the excerpt or a deep link without navigating the row", async () => {
+    const hit = card("sample", { minutesAgo: 10, project: "alpha" });
+    Object.assign(hit.head, { match_snippet: "First\ndeploy now", match_event_id: 73, match_role: "assistant" });
+    const success = vi.spyOn(toast, "success").mockReturnValue("");
+    const error = vi.spyOn(toast, "error").mockReturnValue("");
+    vi.mocked(copyToClipboard).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    renderInbox([hit, ranked[1]], "deploy");
+    expect(screen.queryByText("Copy excerpt")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Preview match/ }));
+    expect(screen.getByText("alpha · claude · assistant")).toBeVisible();
+    fireEvent.click(screen.getByText("Copy excerpt"));
+    expect(copyToClipboard).toHaveBeenCalledWith("First\ndeploy now");
+    await waitFor(() => expect(success).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByText("Copy match link"));
+    expect(copyToClipboard).toHaveBeenCalledWith(window.location.origin + "/timeline/sample?event_id=73");
+    await waitFor(() => expect(error).toHaveBeenCalledOnce());
+    fireEvent.click(screen.getByRole("button", { name: /Close preview/ }));
+    expect(screen.queryByText("Copy excerpt")).toBeNull();
+    vi.restoreAllMocks();
   });
 
   it("still tiers the plain timeline when nothing is being searched", () => {

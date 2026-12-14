@@ -6,6 +6,7 @@
  */
 
 import { useState } from "react";
+import { copySearchText } from "./copySearchText";
 import "./recall-panel.css";
 import { Link } from "react-router";
 import { useRecall, useRecallContext } from "@/shared/api/useAgentSessions";
@@ -15,24 +16,38 @@ import type { RecallSearchResult, RecallExpandedTurn, RecallFilters } from "@/sh
 import { Badge, Input, Spinner, EmptyState } from "@/shared/ui";
 
 interface RecallPanelProps {
+  /** Start with the timeline search, then let the two queries diverge. */
+  initialQuery?: string;
   /** Pre-filter results to a specific project */
   project?: string;
   /** Pre-filter results to a specific provider */
   provider?: string;
 }
 
-function ContextTurn({ turn }: { turn: RecallExpandedTurn }) {
+function turnLabel(turn: RecallExpandedTurn) {
   // Neutral assistant label: recall spans Claude, Codex, Antigravity, OpenCode,
   // Provider-specific launch hints live in sessionWorkspace/interaction.ts,
   // so don't hardcode a single provider name.
-  const roleLabel = turn.role === "user" ? "User" : turn.tool_name ? turn.tool_name : "Assistant";
+  return turn.role === "user" ? "User" : turn.tool_name || "Assistant";
+}
+
+function turnText(turn: RecallExpandedTurn) {
+  return turn.content_text + (turn.content_text_truncated ? " [truncated]" : "");
+}
+
+function ContextTurn({ turn }: { turn: RecallExpandedTurn }) {
+  const roleLabel = turnLabel(turn);
   const roleClass = turn.role === "user" ? "recall-turn--user" : "recall-turn--assistant";
   const matchClass = turn.is_match ? "recall-turn--match" : "";
 
   return (
     <div className={`recall-turn ${roleClass} ${matchClass}`.trim()}>
       <span className="recall-turn-role">{roleLabel}</span>
-      <span className="recall-turn-content">{turn.content_text}</span>
+      <span className="recall-turn-content">{turnText(turn)}</span>
+      <button type="button" className="recall-card-open" aria-label={`Copy ${roleLabel} message`}
+        onClick={() => copySearchText(turnText(turn))}>
+        Copy
+      </button>
     </div>
   );
 }
@@ -44,6 +59,7 @@ function retrievalProvenance(result: RecallSearchResult): string {
 function RecallCard({ result }: { result: RecallSearchResult }) {
   const [expanded, setExpanded] = useState(false);
   const context = useRecallContext(expanded ? result.ref : null);
+  const turns = expanded && context.data?.ref === result.ref ? context.data.turns : [];
   const sessionLink = `/timeline/${result.session_id}`;
   const sourceTitle = [result.project || "Unknown project", result.provider].filter(Boolean).join(" · ");
   const matchedTurn = result.matched_tool_name || result.matched_role;
@@ -85,9 +101,13 @@ function RecallCard({ result }: { result: RecallSearchResult }) {
         {expanded && context.error && (
           <div className="recall-card-evidence recall-card-evidence--unavailable">Context unavailable.</div>
         )}
-        {expanded && context.data?.turns.map((turn, index) => (
-          <ContextTurn key={`${result.ref}-${index}`} turn={turn} />
-        ))}
+        {turns.length > 0 && (
+          <div className="recall-turns" role="region" aria-label="Conversation context" tabIndex={0}>
+            {turns.map((turn, index) => (
+              <ContextTurn key={`${result.ref}-${index}`} turn={turn} />
+            ))}
+          </div>
+        )}
       </div>
       <div className="recall-card-actions">
         <button
@@ -98,6 +118,12 @@ function RecallCard({ result }: { result: RecallSearchResult }) {
         >
           {expanded ? "Hide context" : "Show context"}
         </button>
+        {turns.length > 0 && (
+          <button type="button" className="recall-card-open"
+            onClick={() => copySearchText(turns.map((turn) => `${turnLabel(turn)}: ${turnText(turn)}`).join("\n\n"))}>
+            Copy context
+          </button>
+        )}
         <Link
           to={sessionLink}
           className="recall-card-open"
@@ -109,8 +135,8 @@ function RecallCard({ result }: { result: RecallSearchResult }) {
   );
 }
 
-export function RecallPanel({ project, provider }: RecallPanelProps) {
-  const [query, setQuery] = useState("");
+export function RecallPanel({ project, provider, initialQuery = "" }: RecallPanelProps) {
+  const [query, setQuery] = useState(initialQuery);
   const [mode, setMode] = useState<"auto" | "lexical" | "semantic">("auto");
   const debouncedQuery = useDebouncedValue(query, 400);
 
@@ -146,7 +172,7 @@ export function RecallPanel({ project, provider }: RecallPanelProps) {
     <div className="recall-panel" data-testid="recall-panel">
       <div className="recall-panel-header">
         <h3 className="recall-panel-title">Recall</h3>
-        <p className="recall-panel-description">Search what was said inside your sessions, then open the ones you need.</p>
+        <p className="recall-panel-description">Find a message, read the surrounding conversation and copy the parts you need.</p>
       </div>
 
       <div className="recall-panel-search">

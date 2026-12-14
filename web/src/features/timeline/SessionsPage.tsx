@@ -483,7 +483,29 @@ export default function SessionsPage() {
 
   return (
     <PageShell size="wide" className="sessions-page-container" onScrollActivity={handleScrollActivity}>
-      <div className="sessions-page">
+      <div
+        className="sessions-page"
+        onKeyDown={(event) => {
+          if (!debouncedQuery || searchQuery !== debouncedQuery || event.nativeEvent.isComposing ||
+              event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
+          const target = event.target as HTMLElement;
+          const field = event.currentTarget.querySelector<HTMLInputElement>(".sessions-search-input");
+          if (target !== field && !target.matches(".inbox-hit > .inbox-row")) return;
+          if (event.key === "Escape" && target !== field) {
+            event.preventDefault();
+            field?.focus();
+            return;
+          }
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(".inbox-hit > .inbox-row"));
+          const index = rows.indexOf(target);
+          const next = event.key === "ArrowDown" ? rows[index + 1] : index === 0 ? field : rows[index - 1];
+          if (next) {
+            event.preventDefault();
+            next.focus();
+          }
+        }}
+      >
         {catchingUp && sessions.length > 0 && (
           <div className="sessions-stale-banner" role="status" data-testid="sessions-catching-up">
             <span>Catching up. This is the list from before the restart, and it refreshes on its own.</span>
@@ -550,6 +572,8 @@ export default function SessionsPage() {
             <Input
               type="search"
               placeholder="Search sessions"
+              aria-label="Search sessions"
+              aria-keyshortcuts="ArrowDown"
               value={searchQuery}
               onChange={(e) => handleSearchQueryChange(e.target.value)}
               className="sessions-search-input"
@@ -570,8 +594,10 @@ export default function SessionsPage() {
                     e.preventDefault();
                     handleSortOrderChange(orders[(idx + 1) % orders.length]);
                   }
+                  if (!e.defaultPrevented) return;
+                  const group = e.currentTarget;
                   requestAnimationFrame(() => {
-                    const active = e.currentTarget.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+                    const active = group.querySelector<HTMLButtonElement>('[aria-checked="true"]');
                     active?.focus();
                   });
                 }}
@@ -701,7 +727,7 @@ export default function SessionsPage() {
         {/* Recall Panel */}
         {recallOpen && (
           <div id="recall-panel" role="region" aria-label="Recall search">
-            <RecallPanel project={project || undefined} provider={provider || undefined} />
+            <RecallPanel initialQuery={searchQuery} project={project || undefined} provider={provider || undefined} />
           </div>
         )}
 

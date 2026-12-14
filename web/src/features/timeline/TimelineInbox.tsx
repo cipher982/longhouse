@@ -41,6 +41,7 @@ import {
   writeInboxOrder,
   type InboxOrderState,
 } from "./inboxOrder";
+import { SearchHit } from "./SearchHit";
 import { SessionRow } from "./SessionRow";
 import { useMarkSessionDone } from "./useMarkSessionDone";
 import { HearthProvider } from "@/shared/instruments/hearth/Hearth";
@@ -238,7 +239,7 @@ export function TimelineInbox({
   // user picks it). Tiering it into Open / History by project would bury the
   // best match under weaker ones, so results render flat, in server order, as
   // the iOS search list does.
-  if (searching) {
+  if (searching && highlightQuery) {
     if (sessions.length === 0) return null;
     return (
       <HearthProvider revalidating={revalidating}>
@@ -252,19 +253,20 @@ export function TimelineInbox({
               <h2 id={historyHeadingId} className="inbox-history-divider-label">Results</h2>
               <span className="inbox-history-divider-count">{sessions.length}</span>
             </div>
-            <div className="inbox-repo-rows">
+            <div key={highlightQuery} className="inbox-repo-rows">
               {sessions.map((thread) => (
-                <SessionRow
-                  key={thread.thread_id}
-                  thread={thread}
-                  closed={isSessionClosed(thread.head)}
-                  onClick={() => onSessionClick(thread)}
-                  onPrefetch={onSessionPrefetch ? () => onSessionPrefetch(thread) : undefined}
-                  allowHoverPrefetch={allowHoverPrefetch}
-                  relativeNowMs={relativeNowMs}
-                  highlightQuery={highlightQuery}
-                  onMarkDone={handleMarkDone}
-                />
+                <SearchHit key={thread.thread_id} thread={thread} query={highlightQuery}>
+                  <SessionRow
+                    thread={thread}
+                    closed={isSessionClosed(thread.head)}
+                    onClick={() => onSessionClick(thread)}
+                    onPrefetch={onSessionPrefetch ? () => onSessionPrefetch(thread) : undefined}
+                    allowHoverPrefetch={allowHoverPrefetch}
+                    relativeNowMs={relativeNowMs}
+                    highlightQuery={highlightQuery}
+                    onMarkDone={handleMarkDone}
+                  />
+                </SearchHit>
               ))}
             </div>
           </section>
