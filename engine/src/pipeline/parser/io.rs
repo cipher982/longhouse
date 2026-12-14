@@ -146,7 +146,10 @@ pub(super) fn parse_large_file(
         .map(|value| value.min(file_len))
         .unwrap_or(file_len);
     let mut reader = if offset < limit {
-        BufReader::with_capacity(1024 * 1024, source.reader(offset, limit)?)
+        BufReader::with_capacity(
+            (limit - offset).min(1024 * 1024) as usize,
+            source.reader(offset, limit)?,
+        )
     } else {
         return Ok(ParseResult {
             events: Vec::new(),
@@ -172,12 +175,14 @@ pub(super) fn parse_large_file(
     let mut max_ts: Option<DateTime<Utc>> = None;
     let mut last_good_offset = offset;
     let mut candidate_lines: usize = 0;
+    // Only replay prior bytes if this batch consumes that provider state.
     // Antigravity tool result records inherit their call id from the adjacent
     // preceding planner. On incremental resume (offset > 0) the planner may live in
     // the prior batch, so seed from the record before `offset`.
-    let mut antigravity_pending = seed_antigravity_pending(source, offset);
+    let mut antigravity_pending =
+        std::cell::LazyCell::new(|| seed_antigravity_pending(source, offset));
     let mut codex_pending = CodexPending::default();
-    let mut codex_facts = codex_fact_state_for(source, offset);
+    let mut codex_facts = std::cell::LazyCell::new(|| codex_fact_state_for(source, offset));
     let mut claude_state = ClaudeParseState::default();
     // Pi and OMP keep pasted images in a blob store beside their transcripts;
     // only those providers can produce a reference worth resolving.
@@ -351,9 +356,10 @@ pub(super) fn parse_buffered(
     let mut current_offset = offset;
     let mut candidate_lines: usize = 0;
     // See parse_large_file: seed antigravity call/result pairing across the resume boundary.
-    let mut antigravity_pending = seed_antigravity_pending(source, offset);
+    let mut antigravity_pending =
+        std::cell::LazyCell::new(|| seed_antigravity_pending(source, offset));
     let mut codex_pending = CodexPending::default();
-    let mut codex_facts = codex_fact_state_for(source, offset);
+    let mut codex_facts = std::cell::LazyCell::new(|| codex_fact_state_for(source, offset));
     let mut claude_state = ClaudeParseState::default();
     // See parse_large_file: only the Pi lineage keeps a blob store beside its transcripts.
     let blob_lookup = matches!(

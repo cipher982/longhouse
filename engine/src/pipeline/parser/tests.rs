@@ -5988,3 +5988,42 @@ fn model_only_reminders_and_context_shaking_show_nothing_on_the_timeline() {
         .as_deref()
         .is_some_and(|line| line.contains("shake-delta-v1")));
 }
+
+#[test]
+fn ordinary_codex_append_reads_only_new_bytes_in_both_parsers() {
+    use crate::pipeline::source::{FileWitness, MemorySource, SourceBytes, SourceIdentity};
+    struct Append(MemorySource<'static>);
+    const CURSOR: u64 = 14_000_000;
+    impl SourceBytes for Append {
+        fn identity(&self) -> &SourceIdentity {
+            self.0.identity()
+        }
+        fn len(&self) -> anyhow::Result<u64> {
+            self.0.len()
+        }
+        fn reader(&self, start: u64, end: u64) -> anyhow::Result<Box<dyn std::io::Read + '_>> {
+            assert!(start >= CURSOR, "unexpected history replay from {start}");
+            self.0.reader(start, end)
+        }
+    }
+    let path = std::path::Path::new("rollout-append.jsonl");
+    let bytes = br#"{"timestamp":"2026-01-01T00:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}}
+"#;
+    let source = Append(MemorySource::at(
+        SourceIdentity::from_path(path),
+        CURSOR,
+        bytes.to_vec(),
+    ));
+    let (small, large) = super::io::parse_buffered_and_large_for_test(
+        &source,
+        &FileWitness::new(path),
+        CURSOR,
+        None,
+        Some("codex"),
+    )
+    .unwrap();
+    for result in [small, large] {
+        assert_eq!(result.last_good_offset, CURSOR + bytes.len() as u64);
+        assert_eq!(result.events.len(), 1);
+    }
+}

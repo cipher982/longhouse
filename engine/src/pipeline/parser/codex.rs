@@ -675,7 +675,7 @@ pub(super) fn extract_codex_provider_facts(
     trimmed: &[u8],
     line_offset: u64,
     facts: &mut Vec<ParsedProviderFact>,
-    state: &mut CodexFactState,
+    state: &mut std::cell::LazyCell<CodexFactState, impl FnOnce() -> CodexFactState>,
 ) {
     let line_type = obj.r#type.as_deref().unwrap_or("");
     let payload_type = obj

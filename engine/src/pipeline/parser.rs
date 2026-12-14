@@ -631,7 +631,7 @@ fn extract_provider_facts(
     trimmed: &[u8],
     line_offset: u64,
     facts: &mut Vec<ParsedProviderFact>,
-    codex: &mut CodexFactState,
+    codex: &mut std::cell::LazyCell<CodexFactState, impl FnOnce() -> CodexFactState>,
     claude: &mut ClaudeParseState,
     native_flavor: Option<NativeFlavor>,
 ) {
@@ -670,7 +670,10 @@ fn extract_events(
     raw_line: &str,
     events: &mut Vec<ParsedEvent>,
     facts: &mut Vec<ParsedProviderFact>,
-    antigravity_pending: &mut AntigravityPending,
+    antigravity_pending: &mut std::cell::LazyCell<
+        AntigravityPending,
+        impl FnOnce() -> AntigravityPending,
+    >,
     codex_pending: &mut CodexPending,
     _claude_state: &mut ClaudeParseState,
     cursor_order_anchor: Option<DateTime<Utc>>,
