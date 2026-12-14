@@ -238,6 +238,8 @@ async def _assert_push_equals_read(transcript: _Transcript, held: dict, wake: di
 async def test_codex_rows_a_tool_result_finishing_a_held_call_and_a_turn_end_equal_a_read(monkeypatch):
     async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-wake-codex-") as stack:
         codex = _Transcript(stack, monkeypatch, "codex")
+        encode = storage_router.encode_render_object
+        monkeypatch.setattr(storage_router, "encode_render_object", lambda _: pytest.fail("wake re-encoded an ineligible or scalar batch"))
         first = await codex.ship(
             [
                 _record("u1", "user", 0, content_text="list the files"),
@@ -267,6 +269,7 @@ async def test_codex_rows_a_tool_result_finishing_a_held_call_and_a_turn_end_equ
         reply = after["items"][-1]["event"]
         assert reply["message_phase"] == "final_answer" and reply["turn_end"]["duration_ms"] == 4500
 
+        monkeypatch.setattr(storage_router, "encode_render_object", encode)
         # A row written before the turn end's time takes the turn end over on a
         # read, so a client holding the end reads instead of appending.
         third = await codex.ship(

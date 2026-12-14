@@ -1430,10 +1430,13 @@ _WAKE_ROWS_MAX_RECORDS = 200
 def _wake_wire_events(render_spec: RenderObjectSpec) -> list[dict[str, object]] | None:
     """The commit's render records as the read serves them: its filters, order and wire shape.
 
-    Built from the sealed payload's own decoding, so the records are the ones a
-    read decodes. None when a record could not be served (the read skips it).
+    The immutable spec already passed validation during sealing. Scalar fields
+    round-trip unchanged. Keep the decoder for structured values whose key
+    order or container type can change when encoded as canonical JSON.
     """
-    spec = decode_render_object(encode_render_object(render_spec))
+    spec = render_spec
+    if any(record.tool_input_json is not None or record.item is not None for record in spec.records):
+        spec = decode_render_object(encode_render_object(spec))
     decoded = SimpleNamespace(spec=spec)
     keyed: list[tuple[tuple[int, str, str, str, str, int, int], dict[str, object]]] = []
     for record in spec.records:
