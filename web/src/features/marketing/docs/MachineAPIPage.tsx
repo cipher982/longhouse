@@ -12,7 +12,7 @@ export default function MachineAPIPage() {
       <h1>Machine API</h1>
       <p className="docs-subtitle">
         The <code>/api/agents/*</code> surface is the canonical machine
-        contract. The browser, CLI, and MCP server all sit on top of it.
+        contract. The browser, CLI, and apps all sit on top of it.
       </p>
 
       <h2>Authentication</h2>
@@ -233,9 +233,9 @@ curl -H "X-Agents-Token: $LONGHOUSE_DEVICE_TOKEN" \\
       </p>
       <div className="docs-callout">
         <p>
-          <strong>Same surface everywhere.</strong> The browser, CLI, and MCP
-          server are all thin wrappers around these endpoints. Anything you can
-          do in the browser, you can script against the API.
+          <strong>Same surface everywhere.</strong> The browser, CLI, and apps
+          call these endpoints. Anything you can do in the browser, you can
+          script against the API.
         </p>
       </div>
     </>

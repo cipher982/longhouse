@@ -1,4 +1,3 @@
-import { Link } from "react-router";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
 import { getLaunchProviderSupportList } from "@/shared/lib/providers";
 import { CodeBlock } from "./CodeBlock";
@@ -202,18 +201,6 @@ longhouse omp`}
         a one-shot import of what the scope allows:
       </p>
       <CodeBlock title="terminal">{`longhouse-server ship`}</CodeBlock>
-
-      <h2>MCP Server</h2>
-      <p>
-        Longhouse includes a built-in MCP server that exposes session search,
-        recall, and coordination to any MCP-compatible host:
-      </p>
-      <CodeBlock title="terminal">{`longhouse-server mcp-server`}</CodeBlock>
-      <p>
-        This is the same <Link to="/docs/api">Machine API</Link> surface
-        exposed over the MCP protocol. Add it to your Claude Code or Codex
-        MCP configuration to give your agent access to session history.
-      </p>
     </>
   );
 }

@@ -28,7 +28,7 @@ export default function LandingPage() {
   usePageMeta({
     title: "Longhouse | Search and control coding sessions across machines",
     description:
-      "Search Claude Code, Codex, Cursor and OpenCode history across computers. Control sessions from your browser or phone while agents run on your machines. Self-host or try the free alpha.",
+      "Search Claude Code, Codex CLI, Cursor, OpenCode, Pi, Oh My Pi, and Antigravity sessions across machines. Control them from your browser or phone. Self-host or try the free alpha.",
   });
 
   // Auth only matters when it can redirect us to /timeline. When no redirect

@@ -52,7 +52,7 @@ export default function SecurityPage() {
               <LockIcon width={24} height={24} />
             </div>
             <h3>Authentication</h3>
-            <p>Password or OAuth sign-in</p>
+            <p>Password sign-in; OAuth on hosted</p>
           </div>
           <div className="security-highlight">
             <div className="security-highlight-icon">
@@ -91,8 +91,11 @@ export default function SecurityPage() {
 
           <h2>Authentication</h2>
           <p>
-            Self-hosted instances use password authentication by default. The hosted service
-            supports OAuth providers. Longhouse never stores third-party passwords.
+            On your own server, authentication uses the password you configure for the instance.
+            A local trial on loopback can run with sign-in disabled; binding beyond localhost
+            without authentication is refused unless you explicitly opt in. The hosted service
+            supports Google and GitHub OAuth sign-in as well as email and password. Longhouse
+            never stores third-party passwords.
           </p>
 
           <h2>Device Tokens</h2>
@@ -115,8 +118,10 @@ export default function SecurityPage() {
             it, and none of it reaches us. The rest of this section is about the hosted service.
           </p>
           <p>
-            We keep your transcripts until you delete them. Nothing expires on a timer, and we
-            don't thin old history to save space.
+            We keep your transcripts until you delete them, close your account, or your
+            workspace's subscription ends and its 30-day retention window passes. A running
+            workspace does not expire sessions on a timer, and we don't thin old history to save
+            space.
           </p>
           <p>
             You can delete your account in Settings, on the Your data page. It deletes every

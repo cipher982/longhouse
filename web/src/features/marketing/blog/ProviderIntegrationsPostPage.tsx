@@ -2,9 +2,12 @@ import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { BlogHeader } from "./BlogHeader";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
+import { getLaunchProviderSupportList } from "@/shared/lib/providers";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { useRootUiEffects } from "../useRootUiEffects";
 import "./blog.css";
+
+const PROVIDERS = getLaunchProviderSupportList();
 
 function CapabilityList({ children }: { children: ReactNode }) {
   return <ul className="blog-capability-list">{children}</ul>;
@@ -15,7 +18,8 @@ export default function ProviderIntegrationsPostPage() {
   useRootUiEffects(false);
   usePageMeta({
     title: "Longhouse Provider Integrations - Longhouse",
-    description: "Parsing and managed-control paths for Claude Code, Codex, OpenCode, Antigravity, and Cursor.",
+    description:
+      "Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.",
   });
 
   return (
@@ -28,7 +32,8 @@ export default function ProviderIntegrationsPostPage() {
             <p className="blog-eyebrow">Provider integrations</p>
             <h1>Longhouse Provider Integrations</h1>
             <p className="blog-article-dek">
-              Parsing and managed-control paths for Claude Code, Codex, OpenCode, Antigravity, and Cursor.
+              Parsing and managed-control paths for Claude Code, Codex CLI, Cursor Agent,
+              OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI.
             </p>
             <div className="blog-byline">
               <div className="blog-byline-mark" aria-hidden="true">C</div>
@@ -41,8 +46,9 @@ export default function ProviderIntegrationsPostPage() {
 
           <section>
             <p>
-              Longhouse provides one session archive and capability model for Claude Code, Codex, OpenCode,
-              Antigravity, and Cursor. It does not replace provider CLIs, their terminal UIs, or their native session identities.
+              Longhouse provides one session archive and capability model for Claude Code, Codex CLI,
+              Cursor Agent, OpenCode, Pi Agent, Oh My Pi, and Antigravity CLI. It does not replace
+              provider CLIs, their terminal UIs, or their native session identities.
             </p>
             <p>
               Each provider has a different archive format and control surface. Longhouse exposes a capability only when the provider and current session control path support it.
@@ -70,6 +76,8 @@ export default function ProviderIntegrationsPostPage() {
                   <tr><td>OpenCode</td><td><code>opencode.db</code> SQLite</td><td>Session, message, and part rows are captured read-only, including WAL-driven updates.</td></tr>
                   <tr><td>Antigravity</td><td><code>brain/&lt;id&gt;/transcript.jsonl</code></td><td>Planner context associates tool results with calls.</td></tr>
                   <tr><td>Cursor Agent</td><td><code>store.db</code> blob DAG</td><td>Ordered source blobs are retained and rendered; unknown blobs remain typed render gaps.</td></tr>
+                  <tr><td>Pi Agent</td><td><code>~/.pi/agent/sessions/</code> JSONL</td><td>The session header supplies the canonical UUID and source identity.</td></tr>
+                  <tr><td>Oh My Pi</td><td><code>~/.omp/agent/sessions/</code> and <code>~/.local/share/omp/sessions/</code> JSONL</td><td>Session headers identify the native session and parent-session edges.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -152,18 +160,33 @@ export default function ProviderIntegrationsPostPage() {
             <CapabilityList>
               <li>Input maps to OpenCode's prompt API. Interrupt maps to its abort API.</li>
               <li>Managed server launch is idempotent per Longhouse session, preventing duplicate servers after retries.</li>
-              <li>Supports send, interrupt, terminate, reattach, and turn-scoped Console execution.</li>
-              <li>Supports pause-answer but does not advertise active-turn steer.</li>
+              <li>Supports send, interrupt, active-turn steer, resume, and turn-scoped Console execution.</li>
+            </CapabilityList>
+          </section>
+
+          <section>
+            <h2>Pi Agent</h2>
+            <p><code>longhouse pi</code> launches the stock Pi TUI as a managed session. Bare Pi sessions remain Shadow and are archived and searched from <code>~/.pi/agent/sessions/</code>.</p>
+            <CapabilityList>
+              <li>Supports send, interrupt, active-turn steer, resume, and turn-scoped Console execution.</li>
+            </CapabilityList>
+          </section>
+
+          <section>
+            <h2>Oh My Pi</h2>
+            <p><code>longhouse omp</code> launches the stock Oh My Pi TUI as a managed session. Bare OMP sessions remain Shadow and are archived and searched from <code>~/.omp/agent/sessions/</code> and <code>~/.local/share/omp/sessions/</code>.</p>
+            <CapabilityList>
+              <li>Supports send, interrupt, active-turn steer, resume, and turn-scoped Console execution.</li>
+              <li>OMP Helm sessions refuse slash commands because its extension interface has no way to run a command as typed; Console sessions run them.</li>
             </CapabilityList>
           </section>
 
           <section>
             <h2>Antigravity</h2>
-            <p><code>longhouse antigravity</code> launches the user-installed Antigravity CLI under a hook-inbox control path. The launcher requires the Longhouse hook to be installed and refuses rather than starting an unmanaged session wearing a managed session id. Bare Antigravity sessions remain Shadow and are still archived and searched.</p>
+            <p><code>longhouse antigravity</code> launches the user-installed Antigravity CLI under a hook-inbox control path. The launcher requires the Longhouse hook to be installed and refuses rather than starting an unmanaged session wearing a managed session id. Bare Antigravity sessions remain Shadow and are still archived and searched. Steer and interrupt land at the next invocation boundary, so one long tool call delays them.</p>
             <CapabilityList>
-              <li>Supports Helm launch, send, and turn-scoped Console execution.</li>
+              <li>Supports Helm launch, send, interrupt, active-turn steer, resume, and turn-scoped Console execution.</li>
               <li>Send availability is gated per session on observed hook readiness.</li>
-              <li>Does not advertise interrupt, terminate, reattach, active-turn steer, pause-answer, or resume.</li>
             </CapabilityList>
           </section>
 
@@ -171,8 +194,8 @@ export default function ProviderIntegrationsPostPage() {
             <h2>Cursor</h2>
             <p><code>longhouse cursor</code> launches a managed native PTY session. Bare Cursor Agent sessions remain Shadow and can still be archived and searched.</p>
             <CapabilityList>
-              <li>Supports Helm and Console launch, send, interrupt, terminate, and reattach.</li>
-              <li>Does not advertise active-turn steer or pause-answer.</li>
+              <li>Supports Helm and Console launch, send, interrupt, active-turn steer, terminate, and reattach.</li>
+              <li>Cursor Console sessions run its headless <code>--print</code> mode, which does not accept slash commands.</li>
             </CapabilityList>
           </section>
 
@@ -205,17 +228,22 @@ export default function ProviderIntegrationsPostPage() {
             <h2>Capability matrix</h2>
             <div className="blog-table-wrap">
               <table>
-                <thead><tr><th>Provider</th><th>Managed input</th><th>Interrupt</th><th>Steer</th><th>Reattach / continue</th><th>Console</th></tr></thead>
+                <thead><tr><th>Provider</th><th>Launch and send</th><th>Interrupt</th><th>Mid-turn steer</th><th>Resume</th><th>Console</th></tr></thead>
                 <tbody>
-                  <tr><td>Claude Code</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>No separate adapter</td></tr>
-                  <tr><td>Codex CLI</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes</td><td>One-shot</td></tr>
-                  <tr><td>OpenCode</td><td>Yes</td><td>Yes</td><td>No</td><td>Reattach only</td><td>Turn-scoped</td></tr>
-                  <tr><td>Antigravity</td><td>Safe hook boundary only</td><td>No</td><td>No</td><td>No</td><td>No</td></tr>
-                  <tr><td>Cursor Agent</td><td>Yes, when idle</td><td>Yes</td><td>No</td><td>Helm reattach</td><td>Turn-scoped</td></tr>
+                  {PROVIDERS.map((provider) => (
+                    <tr key={provider.id}>
+                      <td>{provider.marketingName}</td>
+                      <td>{provider.launchAndSend ? "Yes" : "No"}</td>
+                      <td>{provider.interrupt ? "Yes" : "No"}</td>
+                      <td>{provider.steerMidTurn ? "Yes" : "No"}</td>
+                      <td>{provider.resume ? "Yes" : "No"}</td>
+                      <td>{provider.cloudSessionStart === "live" ? "Supported" : "No"}</td>
+                    </tr>
+                  ))}
                 </tbody>
               </table>
             </div>
-            <p>Archive visibility, runtime state, process liveness, managed ownership, and control availability are separate facts. A provider name alone does not determine whether a session can be controlled.</p>
+            <p>The matrix is generated from the same provider contract the product reads. Archive visibility, runtime state, process liveness, managed ownership, and control availability are separate facts. A provider name alone does not determine whether a session can be controlled.</p>
           </section>
 
           <section className="blog-article-end">

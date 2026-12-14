@@ -25,8 +25,8 @@ Durability comes from where you put the Runtime Host.
 
 These add to the product invariants in `VISION.md`.
 
-- **`/api/agents/*` is the machine surface.** Browser, CLI, MCP and iOS sit on
-  the same primitives; none is a separate source of truth.
+- **`/api/agents/*` is the machine surface.** Browser, CLI, and iOS sit on the
+  same primitives; none is a separate source of truth.
 - **Normalize control, not provider execution.** Longhouse exposes one session
   and capability model. The installed provider client keeps its agent loop,
   authentication, billing and tools.
