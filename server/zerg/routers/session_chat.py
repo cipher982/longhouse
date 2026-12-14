@@ -18,6 +18,7 @@ from datetime import timezone
 from hashlib import blake2b
 from typing import Any
 from typing import Literal
+from typing import cast
 from uuid import UUID
 
 from fastapi import APIRouter
@@ -1856,7 +1857,7 @@ def _live_queued_summary(receipt: LiveInputReceiptSnapshot) -> QueuedInputSummar
         intent=receipt.intent if receipt.intent in VALID_INTENTS else INPUT_INTENT_AUTO,
         status=receipt.status,
         disposition="accepted",
-        delivery_status=INPUT_STATUS_DELIVERED if recorded else receipt.status,
+        delivery_status=INPUT_STATUS_DELIVERED if recorded else cast(InputStatus, receipt.status),
         last_error=last_error,
         last_error_code=last_error_code,
         last_error_retryable=not receipt.durable_event_id and input_failure_retryable(last_error_code),
