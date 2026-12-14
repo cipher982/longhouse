@@ -20,40 +20,14 @@ use longhouse_catalog_core::turn_index::{
 };
 use longhouse_core::state_projector::project_catalog_session_facts;
 
-use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
-use crate::auth::{authenticate_headers, AuthOutcome};
-use crate::{proxy_fallback, AppState};
+use crate::agent_auth::{verify_agents_caller, AgentAuthError};
+use crate::routes_auth::authenticate_user;
+use crate::AppState;
 
-enum BrowserAuthResult {
-    Owner(i64),
-    DelegateToUpstream,
-    Http(StatusCode, Value),
-}
-
-async fn authorize_browser(headers: &axum::http::HeaderMap, state: &AppState) -> BrowserAuthResult {
-    match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Owner(owner_id),
-        AuthOutcome::DeviceToken(raw_token) => {
-            match resolve_device_token_raw(&raw_token, state).await {
-                Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => BrowserAuthResult::Http(code, body),
-            }
-        }
-        AuthOutcome::DelegateToUpstream => {
-            if state.upstream.is_some() {
-                BrowserAuthResult::DelegateToUpstream
-            } else {
-                BrowserAuthResult::Http(
-                    StatusCode::UNAUTHORIZED,
-                    json!({"detail": "Browser session authentication required"}),
-                )
-            }
-        }
-        AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            StatusCode::UNAUTHORIZED,
-            json!({"detail": format!("Unauthorized: {reason}")}),
-        ),
-    }
+fn peer_addr(req: &Request) -> Option<std::net::SocketAddr> {
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0)
 }
 
 #[derive(Debug, Deserialize)]
@@ -104,10 +78,9 @@ pub async fn timeline_filters_handler(
     Query(query): Query<FiltersQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
     let days_back = query.days_back.unwrap_or(state.default_list_days_back);
     if !(1..=3650).contains(&days_back) {
@@ -234,7 +207,6 @@ pub async fn agents_machine_workspaces_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     workspaces_impl(state, principal.owner_id, device_id, query).await
@@ -246,10 +218,9 @@ pub async fn timeline_machine_workspaces_handler(
     Query(query): Query<WorkspacesQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
     workspaces_impl(state, owner_id, device_id, query).await
 }
@@ -261,7 +232,6 @@ pub async fn archive_manifest_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let days_back = query.days_back.unwrap_or(90);
@@ -384,7 +354,6 @@ async fn turn_index_impl(
     owner_id: i64,
     session_id: String,
     query: TurnIndexQuery,
-    req: Request,
 ) -> Response {
     if !longhouse_catalog_core::validation::is_canonical_uuid(&session_id) {
         return (
@@ -484,13 +453,10 @@ async fn turn_index_impl(
         .and_then(Value::as_str)
         .is_some_and(|s| !s.is_empty());
     if is_continuation {
-        if state.upstream.is_some() {
-            return proxy_fallback(State(state), req).await;
-        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(
-                json!({"detail": "Multi-segment continuation turn index requires upstream decode"}),
+                json!({"detail": "Multi-segment continuation turn index is not yet supported"}),
             ),
         )
             .into_response();
@@ -530,9 +496,6 @@ async fn turn_index_impl(
         .iter()
         .any(|o| o.get("user_turns").map(Value::is_null).unwrap_or(true));
     if has_pending {
-        if state.upstream.is_some() {
-            return proxy_fallback(State(state), req).await;
-        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"detail": "Turn index objects are awaiting semantic decode"})),
@@ -592,10 +555,9 @@ pub async fn agents_turn_index_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
-    turn_index_impl(state, principal.owner_id, session_id, query, req).await
+    turn_index_impl(state, principal.owner_id, session_id, query).await
 }
 
 pub async fn timeline_turn_index_handler(
@@ -604,12 +566,11 @@ pub async fn timeline_turn_index_handler(
     Query(query): Query<TurnIndexQuery>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
-    turn_index_impl(state, owner_id, session_id, query, req).await
+    turn_index_impl(state, owner_id, session_id, query).await
 }
 
 fn duration_minutes(
@@ -639,19 +600,15 @@ pub async fn timeline_sessions_summary_handler(
     req: Request,
 ) -> Response {
     if query.query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
-        if state.upstream.is_some() {
-            return proxy_fallback(State(state), req).await;
-        }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"detail": "Timeline summary search query requires search backend"})),
         )
             .into_response();
     }
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
     let days_back = query.days_back.unwrap_or(state.default_list_days_back);
     if !(1..=3650).contains(&days_back) {

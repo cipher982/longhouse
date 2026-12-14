@@ -628,9 +628,9 @@ class ProofRun:
         return cache / "longhouse-engine", cache / "longhouse"
 
     def runtime_host(self) -> Path:
-        """Build or reuse cached Rust runtime-host daemons (longhouse-catalogd, longhouse-searchd, longhouse-runtime)."""
+        """Build or reuse cached Rust runtime-host daemons (longhouse-catalogd, longhouse-searchd, longhouse-server)."""
 
-        bins = ("longhouse-catalogd", "longhouse-searchd", "longhouse-runtime")
+        bins = ("longhouse-catalogd", "longhouse-searchd", "longhouse-server")
         rustc = sh("rustc", "--version").strip()
         tree_listing = sh("git", "-C", str(self.repo), "ls-tree", "-r", self.sha, "--", "runtime-host")
         digest = hashlib.sha256(f"{tree_listing}\n{rustc}\nci\nruntime-host".encode()).hexdigest()[:24]
@@ -669,7 +669,7 @@ class ProofRun:
                 "--bin",
                 "longhouse-searchd",
                 "--bin",
-                "longhouse-runtime",
+                "longhouse-server",
             ]
             if self.run(cmd, cwd=build_tree / "runtime-host", env=env, log_path=log_path, timeout=900, label="runtime-host build") != 0:
                 raise StepFailed(f"runtime-host build failed; log {log_path}")

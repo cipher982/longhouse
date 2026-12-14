@@ -1,6 +1,6 @@
 """End-to-end verification of the pure-Rust Runtime Host binaries.
 
-Proves that `longhouse-server` / `longhouse-runtime` link `longhouse-catalogd`
+Proves that `longhouse-server` links `longhouse-catalogd`
 and `longhouse-searchd` directly in-process with ZERO UDS sockets and ZERO
 Python Runtime Host modules, serving health, timeline, search, worklog, recall,
 presence, SSE streams, and control WebSocket over HTTP.
@@ -58,7 +58,7 @@ def _server_bin() -> Path:
 
 
 def _runtime_bin() -> Path:
-    return _resolve_bin("LONGHOUSE_RUNTIME_BIN", "longhouse-runtime")
+    return _resolve_bin("LONGHOUSE_RUNTIME_BIN", "longhouse-server")
 
 
 def _catalogd_bin() -> Path:
@@ -127,7 +127,7 @@ def _init_catalog_db(db_path: Path) -> None:
 def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-runtime binary missing at {rust_bin}")
+        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live.db"
     search_db = tmp_path / "search.db"
@@ -210,7 +210,7 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"longhouse-runtime exited early: {err}")
+                    raise RuntimeError(f"longhouse-server exited early: {err}")
                 try:
                     r = client.get("/api/readyz")
                     if r.status_code == 200 and r.json().get("status") == "ok":
@@ -219,7 +219,7 @@ def test_longhouse_runtime_single_binary_inprocess(tmp_path: Path):
                 except httpx.HTTPError:
                     pass
                 time.sleep(0.02)
-            assert ready, "longhouse-runtime did not become ready"
+            assert ready, "longhouse-server did not become ready"
 
             # 1. Health reports both catalog and search running in-process
             h = client.get("/api/health")
@@ -307,7 +307,7 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
     """Verify X-Agents-Token device-token resolution (with 10s cache) in-process without --auth-disabled."""
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-runtime binary missing at {rust_bin}")
+        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live_auth.db"
     search_db = tmp_path / "search_auth.db"
@@ -397,7 +397,7 @@ def test_longhouse_runtime_device_token_auth_inprocess(tmp_path: Path):
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"longhouse-runtime exited early: {err}")
+                    raise RuntimeError(f"longhouse-server exited early: {err}")
                 try:
                     if client.get("/api/readyz").status_code == 200:
                         break
@@ -498,7 +498,7 @@ def test_longhouse_runtime_phase3c_read_routes(tmp_path: Path):
     """Verify read routes (/filters, /sessions/summary, /workspaces, /turn-index)."""
     rust_bin = _runtime_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-runtime binary missing at {rust_bin}")
+        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
 
     live_db = tmp_path / "live_3c.db"
     search_db = tmp_path / "search_3c.db"
@@ -608,7 +608,7 @@ def test_longhouse_runtime_phase3c_read_routes(tmp_path: Path):
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"longhouse-runtime exited early: {err}")
+                    raise RuntimeError(f"longhouse-server exited early: {err}")
                 try:
                     if client.get("/api/readyz").status_code == 200:
                         break
@@ -662,7 +662,7 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
     rust_bin = _runtime_bin()
     searchd_bin = _searchd_bin()
     if not rust_bin.exists():
-        pytest.skip(f"longhouse-runtime binary missing at {rust_bin}")
+        pytest.skip(f"longhouse-server binary missing at {rust_bin}")
     if not searchd_bin.exists():
         pytest.skip(f"longhouse-searchd binary missing at {searchd_bin}")
 
@@ -824,7 +824,7 @@ def test_longhouse_runtime_phase3d_worklog_recall_presence_health_sse_control_ws
             while time.monotonic() < deadline:
                 if proc.poll() is not None:
                     err = proc.stderr.read() if proc.stderr else ""
-                    raise RuntimeError(f"longhouse-runtime exited early: {err}")
+                    raise RuntimeError(f"longhouse-server exited early: {err}")
                 try:
                     if client.get("/api/readyz").status_code == 200:
                         break

@@ -1730,7 +1730,7 @@ fn extract_file_block_from_reply(reply: &Value) -> Option<(u64, Vec<u8>)> {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded Pure-Rust RFC 1952 GZIP / RFC 1951 DEFLATE Decoder (Zero Extra Deps)
+// Bounded RFC 1952 GZIP Decoder (`flate2`)
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1739,377 +1739,23 @@ enum GunzipError {
     TooLarge,
 }
 
-fn crc32_ieee(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= byte as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
-    }
-    !crc
-}
-
-struct BitReader<'a> {
-    data: &'a [u8],
-    pos: usize,
-    bit_buf: u64,
-    bit_count: u32,
-}
-
-impl<'a> BitReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        Self {
-            data,
-            pos: 0,
-            bit_buf: 0,
-            bit_count: 0,
-        }
-    }
-
-    fn ensure(&mut self, n: u32) -> Result<(), GunzipError> {
-        while self.bit_count < n {
-            if self.pos >= self.data.len() {
-                return Err(GunzipError::Corrupt("unexpected EOF in deflate stream"));
-            }
-            self.bit_buf |= (self.data[self.pos] as u64) << self.bit_count;
-            self.pos += 1;
-            self.bit_count += 8;
-        }
-        Ok(())
-    }
-
-    fn read_bits(&mut self, n: u32) -> Result<u32, GunzipError> {
-        if n == 0 {
-            return Ok(0);
-        }
-        self.ensure(n)?;
-        let val = (self.bit_buf & ((1u64 << n) - 1)) as u32;
-        self.bit_buf >>= n;
-        self.bit_count -= n;
-        Ok(val)
-    }
-
-    fn align_byte(&mut self) {
-        let drop_bits = self.bit_count % 8;
-        self.bit_buf >>= drop_bits;
-        self.bit_count -= drop_bits;
-    }
-
-    fn read_aligned_u16(&mut self) -> Result<u16, GunzipError> {
-        let lo = self.read_bits(8)? as u16;
-        let hi = self.read_bits(8)? as u16;
-        Ok(lo | (hi << 8))
-    }
-
-    fn read_aligned_bytes(
-        &mut self,
-        len: usize,
-        out: &mut Vec<u8>,
-        max_bytes: usize,
-    ) -> Result<(), GunzipError> {
-        if out.len().saturating_add(len) > max_bytes {
-            return Err(GunzipError::TooLarge);
-        }
-        let mut remaining = len;
-        while remaining > 0 && self.bit_count >= 8 {
-            out.push((self.bit_buf & 0xFF) as u8);
-            self.bit_buf >>= 8;
-            self.bit_count -= 8;
-            remaining -= 1;
-        }
-        if self.pos.saturating_add(remaining) > self.data.len() {
-            return Err(GunzipError::Corrupt("truncated stored block"));
-        }
-        out.extend_from_slice(&self.data[self.pos..self.pos + remaining]);
-        self.pos += remaining;
-        Ok(())
-    }
-
-    fn byte_offset_after_align(&mut self) -> usize {
-        self.align_byte();
-        let buffered_bytes = (self.bit_count / 8) as usize;
-        self.bit_buf = 0;
-        self.bit_count = 0;
-        self.pos - buffered_bytes
-    }
-}
-
-struct HuffTable {
-    counts: [u16; 16],
-    symbols: Vec<u16>,
-    max_bits: u32,
-}
-
-impl HuffTable {
-    fn build(lengths: &[u8]) -> Result<Self, GunzipError> {
-        let mut counts = [0u16; 16];
-        let mut max_bits = 0u32;
-        for &l in lengths {
-            if l > 15 {
-                return Err(GunzipError::Corrupt("huffman code length > 15"));
-            }
-            if l > 0 {
-                counts[l as usize] = counts[l as usize].saturating_add(1);
-                max_bits = max_bits.max(l as u32);
-            }
-        }
-        let mut offsets = [0u16; 16];
-        let mut total = 0u16;
-        for bits in 1..=15 {
-            offsets[bits] = total;
-            total = total.saturating_add(counts[bits]);
-        }
-        let mut symbols = vec![0u16; total as usize];
-        for (sym, &l) in lengths.iter().enumerate() {
-            if l > 0 {
-                let idx = offsets[l as usize] as usize;
-                offsets[l as usize] += 1;
-                symbols[idx] = sym as u16;
-            }
-        }
-        Ok(Self {
-            counts,
-            symbols,
-            max_bits,
-        })
-    }
-
-    fn decode(&self, br: &mut BitReader<'_>) -> Result<u16, GunzipError> {
-        let mut code = 0i32;
-        let mut first = 0i32;
-        let mut index = 0i32;
-        for len in 1..=self.max_bits as usize {
-            code |= br.read_bits(1)? as i32;
-            let count = self.counts[len] as i32;
-            if code - count < first {
-                return Ok(self.symbols[(index + (code - first)) as usize]);
-            }
-            index += count;
-            first = (first + count) << 1;
-            code <<= 1;
-        }
-        Err(GunzipError::Corrupt("invalid huffman symbol"))
-    }
-}
-
-fn inflate_deflate_bounded(data: &[u8], max_bytes: usize) -> Result<(Vec<u8>, usize), GunzipError> {
-    const LEN_BASE: [u16; 29] = [
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115,
-        131, 163, 195, 227, 258,
-    ];
-    const LEN_EXTRA: [u32; 29] = [
-        0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-    ];
-    const DIST_BASE: [u16; 30] = [
-        1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
-        2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    ];
-    const DIST_EXTRA: [u32; 30] = [
-        0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12,
-        13, 13,
-    ];
-    const CL_ORDER: [usize; 19] = [
-        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-    ];
-
-    let mut br = BitReader::new(data);
-    let mut out = Vec::new();
-
-    loop {
-        let bfinal = br.read_bits(1)?;
-        let btype = br.read_bits(2)?;
-        match btype {
-            0 => {
-                br.align_byte();
-                let len = br.read_aligned_u16()?;
-                let nlen = br.read_aligned_u16()?;
-                if len != !nlen {
-                    return Err(GunzipError::Corrupt("stored block length mismatch"));
-                }
-                br.read_aligned_bytes(len as usize, &mut out, max_bytes)?;
-            }
-            1 | 2 => {
-                let (lit_table, dist_table) = if btype == 1 {
-                    let mut lit_lens = [0u8; 288];
-                    for b in &mut lit_lens[0..144] {
-                        *b = 8;
-                    }
-                    for b in &mut lit_lens[144..256] {
-                        *b = 9;
-                    }
-                    for b in &mut lit_lens[256..280] {
-                        *b = 7;
-                    }
-                    for b in &mut lit_lens[280..288] {
-                        *b = 8;
-                    }
-                    let dist_lens = [5u8; 32];
-                    (HuffTable::build(&lit_lens)?, HuffTable::build(&dist_lens)?)
-                } else {
-                    let hlit = br.read_bits(5)? as usize + 257;
-                    let hdist = br.read_bits(5)? as usize + 1;
-                    let hclen = br.read_bits(4)? as usize + 4;
-                    if hlit > 286 || hdist > 30 {
-                        return Err(GunzipError::Corrupt("invalid dynamic header counts"));
-                    }
-                    let mut cl_lens = [0u8; 19];
-                    for i in 0..hclen {
-                        cl_lens[CL_ORDER[i]] = br.read_bits(3)? as u8;
-                    }
-                    let cl_table = HuffTable::build(&cl_lens)?;
-                    let total_codes = hlit + hdist;
-                    let mut lens = Vec::with_capacity(total_codes);
-                    while lens.len() < total_codes {
-                        let sym = cl_table.decode(&mut br)?;
-                        match sym {
-                            0..=15 => lens.push(sym as u8),
-                            16 => {
-                                let prev = *lens.last().ok_or(GunzipError::Corrupt(
-                                    "repeat with no previous length",
-                                ))?;
-                                let rep = br.read_bits(2)? as usize + 3;
-                                if lens.len() + rep > total_codes {
-                                    return Err(GunzipError::Corrupt("code length overflow"));
-                                }
-                                lens.extend(std::iter::repeat_n(prev, rep));
-                            }
-                            17 => {
-                                let rep = br.read_bits(3)? as usize + 3;
-                                if lens.len() + rep > total_codes {
-                                    return Err(GunzipError::Corrupt("zero repeat overflow"));
-                                }
-                                lens.extend(std::iter::repeat_n(0u8, rep));
-                            }
-                            18 => {
-                                let rep = br.read_bits(7)? as usize + 11;
-                                if lens.len() + rep > total_codes {
-                                    return Err(GunzipError::Corrupt("long zero repeat overflow"));
-                                }
-                                lens.extend(std::iter::repeat_n(0u8, rep));
-                            }
-                            _ => return Err(GunzipError::Corrupt("invalid code length symbol")),
-                        }
-                    }
-                    (
-                        HuffTable::build(&lens[..hlit])?,
-                        HuffTable::build(&lens[hlit..])?,
-                    )
-                };
-
-                loop {
-                    let sym = lit_table.decode(&mut br)?;
-                    if sym < 256 {
-                        if out.len() >= max_bytes {
-                            return Err(GunzipError::TooLarge);
-                        }
-                        out.push(sym as u8);
-                    } else if sym == 256 {
-                        break;
-                    } else {
-                        let len_idx = (sym as usize).saturating_sub(257);
-                        if len_idx >= LEN_BASE.len() {
-                            return Err(GunzipError::Corrupt("invalid length code"));
-                        }
-                        let length =
-                            LEN_BASE[len_idx] as usize + br.read_bits(LEN_EXTRA[len_idx])? as usize;
-                        let dist_sym = dist_table.decode(&mut br)? as usize;
-                        if dist_sym >= DIST_BASE.len() {
-                            return Err(GunzipError::Corrupt("invalid distance code"));
-                        }
-                        let dist = DIST_BASE[dist_sym] as usize
-                            + br.read_bits(DIST_EXTRA[dist_sym])? as usize;
-                        if dist == 0 || dist > out.len() {
-                            return Err(GunzipError::Corrupt("distance before start of output"));
-                        }
-                        if out.len().saturating_add(length) > max_bytes {
-                            return Err(GunzipError::TooLarge);
-                        }
-                        for _ in 0..length {
-                            let b = out[out.len() - dist];
-                            out.push(b);
-                        }
-                    }
-                }
-            }
-            _ => return Err(GunzipError::Corrupt("reserved deflate block type 3")),
-        }
-        if bfinal != 0 {
-            break;
-        }
-    }
-    let consumed = br.byte_offset_after_align();
-    Ok((out, consumed))
-}
-
 fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, GunzipError> {
-    if input.len() < 18 {
-        return Err(GunzipError::Corrupt("gzip input too short"));
+    use std::io::Read;
+
+    if input.is_empty() {
+        return Err(GunzipError::Corrupt("empty gzip input"));
     }
-    let mut offset = 0usize;
-    let mut full_out = Vec::new();
-    while offset < input.len() {
-        let slice = &input[offset..];
-        if slice.len() < 18 || slice[0] != 0x1f || slice[1] != 0x8b || slice[2] != 8 {
-            return Err(GunzipError::Corrupt("invalid gzip header"));
-        }
-        let flg = slice[3];
-        if (flg & 0xE0) != 0 {
-            return Err(GunzipError::Corrupt("reserved gzip header flags"));
-        }
-        let mut pos = 10usize;
-        if (flg & 0x04) != 0 {
-            if pos + 2 > slice.len() {
-                return Err(GunzipError::Corrupt("truncated FEXTRA"));
-            }
-            let xlen = u16::from_le_bytes([slice[pos], slice[pos + 1]]) as usize;
-            pos += 2 + xlen;
-        }
-        if (flg & 0x08) != 0 {
-            while pos < slice.len() && slice[pos] != 0 {
-                pos += 1;
-            }
-            pos += 1;
-        }
-        if (flg & 0x10) != 0 {
-            while pos < slice.len() && slice[pos] != 0 {
-                pos += 1;
-            }
-            pos += 1;
-        }
-        if (flg & 0x02) != 0 {
-            pos += 2;
-        }
-        if pos + 8 > slice.len() {
-            return Err(GunzipError::Corrupt("truncated gzip header"));
-        }
-        let remaining_budget = max_bytes.saturating_sub(full_out.len());
-        let (member_out, consumed) = inflate_deflate_bounded(&slice[pos..], remaining_budget)?;
-        let trailer_start = pos + consumed;
-        if trailer_start + 8 > slice.len() {
-            return Err(GunzipError::Corrupt("truncated gzip trailer"));
-        }
-        let expected_crc = u32::from_le_bytes(
-            slice[trailer_start..trailer_start + 4]
-                .try_into()
-                .map_err(|_| GunzipError::Corrupt("crc slice"))?,
-        );
-        let expected_isize = u32::from_le_bytes(
-            slice[trailer_start + 4..trailer_start + 8]
-                .try_into()
-                .map_err(|_| GunzipError::Corrupt("isize slice"))?,
-        );
-        if crc32_ieee(&member_out) != expected_crc {
-            return Err(GunzipError::Corrupt("gzip CRC32 mismatch"));
-        }
-        if (member_out.len() as u32) != expected_isize {
-            return Err(GunzipError::Corrupt("gzip ISIZE mismatch"));
-        }
-        full_out.extend_from_slice(&member_out);
-        offset += trailer_start + 8;
+    let decoder = flate2::read::MultiGzDecoder::new(input);
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut out = Vec::new();
+    decoder
+        .take(limit)
+        .read_to_end(&mut out)
+        .map_err(|_| GunzipError::Corrupt("invalid or corrupt gzip stream"))?;
+    if out.len() > max_bytes {
+        return Err(GunzipError::TooLarge);
     }
-    Ok(full_out)
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -2420,12 +2066,6 @@ pub async fn heartbeat_handler(State(state): State<AppState>, req: Request) -> R
 async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "Scoped session/summary token is not permitted on this device endpoint",
-            );
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
@@ -2733,12 +2373,6 @@ pub async fn presence_handler(State(state): State<AppState>, req: Request) -> Re
             } else {
                 match verify_agents_caller(req.headers(), &state).await {
                     Ok(p) => (p.owner_id, p.device_id, None),
-                    Err(AgentAuthError::DelegateToUpstream) => {
-                        return json_err(
-                            StatusCode::FORBIDDEN,
-                            "Scoped token is not permitted on this device endpoint",
-                        );
-                    }
                     Err(AgentAuthError::Http(code, body)) => {
                         return (code, Json(body)).into_response();
                     }
@@ -2747,9 +2381,6 @@ pub async fn presence_handler(State(state): State<AppState>, req: Request) -> Re
         } else {
             match verify_agents_caller(req.headers(), &state).await {
                 Ok(p) => (p.owner_id, p.device_id, None),
-                Err(AgentAuthError::DelegateToUpstream) => {
-                    return json_err(StatusCode::FORBIDDEN, "Forbidden");
-                }
                 Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
             }
         };
@@ -2982,12 +2613,6 @@ pub async fn archive_backlog_control_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "Scoped token is not permitted on this device endpoint",
-            );
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
@@ -3536,9 +3161,6 @@ pub async fn launch_outcome_handler(
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(StatusCode::FORBIDDEN, "A device token is required");
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let Some(device_id) = principal
@@ -3691,9 +3313,6 @@ pub async fn coordination_token_handler(
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(StatusCode::FORBIDDEN, "A device token is required");
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let parsed_sid = match Uuid::parse_str(session_id.trim()) {
@@ -3924,18 +3543,12 @@ pub async fn list_agent_sessions_handler(
         } else {
             match verify_agents_caller(req.headers(), &state).await {
                 Ok(p) => (p.owner_id, None),
-                Err(AgentAuthError::DelegateToUpstream) => {
-                    return json_err(StatusCode::FORBIDDEN, "Forbidden");
-                }
                 Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
             }
         }
     } else {
         match verify_agents_caller(req.headers(), &state).await {
             Ok(p) => (p.owner_id, None),
-            Err(AgentAuthError::DelegateToUpstream) => {
-                return json_err(StatusCode::FORBIDDEN, "Forbidden");
-            }
             Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
         }
     };
@@ -4290,12 +3903,6 @@ pub async fn create_agent_console_session_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "Scoped token is not permitted on this device endpoint",
-            );
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let body_bytes = match axum::body::to_bytes(req.into_body(), 64 * 1024).await {
@@ -4488,12 +4095,6 @@ pub fn session_state_contract_manifest() -> Value {
 pub async fn session_state_health_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "Scoped token is not permitted on this device endpoint",
-            );
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
@@ -4672,7 +4273,6 @@ mod tests {
             search: SearchConfig::Disabled,
             objects_root,
             data_dir,
-            upstream: None,
             auth: AuthConfig {
                 auth_disabled: true,
                 jwt_secret: Some("test-jwt-secret-0123456789abcdef".to_string()),
@@ -4962,6 +4562,35 @@ mod tests {
             gunzip_bounded(&bad_crc, 1024),
             Err(GunzipError::Corrupt(_))
         ));
+
+        // Exact boundary succeeds; one byte under returns TooLarge.
+        assert_eq!(gunzip_bounded(&stored_gz, sample.len()), Ok(sample.to_vec()));
+        assert_eq!(
+            gunzip_bounded(&stored_gz, sample.len() - 1),
+            Err(GunzipError::TooLarge)
+        );
+
+        // Multi-member gzip concatenation decodes cleanly.
+        let mut multi = stored_gz.clone();
+        multi.extend_from_slice(&stored_gz);
+        let mut expected_multi = sample.to_vec();
+        expected_multi.extend_from_slice(sample);
+        assert_eq!(gunzip_bounded(&multi, 1024), Ok(expected_multi));
+
+        // Empty and truncated streams rejected as Corrupt.
+        assert!(matches!(gunzip_bounded(&[], 1024), Err(GunzipError::Corrupt(_))));
+        assert!(matches!(
+            gunzip_bounded(&stored_gz[..10], 1024),
+            Err(GunzipError::Corrupt(_))
+        ));
+
+        // Zip bomb (256 KiB of zeros compressed to ~300 bytes) stopped immediately at max_bytes.
+        use std::io::Write;
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&vec![0u8; 256 * 1024]).unwrap();
+        let bomb = enc.finish().unwrap();
+        assert!(bomb.len() < 1024);
+        assert_eq!(gunzip_bounded(&bomb, 4096), Err(GunzipError::TooLarge));
     }
 
     #[test]

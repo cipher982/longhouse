@@ -1,10 +1,10 @@
-//! Fail-closed HS256 browser-session JWT authentication for `longhouse-runtime`.
+//! Fail-closed HS256 browser-session JWT authentication for `longhouse-server`.
 //!
 //! Mirrors `server/zerg/auth/session_tokens.py` and `server/zerg/auth/strategy.py`:
 //! - Browser session cookies: `__Host-lh_session` or `longhouse_session`
 //! - Bearer header: `Authorization: Bearer <jwt>`
 //! - Required claims: `alg == "HS256"`, `typ == "session"`, `exp > now`, numeric `sub` -> `owner_id`
-//! - Requests carrying `X-Agents-Token` defer to Python upstream (engine / CLI device auth)
+//! - Hosted RS256 Control-Plane tokens return `AuthOutcome::ControlPlaneAuth` for JWKS verification
 
 use axum::http::HeaderMap;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -19,8 +19,8 @@ pub struct AuthConfig {
     pub jwt_secret: Option<String>,
     pub default_owner_id: i64,
     /// True on hosted tenants (`CONTROL_PLANE_URL` configured) where browser
-    /// session cookies are RS256 Control-Plane JWKS tokens verified by Python's
-    /// `HostedAuthStrategy`.
+    /// session cookies are RS256 Control-Plane JWKS tokens verified natively via
+    /// `routes_auth::authenticate_user`.
     pub control_plane_auth: bool,
 }
 
@@ -28,7 +28,7 @@ pub struct AuthConfig {
 pub enum AuthOutcome {
     Authenticated { owner_id: i64 },
     DeviceToken(String),
-    DelegateToUpstream,
+    ControlPlaneAuth,
     Unauthorized(&'static str),
 }
 
@@ -51,12 +51,6 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
         };
     }
 
-    // Machine Agent / CLI device tokens are verified against catalogd's hashed token table
-    // in Python until device-token auth moves into Rust.
-    if headers.contains_key("x-agents-token") {
-        return AuthOutcome::DelegateToUpstream;
-    }
-
     let Some(token) = extract_bearer_or_session_cookie(headers) else {
         return AuthOutcome::Unauthorized("missing_session_token");
     };
@@ -67,11 +61,9 @@ pub fn authenticate_headers(headers: &HeaderMap, cfg: &AuthConfig) -> AuthOutcom
     }
 
     // Hosted tenants verify RS256 Control-Plane JWKS session cookies (plus CP
-    // outage continuation grants) in Python's HostedAuthStrategy until JWKS
-    // verification lives in Rust. Defer browser JWTs to upstream so hosted
-    // browsers never fail with `unsupported_alg`.
+    // outage continuation grants) natively via `routes_auth::authenticate_user`.
     if cfg.control_plane_auth {
-        return AuthOutcome::DelegateToUpstream;
+        return AuthOutcome::ControlPlaneAuth;
     }
 
     let Some(secret) = cfg.jwt_secret.as_deref().filter(|s| !s.is_empty()) else {
@@ -227,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn delegates_device_token_requests_and_respects_auth_disabled() {
+    fn handles_device_tokens_and_respects_auth_disabled() {
         let cfg = AuthConfig {
             auth_disabled: false,
             jwt_secret: Some("secret".to_string()),
@@ -238,7 +230,7 @@ mod tests {
         headers.insert("x-agents-token", HeaderValue::from_static("zdt_abc"));
         assert_eq!(
             authenticate_headers(&headers, &cfg),
-            AuthOutcome::DelegateToUpstream
+            AuthOutcome::Unauthorized("missing_session_token")
         );
 
         let mut bearer_zdt = HeaderMap::new();
@@ -284,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn hosted_control_plane_mode_delegates_rs256_browser_cookies_and_keeps_self_hosted_strict() {
+    fn hosted_control_plane_mode_routes_rs256_browser_cookies_and_keeps_self_hosted_strict() {
         let rs256_header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT","kid":"cp-1"}"#);
         let rs256_payload = URL_SAFE_NO_PAD.encode(br#"{"sub":"cp-user-1","exp":9999999999}"#);
         let rs256_sig = URL_SAFE_NO_PAD.encode(b"fake-rsa-signature");
@@ -304,7 +296,7 @@ mod tests {
         };
         assert_eq!(
             authenticate_headers(&cookie_headers, &hosted_cfg),
-            AuthOutcome::DelegateToUpstream
+            AuthOutcome::ControlPlaneAuth
         );
         // Missing cookie still fails closed with 401 in hosted mode.
         assert_eq!(

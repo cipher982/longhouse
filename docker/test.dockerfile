@@ -84,7 +84,7 @@ RUN set -eu; \
       "$target"/ci-test/.fingerprint/longhouse-core-*; \
     du -sh "$target"
 # Pre-fetch and prebuild runtime-host (longhouse-catalogd, longhouse-searchd,
-# longhouse-runtime) dependencies into /work/.build/runtime-host-target so
+# longhouse-server) dependencies into /work/.build/runtime-host-target so
 # offline test containers compile the real Rust daemons in seconds.
 COPY runtime-host/Cargo.toml runtime-host/Cargo.lock runtime-host/
 COPY runtime-host/.cargo/config.toml runtime-host/.cargo/
@@ -113,7 +113,7 @@ RUN set -eu; \
     printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs; \
     (cd runtime-host && cargo fetch --locked && \
       CARGO_TARGET_DIR="$rh_target" cargo build --locked --offline --profile ci-test \
-        --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
+        --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-server); \
     rm -rf \
       runtime-host/crates/longhouse-catalog-core/src \
       runtime-host/crates/longhouse-catalogd/src \

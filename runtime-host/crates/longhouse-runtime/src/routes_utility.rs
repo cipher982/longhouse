@@ -3778,9 +3778,6 @@ async fn get_bug_report_manifest_handler(
     let principal = match verify_agents_caller(&headers, &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(StatusCode::UNAUTHORIZED, "Invalid agent credentials");
-        }
     };
     let Some(manifest) = read_report_manifest_disk(&state, &report_id, principal.owner_id) else {
         return json_err(StatusCode::NOT_FOUND, "report not found");
@@ -3800,9 +3797,6 @@ async fn get_bug_report_file_handler(
     let principal = match verify_agents_caller(&headers, &state).await {
         Ok(p) => p,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(StatusCode::UNAUTHORIZED, "Invalid agent credentials");
-        }
     };
     if !is_safe_report_filename(&filename) {
         return json_err(StatusCode::NOT_FOUND, "report file not found");
@@ -5106,13 +5100,8 @@ async fn observability_session_titles_handler(
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    if let Err(err) = verify_agents_caller(&headers, &state).await {
-        return match err {
-            AgentAuthError::Http(code, body) => (code, Json(body)).into_response(),
-            AgentAuthError::DelegateToUpstream => {
-                json_err(StatusCode::UNAUTHORIZED, "Invalid agent credentials")
-            }
-        };
+    if let Err(AgentAuthError::Http(code, body)) = verify_agents_caller(&headers, &state).await {
+        return (code, Json(body)).into_response();
     }
 
     let window_label = match parse_health_window(query.window.as_deref().unwrap_or("15m")) {
@@ -5333,13 +5322,8 @@ async fn observability_session_pushes_handler(
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    if let Err(err) = verify_agents_caller(&headers, &state).await {
-        return match err {
-            AgentAuthError::Http(code, body) => (code, Json(body)).into_response(),
-            AgentAuthError::DelegateToUpstream => {
-                json_err(StatusCode::UNAUTHORIZED, "Invalid agent credentials")
-            }
-        };
+    if let Err(AgentAuthError::Http(code, body)) = verify_agents_caller(&headers, &state).await {
+        return (code, Json(body)).into_response();
     }
     let session_id = match Uuid::parse_str(session_id_raw.trim()) {
         Ok(u) => u.hyphenated().to_string(),
@@ -5924,13 +5908,8 @@ async fn provider_action_coverage_handler(
     if let Err(resp) = require_single_tenant_cfg(&state.utility.config) {
         return resp;
     }
-    if let Err(err) = verify_agents_caller(&headers, &state).await {
-        return match err {
-            AgentAuthError::Http(code, body) => (code, Json(body)).into_response(),
-            AgentAuthError::DelegateToUpstream => {
-                json_err(StatusCode::UNAUTHORIZED, "Invalid agent credentials")
-            }
-        };
+    if let Err(AgentAuthError::Http(code, body)) = verify_agents_caller(&headers, &state).await {
+        return (code, Json(body)).into_response();
     }
 
     let selected: Vec<&ProviderContractSpec> = if let Some(ref p) = query.provider {
@@ -6649,10 +6628,6 @@ async fn prometheus_metrics_handler(
         "longhouse_runtime_requests_total{{lane=\"rust\"}} {}\n",
         state.metrics.rust_requests_total.load(Ordering::Relaxed)
     ));
-    out.push_str(&format!(
-        "longhouse_runtime_requests_total{{lane=\"proxy\"}} {}\n",
-        state.metrics.proxied_requests_total.load(Ordering::Relaxed)
-    ));
 
     let tl_calls = state.metrics.rust_timeline_calls.load(Ordering::Relaxed);
     let tl_us = state.metrics.rust_timeline_total_us.load(Ordering::Relaxed);
@@ -6854,7 +6829,6 @@ mod tests {
             Some(search_db_path),
             None,
             Some(objects_root),
-            None,
             Some(format!("boot-{name}")),
             AuthConfig {
                 auth_disabled,

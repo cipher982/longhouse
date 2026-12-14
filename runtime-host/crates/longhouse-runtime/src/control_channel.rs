@@ -25,15 +25,18 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc, oneshot, watch, RwLock};
 use uuid::Uuid;
 
+use longhouse_catalogd::events::{CatalogStreamItem, CatalogTryRecv};
 use longhouse_core::state_projector::project_catalog_session_facts;
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 const CONTROL_HELLO_TIMEOUT_SECS: u64 = 10;
 const CONTROL_HEARTBEAT_TIMEOUT_SECS: u64 = 35;
 const CONTROL_WS_SEND_TIMEOUT_SECS: u64 = 5;
 const CONTROL_OUTBOUND_QUEUE_CAP: usize = 256;
+const SESSION_SSE_FALLBACK_TICK_SECS: u64 = 30;
+const SESSION_SSE_UDS_FALLBACK_TICK_SECS: u64 = 1;
 const CLOSE_DEVICE_TAKEN: u16 = 4409;
 const CLOSE_UNAUTHORIZED: u16 = 4401;
 const CLOSE_SERVICE_RESTART: u16 = 1012;
@@ -420,13 +423,6 @@ pub async fn control_ws_handler(
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"})),
-            )
-                .into_response();
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.admission.is_open() {
@@ -833,18 +829,8 @@ pub async fn agent_sessions_stream_handler(
     Query(query): Query<SessionStreamQuery>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"})),
-            )
-                .into_response();
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let days_back = query.days_back.unwrap_or(14);
@@ -931,14 +917,27 @@ fn build_session_sse_stream(
 
         let mut drain_rx = state.admission.subscribe_drain();
         let cancel = state.lifecycle.cancel.clone();
+        // Subscribe BEFORE taking the initial snapshot so no commit is missed between
+        // initial read and first wait; fall back to 1s polling only in UDS mode.
+        let mut catalog_events = state.catalog.subscribe_events();
+        let mut fallback_tick = tokio::time::interval(Duration::from_secs(
+            if catalog_events.is_some() {
+                SESSION_SSE_FALLBACK_TICK_SECS
+            } else {
+                SESSION_SSE_UDS_FALLBACK_TICK_SECS
+            },
+        ));
+        fallback_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        fallback_tick.tick().await;
+
         let mut last_commit_seq: i64 = -1;
         let mut seen: HashMap<String, Value> = HashMap::new();
         let mut first = true;
-        let mut ticker = tokio::time::interval(Duration::from_secs(1));
 
         loop {
             if !first {
                 tokio::select! {
+                    biased;
                     _ = cancel.cancelled() => {
                         let _ = tx.send(Ok(
                             Event::default()
@@ -957,7 +956,45 @@ fn build_session_sse_stream(
                             break;
                         }
                     }
-                    _ = ticker.tick() => {}
+                    _ = tx.closed() => break,
+                    bus_item = async {
+                        match catalog_events.as_mut() {
+                            Some(stream) => stream.recv().await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        match bus_item {
+                            Some(CatalogStreamItem::Event(ev)) => {
+                                let mut should_refresh =
+                                    (ev.owner_id.is_none() || ev.owner_id == Some(owner_id))
+                                        && ev.commit_seq > last_commit_seq;
+                                if let Some(stream) = catalog_events.as_mut() {
+                                    loop {
+                                        match stream.try_recv() {
+                                            CatalogTryRecv::Item(CatalogStreamItem::Event(more)) => {
+                                                if (more.owner_id.is_none()
+                                                    || more.owner_id == Some(owner_id))
+                                                    && more.commit_seq > last_commit_seq
+                                                {
+                                                    should_refresh = true;
+                                                }
+                                            }
+                                            CatalogTryRecv::Item(CatalogStreamItem::Lagged { .. }) => {
+                                                should_refresh = true;
+                                            }
+                                            CatalogTryRecv::Empty | CatalogTryRecv::Closed => break,
+                                        }
+                                    }
+                                }
+                                if !should_refresh {
+                                    continue;
+                                }
+                            }
+                            Some(CatalogStreamItem::Lagged { .. }) => {}
+                            None => break,
+                        }
+                    }
+                    _ = fallback_tick.tick() => {}
                 }
             }
             if tx.is_closed() || !state.admission.is_open() || cancel.is_cancelled() {

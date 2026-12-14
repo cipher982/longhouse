@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::body::Body;
@@ -42,7 +42,7 @@ use crate::transcript_render::{
     DecodedRenderObject, ObjectReadError, RawExportCursor, RenderDetailCursor, RenderPageResult,
     DETAIL_FULL, DETAIL_LITE,
 };
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 const MAX_EVENT_BODY_CURSORS: usize = 20;
 const RENDER_MANIFEST_PAGE_LIMIT: usize = 500;
@@ -222,8 +222,7 @@ pub fn router() -> Router<AppState> {
 
 enum BrowserAuthResult {
     Owner(i64),
-    DelegateToUpstream,
-    Http(StatusCode, Value),
+    Http(Response),
 }
 
 async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
@@ -232,22 +231,21 @@ async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuth
         AuthOutcome::DeviceToken(raw_token) => {
             match resolve_device_token_raw(&raw_token, state).await {
                 Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => BrowserAuthResult::Http(code, body),
+                Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
             }
         }
-        AuthOutcome::DelegateToUpstream => {
-            if state.upstream.is_some() {
-                BrowserAuthResult::DelegateToUpstream
-            } else {
-                BrowserAuthResult::Http(
-                    StatusCode::UNAUTHORIZED,
-                    json!({"detail": "Browser session authentication required"}),
-                )
+        AuthOutcome::ControlPlaneAuth => {
+            match crate::routes_auth::authenticate_user(headers, None, state, false).await {
+                Ok(caller) => BrowserAuthResult::Owner(caller.owner_id),
+                Err(resp) => BrowserAuthResult::Http(resp),
             }
         }
         AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            StatusCode::UNAUTHORIZED,
-            json!({"detail": format!("Unauthorized: {reason}")}),
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"detail": format!("Unauthorized: {reason}")})),
+            )
+                .into_response(),
         ),
     }
 }
@@ -1960,45 +1958,23 @@ async fn read_storage_v2_events_page(
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
     const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
     let objects_root = resolve_objects_root(state);
-    let decoded_objects = tokio::task::spawn_blocking(
-        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-            let mut out = Vec::with_capacity(descriptors.len());
-            let mut total_events = 0usize;
-            let mut total_bytes = 0usize;
-            for desc in &descriptors {
-                let Some(obj_path) = str_field(desc, "object_path") else {
-                    continue;
-                };
-                let Some(obj_hash) = str_field(desc, "object_hash") else {
-                    continue;
-                };
-                let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
-                total_events = total_events.saturating_add(decoded.spec.records.len());
-                for rec in &decoded.spec.records {
-                    total_bytes = total_bytes.saturating_add(
-                        rec.content_text.as_deref().map_or(0, str::len)
-                            + rec.tool_output_text.as_deref().map_or(0, str::len),
-                    );
-                }
-                if total_events > MAX_AGGREGATE_RENDER_EVENTS
-                    || total_bytes > MAX_AGGREGATE_RENDER_BYTES
-                {
-                    return Err(ObjectReadError::SizeExceeded(
-                        "aggregate render payload exceeds request memory budget".to_string(),
-                    ));
-                }
-                out.push(decoded);
-            }
-            Ok(out)
-        },
+    let targets: Vec<(String, String)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            let obj_path = str_field(desc, "object_path")?;
+            let obj_hash = str_field(desc, "object_hash")?;
+            Some((obj_path.to_string(), obj_hash.to_string()))
+        })
+        .collect();
+    let decoded_objects = load_cached_render_objects(
+        &state.render_object_cache,
+        objects_root,
+        targets,
+        Some(MAX_AGGREGATE_RENDER_EVENTS),
+        Some(MAX_AGGREGATE_RENDER_BYTES),
+        "aggregate render payload exceeds request memory budget",
     )
     .await
-    .map_err(|e| {
-        json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("render worker panicked: {e}"),
-        )
-    })?
     .map_err(|e| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2112,48 +2088,30 @@ async fn read_storage_v2_event_bodies(
     const MAX_AGGREGATE_EVENT_BODY_BYTES: usize = 64 * 1024 * 1024;
     let objects_root = resolve_objects_root(state);
     let wanted_epochs: HashSet<Uuid> = parsed.iter().map(|(_, c)| c.source_epoch).collect();
-    let decoded_objects = tokio::task::spawn_blocking(
-        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-            let mut out = Vec::new();
-            let mut total_bytes = 0usize;
-            for desc in &descriptors {
-                if let Some(epoch_str) = str_field(desc, "source_epoch") {
-                    if let Ok(ep) = Uuid::parse_str(epoch_str) {
-                        if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
-                            continue;
-                        }
+    let targets: Vec<(String, String)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            if let Some(epoch_str) = str_field(desc, "source_epoch") {
+                if let Ok(ep) = Uuid::parse_str(epoch_str) {
+                    if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
+                        return None;
                     }
                 }
-                let Some(obj_path) = str_field(desc, "object_path") else {
-                    continue;
-                };
-                let Some(obj_hash) = str_field(desc, "object_hash") else {
-                    continue;
-                };
-                let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
-                for rec in &decoded.spec.records {
-                    total_bytes = total_bytes.saturating_add(
-                        rec.content_text.as_deref().map_or(0, str::len)
-                            + rec.tool_output_text.as_deref().map_or(0, str::len),
-                    );
-                }
-                if total_bytes > MAX_AGGREGATE_EVENT_BODY_BYTES {
-                    return Err(ObjectReadError::SizeExceeded(
-                        "aggregate event-body payload exceeds request memory budget".to_string(),
-                    ));
-                }
-                out.push(decoded);
             }
-            Ok(out)
-        },
+            let obj_path = str_field(desc, "object_path")?;
+            let obj_hash = str_field(desc, "object_hash")?;
+            Some((obj_path.to_string(), obj_hash.to_string()))
+        })
+        .collect();
+    let decoded_objects = load_cached_render_objects(
+        &state.render_object_cache,
+        objects_root,
+        targets,
+        None,
+        Some(MAX_AGGREGATE_EVENT_BODY_BYTES),
+        "aggregate event-body payload exceeds request memory budget",
     )
     .await
-    .map_err(|e| {
-        json_err(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!("render worker panicked: {e}"),
-        )
-    })?
     .map_err(|e| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2955,8 +2913,7 @@ pub async fn timeline_sessions_handler(
     let started = Instant::now();
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
 
     let raw_limit = query.limit.unwrap_or(20);
@@ -3180,8 +3137,7 @@ pub async fn timeline_session_detail_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_detail_impl(state, owner_id, session_id, false).await
 }
@@ -3193,7 +3149,6 @@ pub async fn agents_session_detail_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_detail_impl(state, principal.owner_id, session_id, true).await
@@ -3382,8 +3337,7 @@ pub async fn timeline_session_workspace_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_workspace_impl(state, owner_id, session_id, query).await
 }
@@ -3396,7 +3350,6 @@ pub async fn agents_session_workspace_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_workspace_impl(state, principal.owner_id, session_id, query).await
@@ -3516,8 +3469,7 @@ pub async fn timeline_session_projection_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_projection_impl(state, owner_id, session_id, query, false).await
 }
@@ -3530,7 +3482,6 @@ pub async fn agents_session_projection_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_projection_impl(state, principal.owner_id, session_id, query, true).await
@@ -3701,8 +3652,7 @@ pub async fn timeline_session_events_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_events_impl(state, owner_id, session_id, query).await
 }
@@ -3715,7 +3665,6 @@ pub async fn agents_session_events_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_events_impl(state, principal.owner_id, session_id, query).await
@@ -3752,8 +3701,7 @@ pub async fn timeline_session_event_bodies_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let cursors = extract_repeated_query_param(req.uri().query(), "cursor");
     session_event_bodies_impl(state, owner_id, session_id, cursors).await
@@ -3766,7 +3714,6 @@ pub async fn agents_session_event_bodies_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let cursors = extract_repeated_query_param(req.uri().query(), "cursor");
@@ -3785,8 +3732,7 @@ pub async fn timeline_session_mobile_tail_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
     let branch_mode = match parse_branch_mode(query.branch_mode.as_deref()) {
@@ -3945,7 +3891,6 @@ pub async fn agents_session_tail_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
@@ -4091,8 +4036,7 @@ pub async fn timeline_session_thread_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_thread_impl(state, owner_id, session_id).await
 }
@@ -4104,7 +4048,6 @@ pub async fn agents_session_thread_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_thread_impl(state, principal.owner_id, session_id).await
@@ -4118,8 +4061,7 @@ pub async fn timeline_session_subagents_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let parsed_id = match parse_uuid_or_422(&session_id, "session_id") {
         Ok(u) => u,
@@ -4446,8 +4388,7 @@ pub async fn timeline_session_export_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     session_export_impl(state, owner_id, session_id, query, false).await
 }
@@ -4460,7 +4401,6 @@ pub async fn agents_session_export_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     session_export_impl(state, principal.owner_id, session_id, query, true).await
@@ -4474,7 +4414,6 @@ pub async fn agents_session_archive_bundle_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let branch_mode = query.branch_mode.as_deref().unwrap_or("head").trim();
@@ -4558,7 +4497,6 @@ pub async fn agents_session_objects_manifest_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let parsed_id = match parse_uuid_or_422(&session_id, "session_id") {
@@ -4698,7 +4636,6 @@ pub async fn agents_session_object_fetch_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let parsed_id = match parse_uuid_or_422(&session_id, "session_id") {
@@ -4826,7 +4763,6 @@ pub async fn agents_session_state_diagnostics_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let parsed_id = match parse_uuid_or_422(&session_id, "session_id") {
@@ -4940,7 +4876,6 @@ pub async fn agents_sessions_wall_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let days = query.days.unwrap_or(7).clamp(1, 90);
@@ -5143,7 +5078,6 @@ pub async fn agents_sessions_startup_context_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let project = query.project.as_deref().unwrap_or("").trim().to_string();
@@ -5282,8 +5216,7 @@ pub async fn timeline_session_preview_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let last_n = query.last_n.unwrap_or(6);
     if !(2..=20).contains(&last_n) {
@@ -5393,8 +5326,7 @@ pub async fn timeline_file_sandbox_handler(
 ) -> Response {
     match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(_) => build_file_sandbox_response(),
-        BrowserAuthResult::DelegateToUpstream => proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => resp,
     }
 }
 
@@ -5935,8 +5867,7 @@ async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
 pub async fn timeline_machines_handler(State(state): State<AppState>, req: Request) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     machines_directory_impl(state, owner_id).await
 }
@@ -5944,7 +5875,6 @@ pub async fn timeline_machines_handler(State(state): State<AppState>, req: Reque
 pub async fn agents_machines_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     machines_directory_impl(state, principal.owner_id).await
@@ -5957,7 +5887,6 @@ pub async fn agents_machines_health_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let limit = query.limit.unwrap_or(20);
@@ -6390,8 +6319,7 @@ pub async fn timeline_machines_summary_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     machines_summary_impl(state, owner_id, query).await
 }
@@ -6403,10 +6331,247 @@ pub async fn agents_machines_summary_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     machines_summary_impl(state, principal.owner_id, query).await
+}
+
+/// Per-tenant bounded LRU cache of immutable decoded render objects (zero global state).
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES: usize = 128;
+pub const DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+fn estimate_json_bytes(val: &Value) -> usize {
+    match val {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 16,
+        Value::String(s) => 24usize.saturating_add(s.len()),
+        Value::Array(arr) => 24usize.saturating_add(arr.iter().map(estimate_json_bytes).sum()),
+        Value::Object(map) => 24usize.saturating_add(
+            map.iter()
+                .map(|(k, v)| 24usize.saturating_add(k.len()).saturating_add(estimate_json_bytes(v)))
+                .sum(),
+        ),
+    }
+}
+
+pub fn estimate_decoded_render_object_bytes(obj: &DecodedRenderObject) -> usize {
+    let mut bytes = 512usize
+        .saturating_add(obj.object_hash.len())
+        .saturating_add(obj.payload_hash.len())
+        .saturating_add(
+            obj.spec
+                .records
+                .len()
+                .saturating_mul(std::mem::size_of::<crate::transcript_render::RenderRecord>()),
+        );
+    for rec in &obj.spec.records {
+        bytes = bytes
+            .saturating_add(rec.event_id.len())
+            .saturating_add(rec.role.len())
+            .saturating_add(rec.content_text.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_name.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_output_text.as_deref().map_or(0, str::len))
+            .saturating_add(rec.tool_call_id.as_deref().map_or(0, str::len))
+            .saturating_add(rec.thread_id.as_deref().map_or(0, str::len))
+            .saturating_add(rec.branch_kind.as_deref().map_or(0, str::len))
+            .saturating_add(rec.parent_uuid.as_deref().map_or(0, str::len))
+            .saturating_add(rec.interaction_kind.as_deref().map_or(0, str::len));
+        if let Some(ref v) = rec.tool_input_json {
+            bytes = bytes.saturating_add(estimate_json_bytes(v));
+        }
+        if let Some(ref v) = rec.item {
+            bytes = bytes.saturating_add(estimate_json_bytes(v));
+        }
+    }
+    bytes.max(1)
+}
+
+struct CachedRenderObjectEntry {
+    object: Arc<DecodedRenderObject>,
+    estimated_bytes: usize,
+    last_access_tick: u64,
+}
+
+#[derive(Default)]
+struct RenderObjectCacheInner {
+    entries: HashMap<String, CachedRenderObjectEntry>,
+    total_bytes: usize,
+    tick: u64,
+}
+
+/// Bounded per-tenant LRU cache for immutable decoded render objects keyed by SHA-256 `object_hash`.
+///
+/// Owned by `TenantContext` via `AppState` so dropping a tenant immediately releases its cache.
+pub struct RenderObjectCache {
+    max_entries: usize,
+    max_bytes: usize,
+    inner: Mutex<RenderObjectCacheInner>,
+}
+
+impl Default for RenderObjectCache {
+    fn default() -> Self {
+        Self::new(
+            DEFAULT_RENDER_OBJECT_CACHE_MAX_ENTRIES,
+            DEFAULT_RENDER_OBJECT_CACHE_MAX_BYTES,
+        )
+    }
+}
+
+impl RenderObjectCache {
+    pub fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_entries,
+            max_bytes,
+            inner: Mutex::new(RenderObjectCacheInner::default()),
+        }
+    }
+
+    pub fn get(&self, object_hash: &str) -> Option<Arc<DecodedRenderObject>> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.tick = inner.tick.wrapping_add(1);
+        let tick = inner.tick;
+        let entry = inner.entries.get_mut(object_hash)?;
+        entry.last_access_tick = tick;
+        Some(Arc::clone(&entry.object))
+    }
+
+    pub fn insert(&self, object_hash: String, object: Arc<DecodedRenderObject>) {
+        if self.max_entries == 0 || self.max_bytes == 0 {
+            return;
+        }
+        let estimated_bytes = estimate_decoded_render_object_bytes(&object);
+        if estimated_bytes > self.max_bytes {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = inner.entries.remove(&object_hash) {
+            inner.total_bytes = inner.total_bytes.saturating_sub(prev.estimated_bytes);
+        }
+        while inner.entries.len() >= self.max_entries
+            || inner.total_bytes.saturating_add(estimated_bytes) > self.max_bytes
+        {
+            let Some(lru_key) = inner
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.last_access_tick)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = inner.entries.remove(&lru_key) {
+                inner.total_bytes = inner.total_bytes.saturating_sub(evicted.estimated_bytes);
+            }
+        }
+        inner.tick = inner.tick.wrapping_add(1);
+        let tick = inner.tick;
+        inner.total_bytes = inner.total_bytes.saturating_add(estimated_bytes);
+        inner.entries.insert(
+            object_hash,
+            CachedRenderObjectEntry {
+                object,
+                estimated_bytes,
+                last_access_tick: tick,
+            },
+        );
+    }
+
+    pub fn get_or_load(
+        &self,
+        objects_root: &std::path::Path,
+        object_path: &str,
+        object_hash: &str,
+    ) -> Result<Arc<DecodedRenderObject>, ObjectReadError> {
+        if let Some(hit) = self.get(object_hash) {
+            return Ok(hit);
+        }
+        let decoded = Arc::new(read_render_object(objects_root, object_path, object_hash)?);
+        self.insert(object_hash.to_string(), Arc::clone(&decoded));
+        Ok(decoded)
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .len()
+    }
+
+    #[cfg(test)]
+    pub fn total_bytes(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .total_bytes
+    }
+}
+
+fn render_object_text_bytes(decoded: &DecodedRenderObject) -> usize {
+    let mut bytes = 0usize;
+    for rec in &decoded.spec.records {
+        bytes = bytes.saturating_add(
+            rec.content_text.as_deref().map_or(0, str::len)
+                + rec.tool_output_text.as_deref().map_or(0, str::len),
+        );
+    }
+    bytes
+}
+
+pub(crate) async fn load_cached_render_objects(
+    cache: &Arc<RenderObjectCache>,
+    objects_root: PathBuf,
+    targets: Vec<(String, String)>,
+    max_aggregate_events: Option<usize>,
+    max_aggregate_bytes: Option<usize>,
+    budget_error_msg: &'static str,
+) -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
+    let mut fast_hits = Vec::with_capacity(targets.len());
+    let mut all_hit = true;
+    for (_, obj_hash) in &targets {
+        if let Some(hit) = cache.get(obj_hash) {
+            fast_hits.push(hit);
+        } else {
+            all_hit = false;
+            break;
+        }
+    }
+    if all_hit {
+        let mut total_events = 0usize;
+        let mut total_bytes = 0usize;
+        for decoded in &fast_hits {
+            total_events = total_events.saturating_add(decoded.spec.records.len());
+            total_bytes = total_bytes.saturating_add(render_object_text_bytes(decoded));
+            if max_aggregate_events.is_some_and(|cap| total_events > cap)
+                || max_aggregate_bytes.is_some_and(|cap| total_bytes > cap)
+            {
+                return Err(ObjectReadError::SizeExceeded(budget_error_msg.to_string()));
+            }
+        }
+        return Ok(fast_hits);
+    }
+
+    let cache_clone = Arc::clone(cache);
+    tokio::task::spawn_blocking(
+        move || -> Result<Vec<Arc<DecodedRenderObject>>, ObjectReadError> {
+            let mut out = Vec::with_capacity(targets.len());
+            let mut total_events = 0usize;
+            let mut total_bytes = 0usize;
+            for (obj_path, obj_hash) in targets {
+                let decoded = cache_clone.get_or_load(&objects_root, &obj_path, &obj_hash)?;
+                total_events = total_events.saturating_add(decoded.spec.records.len());
+                total_bytes = total_bytes.saturating_add(render_object_text_bytes(&decoded));
+                if max_aggregate_events.is_some_and(|cap| total_events > cap)
+                    || max_aggregate_bytes.is_some_and(|cap| total_bytes > cap)
+                {
+                    return Err(ObjectReadError::SizeExceeded(budget_error_msg.to_string()));
+                }
+                out.push(decoded);
+            }
+            Ok(out)
+        },
+    )
+    .await
+    .map_err(|e| ObjectReadError::CorruptPayload(format!("render worker panicked: {e}")))?
 }
 
 /// Per-tenant bounded in-memory import rate tracker (replaces process-global static).
@@ -6713,8 +6878,7 @@ pub async fn timeline_machines_import_status_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     machines_import_status_impl(state, owner_id).await
 }
@@ -6725,7 +6889,6 @@ pub async fn agents_machines_import_status_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     machines_import_status_impl(state, principal.owner_id).await
@@ -7177,8 +7340,7 @@ pub async fn timeline_machine_models_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let limit = query.limit.unwrap_or(20);
     if !(1..=50).contains(&limit) {
@@ -7540,7 +7702,6 @@ pub async fn agents_machine_archive_backlog_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let payload = match state
@@ -7726,8 +7887,7 @@ pub async fn timeline_patch_session_config_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let body = match parse_json_body(req, 64 * 1024).await {
         Ok(v) => v,
@@ -7743,7 +7903,6 @@ pub async fn agents_patch_session_config_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let body = match parse_json_body(req, 64 * 1024).await {
@@ -7883,8 +8042,7 @@ pub async fn timeline_patch_session_preferences_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     let body = match parse_json_body(req, 64 * 1024).await {
         Ok(v) => v,
@@ -7900,7 +8058,6 @@ pub async fn agents_patch_session_preferences_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let body = match parse_json_body(req, 64 * 1024).await {
@@ -8029,8 +8186,7 @@ pub async fn timeline_post_session_resume_intent_handler(
 ) -> Response {
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     post_session_resume_intent_impl(state, owner_id, session_id).await
 }
@@ -8042,7 +8198,6 @@ pub async fn agents_post_session_resume_intent_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     post_session_resume_intent_impl(state, principal.owner_id, session_id).await
@@ -8527,5 +8682,101 @@ mod tests {
         );
         assert_eq!(omp_ref.display_route.as_deref(), Some("bedrock"));
         assert_eq!(omp_ref.display_name, "global.openai.gpt-6.2-sol");
+    }
+
+    fn make_test_decoded_render_object(hash: &str, text_len: usize) -> Arc<DecodedRenderObject> {
+        use crate::transcript_render::{RenderObjectSpec, RenderRecord};
+        Arc::new(DecodedRenderObject {
+            spec: RenderObjectSpec {
+                format_version: 2,
+                session_id: Uuid::new_v4(),
+                render_generation: Uuid::new_v4(),
+                parser_revision: "v1".to_string(),
+                ordering_revision: "v1".to_string(),
+                machine_id: "m1".to_string(),
+                provider: "claude".to_string(),
+                opaque_source_id: "src".to_string(),
+                source_epoch: Uuid::new_v4(),
+                source_envelope_id: "a".repeat(64),
+                records: vec![RenderRecord {
+                    event_id: "ev-1".to_string(),
+                    order_time_us: 1,
+                    source_position: 0,
+                    event_subordinal: 0,
+                    role: "assistant".to_string(),
+                    content_text: Some("x".repeat(text_len)),
+                    tool_name: None,
+                    tool_input_json: None,
+                    tool_output_text: None,
+                    tool_call_id: None,
+                    thread_id: None,
+                    branch_kind: None,
+                    parent_uuid: None,
+                    raw_record_ordinal: 0,
+                    interaction_kind: None,
+                    item: None,
+                }],
+            },
+            object_hash: hash.to_string(),
+            payload_hash: "b".repeat(64),
+        })
+    }
+
+    #[test]
+    fn render_object_cache_hits_evicts_lru_by_entries_and_bytes_and_isolates_tenants() {
+        // 1. Entry cap + LRU ordering: touching "h1" keeps it ahead of "h2" when "h3" arrives.
+        let by_entries = RenderObjectCache::new(2, 1024 * 1024);
+        let obj1 = make_test_decoded_render_object("h1", 32);
+        let obj2 = make_test_decoded_render_object("h2", 32);
+        let obj3 = make_test_decoded_render_object("h3", 32);
+
+        by_entries.insert("h1".to_string(), Arc::clone(&obj1));
+        by_entries.insert("h2".to_string(), Arc::clone(&obj2));
+        assert_eq!(by_entries.len(), 2);
+
+        // Cache hit returns the exact Arc and refreshes recency of "h1".
+        let hit1 = by_entries.get("h1").expect("h1 cache hit");
+        assert!(Arc::ptr_eq(&hit1, &obj1));
+
+        // Inserting "h3" must evict LRU ("h2"), keeping "h1" and "h3".
+        by_entries.insert("h3".to_string(), Arc::clone(&obj3));
+        assert_eq!(by_entries.len(), 2);
+        assert!(by_entries.get("h2").is_none());
+        assert!(by_entries.get("h1").is_some());
+        assert!(by_entries.get("h3").is_some());
+
+        // 2. Byte budget cap: allow 2 objects of ~2 KiB each, evict LRU on 3rd.
+        let sample_size = estimate_decoded_render_object_bytes(&make_test_decoded_render_object("s", 1024));
+        let by_bytes = RenderObjectCache::new(16, sample_size * 2 + 16);
+        let b1 = make_test_decoded_render_object("b1", 1024);
+        let b2 = make_test_decoded_render_object("b2", 1024);
+        let b3 = make_test_decoded_render_object("b3", 1024);
+
+        by_bytes.insert("b1".to_string(), Arc::clone(&b1));
+        by_bytes.insert("b2".to_string(), Arc::clone(&b2));
+        assert_eq!(by_bytes.len(), 2);
+        assert!(by_bytes.total_bytes() <= sample_size * 2 + 16);
+
+        // Refresh b1 so b2 becomes LRU, then insert b3 -> b2 evicted.
+        assert!(by_bytes.get("b1").is_some());
+        by_bytes.insert("b3".to_string(), Arc::clone(&b3));
+        assert_eq!(by_bytes.len(), 2);
+        assert!(by_bytes.total_bytes() <= sample_size * 2 + 16);
+        assert!(by_bytes.get("b2").is_none());
+        assert!(by_bytes.get("b1").is_some());
+        assert!(by_bytes.get("b3").is_some());
+
+        // Oversized single object does not blow away existing cache entries.
+        let huge = make_test_decoded_render_object("huge", sample_size * 4);
+        by_bytes.insert("huge".to_string(), huge);
+        assert!(by_bytes.get("huge").is_none());
+        assert_eq!(by_bytes.len(), 2);
+
+        // 3. Independent caches across tenants share zero state.
+        let tenant_a = RenderObjectCache::default();
+        let tenant_b = RenderObjectCache::default();
+        tenant_a.insert("shared-hash".to_string(), Arc::clone(&obj1));
+        assert!(tenant_a.get("shared-hash").is_some());
+        assert!(tenant_b.get("shared-hash").is_none());
     }
 }

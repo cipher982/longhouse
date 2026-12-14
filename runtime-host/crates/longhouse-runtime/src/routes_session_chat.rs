@@ -58,8 +58,8 @@ use crate::routes_auth::{
 use crate::routes_ingest::{media_safety_headers, parse_media_url_token};
 use crate::routes_workspace::resolve_objects_root;
 use crate::transcript_render::{
-    decode_render_detail_cursor_token, project_render_events_page, read_render_object,
-    redact_secrets, strip_noise, DecodedRenderObject, ObjectReadError, RenderDetailCursor,
+    decode_render_detail_cursor_token, project_render_events_page,
+    redact_secrets, strip_noise, RenderDetailCursor,
 };
 use crate::AppState;
 
@@ -872,10 +872,6 @@ async fn verify_device_agents_caller(
     parse_current_session_header(headers)?;
     match verify_agents_caller(headers, state).await {
         Ok(p) => Ok(p),
-        Err(AgentAuthError::DelegateToUpstream) => Err(json_err(
-            StatusCode::FORBIDDEN,
-            "Scoped session/summary token is not permitted on this device endpoint",
-        )),
         Err(AgentAuthError::Http(code, body)) => Err((code, Json(body)).into_response()),
     }
 }
@@ -7070,23 +7066,23 @@ async fn load_render_events_page_for_brief(
         .unwrap_or_default();
 
     let objects_root = resolve_objects_root(state);
-    let decoded_objects = tokio::task::spawn_blocking(
-        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-            let mut out = Vec::with_capacity(descriptors.len());
-            for desc in &descriptors {
-                let Some(obj_path) = str_field(desc, "object_path") else {
-                    continue;
-                };
-                let Some(obj_hash) = str_field(desc, "object_hash") else {
-                    continue;
-                };
-                out.push(read_render_object(&objects_root, obj_path, obj_hash)?);
-            }
-            Ok(out)
-        },
+    let targets: Vec<(String, String)> = descriptors
+        .iter()
+        .filter_map(|desc| {
+            let obj_path = str_field(desc, "object_path")?;
+            let obj_hash = str_field(desc, "object_hash")?;
+            Some((obj_path.to_string(), obj_hash.to_string()))
+        })
+        .collect();
+    let decoded_objects = crate::routes_workspace::load_cached_render_objects(
+        &state.render_object_cache,
+        objects_root,
+        targets,
+        None,
+        None,
+        "render payload exceeds memory budget",
     )
     .await
-    .map_err(|_| json_err(StatusCode::SERVICE_UNAVAILABLE, "render worker panicked"))?
     .map_err(|err| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,

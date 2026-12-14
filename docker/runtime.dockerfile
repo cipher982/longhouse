@@ -190,7 +190,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && install -D -m 0755 target/ci/longhouse-normalizer /out/longhouse-normalizer
 
 # =============================================================================
-# Stage 5: Pure-Rust Runtime Host (`longhouse-server`, `longhouse-runtime`,
+# Stage 5: Pure-Rust Runtime Host (`longhouse-server`,
 # `longhouse-searchd`, `longhouse-catalogd`) with local ONNX embedder enabled
 # =============================================================================
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS runtime-host-builder
@@ -238,7 +238,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     cd runtime-host; \
     CARGO_TARGET_DIR=/src/target-rh cargo build \
       --locked --profile ci -p longhouse-runtime --features local-embedder \
-      --bin longhouse-server --bin longhouse-runtime; \
+      --bin longhouse-server; \
     CARGO_TARGET_DIR=/src/target-rh cargo build \
       --locked --profile ci \
       --bin longhouse-searchd --bin longhouse-catalogd; \
@@ -257,16 +257,14 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && cd runtime-host \
     && CARGO_TARGET_DIR=/src/target-rh cargo build \
         --locked --profile ci -p longhouse-runtime --features local-embedder \
-        --bin longhouse-server --bin longhouse-runtime \
+        --bin longhouse-server \
     && CARGO_TARGET_DIR=/src/target-rh cargo build \
         --locked --profile ci \
         --bin longhouse-searchd --bin longhouse-catalogd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-server /out/longhouse-server \
-    && install -D -m 0755 /src/target-rh/ci/longhouse-runtime /out/longhouse-runtime \
     && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-catalogd /out/longhouse-catalogd \
     && /out/longhouse-server --help > /dev/null \
-    && /out/longhouse-runtime --help > /dev/null \
     && /out/longhouse-searchd --help > /dev/null \
     && /out/longhouse-catalogd --help > /dev/null
 
@@ -313,13 +311,13 @@ COPY --link --chown=1000:1000 server/zerg/build_identity.json /app/build_identit
 # 6. Compiled Rust binaries.
 COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
 COPY --link --from=runtime-host-builder /out/longhouse-server /usr/local/bin/longhouse-server
-COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
 COPY --link --from=runtime-host-builder /out/longhouse-searchd /usr/local/bin/longhouse-searchd
 COPY --link --from=runtime-host-builder /out/longhouse-catalogd /usr/local/bin/longhouse-catalogd
 
 # Entrypoint script (a plain exec wrapper)
 COPY --chown=root:root docker/entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+RUN chmod +x /entrypoint.sh \
+    && ln -sf /usr/local/bin/longhouse-server /usr/local/bin/longhouse-runtime
 
 # Create the durable Runtime Host data root and symlink /app/zerg/build_identity.json
 # so routes_health.rs locates the staged build identity via either candidate path.

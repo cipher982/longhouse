@@ -177,7 +177,6 @@ fn extract_agents_token(headers: &HeaderMap) -> Option<&str> {
 
 #[derive(Debug)]
 pub enum AgentAuthError {
-    DelegateToUpstream,
     Http(StatusCode, Value),
 }
 
@@ -245,9 +244,6 @@ pub async fn verify_agents_caller(
     require_single_tenant().map_err(|(c, b)| AgentAuthError::Http(c, b))?;
     if let Some(raw_token) = extract_agents_token(headers) {
         if raw_token.starts_with("zst_") || raw_token.starts_with("zms_") {
-            if state.upstream.is_some() {
-                return Err(AgentAuthError::DelegateToUpstream);
-            }
             return Err(AgentAuthError::Http(
                 StatusCode::FORBIDDEN,
                 json!({"detail": "Scoped session/summary token is not permitted on this device endpoint"}),

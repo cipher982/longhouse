@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 #[derive(Debug, Deserialize)]
 pub struct SubagentsQuery {
@@ -31,15 +31,8 @@ fn is_lifecycle_kind(kind: &str) -> bool {
 }
 
 pub async fn runtime_events_batch_handler(State(state): State<AppState>, req: Request) -> Response {
-    // In strangler mode (upstream present), Python still owns live SSE/WS pubsub and
-    // MachineControlChannelRegistry dispatch for `console_next_turns`; delegate there
-    // until Phase 3d ports the control channel into longhouse-runtime.
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.admission.is_open() {
@@ -234,7 +227,6 @@ pub async fn session_subagents_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let owner_id = principal.owner_id;
@@ -292,11 +284,14 @@ pub async fn session_subagents_handler(
 
 pub async fn search_coverage_handler(State(state): State<AppState>, req: Request) -> Response {
     if !state.search.is_enabled() {
-        return proxy_fallback(State(state), req).await;
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"detail": {"code": "search_unavailable", "message": "The derived search index is unavailable."}})),
+        )
+            .into_response();
     }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let owner_id = principal.owner_id;
@@ -361,7 +356,6 @@ mod tests {
                 search: SearchConfig::Disabled,
                 objects_root,
                 data_dir: tmp.clone(),
-                upstream: None,
                 auth: AuthConfig {
                     auth_disabled: false,
                     jwt_secret: Some("unit-test-jwt-secret-0123456789".to_string()),

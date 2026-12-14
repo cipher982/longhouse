@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError, AgentPrincipal};
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 const MAX_WIRE_BODY_BYTES: usize = 48 * 1024 * 1024;
 const MAX_RECORD_BYTES: usize = 32 * 1024 * 1024;
@@ -158,7 +158,6 @@ pub async fn storage_v2_capabilities_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "read").await {
@@ -221,7 +220,6 @@ pub async fn storage_v2_source_resume_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let machine_id = match resolve_storage_machine_id(&principal, req.headers(), None) {
@@ -355,7 +353,6 @@ pub async fn storage_v2_source_epoch_manifest_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !longhouse_catalog_core::validation::is_canonical_uuid(&source_epoch) {
@@ -476,7 +473,6 @@ pub async fn machine_presence_policy_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Err(msg) = resolve_presence_machine_id(&principal, req.headers()) {
@@ -542,7 +538,6 @@ pub async fn machine_presence_update_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "lifecycle").await {
@@ -722,7 +717,6 @@ struct MachineSleepsIn {
 pub async fn machine_sleeps_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if let Some(resp) = check_token_rate_limit(&state, &principal, "lifecycle").await {

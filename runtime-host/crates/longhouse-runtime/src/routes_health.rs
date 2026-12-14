@@ -7,11 +7,11 @@
 //! - `GET /api/health/served` -> consistency check + real `session.timeline.list.v2` + `session.detail.v2` read (`200` / `503`, 5s TTL cache)
 //! - `GET /api/health/db` -> catalogd ping + SQLite health summary (`200` / `503`)
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::{ConnectInfo, State};
 use axum::http::{Extensions, HeaderMap, StatusCode};
@@ -347,11 +347,64 @@ fn parse_html_attributes(input: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Scan `<dist_dir>/index.html` for Vite `/assets/` entry points.
+const MAX_FRONTEND_ASSET_CACHE_ENTRIES: usize = 16;
+
+#[derive(Clone)]
+struct CachedFrontendAssets {
+    mtime: SystemTime,
+    len: u64,
+    assets: Vec<String>,
+}
+
+static FRONTEND_ASSETS_CACHE: OnceLock<std::sync::Mutex<HashMap<PathBuf, CachedFrontendAssets>>> =
+    OnceLock::new();
+
+/// Scan `<dist_dir>/index.html` for Vite `/assets/` entry points, caching healthy
+/// results keyed by `(dist_dir, index.html mtime, index.html len)`.
+///
+/// Missing, empty, or unreadable results are never cached so recovery is noticed immediately.
 pub fn scan_frontend_assets(dist_dir: Option<&Path>) -> Option<Vec<String>> {
     let dir = dist_dir?;
-    let html = std::fs::read_to_string(dir.join("index.html")).ok()?;
-    extract_frontend_assets(&html)
+    let index_path = dir.join("index.html");
+    let meta = std::fs::metadata(&index_path).ok()?;
+    let mtime = meta.modified().ok();
+    let len = meta.len();
+
+    let cache = FRONTEND_ASSETS_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    if let Some(mtime) = mtime {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = guard.get(dir) {
+            if entry.mtime == mtime && entry.len == len {
+                return Some(entry.assets.clone());
+            }
+        }
+    }
+
+    let html = std::fs::read_to_string(&index_path).ok()?;
+    let Some(assets) = extract_frontend_assets(&html) else {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(dir);
+        return None;
+    };
+
+    if let Some(mtime) = mtime {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.contains_key(dir) && guard.len() >= MAX_FRONTEND_ASSET_CACHE_ENTRIES {
+            if let Some(evict_key) = guard.keys().next().cloned() {
+                guard.remove(&evict_key);
+            }
+        }
+        guard.insert(
+            dir.to_path_buf(),
+            CachedFrontendAssets {
+                mtime,
+                len,
+                assets: assets.clone(),
+            },
+        );
+    }
+
+    Some(assets)
 }
 
 /// Matches `server/zerg/catalogd/schema.py:catalogd_ping_is_compatible` plus writability check.
@@ -1059,6 +1112,71 @@ mod tests {
             ])
         );
         assert_eq!(extract_frontend_assets("<html><body>none</body></html>"), None);
+    }
+
+    #[test]
+    fn scan_frontend_assets_caches_healthy_result_and_invalidates_on_mtime_change() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "longhouse-health-assets-cache-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let index_path = tmp_dir.join("index.html");
+
+        let html_v1 = r#"<!doctype html><html><head><script type="module" src="/assets/app-1111.js"></script></head></html>"#;
+        let html_v2 = r#"<!doctype html><html><head><script type="module" src="/assets/app-2222.js"></script></head></html>"#;
+        let html_v3 = r#"<!doctype html><html><head><script type="module" src="/assets/app-3333.js"></script></head></html>"#;
+        assert_eq!(html_v1.len(), html_v2.len());
+
+        std::fs::write(&index_path, html_v1).unwrap();
+        let orig_mtime = std::fs::metadata(&index_path).unwrap().modified().unwrap();
+
+        assert_eq!(
+            scan_frontend_assets(Some(&tmp_dir)),
+            Some(vec!["/assets/app-1111.js".to_string()])
+        );
+
+        // Overwrite with same length AND restore exact mtime -> cache hit skips disk read.
+        std::fs::write(&index_path, html_v2).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&index_path)
+            .unwrap()
+            .set_modified(orig_mtime)
+            .unwrap();
+        assert_eq!(
+            scan_frontend_assets(Some(&tmp_dir)),
+            Some(vec!["/assets/app-1111.js".to_string()])
+        );
+
+        // Advance mtime with identical file length -> cache invalidates and re-scans.
+        std::fs::File::options()
+            .write(true)
+            .open(&index_path)
+            .unwrap()
+            .set_modified(orig_mtime + Duration::from_secs(2))
+            .unwrap();
+        assert_eq!(
+            scan_frontend_assets(Some(&tmp_dir)),
+            Some(vec!["/assets/app-2222.js".to_string()])
+        );
+
+        // Unhealthy/empty scan is never cached so recovery is noticed immediately.
+        std::fs::write(&index_path, "<html><body>empty</body></html>").unwrap();
+        assert_eq!(scan_frontend_assets(Some(&tmp_dir)), None);
+        std::fs::write(&index_path, html_v3).unwrap();
+        assert_eq!(
+            scan_frontend_assets(Some(&tmp_dir)),
+            Some(vec!["/assets/app-3333.js".to_string()])
+        );
+
+        if let Some(cache) = FRONTEND_ASSETS_CACHE.get() {
+            cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&tmp_dir);
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 
     #[test]

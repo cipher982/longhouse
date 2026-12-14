@@ -524,7 +524,6 @@ mod tests {
             search: crate::context::SearchConfig::Disabled,
             objects_root: tmp.join("objects-v2"),
             data_dir: tmp.join("data"),
-            upstream: None,
             auth: crate::auth::AuthConfig {
                 auth_disabled: false,
                 jwt_secret: Some(["route", "probe", "secret", "0123456789"].join("-")),

@@ -20,7 +20,7 @@ use longhouse_search_core::recall::{
 };
 
 use crate::agent_auth::{verify_agents_caller, AgentAuthError};
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 const WORKLOG_MAX_PAGES: usize = 256;
 const WORKLOG_RPC_PAGE_SIZE: usize = 200;
@@ -66,12 +66,8 @@ pub async fn recall_context_handler(
     Query(raw_params): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
-    if !state.search.is_enabled() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     recall_context_for_owner(&state, principal.owner_id, raw_params).await
@@ -417,7 +413,6 @@ pub async fn worklog_day_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !state.search.is_enabled() {

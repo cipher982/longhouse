@@ -499,8 +499,8 @@ test-engine-single: ## @internal Filtered Rust engine unit tests (TEST="module::
 
 test-engine-focused: test-engine-single test-engine-projection-failure ## @internal Focused native checks sharing one isolated build (TEST required)
 
-build-runtime-host: ## Build Rust runtime-host binaries (longhouse-server, longhouse-catalogd, longhouse-searchd, longhouse-runtime)
-	cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime
+build-runtime-host: ## Build Rust runtime-host binaries (longhouse-server, longhouse-catalogd, longhouse-searchd)
+	cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd
 
 ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries with ci-test profile if missing
 	@if [ -d /work/.build/runtime-host-target ] && [ "$(CURDIR)" = "/work" ]; then \
@@ -508,15 +508,15 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 	else \
 		rh_target="$(CURDIR)/runtime-host/target"; \
 	fi; \
-	if [ ! -x "$$rh_target/ci-test/longhouse-server" ] || [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ] || [ ! -x "$$rh_target/ci-test/longhouse-runtime" ]; then \
-		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
+	if [ ! -x "$$rh_target/ci-test/longhouse-server" ] || [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ]; then \
+		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd); \
 	fi
 
 runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and integration suite
 	cd runtime-host && cargo test --workspace --locked
 	cd server && TESTING=1 \
 		LONGHOUSE_SERVER_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
-		LONGHOUSE_RUNTIME_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-runtime" \
+		LONGHOUSE_RUNTIME_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
 		LONGHOUSE_CATALOGD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-catalogd" \
 		LONGHOUSE_SEARCHD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-searchd" \
 		uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q

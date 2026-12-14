@@ -63,7 +63,7 @@ use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
 use crate::routes_auth::authenticate_user;
 use crate::transcript_render::strip_noise;
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -625,7 +625,6 @@ enum BrowserAuthResult {
         user: Option<Value>,
         token_exp: Option<i64>,
     },
-    DelegateToUpstream,
     Http(Response),
 }
 
@@ -678,12 +677,9 @@ async fn authorize_browser_caller(
                 Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
             }
         }
-        AuthOutcome::DelegateToUpstream => {
-            if state.upstream.is_some() {
-                return BrowserAuthResult::DelegateToUpstream;
-            }
-            // In single-binary mode (including hosted CP RS256 cookies), run full
-            // `authenticate_user` verification which fails closed on missing/invalid auth.
+        AuthOutcome::ControlPlaneAuth => {
+            // Hosted CP RS256 cookies: run full `authenticate_user` verification which fails
+            // closed on missing/invalid auth.
             match authenticate_user(hdrs, None, state, false).await {
                 Ok(caller) => {
                     let is_admin = caller
@@ -1637,49 +1633,44 @@ fn build_workspace_revision_json(
     })
 }
 
-/// Stable content signature of a session's workspace state, excluding volatile
-/// global `commit_seq` and wall-clock `observed_at` timestamps so unrelated
-/// tenant mutations (e.g. background search/title projector ticks) do not emit
-/// spurious `workspace_changed` / `state_delta` frames.
-fn workspace_state_signature(snap: &OwnedSessionSnapshot) -> String {
-    let legacy_facts = snap
-        .raw_snapshot
-        .get("legacy_facts")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
-    let row = json!({
-        "facts": &legacy_facts,
-        "heads_truncated": snap.raw_snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
-        "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
-    });
-    let proj = project_catalog_session_facts(&row, 0, "1970-01-01T00:00:00Z");
-    let session_json = build_session_json(
-        &snap.effective_session_id,
-        &legacy_facts,
-        &proj,
-        "1970-01-01T00:00:00Z",
-    );
-    let sig_input = json!({
-        "transcript_revision": snap.transcript_revision.unwrap_or(proj.session_state.transcript.transcript_revision),
-        "session": session_json,
-        "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
-    });
-    hex_encode(&Sha256::digest(sig_input.to_string().as_bytes()))
+struct Sha256Writer<'a>(&'a mut Sha256);
+
+impl std::io::Write for Sha256Writer<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
-fn project_owned_session_state_delta(snap: &OwnedSessionSnapshot) -> Value {
+/// Project a session's workspace state delta and compute its stable content signature
+/// in a single pass so `project_catalog_session_facts` and `build_session_json` only
+/// run once per wakeup.
+///
+/// The signature excludes volatile global `commit_seq` and wall-clock `observed_at`
+/// fallbacks so unrelated tenant mutations (e.g. background search/title projector ticks)
+/// do not emit spurious `workspace_changed` / `state_delta` frames.
+fn project_owned_session_state_delta_with_sig(snap: &OwnedSessionSnapshot) -> (String, Value) {
     let legacy_facts = snap
         .raw_snapshot
         .get("legacy_facts")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let heads = snap
+        .raw_snapshot
+        .get("heads")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     let row = json!({
         "facts": &legacy_facts,
         "heads_truncated": snap.raw_snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
-        "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
+        "heads": &heads,
     });
     let proj = project_catalog_session_facts(&row, snap.commit_seq, &snap.observed_at);
-    let session_payload = build_session_json(
+    let mut session_payload = build_session_json(
         &snap.effective_session_id,
         &legacy_facts,
         &proj,
@@ -1689,11 +1680,56 @@ fn project_owned_session_state_delta(snap: &OwnedSessionSnapshot) -> Value {
     let transcript_revision = snap
         .transcript_revision
         .unwrap_or(proj.session_state.transcript.transcript_revision);
-    json!({
+
+    // Temporarily mask volatile `commit_seq` (and wall-clock fallback timestamps when
+    // `catalog.started_at` is absent) while streaming directly into SHA-256.
+    let saved_commit_seq = session_payload
+        .pointer_mut("/session_state/commit_seq")
+        .map(|slot| std::mem::replace(slot, Value::from(0)));
+    let mut saved_fallbacks: Vec<(&'static str, Value)> = Vec::new();
+    if normalize_iso_dt(legacy_facts.pointer("/catalog/started_at")).is_none() {
+        if let Some(obj) = session_payload.as_object_mut() {
+            for key in ["started_at", "last_activity_at", "timeline_anchor_at"] {
+                if let Some(slot) = obj.get_mut(key) {
+                    let prev = std::mem::replace(slot, Value::Null);
+                    saved_fallbacks.push((key, prev));
+                }
+            }
+        }
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(transcript_revision.to_le_bytes());
+    hasher.update(b"|");
+    let _ = serde_json::to_writer(Sha256Writer(&mut hasher), &session_payload);
+    hasher.update(b"|");
+    let _ = serde_json::to_writer(Sha256Writer(&mut hasher), &heads);
+    let sig = hex_encode(&hasher.finalize());
+
+    if let Some(prev) = saved_commit_seq {
+        if let Some(slot) = session_payload.pointer_mut("/session_state/commit_seq") {
+            *slot = prev;
+        }
+    }
+    if !saved_fallbacks.is_empty() {
+        if let Some(obj) = session_payload.as_object_mut() {
+            for (key, prev) in saved_fallbacks {
+                obj.insert(key.to_string(), prev);
+            }
+        }
+    }
+
+    let delta = json!({
         "session": session_payload,
         "transcript_revision": transcript_revision,
         "workspace_revision": workspace_revision,
-    })
+    });
+    (sig, delta)
+}
+
+#[cfg(test)]
+fn project_owned_session_state_delta(snap: &OwnedSessionSnapshot) -> Value {
+    project_owned_session_state_delta_with_sig(snap).1
 }
 
 // ---------------------------------------------------------------------------
@@ -1871,12 +1907,8 @@ pub async fn timeline_sessions_stream_handler(
     Query(query): Query<TimelineStreamQuery>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
         BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -2421,12 +2453,8 @@ pub async fn timeline_machines_stream_handler(
     State(state): State<AppState>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
         BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -2631,12 +2659,8 @@ pub async fn timeline_session_workspace_stream_handler(
     Query(query): Query<WorkspaceStreamQuery>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let owner_id = match authorize_browser_caller(req.headers(), None, &state).await {
         BrowserAuthResult::Authenticated { owner_id, .. } => owner_id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
         BrowserAuthResult::Http(resp) => return resp,
     };
 
@@ -2717,7 +2741,7 @@ fn build_workspace_sse_stream(
         let include_state = query.include_state.unwrap_or(false);
         let mut last_commit_seq = initial_snap.commit_seq;
         let mut transcript_revision = initial_snap.transcript_revision;
-        let mut last_state_sig = workspace_state_signature(&initial_snap);
+        let (mut last_state_sig, _) = project_owned_session_state_delta_with_sig(&initial_snap);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
 
         // 1. Emit `connected` + `host_lifecycle`.
@@ -2894,7 +2918,8 @@ fn build_workspace_sse_stream(
                     {
                         continue;
                     }
-                    let next_state_sig = workspace_state_signature(&snap);
+                    let (next_state_sig, state_delta) =
+                        project_owned_session_state_delta_with_sig(&snap);
                     last_commit_seq = last_commit_seq.max(snap.commit_seq).max(woke_seq);
                     if !explicit_session_match && !is_lag_resync && next_state_sig == last_state_sig
                     {
@@ -2953,7 +2978,6 @@ fn build_workspace_sse_stream(
                     }
 
                     if include_state {
-                        let state_delta = project_owned_session_state_delta(&snap);
                         let delta_ev = Event::default().event("state_delta").data(
                             json!({
                                 "session_id": session_id,
@@ -3058,10 +3082,6 @@ pub async fn telemetry_canary_stream_handler(
     Query(query): Query<CanaryStreamQuery>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-
     // Factor 1: X-Canary-Token (constant-time comparison against per-tenant config).
     let header_token = req
         .headers()
@@ -3074,12 +3094,6 @@ pub async fn telemetry_canary_stream_handler(
     // Factor 2: Agent caller authentication (`X-Agents-Token` or `auth_disabled`).
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => {
-            return json_err(
-                StatusCode::FORBIDDEN,
-                "Scoped session/summary token is not permitted on this device endpoint",
-            );
-        }
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
@@ -3352,10 +3366,6 @@ pub async fn client_ws_handler(
     Query(query): Query<ClientWsQuery>,
     req: Request,
 ) -> Response {
-    if state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
-
     // 1. Pre-upgrade Origin guard (fail closed with 403 Forbidden).
     if let Some(origin) = req.headers().get("origin").and_then(|v| v.to_str().ok()) {
         let host = req.headers().get("host").and_then(|v| v.to_str().ok());
@@ -3374,9 +3384,6 @@ pub async fn client_ws_handler(
                 user,
                 token_exp,
             } => (owner_id, is_admin, user, token_exp),
-            BrowserAuthResult::DelegateToUpstream => {
-                return json_err(StatusCode::UNAUTHORIZED, "Unauthorized");
-            }
             BrowserAuthResult::Http(resp) => return resp,
         };
 
@@ -4360,7 +4367,6 @@ mod tests {
             search: SearchConfig::Disabled,
             objects_root,
             data_dir,
-            upstream: None,
             auth,
             agents_rate_limit_max_requests: 600,
             default_list_days_back: 14,

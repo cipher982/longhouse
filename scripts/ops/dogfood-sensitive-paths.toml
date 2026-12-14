@@ -19,7 +19,6 @@ paths = [
   "runtime-host/crates/longhouse-runtime/src/routes_auth.rs",
   "runtime-host/crates/longhouse-runtime/src/cp_jwks.rs",
   "runtime-host/crates/longhouse-runtime/src/main.rs",
-  "runtime-host/crates/longhouse-runtime/src/proxy.rs",
 
   # Billing, provisioning, deploy, promotion, and release controls.
   "scripts/lib/hosted-instance.sh",

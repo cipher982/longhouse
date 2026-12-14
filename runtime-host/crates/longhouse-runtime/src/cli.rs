@@ -120,9 +120,6 @@ pub struct ServeArgs {
     /// Explicit runtime boot identifier
     #[arg(long, env = "LONGHOUSE_RUNTIME_BOOT_ID")]
     pub runtime_boot_id: Option<String>,
-    /// Upstream Python server URL (enables strangler proxy fallback mode)
-    #[arg(long, env = "LONGHOUSE_UPSTREAM_URL")]
-    pub upstream: Option<String>,
     /// Default single-tenant owner ID
     #[arg(long, env = "LONGHOUSE_OWNER_ID", default_value_t = 1)]
     pub owner_id: i64,
@@ -859,7 +856,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
         resolved_search_database,
         args.search_socket,
         resolved_objects_root,
-        args.upstream,
         args.runtime_boot_id,
         AuthConfig {
             auth_disabled: effective_auth_disabled,
@@ -894,11 +890,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
     let tenant = TenantContext::open(Arc::clone(&host), tenant_cfg)?;
     let state = tenant.app_state();
 
-    // Single-tenant owner bootstrap at startup (single-binary mode, non-testing).
+    // Single-tenant owner bootstrap at startup (non-testing).
     // Matches `server/zerg/services/single_tenant.py:bootstrap_owner_user`: if a
     // real owner already exists in the catalog and `OWNER_EMAIL` was not explicitly
     // overridden, keep the existing owner without failing startup.
-    if state.upstream.is_none() && single_tenant_cfg.single_tenant && !single_tenant_cfg.testing {
+    if single_tenant_cfg.single_tenant && !single_tenant_cfg.testing {
         let existing_owner = state
             .catalog
             .call("auth.owner.get.v2", json!({}))
@@ -948,30 +944,26 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
                 tracing::info!(seeded_sessions = seeded, "seeded demo sessions");
             }
         }
-    } else if state.upstream.is_none() && demo_requested {
+    } else if demo_requested {
         let seeded = seed_demo_sessions_if_empty(&state, args.demo_fresh).await?;
         if seeded > 0 {
             tracing::info!(seeded_sessions = seeded, "seeded demo sessions");
         }
     }
 
-    let console_bg = if state.upstream.is_none() {
-        if host.embedder.config().remote_url.is_some() {
-            let embedder = Arc::clone(&host.embedder);
-            tokio::spawn(async move {
-                if let Err(err) = embedder.warm().await {
-                    tracing::warn!(
-                        error = %err,
-                        "remote embedder startup warm failed (will retry lazily)"
-                    );
-                }
-            });
-        }
-        projectors::spawn_tenant_projectors(state.clone());
-        Some(control_dispatch::spawn_background_loops(state.clone()))
-    } else {
-        None
-    };
+    if host.embedder.config().remote_url.is_some() {
+        let embedder = Arc::clone(&host.embedder);
+        tokio::spawn(async move {
+            if let Err(err) = embedder.warm().await {
+                tracing::warn!(
+                    error = %err,
+                    "remote embedder startup warm failed (will retry lazily)"
+                );
+            }
+        });
+    }
+    projectors::spawn_tenant_projectors(state.clone());
+    let console_bg = control_dispatch::spawn_background_loops(state.clone());
 
     let shutdown_state = state.clone();
     let app = build_router(state, enforce_local_host);
@@ -1001,9 +993,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<()> {
 
     // Ensure background loops observe cancellation before shutting down SQLite backends.
     tenant.app_state().lifecycle.cancel.cancel();
-    if let Some(bg) = console_bg {
-        let _ = tokio::time::timeout(Duration::from_secs(2), bg).await;
-    }
+    let _ = tokio::time::timeout(Duration::from_secs(2), console_bg).await;
     tenant.shutdown();
     host.embedder.shutdown();
     host.normalizer.shutdown();
@@ -1727,7 +1717,6 @@ pub(crate) fn redacted_config_json(
             "tenant_id": tenant_cfg.tenant_id,
             "data_dir": tenant_cfg.data_dir,
             "objects_root": tenant_cfg.objects_root,
-            "upstream": redact_url_opt(&tenant_cfg.upstream),
             "catalog": catalog_json,
             "search": search_json,
             "auth": {
@@ -1802,7 +1791,6 @@ fn cmd_config_show(args: ConfigShowArgs) -> Result<()> {
         search_db,
         env_nonempty("LONGHOUSE_SEARCHD_SOCKET").map(PathBuf::from),
         Some(objects_root),
-        env_nonempty("LONGHOUSE_UPSTREAM_URL"),
         env_nonempty("LONGHOUSE_RUNTIME_BOOT_ID"),
         AuthConfig {
             auth_disabled: env_is_truthy("AUTH_DISABLED"),
@@ -2134,7 +2122,6 @@ fn open_maintenance_tenant(
         None,
         None,
         Some(resolved_objects_root.clone()),
-        None,
         None,
         AuthConfig {
             auth_disabled: true,
@@ -2766,7 +2753,6 @@ mod tests {
             search: SearchConfig::Disabled,
             objects_root: PathBuf::from("/tmp/objects-v2"),
             data_dir: PathBuf::from("/tmp"),
-            upstream: None,
             auth: AuthConfig {
                 auth_disabled: false,
                 jwt_secret: Some(secret_val.clone()),
@@ -2890,7 +2876,6 @@ mod tests {
                 },
                 objects_root,
                 data_dir: tmp.clone(),
-                upstream: None,
                 auth: AuthConfig {
                     auth_disabled: true,
                     jwt_secret: None,

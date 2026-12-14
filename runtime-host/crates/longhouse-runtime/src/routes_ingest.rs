@@ -69,7 +69,7 @@ use crate::transcript_render::{
     resolve_tool_intent, semantic_event_included, sha256_hex_bytes, DecodedRenderObject,
     ObjectReadError, RawExportCursor, RenderDetailCursor, RenderObjectSpec, RenderRecord,
 };
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 // ---------------------------------------------------------------------------
 // Wire & storage bounds (matching `server/zerg/routers/agents_storage_v2.py`)
@@ -683,7 +683,6 @@ pub fn parse_media_url_token(
 
 enum MediaAuthResult {
     Owner(i64),
-    DelegateToUpstream,
     Http(Response),
 }
 
@@ -713,7 +712,6 @@ async fn authorize_media_caller(
     if headers.contains_key("x-agents-token") {
         return match verify_agents_caller(headers, state).await {
             Ok(principal) => MediaAuthResult::Owner(principal.owner_id),
-            Err(AgentAuthError::DelegateToUpstream) => MediaAuthResult::DelegateToUpstream,
             Err(AgentAuthError::Http(code, body)) => {
                 MediaAuthResult::Http((code, Json(body)).into_response())
             }
@@ -722,39 +720,32 @@ async fn authorize_media_caller(
 
     // Check fast HS256 / Bearer zdt_ path first (accepts either cookie name regardless of scheme).
     match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => return MediaAuthResult::Owner(owner_id),
+        AuthOutcome::Authenticated { owner_id } => MediaAuthResult::Owner(owner_id),
         AuthOutcome::DeviceToken(raw_token) => {
-            return match resolve_device_token_raw(&raw_token, state).await {
+            match resolve_device_token_raw(&raw_token, state).await {
                 Ok(principal) => MediaAuthResult::Owner(principal.owner_id),
                 Err((code, body)) => MediaAuthResult::Http((code, Json(body)).into_response()),
-            };
+            }
         }
-        AuthOutcome::DelegateToUpstream => {
+        AuthOutcome::ControlPlaneAuth => {
             // Hosted RS256 Control-Plane JWKS: verify natively via `routes_auth::authenticate_user`
-            // (which checks JWKS + continuation grants) before falling back to upstream.
+            // (which checks JWKS + continuation grants).
             match authenticate_user(headers, None, state, false).await {
-                Ok(caller) => return MediaAuthResult::Owner(caller.owner_id),
-                Err(resp) => {
-                    if state.upstream.is_some() && resp.status() == StatusCode::UNAUTHORIZED {
-                        return MediaAuthResult::DelegateToUpstream;
-                    }
-                    return MediaAuthResult::Http(resp);
-                }
+                Ok(caller) => MediaAuthResult::Owner(caller.owner_id),
+                Err(resp) => MediaAuthResult::Http(resp),
             }
         }
         AuthOutcome::Unauthorized(_) => {
             // Fallback to `authenticate_user` in case hosted continuation cookies/tokens apply.
             match authenticate_user(headers, None, state, false).await {
-                Ok(caller) => return MediaAuthResult::Owner(caller.owner_id),
-                Err(_) => {
-                    return MediaAuthResult::Http(
-                        (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({"detail": "Not authenticated"})),
-                        )
-                            .into_response(),
-                    );
-                }
+                Ok(caller) => MediaAuthResult::Owner(caller.owner_id),
+                Err(_) => MediaAuthResult::Http(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        Json(json!({"detail": "Not authenticated"})),
+                    )
+                        .into_response(),
+                ),
             }
         }
     }
@@ -2306,7 +2297,6 @@ pub async fn commit_storage_v2_envelope_handler(
     let started = Instant::now();
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let lane = match parse_storage_lane(req.headers()) {
@@ -2772,7 +2762,6 @@ pub async fn claim_storage_v2_media_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let lane = match parse_storage_lane(req.headers()) {
@@ -3098,7 +3087,6 @@ pub async fn put_storage_v2_media_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     if !is_valid_media_hash(&media_hash) {
@@ -3306,7 +3294,6 @@ pub async fn head_storage_v2_media_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     match read_storage_v2_media_manifest_internal(&state, &media_hash, principal.owner_id).await {
@@ -3326,7 +3313,6 @@ pub async fn get_storage_v2_media_blob_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     match read_verified_media_bytes_internal(&state, &media_hash, principal.owner_id).await {
@@ -3353,7 +3339,6 @@ pub async fn head_browser_media_handler(
     let owner_id =
         match authorize_media_caller(req.headers(), &sha256, query.mt.as_deref(), &state).await {
             MediaAuthResult::Owner(id) => id,
-            MediaAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
             MediaAuthResult::Http(resp) => return resp,
         };
     match read_storage_v2_media_manifest_internal(&state, &sha256, owner_id).await {
@@ -3375,7 +3360,6 @@ pub async fn get_browser_media_blob_handler(
     let owner_id =
         match authorize_media_caller(req.headers(), &sha256, query.mt.as_deref(), &state).await {
             MediaAuthResult::Owner(id) => id,
-            MediaAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
             MediaAuthResult::Http(resp) => return resp,
         };
     match read_verified_media_bytes_internal(&state, &sha256, owner_id).await {
@@ -3409,7 +3393,6 @@ pub async fn list_storage_v2_sessions_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
 
@@ -3556,7 +3539,6 @@ pub async fn read_storage_v2_session_events_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let Ok(session_id) = Uuid::parse_str(session_id_raw.trim()) else {
@@ -3833,7 +3815,6 @@ pub async fn read_storage_v2_session_raw_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let Ok(session_id) = Uuid::parse_str(session_id_raw.trim()) else {
@@ -4331,7 +4312,6 @@ pub async fn put_storage_v2_session_native_state_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let Ok(session_id) = Uuid::parse_str(session_id_raw.trim()) else {
@@ -4545,7 +4525,6 @@ pub async fn get_storage_v2_session_native_state_handler(
 ) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let Ok(session_id) = Uuid::parse_str(session_id_raw.trim()) else {
@@ -4717,7 +4696,6 @@ pub fn shape_ingest_health_response(
 pub async fn get_ingest_health_handler(State(state): State<AppState>, req: Request) -> Response {
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     let facts = match state

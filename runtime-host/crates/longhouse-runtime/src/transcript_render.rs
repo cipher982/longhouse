@@ -3285,10 +3285,10 @@ pub struct RenderPageResult {
 }
 
 /// Pure pagination + branch filtering + deduplication over decoded render objects.
-pub fn project_render_events_page(
+pub fn project_render_events_page<T: std::borrow::Borrow<DecodedRenderObject>>(
     session_id: Uuid,
     generation_id: Uuid,
-    decoded_objects: &[DecodedRenderObject],
+    decoded_objects: &[T],
     anchor: &str,
     branch_mode: &str,
     cursor: Option<&RenderDetailCursor>,
@@ -3308,7 +3308,7 @@ pub fn project_render_events_page(
     let mut ordered: Vec<(OrderKey, Value)> = Vec::new();
 
     for decoded in decoded_objects {
-        let spec = &decoded.spec;
+        let spec = &decoded.borrow().spec;
         claude_gen = claude_gen || infers_branches_from_parent_links(Some(&spec.provider));
         for rec in &spec.records {
             let key = render_record_order_key(spec, rec);

@@ -867,37 +867,49 @@ impl ProjectorsRuntimeState {
     pub fn record_request_latency(&self, route_group: &str, elapsed_ms: f64, status: u16) {
         let now_unix = Utc::now().timestamp();
         let minute = (now_unix / 60) * 60;
-        let key = if route_group.trim().is_empty() {
-            "other".to_string()
+        let trimmed = route_group.trim();
+        let key_str: &str = if trimmed.is_empty() {
+            "other"
+        } else if trimmed.len() <= 128 {
+            trimmed
         } else {
-            route_group.trim().chars().take(128).collect()
+            match trimmed.char_indices().nth(128) {
+                Some((idx, _)) => &trimmed[..idx],
+                None => trimmed,
+            }
         };
 
         let mut speed = self.speed.lock().unwrap_or_else(|e| e.into_inner());
         speed.touch_minute(now_unix);
-        if !speed.routes.contains_key(&key) && speed.routes.len() >= MAX_TRACKED_ROUTES {
-            speed
-                .routes
-                .entry("other".to_string())
-                .or_default()
-                .record(elapsed_ms, status);
+        if let Some(bucket) = speed.routes.get_mut(key_str) {
+            bucket.record(elapsed_ms, status);
+        } else if speed.routes.len() >= MAX_TRACKED_ROUTES {
+            if let Some(bucket) = speed.routes.get_mut("other") {
+                bucket.record(elapsed_ms, status);
+            } else {
+                speed
+                    .routes
+                    .entry("other".to_string())
+                    .or_default()
+                    .record(elapsed_ms, status);
+            }
         } else {
             speed
                 .routes
-                .entry(key.clone())
+                .entry(key_str.to_string())
                 .or_default()
                 .record(elapsed_ms, status);
         }
         if elapsed_ms.is_finite() && elapsed_ms >= 50.0 {
             let mut labels = BTreeMap::new();
-            labels.insert("route".to_string(), key.clone());
+            labels.insert("route".to_string(), key_str.to_string());
             labels.insert("status_class".to_string(), format!("{}xx", status / 100));
             speed.record_exemplar(ExemplarEntry {
                 metric: "http_request_seconds".to_string(),
                 labels,
                 value_ms: round2(elapsed_ms),
                 ref_kind: "route".to_string(),
-                ref_id: key,
+                ref_id: key_str.to_string(),
                 minute,
             });
         }
@@ -6263,7 +6275,6 @@ mod tests {
             Some(search_db_path),
             None,
             Some(objects_root),
-            None,
             Some(format!("boot-{tenant_id}")),
             AuthConfig {
                 auth_disabled: true,

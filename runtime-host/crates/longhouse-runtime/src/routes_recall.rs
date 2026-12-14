@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
 use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::embedder::EmbedderError;
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 pub const RECALL_ROUTE_TIMEOUT_SECONDS: f64 = 5.0;
 pub const HYDRATION_RESERVED_SECONDS: f64 = 1.0;
@@ -91,8 +91,7 @@ pub fn router() -> Router<AppState> {
 
 enum BrowserAuthResult {
     Owner(i64),
-    DelegateToUpstream,
-    Http(StatusCode, Value),
+    Http(Response),
 }
 
 async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
@@ -101,22 +100,21 @@ async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuth
         AuthOutcome::DeviceToken(raw_token) => {
             match resolve_device_token_raw(&raw_token, state).await {
                 Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => BrowserAuthResult::Http(code, body),
+                Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
             }
         }
-        AuthOutcome::DelegateToUpstream => {
-            if state.upstream.is_some() {
-                BrowserAuthResult::DelegateToUpstream
-            } else {
-                BrowserAuthResult::Http(
-                    StatusCode::UNAUTHORIZED,
-                    json!({"detail": "Browser session authentication required"}),
-                )
+        AuthOutcome::ControlPlaneAuth => {
+            match crate::routes_auth::authenticate_user(headers, None, state, false).await {
+                Ok(caller) => BrowserAuthResult::Owner(caller.owner_id),
+                Err(resp) => BrowserAuthResult::Http(resp),
             }
         }
         AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            StatusCode::UNAUTHORIZED,
-            json!({"detail": format!("Unauthorized: {reason}")}),
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"detail": format!("Unauthorized: {reason}")})),
+            )
+                .into_response(),
         ),
     }
 }
@@ -1797,12 +1795,8 @@ pub async fn agents_recall_handler(
     Query(raw_pairs): Query<Vec<(String, String)>>,
     req: Request,
 ) -> Response {
-    if !state.search.is_enabled() && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     let principal = match verify_agents_caller(req.headers(), &state).await {
         Ok(p) => p,
-        Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
     execute_recall_for_owner(&state, principal.owner_id, &raw_pairs).await
@@ -1813,9 +1807,6 @@ pub async fn timeline_recall_handler(
     Query(raw_pairs): Query<Vec<(String, String)>>,
     req: Request,
 ) -> Response {
-    if !state.search.is_enabled() && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     if !state.utility.config.single_tenant && !state.utility.config.testing {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -1825,8 +1816,7 @@ pub async fn timeline_recall_handler(
     }
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     if let Err(resp) = crate::routes_utility::enforce_account_rate_limit(
         &state,
@@ -1845,9 +1835,6 @@ pub async fn timeline_recall_context_handler(
     Query(raw_params): Query<HashMap<String, String>>,
     req: Request,
 ) -> Response {
-    if !state.search.is_enabled() && state.upstream.is_some() {
-        return proxy_fallback(State(state), req).await;
-    }
     if !state.utility.config.single_tenant && !state.utility.config.testing {
         return (
             StatusCode::NOT_IMPLEMENTED,
@@ -1857,8 +1844,7 @@ pub async fn timeline_recall_context_handler(
     }
     let owner_id = match authorize_browser(req.headers(), &state).await {
         BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+        BrowserAuthResult::Http(resp) => return resp,
     };
     if let Err(resp) = crate::routes_utility::enforce_account_rate_limit(
         &state,
@@ -2289,7 +2275,6 @@ mod tests {
             },
             objects_root,
             data_dir,
-            upstream: None,
             auth: AuthConfig {
                 auth_disabled: true,
                 jwt_secret: Some(["test", "jwt", tenant_id].join("-")),

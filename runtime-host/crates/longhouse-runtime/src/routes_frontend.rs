@@ -29,10 +29,10 @@ use futures_util::TryStreamExt;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::agent_auth::resolve_device_token_raw;
-use crate::auth::{authenticate_headers, AuthConfig, AuthOutcome};
+use crate::auth::AuthConfig;
+use crate::routes_auth::authenticate_user;
 use crate::routes_health::resolve_frontend_dist_dir;
-use crate::{proxy_fallback, AppState};
+use crate::AppState;
 
 const PRERENDER_DIR_NAME: &str = "_prerender";
 const APP_SHELL_TITLE: &str = "Longhouse";
@@ -564,36 +564,10 @@ pub async fn download_macos_handler() -> Response {
 // Short session links (/s/{prefix} and /s/{prefix}/preview)
 // ---------------------------------------------------------------------------
 
-enum BrowserAuthResult {
-    Owner(i64),
-    DelegateToUpstream,
-    Http(StatusCode, Value),
-}
-
-async fn authorize_browser(headers: &HeaderMap, state: &AppState) -> BrowserAuthResult {
-    match authenticate_headers(headers, &state.auth) {
-        AuthOutcome::Authenticated { owner_id } => BrowserAuthResult::Owner(owner_id),
-        AuthOutcome::DeviceToken(raw_token) => {
-            match resolve_device_token_raw(&raw_token, state).await {
-                Ok(principal) => BrowserAuthResult::Owner(principal.owner_id),
-                Err((code, body)) => BrowserAuthResult::Http(code, body),
-            }
-        }
-        AuthOutcome::DelegateToUpstream => {
-            if state.upstream.is_some() {
-                BrowserAuthResult::DelegateToUpstream
-            } else {
-                BrowserAuthResult::Http(
-                    StatusCode::UNAUTHORIZED,
-                    json!({"detail": "Browser session authentication required"}),
-                )
-            }
-        }
-        AuthOutcome::Unauthorized(reason) => BrowserAuthResult::Http(
-            StatusCode::UNAUTHORIZED,
-            json!({"detail": format!("Not authenticated ({reason})")}),
-        ),
-    }
+fn peer_addr(req: &Request) -> Option<std::net::SocketAddr> {
+    req.extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|ci| ci.0)
 }
 
 fn clean_short_prefix(prefix: &str) -> Option<String> {
@@ -634,10 +608,9 @@ pub async fn short_session_link_handler(
     AxumPath(prefix): AxumPath<String>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
 
     let Some(cleaned) = clean_short_prefix(&prefix) else {
@@ -687,10 +660,9 @@ pub async fn short_session_link_preview_handler(
     AxumPath(prefix): AxumPath<String>,
     req: Request,
 ) -> Response {
-    let owner_id = match authorize_browser(req.headers(), &state).await {
-        BrowserAuthResult::Owner(id) => id,
-        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
-        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    let owner_id = match authenticate_user(req.headers(), peer_addr(&req), &state, false).await {
+        Ok(caller) => caller.owner_id,
+        Err(resp) => return resp,
     };
 
     let Some(cleaned) = clean_short_prefix(&prefix) else {
@@ -2105,7 +2077,6 @@ mod tests {
                 search: crate::context::SearchConfig::Disabled,
                 objects_root: base_dir.join("objects-v2"),
                 data_dir: base_dir.join("data"),
-                upstream: None,
                 auth: AuthConfig {
                     auth_disabled,
                     jwt_secret: Some("test-jwt-secret-1234567890".to_string()),
