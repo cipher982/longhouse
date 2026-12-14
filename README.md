@@ -212,12 +212,12 @@ make test       # backend unit tests
     "cd {{WORKDIR}}/runtime-host && cargo build --locked --bin longhouse-server",
     "cd {{WORKDIR}}/e2e && bun install --silent",
     "mkdir -p {{WORKDIR}}/.qa-home/.longhouse",
-    "cd {{WORKDIR}} && HOME={{WORKDIR}}/.qa-home LONGHOUSE_DATA_DIR={{WORKDIR}}/.qa-home/.longhouse FRONTEND_DIST_DIR={{WORKDIR}}/web/dist LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=1 setsid {{WORKDIR}}/runtime-host/target/debug/longhouse-server serve --host 127.0.0.1 --port 8080 --auth-disabled --database {{WORKDIR}}/.qa-home/.longhouse/longhouse.db > {{WORKDIR}}/.qa-home/server.log 2>&1 < /dev/null &",
+    "cd {{WORKDIR}} && HOME={{WORKDIR}}/.qa-home LONGHOUSE_DATA_DIR={{WORKDIR}}/.qa-home/.longhouse FRONTEND_DIST_DIR={{WORKDIR}}/web/dist LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=1 setsid {{WORKDIR}}/runtime-host/target/debug/longhouse-server serve --host 127.0.0.1 --port 8080 --auth-disabled --database {{WORKDIR}}/.qa-home/.longhouse/longhouse.db > {{WORKDIR}}/.qa-home/server.log 2>&1 < /dev/null & echo $! > {{WORKDIR}}/.qa-home/server.pid",
     "python3 -c 'import json,urllib.request; p=json.load(urllib.request.urlopen(\"http://127.0.0.1:8080/api/health\")); assert p.get(\"status\") == \"healthy\", p'",
     "cd {{WORKDIR}}/e2e && PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 bunx playwright test --config playwright.onboarding.config.js --project onboarding-chromium"
   ],
   "cleanup": [
-    "pkill -f 'longhouse-server serve --host 127.0.0.1 --port 8080' || true",
+    "if [ -f {{WORKDIR}}/.qa-home/server.pid ]; then kill \"$(cat {{WORKDIR}}/.qa-home/server.pid)\" 2>/dev/null || true; fi",
     "rm -rf {{WORKDIR}}/.qa-home"
   ],
   "primary_route": "/timeline",
