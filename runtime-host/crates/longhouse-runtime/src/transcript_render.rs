@@ -244,8 +244,11 @@ pub fn decompress_zstd_bounded(
     compressed: &[u8],
     max_output_bytes: usize,
 ) -> Result<Vec<u8>, ObjectReadError> {
-    let decoder = zstd::stream::read::Decoder::new(compressed)
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)
         .map_err(|err| ObjectReadError::DecompressFailed(format!("zstd init failed: {err}")))?;
+    decoder
+        .window_log_max(crate::object_store::ZSTD_MAX_WINDOW_LOG)
+        .map_err(|err| ObjectReadError::DecompressFailed(format!("zstd window limit failed: {err}")))?;
     let mut out = Vec::new();
     decoder
         .take((max_output_bytes as u64) + 1)

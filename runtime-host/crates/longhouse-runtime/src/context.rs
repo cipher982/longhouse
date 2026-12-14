@@ -30,8 +30,10 @@ use crate::auth::AuthConfig;
 use crate::catalog_backend::CatalogBackend;
 use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter};
 use crate::cp_jwks::{resolve_data_dir, GoogleJwksVerifier};
+use crate::normalizer_pool::{NormalizerPool, NormalizerPoolConfig};
 use crate::routes_auth::AuthRuntimeState;
 use crate::routes_health::{load_build_info, resolve_frontend_dist_dir, BuildInfo, HealthCaches};
+use crate::routes_ingest::IngestRuntimeState;
 use crate::search_backend::SearchBackend;
 use crate::{AppState, RuntimeMetrics};
 
@@ -92,6 +94,7 @@ pub struct HostContextConfig {
     pub build_info: BuildInfo,
     pub frontend_dist_dir: Option<PathBuf>,
     pub static_dir: Option<PathBuf>,
+    pub normalizer: NormalizerPoolConfig,
 }
 
 impl HostContextConfig {
@@ -111,6 +114,7 @@ impl HostContextConfig {
             build_info: load_build_info().clone(),
             frontend_dist_dir: resolve_frontend_dist_dir(),
             static_dir,
+            normalizer: NormalizerPoolConfig::from_env(),
         }
     }
 }
@@ -123,6 +127,7 @@ pub struct HostContext {
     #[allow(dead_code)]
     pub static_dir: Option<PathBuf>,
     pub google_jwks: Arc<GoogleJwksVerifier>,
+    pub normalizer: Arc<NormalizerPool>,
 }
 
 impl HostContext {
@@ -139,6 +144,7 @@ impl HostContext {
             frontend_dist_dir: config.frontend_dist_dir,
             static_dir: config.static_dir,
             google_jwks: Arc::new(GoogleJwksVerifier::default()),
+            normalizer: Arc::new(NormalizerPool::new(config.normalizer)),
         })
     }
 
@@ -450,6 +456,7 @@ impl TenantContext {
             http,
             health_caches: Arc::new(HealthCaches::default()),
             import_rate_tracker: Arc::new(crate::routes_workspace::ImportRateTracker::default()),
+            ingest: Arc::new(IngestRuntimeState::default()),
             metrics: Arc::new(RuntimeMetrics::default()),
             lifecycle,
             internal_api_secret: config.internal_api_secret,
@@ -629,6 +636,7 @@ mod tests {
                 },
                 frontend_dist_dir: None,
                 static_dir: None,
+                normalizer: NormalizerPoolConfig::default(),
             })
             .unwrap(),
         );

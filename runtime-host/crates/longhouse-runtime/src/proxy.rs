@@ -410,6 +410,7 @@ mod tests {
                 build_info: crate::routes_health::load_build_info().clone(),
                 frontend_dist_dir: None,
                 static_dir: None,
+                normalizer: crate::normalizer_pool::NormalizerPoolConfig::default(),
             })
             .unwrap(),
         );

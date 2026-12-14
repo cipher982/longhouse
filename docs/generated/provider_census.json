@@ -1169,6 +1169,21 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/object_store.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_ingest.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "cursor"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/routes_workspace.rs",
       "providers": [
         "antigravity",

@@ -15,6 +15,8 @@ mod context;
 mod control_channel;
 mod cp_jwks;
 mod host_guard;
+mod normalizer_pool;
+mod object_store;
 mod proxy;
 mod route_inventory;
 mod routes_agents;
@@ -22,6 +24,7 @@ mod routes_auth;
 mod routes_devices;
 mod routes_frontend;
 mod routes_health;
+mod routes_ingest;
 mod routes_read;
 mod routes_search;
 mod routes_storage;
@@ -118,6 +121,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub health_caches: Arc<routes_health::HealthCaches>,
     pub import_rate_tracker: Arc<routes_workspace::ImportRateTracker>,
+    pub ingest: Arc<routes_ingest::IngestRuntimeState>,
     pub metrics: Arc<RuntimeMetrics>,
     pub lifecycle: Arc<context::TenantLifecycle>,
     pub internal_api_secret: Option<String>,
@@ -478,6 +482,7 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             )
             .merge(routes_auth::router())
             .merge(routes_devices::router())
+            .merge(routes_ingest::router())
             .merge(routes_workspace::router())
             .merge(routes_frontend::frontend_routes())
             .fallback(routes_frontend::spa_fallback_handler);
