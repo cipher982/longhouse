@@ -19,7 +19,8 @@ const FAILED_LOADS_TO_STALL = 2;
  * The caller keeps the reader's row still while pages prepend above it.
  *
  * Returns `stalled` when loads keep bringing nothing (a failing read), with
- * `retry` to try again by hand.
+ * `retry` to try again by hand. Stalling only stops the automatic loop: a wheel,
+ * swipe or key pulling up near the top clears it and loads again.
  */
 export function useScrollToLoad(options: {
   rootRef: React.RefObject<HTMLDivElement | null>;
@@ -77,12 +78,52 @@ export function useScrollToLoad(options: {
     check();
   }, [loading, contentKey, enabled, check]);
 
+  // Pulling up near the top always asks for more, even after a stall. At the
+  // very top a wheel or swipe moves nothing, so no scroll event comes; these
+  // gestures are the reader saying "older", and no one should have to click.
+  const pullUp = useCallback(() => {
+    const root = rootRef.current;
+    if (!root || root.scrollTop > root.clientHeight) return;
+    if (live.current.stalled) {
+      failuresRef.current = 0;
+      pendingRef.current = null;
+      live.current.stalled = false;
+      setStalled(false);
+    }
+    check();
+  }, [rootRef, check]);
+
   useEffect(() => {
     const root = rootRef.current;
     if (!root || !enabled) return;
+    let touchY: number | null = null;
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) pullUp();
+    };
+    const onTouchStart = (event: TouchEvent) => {
+      touchY = event.touches[0]?.clientY ?? null;
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      const y = event.touches[0]?.clientY;
+      if (touchY !== null && y !== undefined && y > touchY) pullUp();
+      touchY = y ?? touchY;
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowUp" || event.key === "PageUp" || event.key === "Home") pullUp();
+    };
     root.addEventListener("scroll", check, { passive: true });
-    return () => root.removeEventListener("scroll", check);
-  }, [rootRef, enabled, check]);
+    root.addEventListener("wheel", onWheel, { passive: true });
+    root.addEventListener("touchstart", onTouchStart, { passive: true });
+    root.addEventListener("touchmove", onTouchMove, { passive: true });
+    root.addEventListener("keydown", onKeyDown);
+    return () => {
+      root.removeEventListener("scroll", check);
+      root.removeEventListener("wheel", onWheel);
+      root.removeEventListener("touchstart", onTouchStart);
+      root.removeEventListener("touchmove", onTouchMove);
+      root.removeEventListener("keydown", onKeyDown);
+    };
+  }, [rootRef, enabled, check, pullUp]);
 
   const retry = useCallback(() => {
     failuresRef.current = 0;

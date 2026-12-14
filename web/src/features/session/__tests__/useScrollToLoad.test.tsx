@@ -93,4 +93,41 @@ describe("useScrollToLoad", () => {
     expect(onLoad).toHaveBeenCalledTimes(3);
     expect(exposed?.stalled).toBe(false);
   });
+  it("a pull up at the top loads again after a stall, with no click", () => {
+    // At the very top a wheel moves nothing, so no scroll event comes.
+    const onLoad = vi.fn();
+    const layout = { clientHeight: 500, scrollTop: 0 };
+    const { rerender, getByTestId } = render(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    for (let i = 0; i < 2; i += 1) {
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" loading />);
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    }
+    expect(exposed?.stalled).toBe(true);
+
+    act(() => {
+      getByTestId("root").dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    });
+    expect(onLoad).toHaveBeenCalledTimes(3);
+    expect(exposed?.stalled).toBe(false);
+  });
+
+  it("ignores a wheel down, and a pull up far from the top", () => {
+    const onLoad = vi.fn();
+    const layout = { clientHeight: 500, scrollTop: 0 };
+    const { rerender, getByTestId } = render(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    for (let i = 0; i < 2; i += 1) {
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" loading />);
+      rerender(<Harness onLoad={onLoad} layout={layout} contentKey="a" />);
+    }
+    act(() => {
+      getByTestId("root").dispatchEvent(new WheelEvent("wheel", { deltaY: 40 }));
+    });
+    expect(exposed?.stalled).toBe(true);
+    layout.scrollTop = 5_000;
+    act(() => {
+      getByTestId("root").dispatchEvent(new WheelEvent("wheel", { deltaY: -40 }));
+    });
+    expect(exposed?.stalled).toBe(true);
+    expect(onLoad).toHaveBeenCalledTimes(2);
+  });
 });

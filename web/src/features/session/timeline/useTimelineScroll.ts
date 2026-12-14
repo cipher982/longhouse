@@ -155,7 +155,10 @@ export function useTimelineScroll({
     enabled: hasPreviousPage,
     loading: isFetchingPreviousPage,
     onLoad: onFetchPreviousPage,
-    contentKey: items.length > 0 ? timelineItemIdentity(items[0]) : null,
+    // The loaded entry count, not the first row: an older page of tool calls
+    // folds into the top row and leaves its identity unchanged, so a page that
+    // landed looked like one that brought nothing and loading stalled.
+    contentKey: loadedEntries,
   });
 
   const prevScrollHeightRef = useRef(0);
