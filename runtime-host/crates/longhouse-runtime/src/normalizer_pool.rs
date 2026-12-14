@@ -175,13 +175,33 @@ struct WorkerProcess {
 
 impl WorkerProcess {
     fn spawn(binary: &Path) -> Result<Self, NormalizerError> {
-        let mut child = Command::new(binary)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|err| match err.kind() {
+        let mut child = None;
+        let mut last_err = None;
+        for attempt in 0..5 {
+            match Command::new(binary)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+            {
+                Ok(c) => {
+                    child = Some(c);
+                    break;
+                }
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) && attempt < 4 => {
+                    std::thread::sleep(Duration::from_millis(5 * (attempt as u64 + 1)));
+                    last_err = Some(err);
+                }
+                Err(err) => {
+                    last_err = Some(err);
+                    break;
+                }
+            }
+        }
+        let mut child = child.ok_or_else(|| {
+            let err = last_err.expect("spawn failed without io::Error");
+            match err.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => {
                     NormalizerError::Unavailable(format!(
                         "cannot execute normalizer binary {}: {err}",
@@ -192,7 +212,8 @@ impl WorkerProcess {
                     "failed to spawn normalizer {}: {err}",
                     binary.display()
                 )),
-            })?;
+            }
+        })?;
         let pid = child.id();
         let stdin = child.stdin.take().ok_or_else(|| {
             NormalizerError::WorkerFailed("normalizer child stdin pipe unavailable".to_string())

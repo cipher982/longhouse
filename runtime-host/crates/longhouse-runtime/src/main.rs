@@ -1,3 +1,4 @@
+#![recursion_limit = "256"]
 //! Longhouse Rust Runtime Host front-end.
 //!
 //! Speaks `catalogd` / `reader` / `searchd` in-process (single-binary mode) or over
@@ -15,9 +16,11 @@ mod context;
 mod control_channel;
 mod control_dispatch;
 mod cp_jwks;
+mod embedder;
 mod host_guard;
 mod normalizer_pool;
 mod object_store;
+mod projectors;
 mod proxy;
 mod route_inventory;
 mod routes_agents;
@@ -27,10 +30,12 @@ mod routes_frontend;
 mod routes_health;
 mod routes_ingest;
 mod routes_read;
+mod routes_recall;
 mod routes_search;
 mod routes_session_chat;
 mod routes_storage;
 mod routes_streams;
+mod routes_utility;
 mod routes_workspace;
 mod search_backend;
 mod transcript_render;
@@ -128,6 +133,8 @@ pub struct AppState {
     pub health_caches: Arc<routes_health::HealthCaches>,
     pub import_rate_tracker: Arc<routes_workspace::ImportRateTracker>,
     pub ingest: Arc<routes_ingest::IngestRuntimeState>,
+    pub projectors: Arc<projectors::ProjectorsRuntimeState>,
+    pub utility: Arc<routes_utility::UtilityRuntimeState>,
     pub metrics: Arc<RuntimeMetrics>,
     pub lifecycle: Arc<context::TenantLifecycle>,
     pub internal_api_secret: Option<String>,
@@ -152,22 +159,6 @@ struct TimelineQuery {
     sort: Option<String>,
     #[allow(dead_code)]
     context_mode: Option<String>,
-}
-
-pub fn default_list_days_back() -> i64 {
-    let is_truthy = |name: &str| {
-        std::env::var(name).ok().is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-    };
-    if is_truthy("DEMO_MODE") || is_truthy("LONGHOUSE_DEMO_CORPUS") {
-        3650
-    } else {
-        14
-    }
 }
 
 async fn metrics_handler(State(state): State<AppState>) -> impl IntoResponse {
@@ -200,7 +191,7 @@ async fn project_timeline_page_rust(
         "include_automation": params.include_automation.unwrap_or(false),
         "include_hidden": params.include_hidden.unwrap_or(false),
         "device_id": params.device_id,
-        "days_back": params.days_back.unwrap_or_else(default_list_days_back).clamp(1, 3650),
+        "days_back": params.days_back.unwrap_or(state.default_list_days_back).clamp(1, 3650),
         "limit": params.limit.unwrap_or(20).clamp(1, 100),
         "offset": params.offset.unwrap_or(0).clamp(0, 1_000_000),
         "owner_id": owner_id,
@@ -351,11 +342,21 @@ async fn timeline_sessions_handler(
 }
 
 async fn runtime_header_middleware(
-    State(metrics): State<Arc<RuntimeMetrics>>,
+    State((metrics, projectors)): State<(Arc<RuntimeMetrics>, Arc<projectors::ProjectorsRuntimeState>)>,
     req: Request,
     next: Next,
 ) -> Response {
+    let route_group = req
+        .uri()
+        .path()
+        .split('/')
+        .take(4)
+        .collect::<Vec<_>>()
+        .join("/");
+    let started = Instant::now();
     let mut resp = next.run(req).await;
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+    projectors.record_request_latency(&route_group, elapsed_ms, resp.status().as_u16());
     if !resp.headers().contains_key(&proxy::RUNTIME_HEADER_NAME) {
         metrics.rust_requests_total.fetch_add(1, Ordering::Relaxed);
         resp.headers_mut().insert(
@@ -389,6 +390,7 @@ async fn shutdown_signal() {
 fn build_router(state: AppState, enforce_local_host: bool) -> Router {
     let single_binary = state.upstream.is_none();
     let metrics = state.metrics.clone();
+    let projectors_state = state.projectors.clone();
 
     // Wire-verified routes served natively by Rust in both strangler and single-binary modes.
     let mut router = Router::new()
@@ -492,6 +494,8 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
             .merge(control_dispatch::router())
             .merge(routes_session_chat::router())
             .merge(routes_streams::router())
+            .merge(routes_recall::router())
+            .merge(routes_utility::router())
             .merge(routes_workspace::router())
             .merge(routes_frontend::frontend_routes())
             .fallback(routes_frontend::spa_fallback_handler);
@@ -507,7 +511,7 @@ fn build_router(state: AppState, enforce_local_host: bool) -> Router {
         .with_state(state)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn_with_state(
-            metrics,
+            (metrics, projectors_state),
             runtime_header_middleware,
         ))
         .layer(axum::middleware::from_fn_with_state(
@@ -549,9 +553,18 @@ async fn main() -> Result<()> {
                 .is_some_and(|s| !s.trim().is_empty()),
         },
     )?;
-    let tenant = context::TenantContext::open(host, tenant_cfg)?;
+    let tenant = context::TenantContext::open(Arc::clone(&host), tenant_cfg)?;
     let state = tenant.app_state();
     let _console_bg = if state.upstream.is_none() {
+        if host.embedder.config().remote_url.is_some() {
+            let embedder = Arc::clone(&host.embedder);
+            tokio::spawn(async move {
+                if let Err(err) = embedder.warm().await {
+                    tracing::warn!(error = %err, "remote embedder startup warm failed (will retry lazily)");
+                }
+            });
+        }
+        projectors::spawn_tenant_projectors(state.clone());
         Some(control_dispatch::spawn_background_loops(state.clone()))
     } else {
         None
@@ -577,5 +590,7 @@ async fn main() -> Result<()> {
     })
     .await?;
     tenant.shutdown();
+    host.embedder.shutdown();
+    host.normalizer.shutdown();
     Ok(())
 }

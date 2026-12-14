@@ -1207,6 +1207,13 @@
       ]
     },
     {
+      "path": "runtime-host/crates/longhouse-runtime/src/projectors.rs",
+      "providers": [
+        "claude",
+        "codex"
+      ]
+    },
+    {
       "path": "runtime-host/crates/longhouse-runtime/src/routes_ingest.rs",
       "providers": [
         "antigravity",
@@ -1231,6 +1238,18 @@
       "providers": [
         "claude",
         "codex"
+      ]
+    },
+    {
+      "path": "runtime-host/crates/longhouse-runtime/src/routes_utility.rs",
+      "providers": [
+        "antigravity",
+        "claude",
+        "codex",
+        "cursor",
+        "omp",
+        "opencode",
+        "pi"
       ]
     },
     {

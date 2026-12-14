@@ -109,9 +109,7 @@ pub async fn timeline_filters_handler(
         BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
         BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
-    let days_back = query
-        .days_back
-        .unwrap_or_else(crate::default_list_days_back);
+    let days_back = query.days_back.unwrap_or(state.default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -655,9 +653,7 @@ pub async fn timeline_sessions_summary_handler(
         BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
         BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
     };
-    let days_back = query
-        .days_back
-        .unwrap_or_else(crate::default_list_days_back);
+    let days_back = query.days_back.unwrap_or(state.default_list_days_back);
     if !(1..=3650).contains(&days_back) {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,

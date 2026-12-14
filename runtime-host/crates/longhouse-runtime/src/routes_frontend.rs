@@ -1968,7 +1968,11 @@ mod tests {
         assert_eq!(clean_short_prefix(&"a".repeat(37)), None);
     }
 
-    fn make_test_state(db_path: PathBuf, auth_disabled: bool, owner_id: i64) -> AppState {
+    fn make_test_state(
+        db_path: PathBuf,
+        auth_disabled: bool,
+        owner_id: i64,
+    ) -> (crate::context::TenantContext, AppState) {
         let base_dir = db_path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -1979,10 +1983,11 @@ mod tests {
                 frontend_dist_dir: None,
                 static_dir: None,
                 normalizer: crate::normalizer_pool::NormalizerPoolConfig::default(),
+                embedder: crate::embedder::EmbedderConfig::default(),
             })
             .unwrap(),
         );
-        crate::context::TenantContext::open(
+        let tenant = crate::context::TenantContext::open(
             host,
             crate::context::TenantConfig {
                 tenant_id: "frontend-test".to_string(),
@@ -2008,17 +2013,20 @@ mod tests {
                 default_list_days_back: 14,
                 internal_api_secret: None,
                 public_origin_configured: false,
+                projectors: crate::projectors::ProjectorsConfig::default(),
+                utility: crate::routes_utility::UtilityConfig::default(),
             },
         )
-        .unwrap()
-        .app_state()
+        .unwrap();
+        let state = tenant.app_state();
+        (tenant, state)
     }
 
     #[tokio::test]
     async fn frontend_routes_mounts_cleanly_and_serves_short_links_and_preview() {
         let tmp = make_temp_dir("short-link-db");
         let db_path = tmp.join("longhouse.db");
-        let state = make_test_state(db_path, true, 1);
+        let (_tenant, state) = make_test_state(db_path, true, 1);
 
         // Seed owner + unique session + two sessions sharing an ambiguous prefix.
         let user_res = state

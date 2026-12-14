@@ -74,6 +74,27 @@ pub async fn recall_context_handler(
         Err(AgentAuthError::DelegateToUpstream) => return proxy_fallback(State(state), req).await,
         Err(AgentAuthError::Http(code, body)) => return (code, Json(body)).into_response(),
     };
+    recall_context_for_owner(&state, principal.owner_id, raw_params).await
+}
+
+/// Shared recall-context execution for both `/api/agents/recall/context` and
+/// `/api/timeline/recall/context` after caller authentication.
+pub(crate) async fn recall_context_for_owner(
+    state: &AppState,
+    owner_id: i64,
+    raw_params: HashMap<String, String>,
+) -> Response {
+    if !state.search.is_enabled() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [("Retry-After", "5")],
+            Json(json!({"detail": {
+                "code": "search_unavailable",
+                "message": "The derived search index is unavailable.",
+            }})),
+        )
+            .into_response();
+    }
 
     const ALLOWED: &[&str] = &["ref", "before", "after", "max_content_bytes"];
     let mut unknown: Vec<String> = raw_params
@@ -153,7 +174,7 @@ pub async fn recall_context_handler(
     let content_budget = applied_max * turn_count;
 
     let mut rpc_params = json!({
-        "owner_id": principal.owner_id.to_string(),
+        "owner_id": owner_id.to_string(),
         "session_id": locator.session_id,
         "generation_id": locator.generation_id,
         "before_turns": before,

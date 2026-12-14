@@ -347,6 +347,48 @@ pub fn native_rust_routes() -> RouteInventory {
         .with_route("GET", "/api/timeline/sessions/{session_id}/workspace/stream")
         .with_route("GET", "/api/telemetry/canary-stream")
         .with_route("WS", "/api/ws")
+        // Wave 5A: Hybrid Recall (`routes_recall.rs`)
+        .with_route("GET", "/api/agents/recall")
+        .with_route("GET", "/api/timeline/recall")
+        .with_route("GET", "/api/timeline/recall/context")
+        // Wave 5C: User Data / GDPR, Reports, Telemetry, Admin, Observability, Ops, System, Models, Speed, Internal & Metrics (`routes_utility.rs`)
+        .with_route("DELETE", "/api/user-data/account")
+        .with_route("DELETE", "/api/user-data/sessions/{session_id}")
+        .with_methods(&["GET", "POST"], "/api/user-data/exports")
+        .with_methods(&["GET", "DELETE"], "/api/user-data/exports/{export_id}")
+        .with_route("GET", "/api/user-data/exports/{export_id}/download")
+        .with_route("POST", "/api/reports")
+        .with_route("GET", "/api/agents/reports/{report_id}/manifest")
+        .with_route("GET", "/api/agents/reports/{report_id}/files/{filename}")
+        .with_route("POST", "/api/telemetry/canary-observation")
+        .with_route("GET", "/api/telemetry/canary-session")
+        .with_route("POST", "/api/telemetry/client-diagnostics")
+        .with_route("POST", "/api/telemetry/client-render")
+        .with_route("GET", "/api/telemetry/client-render/recent")
+        .with_route("GET", "/api/telemetry/latency-summary")
+        .with_route("GET", "/api/telemetry/selfcheck")
+        .with_route("POST", "/api/telemetry/timeline-paint")
+        .with_route("POST", "/api/telemetry/transcript-latency")
+        .with_route("POST", "/api/telemetry/usage")
+        .with_route("POST", "/api/telemetry/web-vitals")
+        .with_route("POST", "/api/admin/reset-database")
+        .with_route("GET", "/api/admin/super-admin-status")
+        .with_route("POST", "/api/admin/test/sessions/{session_id}/runtime")
+        .with_route("GET", "/api/agents/observability/checks/session_titles")
+        .with_route("GET", "/api/agents/observability/sessions/{session_id}/pushes")
+        .with_route("GET", "/api/observability/machines/health")
+        .with_route("POST", "/api/ops/beacon")
+        .with_route("GET", "/api/ops/errors")
+        .with_route("GET", "/api/agents/providers/action-coverage")
+        .with_route("GET", "/api/models/")
+        .with_route("GET", "/api/speed")
+        .with_route("GET", "/api/system/capabilities")
+        .with_route("GET", "/api/system/info")
+        .with_route("POST", "/api/system/reset-sessions")
+        .with_route("POST", "/api/system/seed-demo-sessions")
+        .with_route("GET", "/api/internal/funnel")
+        .with_route("POST", "/api/internal/machine-summary-token")
+        .with_route("GET", "/metrics")
         // Existing single-binary control/stream routes
         .with_route("POST", "/api/agents/runtime/events/batch")
         .with_route("GET", "/api/agents/sessions/stream")
@@ -416,7 +458,10 @@ mod tests {
             audit.unknown_rust_routes
         );
         assert!(audit.total_contract_endpoints >= 200);
-        assert!(audit.native_matched_endpoints >= 25);
+        assert_eq!(
+            audit.proxied_remaining_endpoints, 0,
+            "100% of schemas/routes.json endpoints must be served natively in Rust"
+        );
         assert_eq!(
             audit.native_matched_endpoints + audit.proxied_remaining_endpoints,
             audit.total_contract_endpoints
@@ -442,5 +487,129 @@ mod tests {
                 RouteEntry::new("GET", "/api/timeline/sesssions"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn live_build_router_serves_every_native_route_without_405_or_api_fallback() {
+        use axum::body::Body;
+        use axum::http::{Method, Request, StatusCode};
+        use std::sync::Arc;
+        use tower::ServiceExt;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-route-probe-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let host = Arc::new(
+            crate::context::HostContext::new(crate::context::HostContextConfig {
+                build_info: crate::routes_health::load_build_info().clone(),
+                frontend_dist_dir: None,
+                static_dir: None,
+                normalizer: crate::normalizer_pool::NormalizerPoolConfig::default(),
+                embedder: crate::embedder::EmbedderConfig::default(),
+            })
+            .unwrap(),
+        );
+        let cfg = crate::context::TenantConfig {
+            tenant_id: "route-probe".to_string(),
+            catalog: crate::context::CatalogConfig::InProcess {
+                database_path: tmp.join("live.db"),
+                runtime_boot_id: Some("boot-probe".to_string()),
+                embedding_projector_id: None,
+                writer_max_depth: 64,
+                writer_derived_max_depth: 16,
+                e2e_reset_enabled: false,
+            },
+            search: crate::context::SearchConfig::Disabled,
+            objects_root: tmp.join("objects-v2"),
+            data_dir: tmp.join("data"),
+            upstream: None,
+            auth: crate::auth::AuthConfig {
+                auth_disabled: false,
+                jwt_secret: Some(["route", "probe", "secret", "0123456789"].join("-")),
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            agents_rate_limit_max_requests: 10_000,
+            default_list_days_back: 14,
+            internal_api_secret: Some(["route", "probe", "internal", "0123456789"].join("-")),
+            public_origin_configured: true,
+            projectors: crate::projectors::ProjectorsConfig::default(),
+            utility: crate::routes_utility::UtilityConfig::default(),
+        };
+        let tenant = crate::context::TenantContext::open(host, cfg).unwrap();
+        let router = crate::build_router(tenant.app_state(), false);
+
+        let mut failures = Vec::new();
+        for entry in native_rust_routes().all_routes() {
+            // Skip SSE infinite streams during synchronous oneshot probing (covered by routes_streams tests),
+            // but still verify WS endpoints (which fail pre-upgrade with 400/401/403 instead of 405/404).
+            if entry.path.ends_with("/stream") || entry.path == "/api/telemetry/canary-stream" {
+                continue;
+            }
+            let method = if entry.method == "WS" {
+                Method::GET
+            } else {
+                Method::from_bytes(entry.method.as_bytes()).unwrap()
+            };
+            let concrete_path = entry
+                .path
+                .replace("{session_id}", "00000000-0000-0000-0000-000000000001")
+                .replace("{device_id}", "dev-probe")
+                .replace("{token_id}", "1")
+                .replace("{prefix}", "deadbeef")
+                .replace("{envelope_id}", "env-1")
+                .replace("{media_hash}", &"a".repeat(64))
+                .replace("{sha256}", &"a".repeat(64))
+                .replace("{source_epoch}", "epoch-1")
+                .replace("{provider}", "claude")
+                .replace("{attempt_id}", "attempt-1")
+                .replace("{input_id}", "1")
+                .replace("{live_input_id}", "1")
+                .replace("{client_request_id}", "req-1")
+                .replace("{index}", "0")
+                .replace("{attachment_id}", "1")
+                .replace("{pause_request_id}", "1")
+                .replace("{directed_input_id}", "1")
+                .replace("{export_id}", "00000000000000000000000000000001")
+                .replace("{report_id}", "00000000-0000-0000-0000-000000000001")
+                .replace("{filename}", "manifest.json");
+
+            let req = Request::builder()
+                .method(method)
+                .uri(&concrete_path)
+                .body(Body::empty())
+                .unwrap();
+            let resp = router.clone().oneshot(req).await.unwrap();
+            if resp.status() == StatusCode::METHOD_NOT_ALLOWED {
+                failures.push(format!(
+                    "{} {} returned 405 Method Not Allowed (not mounted on build_router!)",
+                    entry.method, entry.path
+                ));
+            }
+            // `/api/*` routes must never silently fall through to SPA HTML fallback.
+            if entry.path.starts_with("/api/") {
+                let ct = resp
+                    .headers()
+                    .get("content-type")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if ct.starts_with("text/html") {
+                    failures.push(format!(
+                        "{} {} fell through to SPA text/html fallback!",
+                        entry.method, entry.path
+                    ));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "mounted build_router diverged from native_rust_routes():\n{}",
+            failures.join("\n")
+        );
+
+        drop(tenant);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

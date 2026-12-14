@@ -31,12 +31,15 @@ use crate::catalog_backend::CatalogBackend;
 use crate::control_channel::{ControlRegistry, RuntimeAdmission, SseStreamLimiter};
 use crate::control_dispatch::ConsoleTurnDispatcher;
 use crate::cp_jwks::{resolve_data_dir, GoogleJwksVerifier};
+use crate::embedder::{EmbedderConfig, HostEmbedder};
 use crate::normalizer_pool::{NormalizerPool, NormalizerPoolConfig};
+use crate::projectors::{ProjectorsConfig, ProjectorsRuntimeState};
 use crate::routes_auth::AuthRuntimeState;
 use crate::routes_health::{load_build_info, resolve_frontend_dist_dir, BuildInfo, HealthCaches};
 use crate::routes_ingest::IngestRuntimeState;
 use crate::routes_session_chat::SessionChatRuntimeState;
 use crate::routes_streams::ClientWsHub;
+use crate::routes_utility::{UtilityConfig, UtilityRuntimeState};
 use crate::search_backend::SearchBackend;
 use crate::{AppState, RuntimeMetrics};
 
@@ -98,6 +101,7 @@ pub struct HostContextConfig {
     pub frontend_dist_dir: Option<PathBuf>,
     pub static_dir: Option<PathBuf>,
     pub normalizer: NormalizerPoolConfig,
+    pub embedder: EmbedderConfig,
 }
 
 impl HostContextConfig {
@@ -118,6 +122,7 @@ impl HostContextConfig {
             frontend_dist_dir: resolve_frontend_dist_dir(),
             static_dir,
             normalizer: NormalizerPoolConfig::from_env(),
+            embedder: EmbedderConfig::from_env(),
         }
     }
 }
@@ -131,6 +136,7 @@ pub struct HostContext {
     pub static_dir: Option<PathBuf>,
     pub google_jwks: Arc<GoogleJwksVerifier>,
     pub normalizer: Arc<NormalizerPool>,
+    pub embedder: Arc<HostEmbedder>,
 }
 
 impl HostContext {
@@ -141,6 +147,7 @@ impl HostContext {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .build()?;
+        let embedder = Arc::new(HostEmbedder::new(config.embedder, http.clone()));
         Ok(Self {
             http,
             build_info: config.build_info,
@@ -148,6 +155,7 @@ impl HostContext {
             static_dir: config.static_dir,
             google_jwks: Arc::new(GoogleJwksVerifier::default()),
             normalizer: Arc::new(NormalizerPool::new(config.normalizer)),
+            embedder,
         })
     }
 
@@ -202,6 +210,8 @@ pub struct TenantConfig {
     pub default_list_days_back: i64,
     pub internal_api_secret: Option<String>,
     pub public_origin_configured: bool,
+    pub projectors: ProjectorsConfig,
+    pub utility: UtilityConfig,
 }
 
 impl TenantConfig {
@@ -334,6 +344,8 @@ impl TenantConfig {
             default_list_days_back,
             internal_api_secret,
             public_origin_configured,
+            projectors: ProjectorsConfig::from_env(),
+            utility: UtilityConfig::from_env(),
         })
     }
 }
@@ -463,6 +475,8 @@ impl TenantContext {
             health_caches: Arc::new(HealthCaches::default()),
             import_rate_tracker: Arc::new(crate::routes_workspace::ImportRateTracker::default()),
             ingest: Arc::new(IngestRuntimeState::default()),
+            projectors: Arc::new(ProjectorsRuntimeState::new(config.projectors)),
+            utility: Arc::new(UtilityRuntimeState::new(config.utility)),
             metrics: Arc::new(RuntimeMetrics::default()),
             lifecycle,
             internal_api_secret: config.internal_api_secret,
@@ -484,11 +498,10 @@ impl TenantContext {
 
 impl Drop for TenantContext {
     fn drop(&mut self) {
-        // Immediately signal cooperative cancellation and admission drain even if an
-        // in-flight SSE stream or Router still holds an `AppState` clone, breaking any
-        // drop cycle so tasks exit and release their clones promptly.
-        self.state.lifecycle.cancel.cancel();
-        self.state.admission.begin_drain();
+        // Deterministically cancel tasks, drain admission, and shut down in-process
+        // SQLite catalog/search backends even if an in-flight handler or router still
+        // briefly holds an `AppState` clone, releasing database locks promptly.
+        self.state.lifecycle.shutdown();
     }
 }
 
@@ -538,6 +551,8 @@ mod tests {
             default_list_days_back: 14,
             internal_api_secret: Some(format!("internal-{tenant_id}-secret")),
             public_origin_configured: false,
+            projectors: ProjectorsConfig::default(),
+            utility: UtilityConfig::default(),
         }
     }
 
@@ -643,6 +658,7 @@ mod tests {
                 frontend_dist_dir: None,
                 static_dir: None,
                 normalizer: NormalizerPoolConfig::default(),
+                embedder: EmbedderConfig::default(),
             })
             .unwrap(),
         );

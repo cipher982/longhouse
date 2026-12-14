@@ -3626,6 +3626,7 @@ mod tests {
                 frontend_dist_dir: None,
                 static_dir: None,
                 normalizer: NormalizerPoolConfig::default(),
+                embedder: crate::embedder::EmbedderConfig::default(),
             })
             .unwrap(),
         )
@@ -3663,6 +3664,8 @@ mod tests {
             default_list_days_back: 14,
             internal_api_secret: Some("internal-secret".to_string()),
             public_origin_configured: false,
+            projectors: crate::projectors::ProjectorsConfig::default(),
+            utility: crate::routes_utility::UtilityConfig::default(),
         };
         let tenant = TenantContext::open(test_host(), cfg).unwrap();
         let mut state = tenant.app_state();

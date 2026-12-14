@@ -411,6 +411,7 @@ mod tests {
                 frontend_dist_dir: None,
                 static_dir: None,
                 normalizer: crate::normalizer_pool::NormalizerPoolConfig::default(),
+                embedder: crate::embedder::EmbedderConfig::default(),
             })
             .unwrap(),
         );
@@ -436,6 +437,8 @@ mod tests {
                 default_list_days_back: 14,
                 internal_api_secret: None,
                 public_origin_configured: false,
+                projectors: crate::projectors::ProjectorsConfig::default(),
+                utility: crate::routes_utility::UtilityConfig::default(),
             },
         )
         .unwrap()
