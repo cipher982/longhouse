@@ -215,6 +215,7 @@ def main(argv: list[str] | None = None) -> int:
         choices=[
             "long_reply",
             "two_message",
+            "resume",
             "thinking",
             "tool",
             "subagent",

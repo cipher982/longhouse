@@ -80,6 +80,7 @@ ORIGIN_URL = "https://github.com/cipher982/longhouse.git"
 TT_SCENARIOS = (
     "long_reply",
     "two_message",
+    "resume",
     "thinking",
     "tool",
     "subagent",
@@ -1045,7 +1046,9 @@ for r in rows:
     cell = r.get("cell")
     scenario = r.get("scenario", "long_reply")
     outcome = r.get("outcome")
-    if scenario in SCENARIOS:
+    if scenario == "resume":
+        ok, detail = outcome == "pass", r.get("reason", "")
+    elif scenario in SCENARIOS:
         e = kinds_expectation(r)
         if outcome == "fail":
             ok, detail = False, f"fail: {r.get('reason') or r.get('first_failed_stage') or 'see result'}"

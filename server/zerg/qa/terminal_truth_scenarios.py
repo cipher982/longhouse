@@ -133,7 +133,20 @@ def plan_cell(spec: CellSpec, base: Pacing) -> CellPlan:
     pace = dataclasses.replace(base, marker_prefix=f"TT{nonce}")
     text = paced_text(pace)
     turn = {"id": spec.key, "match": f"TTRUTH{nonce}", "match_scope": scope, "pace": pace_json(pace)}
-    return CellPlan(spec, nonce, pace, None, [text], [turn])
+    turns = [turn]
+    if spec.scenario == "resume":
+        # A new chat cannot satisfy both matches. No history is supplied by the test client.
+        turns.insert(
+            0,
+            {
+                "id": f"{spec.key}:resume",
+                "match": f"CONTINUE{secrets.token_hex(6)}",
+                "match_scope": scope,
+                "match_also": turn["match"],
+                "reply": f"RESUMED{secrets.token_hex(6)}",
+            },
+        )
+    return CellPlan(spec, nonce, pace, None, [text], turns)
 
 
 def plan_schedule(plan: CellPlan) -> list[tuple[int, str, float]]:
@@ -341,6 +354,45 @@ def stop_pass(pas: Pass, keep: bool) -> float:
     if not keep:
         shutil.rmtree(pas.root, ignore_errors=True)
     return time.monotonic() - t0
+
+
+def _prove_resume(api: RuntimeApi, plan: CellPlan, last_marker: str, diagnostics: dict[str, Any]) -> None:
+    """After terminal exit, use the normal input route and check both replies on the original session."""
+    sessions = api.session_ids(fresh=True)
+    if len(sessions) != 1:
+        raise RuntimeError(f"expected exactly one original session, got {sessions}")
+    sid = sessions[0]
+    step = plan.turns[0]
+    deadline = time.monotonic() + (95 if plan.spec.provider == "codex" else 45)
+    sent = False
+    while time.monotonic() < deadline:
+        status, body = api.get(f"/api/timeline/sessions/{sid}/workspace", browser=True)
+        if status != 200:
+            raise RuntimeError(f"workspace HTTP {status}: {body[:250]}")
+        row = json.loads(body)["session"]
+        facts = row["session_state"]
+        action = facts["control"]["actions"]["start_turn"]
+        diagnostics["resume_state"] = {"mode": facts["mode"], "start_turn": action, "sent": sent}
+        status, events = api.get(f"/api/agents/sessions/{sid}/events?limit=1000")
+        if status == 200 and last_marker in events:
+            if not sent and action["state"] == "available" and facts["mode"] == plan.spec.mode:
+                diagnostics["resume_before"] = diagnostics["resume_state"]
+                api.post(
+                    f"/api/agents/sessions/{sid}/input",
+                    {
+                        "text": step["match"],
+                        "client_request_id": secrets.token_hex(12),
+                        "intent": "auto",
+                    },
+                )
+                sent = True
+            elif sent and facts["mode"] == "console" and step["reply"] in events:
+                if api.session_ids(fresh=True) != [sid]:
+                    raise RuntimeError("continuation created a duplicate session")
+                diagnostics["resume_history_verified"] = True
+                return
+        time.sleep(0.5)
+    raise RuntimeError(f"resume failed: {diagnostics.get('resume_state')}, old reply in archive={last_marker in events}")
 
 
 def run_cell_in(
@@ -630,6 +682,12 @@ def run_cell_in(
         if provider == "codex" and mode == "helm":
             result.diagnostics.update(end_codex_sessions(pas, sorted(api.known_sessions)))
         if session is not None:
+            if spec.scenario == "resume" and mode == "shadow" and provider in {"codex", "claude"} and session.alive():
+                # A bare Codex terminal may share a daemon. SIGTERM leaves its writer open.
+                session.submit_line("/exit")
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    session.process.wait(timeout=8)
+                result.diagnostics["terminal_exited"] = not session.alive()
             session.close()
         result.timing["teardown_s"] = time.monotonic() - t0
         spans.mark("provider stopped")
@@ -644,6 +702,16 @@ def run_cell_in(
     sse = next((lane for lane in result.lanes if "SSE" in lane.lane), None)
     worst = max(((d, m) for m, d in (sse.delays.items() if sse else []) if d is not None), default=None)
     result.worst_marker = {"marker": worst[1], "delay_s": worst[0]} if worst else {}
+    if spec.scenario == "resume":
+        # Shadow live text is informational. Persistence and native continuation are mandatory.
+        try:
+            if obs.preflight_error:
+                raise RuntimeError(obs.preflight_error)
+            _prove_resume(api, plan, markers[-1], result.diagnostics)
+        except Exception as exc:
+            result.outcome, result.first_failed_stage, result.reason = "fail", "resume", str(exc)
+        else:
+            result.outcome, result.first_failed_stage, result.reason = "pass", None, ""
     spans.mark("judged")
     result.timing["spans"] = spans.to_json()
     result.timing["cell_wall_s"] = time.monotonic() - cell_started
