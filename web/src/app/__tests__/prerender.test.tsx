@@ -146,12 +146,12 @@ describe("prerendered routes", () => {
     expect(html).toContain("Page not found");
     expect(html).toContain('href="/docs"');
     expect(html).toContain('href="https://longhouse.ai/signup"');
-    expect(html).not.toContain("Remote control for");
+    expect(html).not.toContain("Search your coding sessions");
   });
 
-  it("the blog turns effects off and the landing page keeps them on", async () => {
+  it("the blog and landing page turn app effects off", async () => {
     expect((await renderRoute("/blog")).meta.uiEffects).toBe(false);
-    expect((await renderRoute("/")).meta.uiEffects).toBe(true);
+    expect((await renderRoute("/")).meta.uiEffects).toBe(false);
   });
 
   it("the integrations page documents the providers it names and counts them", async () => {
@@ -164,11 +164,13 @@ describe("prerendered routes", () => {
     }
   });
 
-  it("the landing page carries the headline, the signup button with its three steps, and the provider support rails", async () => {
+  it("prerenders the archive, signup steps and agent capabilities", async () => {
     const { html } = await renderRoute("/");
 
-    expect(html).toContain("Remote control for");
-    expect(html).toContain("your coding agents.");
+    expect(html).toContain("Search your coding sessions");
+    expect(html).toContain("Stop duplicate checkout requests");
+    expect(html).toContain('src="/images/landing/longhouse.webp');
+    expect(html).not.toContain('src="/src/');
     expect(html).toContain("Get started free");
     expect(html).toContain("https://longhouse.ai/signup");
     expect(html).toContain("How it works");
@@ -178,10 +180,10 @@ describe("prerendered routes", () => {
     expect(html).toContain("launch it from your dashboard");
     expect(html).toContain("Mac app (Apple silicon, macOS 14+)");
     expect(html).toContain("Connect each computer you code on.");
-    expect(html).toContain("Open it anywhere.");
+    expect(html).toContain("Open a session.");
     expect(html).toContain("releases/latest/download/Longhouse-macos-arm64.dmg");
     expect(html).not.toContain('href="/download/macos"');
-    expect(html).toContain("Control support, provider by provider.");
+    expect(html).toContain("Supported agents");
     // Support is generated from the provider contract, so the static page carries it.
     expect(html).toContain("landing-provider-capability");
     expect(html).not.toMatch(/Certification status|data-certification/);

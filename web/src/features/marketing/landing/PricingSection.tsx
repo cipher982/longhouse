@@ -25,11 +25,11 @@ export function PricingSection() {
         "We run a private Longhouse for you at yourname.longhouse.ai. No card needed.",
       features: [
         "Sign up, launch it from your dashboard, then run one Terminal command on each computer you code on",
-        "Your existing sessions import; new ones appear as you work",
-        "Search and steer from the web or the iPhone app, even when your laptop is asleep",
+        "Choose which history to upload during setup",
+        "Read synced history while your computer sleeps",
         "We run and patch the server",
       ],
-      note: "Before we ever charge, we will email you, and you can export everything or move to your own machine at any time.",
+      note: "We’ll email you before we start charging. You can export your history or move to your own server.",
       ctaText: "Get started free",
       ctaHref: SIGNUP_URL,
       onCtaClick: () =>
@@ -46,11 +46,11 @@ export function PricingSection() {
       description: "Run the server on hardware you already own.",
       features: [
         "Start on your laptop, move it to a Mac mini, home server, or VPS later",
-        "Your archive is a SQLite file on your disk",
+        "Your server stores the transcripts on your disk",
         "Web UI, CLI, and machine API all included",
         "Apache-2.0, no account required",
       ],
-      note: "The Mac and iPhone apps are clients: they connect to your server, they do not run one.",
+      note: "The Mac and iPhone apps connect to your server. Install the server separately.",
       ctaText: "Read the self-host guide",
       ctaHref: SELF_HOST_GUIDE_PATH,
       onCtaClick: () =>
@@ -65,13 +65,10 @@ export function PricingSection() {
     <section id="pricing" className="landing-pricing">
       <div className="landing-section-inner">
         <h2 className="landing-pricing-heading">
-          The server is yours to run, or ours.
+          Where your transcripts live
         </h2>
         <p className="landing-pricing-subhead">
-          Longhouse&rsquo;s server holds your session archive and serves the web
-          UI. Run it on your own hardware, or let us host a private one for you,
-          free while Longhouse is in alpha. Either way the agents run on your
-          machines.
+          The server stores your session archive. Your agents run on your computers either way.
         </p>
 
         <div className="landing-pricing-grid">
@@ -107,7 +104,7 @@ export function PricingSection() {
 
               <a
                 href={tier.ctaHref}
-                className={`ui-button ui-button--${tier.highlighted ? "primary" : "secondary"} ui-button--lg landing-pricing-cta`}
+                className="landing-pricing-cta"
                 onClick={tier.onCtaClick}
               >
                 {tier.ctaText}

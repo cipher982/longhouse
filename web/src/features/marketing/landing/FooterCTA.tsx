@@ -17,16 +17,11 @@ export function FooterCTA() {
     <footer className="landing-footer">
       <div className="landing-section-inner">
         <div className="landing-footer-cta">
-          <h2 className="landing-footer-quote">Start steering the agents you already run.</h2>
-          <p className="landing-footer-cta-copy">
-            Sign up and launch your free Longhouse, run the one Terminal
-            command it shows on each computer you code on, then open your
-            sessions from the web or your iPhone.
-          </p>
+          <h2>Connect your first machine</h2>
           <div className="landing-footer-cta-buttons">
             <a
               href={SIGNUP_URL}
-              className="ui-button ui-button--primary ui-button--lg"
+              className="field-action"
               onClick={() =>
                 trackAcquisitionEvent("hosted_signup_click", {
                   surface: "landing",
@@ -39,7 +34,6 @@ export function FooterCTA() {
             </a>
             <a
               href={SELF_HOST_GUIDE_PATH}
-              className="ui-button ui-button--secondary ui-button--lg"
               onClick={() =>
                 trackAcquisitionEvent("self_host_cta_click", {
                   surface: "landing",
@@ -51,7 +45,6 @@ export function FooterCTA() {
             </a>
           </div>
           <p className="landing-footer-subnote">
-            Apps:{" "}
             <a
               href={MAC_DOWNLOAD_URL}
               onClick={() =>

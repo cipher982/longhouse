@@ -1423,6 +1423,19 @@ export async function installSceneMocks(
       return;
     }
 
+    if (LANDING_TIMELINE_SCENES.includes(scene)) {
+      if (pathname === "/api/timeline/machines/import-status") {
+        return route.fulfill({ json: { generated_at: new Date(FIRST_RUN_NOW).toISOString(), active: false, machines: [], indexing: null } });
+      }
+      if (pathname === "/api/timeline/machines") {
+        const template = buildMachinesFleetFixture().directory.machines[0];
+        const machines = ["macbook", "devbox", "studio"].map((name) => ({
+          ...template, device_id: `device-${name}`, machine_name: name,
+        }));
+        return route.fulfill({ json: { machines } });
+      }
+    }
+
     if (pathname === "/api/timeline/sessions") {
       const sessions = LANDING_TIMELINE_SCENES.includes(scene)
         ? buildLandingTimelineFixture(requestUrl.searchParams.get("query") ?? "").sessions

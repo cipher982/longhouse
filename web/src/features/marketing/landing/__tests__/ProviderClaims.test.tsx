@@ -48,7 +48,7 @@ describe("landing provider claims", () => {
       const support = GENERATED_PROVIDER_CAPABILITIES[id];
       const summary = railFor(id).querySelector("p")?.textContent ?? "";
       if (support.launchAndSend && support.interrupt && support.steerMidTurn && support.resume) {
-        expect(summary).toBe("Full remote control, including steering during a turn.");
+        expect(summary).toBe("Send, interrupt, steer during a turn and resume.");
         continue;
       }
       const missingAt = summary.search(/[^.]*not supported/);

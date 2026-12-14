@@ -41,10 +41,10 @@ describe("SteerPlayground", () => {
     expect(input).toHaveValue("Explain inventory.py");
   });
 
-  it("keeps the live sandbox below the autoplay hero as its own section", () => {
+  it("keeps the live sandbox independent of the recording as its own section", () => {
     render(<SteerPlayground />);
 
-    expect(screen.getByRole("heading", { name: "Send the next move." })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Send Claude a message" })).toBeInTheDocument();
     expect(screen.getByText("Real Claude Code")).toBeInTheDocument();
     expect(screen.getByText("Sandbox starts when you scroll here")).toBeInTheDocument();
   });

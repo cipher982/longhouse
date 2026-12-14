@@ -156,7 +156,7 @@ const CARDS: LandingCard[] = [
     machine: "macbook",
     branch: "fix-flaky-checkout",
     title: "Fix the flaky checkout test",
-    prompt: "test_checkout_applies_coupon fails about one run in ten on CI. Find out why.",
+    prompt: "The checkout test is flaky on CI. Why does test_checkout_applies_coupon fail about one run in ten?",
     summary: "The test shared a cached cart across runs; isolated the fixture and the flake is gone.",
     lastActivity: daysAgo(2),
     mode: "helm",
@@ -202,7 +202,15 @@ export function buildLandingTimelineFixture(query = ""): ReturnType<typeof build
     if (!needle) return c.lastActivity >= daysAgo(3);
     return [c.title, c.prompt, c.summary].some((text) => text.toLowerCase().includes(needle));
   });
-  const sessions = chosen.map(card);
+  const sessions = chosen.map((item) => {
+    const session = card(item);
+    if (needle && item.prompt.toLowerCase().includes(needle)) {
+      session.head.match_snippet = item.prompt;
+      session.head.match_event_id = 1;
+      session.head.match_role = "user";
+    }
+    return session;
+  });
   return {
     sessions: { sessions, total: sessions.length, has_real_sessions: true },
     filters: {

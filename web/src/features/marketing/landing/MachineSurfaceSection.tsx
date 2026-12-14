@@ -1,59 +1,29 @@
-/**
- * Machine-surface beat. Distinct shape: a real terminal on the left, copy on
- * the right to alternate the page rhythm. No kicker chip, no serif punchline,
- * no card grid.
- */
-
-// Every command here must exist in the real CLI.
-// A visitor who copy-pastes from a marketing terminal and hits "command not
-// found" costs more trust than the section buys.
-const TERMINAL_LINES: { prompt?: boolean; text: string; tone?: "dim" | "gold" }[] = [
-  { prompt: true, text: "longhouse claude" },
-  { text: "control attached · opening Claude Code", tone: "gold" },
-  { prompt: true, text: "longhouse-server sessions get 3f2a" },
-  { text: "macbook   repair OAuth refresh    Claude   live", tone: "gold" },
-  { prompt: true, text: "longhouse-server sessions events 3f2a" },
-  { text: "running tests: 14 passed, 0 failed", tone: "dim" },
-  { prompt: true, text: 'longhouse-server sessions continue 3f2a "open the PR"' },
-];
+import { IOS_TESTFLIGHT_URL, MAC_DOWNLOAD_URL } from "./links";
+import { trackAcquisitionEvent } from "../analytics";
 
 export function MachineSurfaceSection() {
   return (
-    <section className="landing-surface" id="execution">
-      <div className="landing-section-inner landing-surface-inner">
-        <div className="landing-surface-terminal" aria-hidden="true">
-          <div className="landing-surface-terminal-bar">
-            <span className="dot" />
-            <span className="dot" />
-            <span className="dot" />
-          </div>
-          <pre className="landing-surface-terminal-body">
-            {TERMINAL_LINES.map((line, i) => (
-              <div key={i} className={`tline ${line.tone ?? ""}`}>
-                {line.prompt ? <span className="tprompt">$ </span> : null}
-                {line.text}
-              </div>
-            ))}
-          </pre>
-        </div>
-
-        <div className="landing-surface-copy">
-          <h2 className="landing-surface-title">
-            The agent runs on your machine, with your accounts.
-          </h2>
-          <p className="landing-surface-lead">
-            Longhouse drives the Claude Code, Codex, Cursor, and OpenCode binaries you
-            already installed. Your credentials, your files, your MCP servers, and your
-            provider config stay exactly where they are, and the terminal stays usable
-            at your desk. Longhouse carries your instructions to it and records what
-            happens.
-          </p>
-          <p className="landing-surface-links">
-            <a href="/docs/cli">CLI reference</a>
-            <a href="/docs/api">Machine API</a>
-          </p>
-        </div>
-      </div>
+    <section className="landing-section-inner field-section" id="execution">
+      <h2>How it works</h2>
+      <ol className="field-steps">
+        <li>
+          <strong>Create your free Longhouse.</strong> Sign up, verify your email and launch it from your dashboard.
+          You’ll get a private address such as <code>yourname.longhouse.ai</code>.
+        </li>
+        <li>
+          <strong>Connect each computer you code on.</strong> Run the command from your dashboard or install the{" "}
+          <a href={MAC_DOWNLOAD_URL} onClick={() => trackAcquisitionEvent("mac_download_click", {
+            surface: "landing", placement: "hero_steps", method: "direct_download",
+          })}>Mac app (Apple silicon, macOS 14+)</a>. Choose how much history to import.
+        </li>
+        <li>
+          <strong>Open a session.</strong> Search from a browser or the{" "}
+          <a href={IOS_TESTFLIGHT_URL} onClick={() => trackAcquisitionEvent("ios_download_click", {
+            surface: "landing", placement: "hero_steps", method: "testflight",
+          })}>iPhone beta</a>. You can also start a new task on a connected computer or
+          use the <a href="/docs/cli">CLI</a> and <a href="/docs/api">API</a>.
+        </li>
+      </ol>
     </section>
   );
 }

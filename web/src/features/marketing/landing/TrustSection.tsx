@@ -1,75 +1,31 @@
-import { useState } from "react";
-
-interface FAQ {
-  question: string;
-  answer: string;
-}
-
-function buildFaqs(): FAQ[] {
-  return [
-    {
-      question: "Is Longhouse another coding agent?",
-      answer:
-        "No. Claude Code, Codex, Cursor, OpenCode, and the other provider clients still run the agent loop. Longhouse gives their sessions a shared history and control surface.",
-    },
-    {
-      question: "Which sessions can I control?",
-      answer:
-        "Sessions started outside Longhouse are searchable and inspectable. Sessions started through Longhouse can also be controlled: send the next instruction, interrupt a turn, steer it, and resume where the provider supports it. The provider list above shows what is currently proven for each CLI.",
-    },
-    {
-      question: "What happens when my laptop sleeps?",
-      answer:
-        "Work running on that laptop pauses or disconnects until the laptop wakes. Put the Longhouse server on a Mac mini, home server, VPS, or hosted account to keep the timeline and web UI available while the laptop is offline.",
-    },
-    {
-      question: "Does Longhouse move the work to its own cloud?",
-      answer:
-        "No. The provider client keeps running on the machine you selected. The web UI shows the session and sends control requests back to that machine.",
-    },
-    {
-      question: "Where is my data stored?",
-      answer:
-        "A self-hosted archive lives in SQLite on the server you choose. With hosted, the archive lives on the private Longhouse server we operate for you.",
-    },
-  ];
-}
-
 export function TrustSection() {
-  const [openIndex, setOpenIndex] = useState<number | null>(null);
-  const faqs = buildFaqs();
-
-  const toggleFAQ = (index: number) => {
-    setOpenIndex(openIndex === index ? null : index);
-  };
-
   return (
-    <section className="landing-trust">
-      <div className="landing-section-inner">
-        <h2 className="landing-faq-heading">Common questions</h2>
-
-        <div className="landing-faq-list">
-          {faqs.map((faq, index) => (
-            <div
-              key={index}
-              className={`landing-faq-item ${openIndex === index ? "open" : ""}`}
-            >
-              <button
-                className="landing-faq-question"
-                onClick={() => toggleFAQ(index)}
-                aria-expanded={openIndex === index}
-              >
-                <span>{faq.question}</span>
-                <span className="landing-faq-toggle">
-                  {openIndex === index ? "−" : "+"}
-                </span>
-              </button>
-              <div className="landing-faq-answer">
-                <p>{faq.answer}</p>
-              </div>
-            </div>
-          ))}
-        </div>
+    <section className="landing-section-inner field-section landing-trust">
+      <h2>Common questions</h2>
+      <div>
+        <details>
+          <summary>What does Longhouse import?</summary>
+          <p>Transcripts can include source code, commands and secrets. The installer defaults to all history.
+            Choose “Nothing old” at the terminal prompt to sync only new sessions, or pick a start date.
+            Hosted imports have a storage limit. Changing the date later won’t delete earlier uploads.</p>
+        </details>
+        <details>
+          <summary>Can I control an existing terminal?</summary>
+          <p>Longhouse can show sessions you started on your own. To send instructions remotely, start with a
+            command like <code>longhouse codex</code> or launch a new session from the app.
+            If a managed terminal closes, you can continue supported conversations on that machine.</p>
+        </details>
+        <details>
+          <summary>What permissions does the agent have?</summary>
+          <p>Terminal launches use your usual settings. A turn that Longhouse runs without a terminal,
+            including a follow-up after a terminal closes, uses the agent’s most permissive settings.
+            It can change files and run commands without asking. Use an isolated account or machine for a trial.</p>
+        </details>
+        <details>
+          <summary>What happens when my laptop sleeps?</summary>
+          <p>Work on that laptop pauses or disconnects. You can still read synced sessions if your Longhouse server is online.
+            To keep work running, launch it on a machine that stays awake.</p>
+        </details>
       </div>
     </section>
   );

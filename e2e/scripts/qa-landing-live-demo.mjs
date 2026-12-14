@@ -2,12 +2,12 @@
 /**
  * QA harness for the landing page's real below-fold steering demo.
  *
- * The hero must remain the autoplay product story. The live sandbox belongs
+ * The sample archive is interactive before the recorded story. The sandbox belongs
  * in the separate SteerPlayground section, where a visitor edits the iPhone
  * composer and watches the real Claude Code terminal respond.
  *
  * Usage:
- *   cd e2e && node scripts/qa-landing-live-demo.mjs [url] [--run] [--shots DIR] [--seed=NAME]
+ *   cd e2e && node scripts/qa-landing-live-demo.mjs [url] [--offline] [--run] [--shots DIR] [--seed=NAME]
  *
  * `--run` executes one instruction in a real sandbox. It spends money and
  * consumes the per-visitor rate limit, so it is off by default.
@@ -22,6 +22,7 @@ const url = args.find((arg) => arg.startsWith("http")) ?? "http://localhost:5173
 const qaUrl = new URL(url);
 const seed = args.find((arg) => arg.startsWith("--seed="))?.slice("--seed=".length);
 qaUrl.searchParams.set("demoSeed", seed || "landing-hero-qa");
+const offline = args.includes("--offline");
 const doRun = args.includes("--run");
 const shotsFlag = args.indexOf("--shots");
 const viewportFilter = args.find((arg) => arg.startsWith("--viewport="))?.split("=")[1];
@@ -29,6 +30,7 @@ const VIEWPORTS = [
   { name: "desktop", width: 1440, height: 900 },
   { name: "wide-short", width: 1800, height: 850 },
   { name: "mobile", width: 390, height: 844, isMobile: true },
+  ...(offline ? [{ name: "tablet", width: 768, height: 1024, isMobile: true }] : []),
 ];
 const selectedViewports = viewportFilter
   ? VIEWPORTS.filter((viewport) => viewport.name === viewportFilter)
@@ -65,10 +67,10 @@ try {
       });
       await page.goto(qaUrl.toString(), { waitUntil: "domcontentloaded" });
 
-      const firstPaint = page.locator(".landing-hero .hero-demo-fallback");
+      const firstPaint = page.locator(".field-recording .hero-demo-fallback");
       await firstPaint.waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
       const firstPaintState = await page.evaluate(() => {
-        const fallback = document.querySelector(".landing-hero .hero-demo-fallback");
+        const fallback = document.querySelector(".field-recording .hero-demo-fallback");
         if (!fallback) return null;
         const terminals = fallback.querySelectorAll(".hero-demo-terminal");
         const titles = fallback.querySelectorAll(".hero-demo-terminal-title");
@@ -97,67 +99,39 @@ try {
         path: path.join(shotsDir, `${viewport.name}-hero-first-paint.png`),
       });
 
-      const hero = page.locator(".landing-hero .hero-demo");
+      const hero = page.locator(".field-recording .hero-demo");
       await hero.waitFor({ state: "visible", timeout: 20000 });
       await page
         .waitForFunction(
-          () => (document.querySelector(".landing-hero .hero-stage")?.getBoundingClientRect().height ?? 0) >= 180,
+          () => (document.querySelector(".field-recording .hero-stage")?.getBoundingClientRect().height ?? 0) >= 180,
           null,
           { timeout: 10000 },
         )
         .catch(() => {});
-      const heroPaint = await page.evaluate(() => {
-        const demo = document.querySelector(".landing-hero .hero-demo");
-        const stage = document.querySelector(".landing-hero .hero-stage");
-        if (!demo || !stage) return null;
-        const demoRect = demo.getBoundingClientRect();
-        const stageRect = stage.getBoundingClientRect();
-        const bottomOf = (selector) => {
-          const element = document.querySelector(selector);
-          return element ? Math.round(element.getBoundingClientRect().bottom + window.scrollY) : null;
-        };
-        return {
-          demoWidth: Math.round(demoRect.width),
-          stageHeight: Math.round(stageRect.height),
-          stageTop: Math.round(stageRect.top + window.scrollY),
-          ctaBottom: bottomOf(".landing-hero .hero-cta"),
-          stepsBottom: bottomOf(".landing-hero .hero-steps"),
-        };
-      });
-      check(
-        `${viewport.name}: autoplay demo remains in the hero`,
-        Boolean(heroPaint && heroPaint.demoWidth >= 300 && heroPaint.stageHeight >= 180),
-        heroPaint ? `${heroPaint.demoWidth}px wide, ${heroPaint.stageHeight}px tall` : "not painted",
-      );
-      check(
-        `${viewport.name}: signup button is above the fold`,
-        Boolean(heroPaint?.ctaBottom && heroPaint.ctaBottom <= viewport.height),
-        heroPaint ? `button bottom at y=${heroPaint.ctaBottom} of ${viewport.height}` : "not painted",
-      );
-      if (viewport.isMobile) {
-        // Phones read top to bottom: button, the three steps, then the demo.
-        check(
-          `${viewport.name}: demo follows the how-it-works steps`,
-          Boolean(heroPaint?.stepsBottom && heroPaint.stageTop >= heroPaint.stepsBottom),
-          heroPaint ? `steps end at y=${heroPaint.stepsBottom}, stage top at y=${heroPaint.stageTop}` : "not painted",
-        );
-      } else {
-        check(
-          `${viewport.name}: demo and how-it-works steps start above the fold`,
-          Boolean(heroPaint && heroPaint.stageTop <= viewport.height - 200 && heroPaint.stepsBottom <= viewport.height),
-          heroPaint
-            ? `stage top at y=${heroPaint.stageTop}, steps end at y=${heroPaint.stepsBottom} of ${viewport.height}`
-            : "not painted",
-        );
-      }
-      check(
-        `${viewport.name}: hero has no live-demo toggle`,
-        (await page.locator(".landing-hero .hero-demo-modeswitch").count()) === 0,
-      );
+      await page.evaluate(() => document.fonts.ready);
+      const illustration = page.locator(".landing-hero img");
+      await illustration.evaluate((image) => image.decode());
+      check(`${viewport.name}: illustration loaded`, await illustration.evaluate((image) => image.naturalWidth > 0));
+      check(`${viewport.name}: sections fit viewport`, await page.evaluate(() =>
+        Array.from(document.querySelectorAll(".landing-section-inner")).every((el) => el.scrollWidth <= el.clientWidth + 20)));
+      const archive = page.getByRole("searchbox", { name: "Search sample sessions" });
+      const button = await page.locator(".hero-cta").boundingBox();
+      const search = await archive.boundingBox();
+      check(`${viewport.name}: signup and search visible on arrival`,
+        button && search && Math.max(button.y + button.height, search.y + search.height) <= viewport.height);
       await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-hero.png`) });
+      await archive.fill("retry");
+      check(`${viewport.name}: searches across agents`, await page.locator(".sample-list button").count() === 2);
+      await page.locator(".sample-list button").last().click();
+      check(`${viewport.name}: imported session shows read only`, (await page.locator(".sample-detail").innerText()).includes("Read only"));
+      await archive.fill("");
+      await page.locator("#execution").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-steps.png`) });
+      await hero.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-recording.png`) });
 
       if (viewport.name !== "wide-short") {
-        const heroTabs = page.locator(".landing-hero .hero-demo-dot");
+        const heroTabs = page.locator(".field-recording .hero-demo-dot");
         await heroTabs.nth(2).click();
         check(
           `${viewport.name}: third dot seeks to the handoff`,
@@ -169,11 +143,11 @@ try {
         const frozen = new URL(page.url());
         frozen.searchParams.set("demoT", String(replaySec + 0.4));
         await page.goto(frozen.toString(), { waitUntil: "domcontentloaded" });
-        await page.locator(".landing-hero .hero-stage-terminal").waitFor({ timeout: 20000 });
+        await page.locator(".field-recording .hero-stage-terminal").waitFor({ timeout: 20000 });
         await page.waitForTimeout(300);
         const handoff = await page.evaluate(() => {
-          const bubble = document.querySelector(".landing-hero .hero-phone-user")?.textContent ?? "";
-          const terminal = document.querySelector(".landing-hero .hero-stage-terminal")?.textContent ?? "";
+          const bubble = document.querySelector(".field-recording .hero-phone-user")?.textContent ?? "";
+          const terminal = document.querySelector(".field-recording .hero-stage-terminal")?.textContent ?? "";
           const squash = (value) => value.replace(/\s+/g, "");
           return { bubble, reached: Boolean(bubble) && squash(terminal).includes(squash(bubble)) };
         });
@@ -182,11 +156,29 @@ try {
           handoff.reached,
           handoff.bubble || "no follow-up bubble",
         );
+        await page.locator(".field-recording .hero-demo").scrollIntoViewIfNeeded();
         await page.screenshot({
           path: path.join(shotsDir, `${viewport.name}-hero-handoff.png`),
         });
       }
 
+      await page.getByText("View screenshots of the web app").click();
+      await page.getByRole("tab", { name: "Search" }).click();
+      const shot = page.locator(".app-screenshot-content img");
+      await shot.scrollIntoViewIfNeeded();
+      await shot.evaluate((image) => image.decode());
+      check(`${viewport.name}: web app search screenshot loads`,
+        await shot.evaluate((image) => image.currentSrc.includes("search-preview") && image.naturalWidth > 0));
+      await page.getByText("View screenshots of the web app").click();
+      await page.locator("#providers").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-providers.png`) });
+      await page.locator("#pricing").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-hosting.png`) });
+      await page.getByText("What does Longhouse import?").click();
+      check(`${viewport.name}: import defaults disclosed`, await page.getByText(/installer defaults to all history/).isVisible());
+      await page.locator(".landing-footer").scrollIntoViewIfNeeded();
+      await page.screenshot({ path: path.join(shotsDir, `${viewport.name}-footer.png`) });
+      await page.getByText("Watch a session continue from another room").click();
       const remoteScene = page.locator(".landing-remote-scene .remote-scene-stage");
       await remoteScene.waitFor({ state: "visible", timeout: 20000 });
       await remoteScene.scrollIntoViewIfNeeded();
@@ -209,6 +201,9 @@ try {
         path: path.join(shotsDir, `${viewport.name}-remote-scene.png`),
       });
 
+      check(`${viewport.name}: sandbox waits for visitor`, (await page.locator(".steer-playground").count()) === 0);
+      if (offline) continue;
+      await page.getByText("Try a real Claude Code session in a sandbox").click();
       const playground = page.locator(".steer-playground");
       await playground.scrollIntoViewIfNeeded();
       await page.evaluate(() => {

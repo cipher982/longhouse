@@ -26,7 +26,7 @@ const tabs: TabConfig[] = [
   {
     id: "timeline",
     label: "Timeline",
-    description: "Every session across your machines, most recently touched first. Open one to see what it is doing right now and pick up where it stopped.",
+    description: "See which agents are working and browse past sessions by project.",
     image: "/images/landing/timeline-preview.webp?v=20260916-1",
     mobileImage: "/images/landing/timeline-preview-mobile.webp?v=20260916-1",
     alt: "Longhouse timeline with live Claude Code, Codex, and Cursor sessions across three machines, and recent history",
@@ -34,15 +34,15 @@ const tabs: TabConfig[] = [
   {
     id: "search",
     label: "Search",
-    description: "Find the session by what you remember typing, then jump into it. Weeks of sessions across supported CLIs, not folders of provider logs.",
-    image: "/images/landing/search-preview.webp?v=20260916-1",
-    mobileImage: "/images/landing/search-preview-mobile.webp?v=20260916-1",
+    description: "Search for a phrase like “flaky” across machines. Preview a match, copy the excerpt or open the original conversation.",
+    image: "/images/landing/search-preview.webp?v=20261213-1",
+    mobileImage: "/images/landing/search-preview-mobile.webp?v=20261213-1",
     alt: "Searching for flaky returns past sessions from several providers and machines, weeks apart",
   },
   {
     id: "session",
     label: "Session Detail",
-    description: "The full transcript and every tool call, plus the composer. Read what it did, then tell it what to do next without going back to the terminal that started it.",
+    description: "Read the transcript and check the tool calls. Send a follow-up to a managed session from here.",
     image: "/images/landing/session-detail-preview.webp?v=20260916-1",
     mobileImage: "/images/landing/session-detail-preview-mobile.webp?v=20260916-1",
     alt: "A live Claude Code session: transcript, tool calls, and the composer to steer it",

@@ -3341,6 +3341,15 @@
       ]
     },
     {
+      "path": "web/src/features/marketing/landing/SampleArchive.tsx",
+      "providers": [
+        "claude",
+        "codex",
+        "cursor",
+        "opencode"
+      ]
+    },
+    {
       "path": "web/src/features/session/RunningCallRow.tsx",
       "providers": [
         "claude",

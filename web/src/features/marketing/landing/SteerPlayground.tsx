@@ -67,7 +67,7 @@ export function SteerPlayground() {
     <section
       ref={sectionRef}
       className="steer-playground"
-      id="steer-playground"
+      id="sandbox"
       onPointerEnter={handleIntent}
       onFocusCapture={handleIntent}
       onTouchStart={handleIntent}
@@ -75,12 +75,10 @@ export function SteerPlayground() {
       <div className="landing-section-inner">
         <div className="steer-playground-body">
           <div className="steer-playground-narrative">
-            <p className="steer-playground-kicker">TRY IT LIVE</p>
-            <h2>Send the next move.</h2>
+            <p className="steer-playground-kicker">SANDBOX</p>
+            <h2>Send Claude a message</h2>
             <p className="steer-playground-lead">
-              Edit the instruction in the live panel and press Send whenever you
-              like. A real Claude Code session picks it up in the terminal as
-              soon as it is running.
+              Edit the sample prompt and press Send. Watch Claude work in the terminal. Keep private code and credentials out of this demo.
             </p>
             <div
               className="steer-playground-live-facts"
@@ -92,7 +90,7 @@ export function SteerPlayground() {
               <span>Disposable Linux sandbox</span>
             </div>
             <p className="steer-playground-honesty">
-              The repository and network are limited for safety. Nothing
+              The sandbox limits network and repository access. Nothing
               persists after the session ends.
             </p>
           </div>

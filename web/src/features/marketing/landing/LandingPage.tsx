@@ -1,31 +1,16 @@
-import { lazy } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router";
+import { Navigate, useLocation } from "react-router";
 import { useAuth } from "@/features/auth/auth";
 import { config } from "@/shared/lib/config";
 import { SwarmLogo } from "@/shared/ui/SwarmLogo";
-import { AfterHydration } from "../AfterHydration";
+import { SampleArchive } from "./SampleArchive";
 import { usePublicPageScroll } from "../usePublicPageScroll";
 import { useRootUiEffects } from "../useRootUiEffects";
 import { usePageMeta } from "@/shared/hooks/usePageMeta";
-import { SIGN_IN_URL, SIGNUP_URL } from "./links";
-import { trackAcquisitionEvent } from "../analytics";
+import { SIGN_IN_URL } from "./links";
 import "./landing.css";
 
 // Section components
-import { LandingHeader } from "./LandingHeader";
 import { HeroSection } from "./HeroSection";
-// Lazy: pulls the recorded grids + terminal renderer, which must stay out of
-// the main bundle (same discipline as HeroSection's lazy HeroDemo).
-const SteerPlayground = lazy(() =>
-  import("./SteerPlayground").then(
-    ({ SteerPlayground: Component }) => ({ default: Component }),
-  ),
-);
-const RemoteWorkSceneSection = lazy(() =>
-  import("./RemoteWorkSceneSection").then(
-    ({ RemoteWorkSceneSection: Component }) => ({ default: Component }),
-  ),
-);
 import { MachineSurfaceSection } from "./MachineSurfaceSection";
 import { DemoSection } from "./DemoSection";
 import { IntegrationsSection } from "./IntegrationsSection";
@@ -36,15 +21,14 @@ import { FooterCTA } from "./FooterCTA";
 export default function LandingPage() {
   const { isAuthenticated, isLoading } = useAuth();
   const location = useLocation();
-  const navigate = useNavigate();
 
   // Enable normal document scrolling (app shell locks root by default)
   usePublicPageScroll();
-  useRootUiEffects(true);
+  useRootUiEffects(false);
   usePageMeta({
-    title: "Longhouse - Remote control for your coding agents",
+    title: "Longhouse | Search and control coding sessions across machines",
     description:
-      "Every Claude Code, Codex, Cursor and OpenCode session from all your computers, in one place you can search and steer from the web or your phone. Free hosted alpha, no card needed, or run it yourself: open source, Apache-2.0.",
+      "Search Claude Code, Codex, Cursor and OpenCode history across computers. Control sessions from your browser or phone while agents run on your machines. Self-host or try the free alpha.",
   });
 
   // Auth only matters when it can redirect us to /timeline. When no redirect
@@ -67,47 +51,31 @@ export default function LandingPage() {
     return <Navigate to="/timeline" replace />;
   }
 
-  const handleGetStarted = () => {
-    trackAcquisitionEvent("hosted_signup_click", { surface: "landing", placement: "header", plan: "hosted_starter" });
-    window.location.href = SIGNUP_URL;
-  };
-
-  const handleSignIn = () => {
-    if (config.demoMode) {
-      // The public site: accounts are on longhouse.ai.
-      window.location.href = SIGN_IN_URL;
-    } else {
-      navigate("/login");
-    }
-  };
-
   return (
     <div className="landing-page">
-      {/* Sticky Header */}
-      <LandingHeader onSignIn={handleSignIn} onGetStarted={handleGetStarted} />
-
-      {/* Particle background */}
-      <div className="particle-bg" />
-
-      {/* Gradient orb behind hero */}
-      <div className="landing-glow-orb" />
-
+      <header className="field-header landing-section-inner">
+        <a className="field-brand" href="https://github.com/cipher982/longhouse">
+          <SwarmLogo size={32} /> GitHub <span aria-hidden="true">↗</span>
+        </a>
+        <nav aria-label="Main">
+          <a href="#sessions">Sessions</a>
+          <a href="#steer-playground">Demo</a>
+          <a href="#providers">Providers</a>
+          <a href="#pricing">Hosting</a>
+          <a href="/docs">Docs</a>
+        </nav>
+        <a href={config.demoMode ? SIGN_IN_URL : "/login"}>Sign in →</a>
+      </header>
       <main className="landing-main">
         <HeroSection />
-        <AfterHydration fallback={<section className="steer-playground" aria-hidden="true" />}>
-          <SteerPlayground />
-        </AfterHydration>
-        <AfterHydration fallback={<section className="landing-remote-scene landing-remote-scene-fallback" aria-hidden="true" />}>
-          <RemoteWorkSceneSection />
-        </AfterHydration>
+        <SampleArchive />
+        <MachineSurfaceSection />
         <DemoSection />
         <IntegrationsSection />
-        <MachineSurfaceSection />
         <PricingSection />
         <TrustSection />
-        <FooterCTA />
       </main>
-
+      <FooterCTA />
     </div>
   );
 }

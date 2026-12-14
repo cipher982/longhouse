@@ -46,7 +46,7 @@ export function providerSummary(claims: Claims): string {
   const have = rows.filter(([supported]) => supported).map(([, label]) => label);
   const missing = rows.filter(([supported]) => !supported).map(([, label]) => label);
   if (missing.length === 0) {
-    return "Full remote control, including steering during a turn.";
+    return "Send, interrupt, steer during a turn and resume.";
   }
   const unsupported = `${capitalize(joinClause(missing))} ${missing.length === 1 ? "is" : "are"} not supported.`;
   if (have.length === 0) return unsupported;
@@ -75,31 +75,14 @@ function CapabilityChip({ capability, provider }: { capability: Capability; prov
 
 export function IntegrationsSection() {
   const providers = getLaunchProviderSupportList();
-  const searchable = providers.filter((provider) => provider.search);
 
   return (
     <section id="providers" className="landing-providers">
       <div className="landing-section-inner">
-        <h2 className="landing-providers-title">Control support, provider by provider.</h2>
-        <p className="landing-providers-lead">What Longhouse can do with each CLI once you launch through it.</p>
-
-        {searchable.length > 0 ? (
-          <div className="landing-providers-universal">
-            <p>
-              <strong>Sync, timeline, and full-text search</strong>
-              <span>{searchable.length === providers.length ? "Included for every provider." : "Available for these providers."}</span>
-            </p>
-            <div className="landing-providers-universal-list" aria-label="Providers with timeline and search support">
-              {searchable.map((provider) => (
-                <span className="landing-providers-universal-item" key={provider.id}>
-                  <ProviderGlyph provider={provider.id} size={16} variant="bare" />
-                  {provider.marketingName}
-                </span>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
+        <div className="field-intro">
+          <h2>Supported agents</h2>
+          <p>Search covers synced sessions. The other controls apply when you launch through Longhouse.</p>
+        </div>
         <ul className="landing-provider-rails">
           {providers.map((provider) => (
             <li className="landing-provider-rail" data-provider={provider.id} key={provider.id}>
