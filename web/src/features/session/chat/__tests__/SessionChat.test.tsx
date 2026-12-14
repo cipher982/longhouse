@@ -6040,6 +6040,7 @@ describe("SessionChat composer status", () => {
     expect(sentPayloads).toHaveLength(0);
     const confirmCard = screen.getByTestId("session-approval-confirm");
     expect(confirmCard).toHaveTextContent("Run on cinder without approval prompts?");
+    expect(confirmCard).toHaveTextContent("the agent can edit files and run commands without asking you");
     expect(textbox).toHaveValue("check Flying Blue dates");
 
     // Checking "Don't ask again" and confirming sends the drafted prompt and stores the preference.

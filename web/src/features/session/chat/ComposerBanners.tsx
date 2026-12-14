@@ -270,7 +270,7 @@ export function HeadlessApprovalConfirm({
         Run on {activeMachineName || "this machine"} without approval prompts?
       </div>
       <p className="session-approval-confirm__copy">
-        Your terminal run asked before running commands. Continuing from the app runs headless with auto-approve.
+        Exit the agent in the original terminal first. In Console, the agent can edit files and run commands without asking you.
       </p>
       <div className="session-approval-confirm__actions">
         <Button

@@ -1758,6 +1758,25 @@ struct SessionModelsTests {
         #expect(!console.isReadOnly)
         #expect(console.runtimeCapabilityLabel == "Live control")
         #expect(console.controlHealthMessage == nil)
+
+        let importedPayload = consolePayload.replacingOccurrences(
+            of: #""can_start_turn": true"#,
+            with: #""can_start_turn": true, "continuation_escalates_approval": true, "composer_placeholder": "Continue in Console""#
+        )
+        let importedData = try addingSessionStateFacts(
+            makeSessionStateFacts(
+                owned: false, mode: "shadow", startTurnAvailable: true, sendInputAvailable: false,
+                activityValidUntil: "2025-01-01T00:00:00Z"
+            ),
+            to: Data(importedPayload.utf8)
+        )
+        let imported = try JSONDecoder.snakeCase.decodeSessionFixture(SessionDetail.self, from: importedData)
+        #expect(imported.canSendLive)
+        #expect(imported.sendsViaConsole)
+        #expect(imported.continuationEscalatesApproval)
+        #expect(!imported.isReadOnly)
+        #expect(SessionComposerControlState.isVisible(for: imported))
+        #expect(SessionComposerControlState.placeholder(for: imported, asOf: .distantFuture) == "Continue in Console")
     }
 
     @Test

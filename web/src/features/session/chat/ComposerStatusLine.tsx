@@ -189,7 +189,7 @@ export function useComposerStatusState({
   // Only an open, resting session continues from here; an ended one that
   // still accepts input keeps the caller's own placeholder.
   const dockPlaceholder =
-    composerState.tone === "cool" && !isSessionClosed(session)
+    composerState.tone === "cool" && !isSessionClosed(session) && session.session_state.mode !== "shadow"
       ? "Message to continue"
       : composerPlaceholder || "Message";
 

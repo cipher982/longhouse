@@ -109,7 +109,11 @@ enum SessionComposerControlState {
     }
 
     static func placeholder(for detail: SessionDetail, asOf now: Date) -> String {
-        detail.stateFacts.activityEvidenceIsLive(asOf: now) ? detail.composerPlaceholder : "Message"
+        // The next message opens Console even if the last terminal activity expired.
+        if detail.canSendLive && detail.sendsViaConsole && detail.stateFacts.mode != "console" {
+            return detail.composerPlaceholder
+        }
+        return detail.stateFacts.activityEvidenceIsLive(asOf: now) ? detail.composerPlaceholder : "Message"
     }
 }
 
@@ -915,7 +919,7 @@ struct SessionComposer<ActionMenu: View, AttachmentTray: View>: View {
             Text("Run on \(machine) without approval prompts?")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Ember.text)
-            Text("Your terminal run asked before running commands. Continuing from the app runs headless with auto-approve.")
+            Text("Exit the agent in the original terminal first. In Console, the agent can edit files and run commands without asking you.")
                 .font(.caption)
                 .foregroundStyle(Ember.textSecondary)
             Toggle("Don't ask again", isOn: $rememberSkipApproval)

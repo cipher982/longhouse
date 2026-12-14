@@ -69,7 +69,11 @@ definition; other docs link here and do not redefine it.
 
 - **Shadow** - unmanaged, observe-only. The Machine Agent found a session it
   did not launch (for example a bare `claude` run). It is searchable and
-  sometimes partly live, but Longhouse never owned its control path.
+  sometimes partly live. Longhouse cannot steer the original terminal.
+  After exiting it, open the import and send a message to continue in
+  Console. The original machine must be connected and have the native
+  conversation and working folder. The first send binds the existing
+  conversation to a primary thread and keeps its session ID and history.
 - **Helm** - managed, interactive, remote-steerable. A human starts or resumes
   it from a physical terminal with `longhouse claude`, `longhouse codex`, or
   another provider wrapper. Longhouse keeps the provider's normal TUI and owns
@@ -79,8 +83,8 @@ definition; other docs link here and do not redefine it.
   the conversation remains in History and its composer stays usable to continue
   headlessly via Console on the same machine.
 - **Console** - managed, headless, UI-dispatched. Web or iOS sends turn-scoped
-  work through the Machine Agent (either on a Console-born conversation or to
-  continue an ended Helm conversation). Each Console run carries
+  work through the Machine Agent on a new conversation, a supported import,
+  or a conversation whose Helm run ended. Each Console run carries
   `launch_origin = console_turn`, runs in the provider's most permissive
   permission mode (`engine/src/console_permission.rs` is the one table), and
   exits when work drains while state persists to disk. Helm adds no permission

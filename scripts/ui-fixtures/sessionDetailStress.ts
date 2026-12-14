@@ -2294,6 +2294,44 @@ export function buildSessionHelmConsoleContinueFixture(): SessionDetailFixture {
   return fixture;
 }
 
+export function buildSessionShadowConsoleContinueFixture(): SessionDetailFixture {
+  const fixture = buildSessionHelmConsoleContinueFixture();
+  const { session } = fixture;
+  const state = session.session_state as JsonObject;
+  session.control = { device_id: session.device_id };
+  session.origin_kind = "shadow";
+  session.provider = "claude";
+  session.selected_model = session.model = "claude-opus-5-5";
+  session.hud = { ...(session.hud as JsonObject), provider: session.provider, model: session.model };
+  session.capabilities = {
+    ...(session.capabilities as JsonObject),
+    composer_placeholder: "Continue in Console",
+    can_resume: false,
+  };
+  const blocked = { state: "unavailable", reason: "observe_only" };
+  session.session_state = makeSessionState({
+    ...state,
+    mode: "shadow",
+    run: null,
+    delegation: { state: "none", count: 0, items: [] },
+    activity: { ...(state.activity as JsonObject), source: null },
+    control: {
+      ownership: "unowned",
+      connection: "not_applicable",
+      actions: {
+        start_turn: { state: "available" },
+        send_input: blocked,
+        interrupt: blocked,
+        terminate: blocked,
+        reattach: blocked,
+        resume: blocked,
+        branch: blocked,
+      },
+    },
+  });
+  return fixture;
+}
+
 /**
  * The console fixture mid-turn: a running call, background agents and Stop,
  * so the console toolbar (attach, live line, model, actions) has a frame with

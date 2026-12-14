@@ -446,6 +446,30 @@ describe("getSessionInteractionCapabilities", () => {
     expect(capabilities.submitLabel).toBe("Send");
   });
 
+  it("lets a phone continue an import without claiming live terminal control", () => {
+    const session = makeSession({
+      session_state: makeSessionStateFacts({
+        mode: "shadow",
+        access: null,
+        startTurnAvailable: true,
+        sendAvailable: false,
+      }),
+      capabilities: makeCapabilities({ composer_placeholder: "Continue in Console" }),
+    });
+    const ready = getSessionInteractionCapabilities({ session });
+    expect(ready.mode).toBe("managed_local");
+    expect(ready.capabilityLabel).toBe("Continue in Console");
+    expect(ready.placeholder).toBe("Continue in Console");
+    expect(ready.managedLaunchSuggestion).toBeNull();
+    expect(ready.notice).toBeNull();
+
+    session.session_state.control.actions.start_turn = { state: "unavailable", reason: "machine_offline" };
+    session.capabilities.composer_disabled_reason = "Reconnect the original machine.";
+    const offline = getSessionInteractionCapabilities({ session });
+    expect(offline.notice?.body).toBe("Reconnect the original machine.");
+    expect(offline.managedLaunchSuggestion).toBeNull();
+  });
+
   it("uses Console start_turn independently from Helm send_input", () => {
     const consoleCapabilities = makeCapabilities({
       composer_enabled: false,

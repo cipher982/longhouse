@@ -118,8 +118,12 @@ export function getSessionInteractionCapabilities({
         ? "Run ended"
         : facts.presentation.access?.label?.trim() || "Control is offline";
 
+  const importBlocked = facts.mode === "shadow" && [
+    "machine_offline", "adapter_unavailable", "execution_target_missing",
+    "native_thread_missing", "native_thread_ambiguous", "execution_owner_conflict",
+  ].includes(startTurnAction?.reason ?? "");
   const managedLaunchSuggestion =
-    mode === "unsupported" && !isManagedLocalSession
+    mode === "unsupported" && !isManagedLocalSession && !importBlocked
       ? getManagedLaunchSuggestion(session.provider)
       : null;
   const unsupportedCapabilityDescription =
@@ -129,7 +133,9 @@ export function getSessionInteractionCapabilities({
       ? "Send"
       : "Reply";
 
-  const rawAccessLabel = facts.presentation.access?.label?.trim();
+  const rawAccessLabel = facts.mode === "shadow" && startTurnAction?.state === "available"
+    ? "Continue in Console"
+    : facts.presentation.access?.label?.trim();
   const capabilityLabel = facts.disposition.state === "closed"
     ? "Closed"
     : launchInFlight
