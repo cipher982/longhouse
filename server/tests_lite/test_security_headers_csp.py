@@ -4,6 +4,7 @@ The policy shipped without them once and silently broke the live demo,
 analytics, and web fonts on longhouse.ai for three weeks.
 """
 
+import re
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -103,10 +104,14 @@ def test_runtime_host_pages_are_noindex():
 
 def test_runtime_host_shell_drops_the_public_sites_marketing_tags(tmp_path):
     index = Path(__file__).resolve().parents[2] / "web" / "index.html"
-    assert "Remote control for your coding agents" in index.read_text()
+    # Read the marketing title from the page so copy changes do not break this.
+    match = re.search(r"<title>(.*?)</title>", index.read_text(), re.S)
+    assert match is not None
+    marketing_title = match.group(1)
+    assert marketing_title != "Longhouse"
     shell = app_shell_html(index).decode()
     assert "<title>Longhouse</title>" in shell
-    assert "Remote control for your coding agents" not in shell
+    assert marketing_title not in shell
     assert 'name="description"' not in shell
     assert "og:" not in shell and "twitter:" not in shell
     # Everything the app needs survives.

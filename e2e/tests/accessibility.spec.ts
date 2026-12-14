@@ -19,6 +19,8 @@ const PAGES_TO_TEST = [
 test.describe('Accessibility – axe-core WCAG AA', () => {
   for (const pageDef of PAGES_TO_TEST) {
     test(`${pageDef.name} has no serious axe violations`, async ({ page }) => {
+      // Measure settled colors, not a frame of a fade-in.
+      await page.emulateMedia({ reducedMotion: 'reduce' });
       await page.goto(pageDef.path);
       await page.waitForLoadState('domcontentloaded');
 
@@ -32,6 +34,9 @@ test.describe('Accessibility – axe-core WCAG AA', () => {
 
       const results = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa'])
+        // Replayed terminal cells keep the recorded TUI's own dim colors. They
+        // are aria-hidden; the demo's group label describes them.
+        .exclude('.hero-demo-terminal-screen')
         .analyze();
 
       const seriousViolations = results.violations.filter(

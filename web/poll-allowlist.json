@@ -47,8 +47,13 @@
       "reason": "Marketing hero demo replays a recorded take; polls local demo state only while running."
     },
     {
+      "file": "src/features/marketing/landing/Cabin.tsx",
+      "setInterval": 1,
+      "reason": "Marketing landing cabin animation frame clock; runs only while the sky is visible."
+    },
+    {
       "file": "src/features/marketing/landing/landing.css",
-      "infiniteAnimation": 2,
+      "infiniteAnimation": 1,
       "reason": "Marketing landing page demo motion, not an app surface."
     },
     {

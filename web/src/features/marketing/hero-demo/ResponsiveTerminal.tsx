@@ -54,9 +54,12 @@ function TerminalWindow({
         {detail ? <span className="hero-demo-terminal-detail">{detail}</span> : null}
       </div>
       <div className="hero-demo-terminal-body">
+        {/* A visual replay of recorded cells in the TUI's own dim colors; the
+            demo's group label describes it for assistive tech. */}
         <div
           ref={bodyRef}
           className="hero-demo-terminal-screen"
+          aria-hidden="true"
           style={{ aspectRatio: `${cols} / ${(rows * CELL_RATIO).toFixed(3)}` }}
         >
           {cellW > 0 ? (

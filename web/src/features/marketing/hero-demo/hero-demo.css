@@ -65,7 +65,7 @@
   .hero-demo-terminal-detail {
     margin-left: auto;
     overflow: hidden;
-    color: rgba(243, 234, 217, 0.45);
+    color: rgba(243, 234, 217, 0.62);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -563,7 +563,7 @@
     min-width: 0;
     min-height: calc(var(--pt) * 32);
     padding: calc(var(--pt) * 7) calc(var(--pt) * 11);
-    color: rgba(242, 239, 233, 0.42);
+    color: rgba(242, 239, 233, 0.62);
     background: #2a2927;
     border-radius: calc(var(--pt) * 16);
     font-size: calc(var(--pt) * 12);
@@ -619,7 +619,8 @@
 
   .hero-demo-caption {
     margin: 0;
-    color: var(--color-text-secondary);
+    /* The demo always sits on a dark stage, whatever the page theme. */
+    color: rgba(243, 234, 217, 0.72);
     font-size: 0.88rem;
     animation: hero-demo-caption-in 0.4s ease-out both;
   }
