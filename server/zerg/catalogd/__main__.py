@@ -53,6 +53,17 @@ def _operator_parser() -> argparse.ArgumentParser:
         type=Path,
         help="deployed catalog database path inside --destination (for example /data/longhouse-live.db)",
     )
+    pack = commands.add_parser("pack", help="build and verify a compressed frozen tenant in a new directory")
+    pack.add_argument("--catalog", type=Path, required=True)
+    pack.add_argument("--sha256", required=True)
+    pack.add_argument("--data-root", type=Path, required=True)
+    pack.add_argument("--history", type=Path, help="optional frozen historical tree")
+    pack.add_argument("--output", type=Path, required=True)
+    unpack = commands.add_parser("restore-pack", help="restore a working catalog and immutable base in a new directory")
+    unpack.add_argument("--extract-history", action="store_true", help="also materialize the old archive tree")
+    unpack.add_argument("--source", type=Path, required=True)
+    unpack.add_argument("--sha256", required=True)
+    unpack.add_argument("--output", type=Path, required=True)
     init_schema = commands.add_parser("init-schema", help="initialize or upgrade catalog SQLite schema")
     init_schema.add_argument("--database", type=Path, required=True)
     return parser
@@ -74,7 +85,17 @@ def main() -> int:
     from zerg.catalogd.backup import restore_rehearsal
     from zerg.catalogd.backup import verify_restore_point
 
-    if args.command == "prepare-transfer":
+    if args.command == "pack":
+        from zerg.catalogd.pack import pack_snapshot
+
+        result = pack_snapshot(
+            snapshot=args.catalog, expected_sha256=args.sha256, data_root=args.data_root, history=args.history, output=args.output
+        )
+    elif args.command == "restore-pack":
+        from zerg.catalogd.pack import restore_pack
+
+        result = restore_pack(source=args.source, expected_sha256=args.sha256, output=args.output, extract_history=args.extract_history)
+    elif args.command == "prepare-transfer":
         from zerg.catalogd.transfer import prepare_transfer
 
         result = prepare_transfer(snapshot=args.catalog, data_root=args.data_root, expected_sha256=args.sha256, output=args.output)

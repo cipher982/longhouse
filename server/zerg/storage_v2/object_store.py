@@ -18,6 +18,9 @@ from typing import Protocol
 
 from botocore.exceptions import ClientError
 
+from zerg.storage_v2.packed import PACK
+from zerg.storage_v2.packed import read_packed
+
 
 class ObjectStoreError(RuntimeError):
     """Base error at the backend-neutral immutable object boundary."""
@@ -111,10 +114,12 @@ class FilesystemImmutableObjectStore:
             raise ObjectStoreValidationError("max_bytes must be non-negative")
         path = self._path_for(key)
         try:
-            size = path.stat().st_size
-            if size > max_bytes:
-                raise ObjectStoreCorruptError("object exceeds its read bound")
-            data = path.read_bytes()
+            try:
+                if path.stat().st_size > max_bytes:
+                    raise ObjectStoreCorruptError("object exceeds its read bound")
+                data = path.read_bytes()
+            except FileNotFoundError:
+                data = read_packed(self.root, key, max_bytes)
         except OSError as exc:
             raise ObjectStoreCorruptError(f"object is unreadable: {key}") from exc
         if hashlib.sha256(data).hexdigest() != sha256:
@@ -132,6 +137,18 @@ class FilesystemImmutableObjectStore:
         _validate_request(tenant_id=tenant_id, key=key, sha256=sha256)
         self._assert_tenant(tenant_id)
         path = self._path_for(key)
+        # Catalog retirement removes visibility immediately. Physical erasure
+        # needs compaction. Never report bytes freed, or uncover a packed copy
+        # by unlinking the loose one.
+        if (self.root / PACK).is_dir():
+            try:
+                read_packed(self.root, key, 128 << 20)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                raise ObjectStoreCorruptError("cannot verify packed object") from exc
+            else:
+                raise ObjectStoreError("physical deletion requires repacking the retired object")
         try:
             data = path.read_bytes()
         except FileNotFoundError:

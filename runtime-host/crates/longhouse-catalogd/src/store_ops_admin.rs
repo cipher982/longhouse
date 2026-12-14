@@ -64,13 +64,13 @@ fn fsync_dir(path: &Path) -> Result<(), BackupError> {
 fn canonical_json_compact(val: &Value) -> String {
     match val {
         Value::Object(map) => {
-            let sorted: BTreeMap<&String, Value> = map
-                .iter()
-                .map(|(k, v)| (k, sort_value_keys(v)))
-                .collect();
+            let sorted: BTreeMap<&String, Value> =
+                map.iter().map(|(k, v)| (k, sort_value_keys(v))).collect();
             serde_json::to_string(&sorted).unwrap_or_else(|_| "{}".to_string())
         }
-        other => serde_json::to_string(&sort_value_keys(other)).unwrap_or_else(|_| "null".to_string()),
+        other => {
+            serde_json::to_string(&sort_value_keys(other)).unwrap_or_else(|_| "null".to_string())
+        }
     }
 }
 
@@ -95,13 +95,68 @@ fn safe_relative_path(value: &str) -> Result<PathBuf, BackupError> {
         return Err(BackupError::Proof("object path is missing".into()));
     }
     let p = Path::new(value);
-    if p.is_absolute()
-        || p.components()
-            .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Err(BackupError::Proof(format!("object path is unsafe: {value}")));
+    if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(BackupError::Proof(format!(
+            "object path is unsafe: {value}"
+        )));
     }
     Ok(p.to_path_buf())
+}
+
+/// The offline packer reconstitutes and hashes every object before sealing
+/// these databases. Re-hash each immutable file once per backup and check
+/// membership against that exact index. Loose writes still take precedence.
+fn packed_index(root: &Path, name: &str) -> Result<Connection, BackupError> {
+    let dir = root.join("pack-v1");
+    let path = dir.join(format!("{name}.db"));
+    let proof: Value = serde_json::from_slice(
+        &fs::read(dir.join("proof.json")).map_err(|e| BackupError::Proof(e.to_string()))?,
+    )
+    .map_err(|e| BackupError::Proof(e.to_string()))?;
+    if dir.is_symlink() || path.is_symlink() || proof[name]["sha256"] != sha256_file(&path)? {
+        return Err(BackupError::Proof("archive checksum mismatch".into()));
+    }
+    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| BackupError::Proof(e.to_string()))
+}
+
+fn check_packed_object(
+    indexes: &mut BTreeMap<&'static str, Connection>,
+    root: &Path,
+    kind: &str,
+    key: &str,
+    hash: &str,
+    size: i64,
+) -> Result<(), BackupError> {
+    let name = if kind == "render" { "render" } else { "source" };
+    let canonical = if kind == "media" {
+        format!("media/v2/sha256/{}/{}/{hash}.bin", &hash[..2], &hash[2..4])
+    } else {
+        format!("{kind}/v2/{}/{hash}.zst", &hash[..2])
+    };
+    if key != canonical || !root.join("pack-v1").is_dir() {
+        return Err(BackupError::Proof(format!(
+            "required {kind} object is missing: {key}"
+        )));
+    }
+    if !indexes.contains_key(name) {
+        indexes.insert(name, packed_index(root, name)?);
+    }
+    let mut digest = [0u8; 32];
+    for (i, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hash[i * 2..i * 2 + 2], 16)
+            .map_err(|e| BackupError::Proof(e.to_string()))?;
+    }
+    let found = indexes[name]
+        .prepare_cached("SELECT 1 FROM files WHERE kind=? AND digest=? AND size=? LIMIT 1")
+        .and_then(|mut query| query.exists(params![kind, digest.as_slice(), size]))
+        .map_err(|e| BackupError::Proof(e.to_string()))?;
+    if !found {
+        return Err(BackupError::Proof(format!(
+            "missing packed {kind} object: {key}"
+        )));
+    }
+    Ok(())
 }
 
 /// Publish restore manifest after `create_catalog_snapshot` has frozen `catalog.db`.
@@ -132,7 +187,13 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
         .query_row(
             "SELECT catalog_id, schema_version, commit_seq FROM catalog_meta WHERE singleton = 1",
             [],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
         )
         .optional()
         .map_err(|e| BackupError::Proof(format!("failed to read catalog_meta: {e}")))?;
@@ -224,6 +285,7 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
             .then_with(|| a.2.cmp(&b.2))
     });
 
+    let mut indexes = BTreeMap::new();
     let mut object_values: Vec<Value> = Vec::with_capacity(objects.len());
     for (kind, rel_str, expected_hash, expected_size) in &objects {
         if !is_lower_sha256(expected_hash) {
@@ -233,24 +295,38 @@ pub fn publish_restore_point(snapshot: &Path, data_root: &Path) -> Result<Value,
         }
         let rel = safe_relative_path(rel_str)?;
         let full = data_root.join(&rel);
-        let meta = fs::metadata(&full).map_err(|_| {
-            BackupError::Proof(format!("required {kind} object is missing: {rel_str}"))
-        })?;
-        if !meta.is_file() {
-            return Err(BackupError::Proof(format!(
-                "required {kind} object is missing: {rel_str}"
-            )));
-        }
-        if meta.len() as i64 != *expected_size {
-            return Err(BackupError::Proof(format!(
-                "required {kind} object size mismatch: {rel_str}"
-            )));
-        }
-        let actual_hash = sha256_file(&full)?;
-        if actual_hash != *expected_hash {
-            return Err(BackupError::Proof(format!(
-                "required {kind} object hash mismatch: {rel_str}"
-            )));
+        if !full
+            .try_exists()
+            .map_err(|e| BackupError::Proof(e.to_string()))?
+        {
+            check_packed_object(
+                &mut indexes,
+                data_root,
+                kind,
+                rel_str,
+                expected_hash,
+                *expected_size,
+            )?;
+        } else {
+            let meta = fs::metadata(&full).map_err(|_| {
+                BackupError::Proof(format!("required {kind} object is missing: {rel_str}"))
+            })?;
+            if !meta.is_file() {
+                return Err(BackupError::Proof(format!(
+                    "required {kind} object is missing: {rel_str}"
+                )));
+            }
+            if meta.len() as i64 != *expected_size {
+                return Err(BackupError::Proof(format!(
+                    "required {kind} object size mismatch: {rel_str}"
+                )));
+            }
+            let actual_hash = sha256_file(&full)?;
+            if actual_hash != *expected_hash {
+                return Err(BackupError::Proof(format!(
+                    "required {kind} object hash mismatch: {rel_str}"
+                )));
+            }
         }
         object_values.push(json!({
             "kind": kind,
@@ -633,7 +709,10 @@ impl CatalogWriteStore {
                 cur_run,
             )) = &storage_current
             {
-                let existing_parent = cur_parent.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let existing_parent = cur_parent
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
                 let existing_run = cur_run.as_deref().map(str::trim).filter(|s| !s.is_empty());
                 if let Some(ref pk) = parent_key {
                     if let Some(ep) = existing_parent {
@@ -690,7 +769,10 @@ impl CatalogWriteStore {
                      WHERE session_id = ?4"
                 );
                 changed_rows += conn
-                    .execute(&q, params![normalized, expected_surface, obs_ts, session_key])
+                    .execute(
+                        &q,
+                        params![normalized, expected_surface, obs_ts, session_key],
+                    )
                     .map_err(StoreError::from)?;
             }
 

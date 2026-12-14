@@ -227,12 +227,41 @@ async def test_exact_backup_verify_and_blank_root_restore_without_monolith(backu
     proof = verify_restore_point(manifest_path=manifest_path, data_root=data_root)
     assert proof["ok"] is True and proof["object_count"] == 3
 
+    # Drop the loose tree from the read path before verifying backup, mirror
+    # and a real catalog restart. No accidental reliance on the originals.
+    from zerg.catalogd.pack import pack_snapshot
+    from zerg.catalogd.pack import restore_pack
+    from zerg.storage_v2.media_objects import read_media_object
+    from zerg.storage_v2.raw_objects import read_raw_object
+
+    bundle = tmp_path / "bundle"
+    working = tmp_path / "working"
+    catalog_digest = manifest["catalog"]["sha256"]
+    pack_snapshot(snapshot=restore_point / "catalog.db", expected_sha256=catalog_digest, data_root=data_root, history=None, output=bundle)
+    restore_pack(source=bundle, expected_sha256=catalog_digest, output=working)
+    assert read_raw_object(working, sealed_raw.object_path, expected_object_hash=sealed_raw.object_hash).spec == raw_spec
+    assert read_media_object(working, sealed_media.object_path, expected_media_hash=media_hash).data == media_bytes
+    assert read_render_object(working, sealed_render.object_path, expected_object_hash=sealed_render.object_hash).spec == render_spec
+    assert verify_staged(snapshot=working / "catalog.db", data_root=working, expected_sha256=catalog_digest) == staged
+
+    packed_daemon = CatalogDaemon(database_path=working / "catalog.db", socket_path=tmp_path / "packed.sock")
+    await packed_daemon.start()
+    packed_client = CatalogClient(tmp_path / "packed.sock")
+    try:
+        second = await packed_client.call(
+            "backup.snapshot.create.v2", {"output_dir": str(tmp_path / "next-backup"), "data_root": str(working)}, timeout_seconds=10
+        )
+        assert second["object_count"] == 3
+        assert verify_restore_point(manifest_path=tmp_path / "next-backup" / "restore-manifest.json", data_root=working)["ok"]
+    finally:
+        await packed_client.close()
+        await packed_daemon.close()
     restored = tmp_path / "blank-root"
     deployed_catalog = sqlite_file_path(resolve_live_database_url(f"sqlite:///{restored / 'longhouse.db'}"))
     assert deployed_catalog is not None
     rehearsal = restore_rehearsal(
         manifest_path=manifest_path,
-        source_data_root=data_root,
+        source_data_root=working,
         destination_root=restored,
         catalog_destination=deployed_catalog,
     )
@@ -251,7 +280,7 @@ async def test_exact_backup_verify_and_blank_root_restore_without_monolith(backu
         store=remote_store,
         tenant_id=raw_spec.tenant_id,
         manifest_path=manifest_path,
-        data_root=data_root,
+        data_root=working,
     )
     assert remote["object_count"] == 3 and remote["artifact_count"] == 5
     assert (

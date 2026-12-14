@@ -11,6 +11,7 @@ from zerg.catalogd.backup import BackupProofError
 from zerg.catalogd.backup import load_manifest
 from zerg.catalogd.backup import verify_restore_point
 from zerg.storage_v2.object_store import ImmutableObjectStore
+from zerg.storage_v2.packed import read_packed
 
 FORMAT = "longhouse-remote-restore"
 VERSION = 1
@@ -185,7 +186,11 @@ def _load_remote_manifest(
 def _mirror_artifact(*, store: ImmutableObjectStore, tenant_id: str, artifact: dict[str, object]) -> dict[str, object]:
     source = artifact.pop("source")
     assert isinstance(source, Path)
-    data = source.read_bytes()
+    try:
+        data = source.read_bytes()
+    except FileNotFoundError:
+        key = _relative(artifact["path"])
+        data = read_packed(source.parents[len(Path(key).parts) - 1], key, _size(artifact["size"], "object size"))
     sha256 = _hash(artifact.get("sha256"), "artifact sha256")
     size = _size(artifact.get("size"), "artifact size")
     if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
@@ -196,7 +201,7 @@ def _mirror_artifact(*, store: ImmutableObjectStore, tenant_id: str, artifact: d
 
 
 def _artifact(*, kind: str, path: str, source: Path, sha256: str, size: int | None = None) -> dict[str, object]:
-    if not source.is_file():
+    if not source.is_file() and kind not in ("raw", "render", "media"):
         raise RemoteBackupError(f"required {kind} artifact is missing: {path}")
     return {"kind": kind, "path": path, "source": source, "sha256": sha256, "size": source.stat().st_size if size is None else size}
 

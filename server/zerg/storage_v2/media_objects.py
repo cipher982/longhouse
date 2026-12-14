@@ -8,6 +8,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from zerg.storage_v2.packed import read_packed
+
 MAX_MEDIA_BYTES = 32 * 1024 * 1024
 
 
@@ -93,7 +95,14 @@ def read_media_object(root: Path, object_path: str, *, expected_media_hash: str)
     relative_path = Path(object_path)
     if relative_path != _relative_path(expected_media_hash):
         raise MediaObjectValidationError("media object path is not canonical for its hash")
-    data = _read_verified(_safe_path(root, relative_path), expected_media_hash)
+    path = _safe_path(root, relative_path)
+    if path.exists():
+        data = _read_verified(path, expected_media_hash)
+    else:
+        try:
+            data = read_packed(root, object_path, MAX_MEDIA_BYTES)
+        except OSError as exc:
+            raise MediaObjectCorruptError("media object is unreadable") from exc
     return DecodedMediaObject(media_hash=expected_media_hash, data=data)
 
 

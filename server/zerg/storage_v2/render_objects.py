@@ -21,6 +21,7 @@ import zstandard
 from zerg.provider_contract.provider_interaction_semantics import INTERACTION_PROVIDER_NOTIFICATION
 from zerg.provider_contract.provider_interaction_semantics import VALID_INTERACTION_KINDS
 from zerg.provider_contract.provider_interaction_semantics import semantic_event_included
+from zerg.storage_v2.packed import read_packed
 from zerg.storage_v2.tool_starts import TOOL_START
 from zerg.storage_v2.tool_starts import is_tool_start
 from zerg.storage_v2.turn_state import turn_tail
@@ -324,8 +325,11 @@ def read_render_object(root: Path, object_path: str, *, expected_object_hash: st
     if expected_object_hash not in relative_path.name:
         raise RenderObjectValidationError("render object path is not content-addressed")
     try:
-        with path.open("rb") as handle:
-            compressed = handle.read(MAX_RENDER_COMPRESSED_BYTES + 1)
+        try:
+            with path.open("rb") as handle:
+                compressed = handle.read(MAX_RENDER_COMPRESSED_BYTES + 1)
+        except FileNotFoundError:
+            compressed = read_packed(root, object_path, MAX_RENDER_COMPRESSED_BYTES)
     except OSError as exc:
         raise RenderObjectCorruptError(f"render object is unreadable: {relative_path}") from exc
     if len(compressed) > MAX_RENDER_COMPRESSED_BYTES or hashlib.sha256(compressed).hexdigest() != expected_object_hash:

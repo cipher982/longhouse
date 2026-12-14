@@ -13,6 +13,8 @@ from pathlib import Path
 
 from sqlalchemy import Engine
 
+from zerg.storage_v2.packed import read_packed
+
 MANIFEST_VERSION = 1
 MANIFEST_NAME = "restore-manifest.json"
 CATALOG_NAME = "catalog.db"
@@ -121,6 +123,14 @@ def _verify_object(root: Path, item: dict[str, object]) -> int:
     path = root / relative
     if path.resolve() != path:
         raise BackupProofError(f"required object uses a symlink: {relative}")
+    if not path.exists():
+        try:
+            data = read_packed(root, relative.as_posix(), size)
+        except OSError as exc:
+            raise BackupProofError(f"required {item.get('kind')} object is missing or truncated: {relative}") from exc
+        if len(data) != size or hashlib.sha256(data).hexdigest() != expected_hash:
+            raise BackupProofError("packed object mismatch")
+        return size
     if not path.is_file() or path.stat().st_size != size:
         raise BackupProofError(f"required {item.get('kind')} object is missing or truncated: {relative}")
     if _sha256(path) != expected_hash:
@@ -220,14 +230,7 @@ def publish_restore_point(*, snapshot: Path, data_root: Path) -> dict[str, objec
     manifest_path = output_dir / MANIFEST_NAME
     meta, objects = _snapshot_manifest(snapshot)
     for item in objects:
-        path = data_root / _safe_relative_path(item["path"])
-        expected_hash = _canonical_hash(item["sha256"], "object sha256")
-        if not path.is_file():
-            raise BackupProofError(f"required {item['kind']} object is missing: {item['path']}")
-        if path.stat().st_size != int(item["size"]):
-            raise BackupProofError(f"required {item['kind']} object size mismatch: {item['path']}")
-        if _sha256(path) != expected_hash:
-            raise BackupProofError(f"required {item['kind']} object hash mismatch: {item['path']}")
+        _verify_object(data_root, item)
     manifest: dict[str, object] = {
         "format": "longhouse-restore",
         "version": MANIFEST_VERSION,
@@ -343,7 +346,10 @@ def restore_rehearsal(
         relative = _safe_relative_path(item["path"])
         target = destination / relative
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        shutil.copy2(source_root / relative, target)
+        if (source_root / relative).exists():
+            shutil.copy2(source_root / relative, target)
+        else:
+            target.write_bytes(read_packed(source_root, relative.as_posix(), _byte_size(item["size"])))
     if (destination / "longhouse.db").exists():
         raise BackupProofError("restore rehearsal unexpectedly copied longhouse.db")
     proof = verify_restore_point(manifest_path=manifest_path, catalog_path=catalog_target, data_root=destination)
