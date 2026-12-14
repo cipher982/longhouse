@@ -21,7 +21,7 @@ Longhouse does not replace a provider's agent or terminal UI, and you keep your 
 | Part | What it is | Runs on |
 |---|---|---|
 | Machine Agent | Rust engine (`longhouse-engine`) that ships session events and heartbeats | each dev machine |
-| Runtime Host | `longhouse-server`: FastAPI API, bundled web UI, SQLite | an always-on box, or your laptop for a trial |
+| Runtime Host | `longhouse-server`: pure-Rust API, bundled web UI, SQLite | an always-on box, or your laptop for a trial |
 
 The system map and vocabulary (Shadow, Helm, Console, recall, wall) are in [`ARCHITECTURE.md`](ARCHITECTURE.md). The product thesis is in [`VISION.md`](VISION.md).
 
@@ -195,15 +195,10 @@ make test       # backend unit tests
     "bun install --frozen-lockfile --silent",
     "(cd web && bun run build)",
     "python3 scripts/build/generate_build_identity.py",
-    "(cd runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd)",
-    "uv venv .tmp-readme-serve-venv --python 3.12 -q",
-    ". .tmp-readme-serve-venv/bin/activate",
-    "uv sync --frozen --active --no-dev --project server --quiet",
-    "scripts/qa/readme-serve-health-smoke.sh"
+    "(cd runtime-host && cargo build --locked --bin longhouse-server)",
+    "LONGHOUSE_SERVER_BIN=\"$PWD/runtime-host/target/debug/longhouse-server\" scripts/qa/readme-serve-health-smoke.sh"
   ],
-  "cleanup": [
-    "rm -rf .tmp-readme-serve-venv"
-  ]
+  "cleanup": []
 }
 ```
 
@@ -212,17 +207,17 @@ make test       # backend unit tests
 {
   "workdir": "/tmp/longhouse-onboarding",
   "steps": [
-    "cd {{WORKDIR}}/web && bun install --silent && bun run build",
     "cd {{WORKDIR}} && python3 scripts/build/generate_build_identity.py",
-    "cd {{WORKDIR}}/runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd",
-    "cd {{WORKDIR}}/server && uv sync",
-    "cd {{WORKDIR}}/server && HOME={{WORKDIR}}/.qa-home LLM_DISABLED=1 uv run longhouse-server serve --host 127.0.0.1 --port 8080 --daemon",
-    "sleep 5",
+    "cd {{WORKDIR}}/web && bun install --silent && LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json bun run build",
+    "cd {{WORKDIR}}/runtime-host && cargo build --locked --bin longhouse-server",
+    "cd {{WORKDIR}}/e2e && bun install --silent",
+    "mkdir -p {{WORKDIR}}/.qa-home/.longhouse",
+    "cd {{WORKDIR}} && HOME={{WORKDIR}}/.qa-home LONGHOUSE_DATA_DIR={{WORKDIR}}/.qa-home/.longhouse FRONTEND_DIST_DIR={{WORKDIR}}/web/dist LONGHOUSE_BUILD_IDENTITY={{WORKDIR}}/server/zerg/build_identity.json LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=1 setsid {{WORKDIR}}/runtime-host/target/debug/longhouse-server serve --host 127.0.0.1 --port 8080 --auth-disabled --database {{WORKDIR}}/.qa-home/.longhouse/longhouse.db > {{WORKDIR}}/.qa-home/server.log 2>&1 < /dev/null &",
     "python3 -c 'import json,urllib.request; p=json.load(urllib.request.urlopen(\"http://127.0.0.1:8080/api/health\")); assert p.get(\"status\") == \"healthy\", p'",
-    "cd {{WORKDIR}}/e2e && bun install --silent && PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 bunx playwright test --config playwright.onboarding.config.js --project onboarding-chromium"
+    "cd {{WORKDIR}}/e2e && PLAYWRIGHT_BASE_URL=http://127.0.0.1:8080 bunx playwright test --config playwright.onboarding.config.js --project onboarding-chromium"
   ],
   "cleanup": [
-    "cd {{WORKDIR}}/server && HOME={{WORKDIR}}/.qa-home uv run longhouse-server serve --stop || true",
+    "pkill -f 'longhouse-server serve --host 127.0.0.1 --port 8080' || true",
     "rm -rf {{WORKDIR}}/.qa-home"
   ],
   "primary_route": "/timeline",

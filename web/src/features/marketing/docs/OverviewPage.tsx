@@ -66,10 +66,11 @@ export default function OverviewPage() {
 
       <h2>How It Runs</h2>
       <p>
-        The Runtime Host is a FastAPI server backed by SQLite, and a Rust
+        The Runtime Host is a pure-Rust server backed by SQLite, and a Rust
         Machine Agent runs on each machine where you work. Your data stays on
-        your machines. There are no external services to configure for the
-        self-hosted path.
+        your machines. The first start downloads the pinned embedding model
+        and runtime assets; no accounts with external services are required for
+        the self-hosted path.
       </p>
       <p>
         It works on your laptop for quick lookups. It shines on a machine that

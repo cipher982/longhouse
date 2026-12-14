@@ -22,7 +22,13 @@ s.close()
 PY
 )"
 
-DATABASE_URL="sqlite:///$TMP_DIR/test.db" LLM_DISABLED=1 longhouse-server serve --port "$PORT" &
+SERVER_BIN="${LONGHOUSE_SERVER_BIN:-longhouse-server}"
+if ! command -v "$SERVER_BIN" >/dev/null 2>&1 && [[ ! -x "$SERVER_BIN" ]]; then
+  echo "readme-serve-health-smoke: server binary not found: $SERVER_BIN" >&2
+  exit 1
+fi
+
+DATABASE_URL="sqlite:///$TMP_DIR/test.db" LLM_DISABLED=1 "$SERVER_BIN" serve --port "$PORT" &
 SERVER_PID="$!"
 
 for _ in $(seq 1 20); do
