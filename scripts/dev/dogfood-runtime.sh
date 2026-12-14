@@ -261,6 +261,8 @@ build_desktop_app_bundle() {
     --lsuielement true >/dev/null
 
   BUILT_APP_BUNDLE="$ARTIFACT_DIR/Longhouse.app"
+  # Seal the final bundle, including its reader and resources, before replacing the installed app.
+  "$ROOT_DIR/scripts/release/macos-sign-app.sh" --app "$BUILT_APP_BUNDLE" --identity - --mode adhoc
 }
 
 print_runtime_readiness_summary() {
