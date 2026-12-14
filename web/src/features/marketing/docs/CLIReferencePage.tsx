@@ -232,7 +232,6 @@ longhouse verify-pair`}
       <CodeBlock title="terminal">
         {`longhouse-server serve                       # localhost:8080
 longhouse-server serve --port 9090          # custom port
-longhouse-server serve --demo               # start with sample data
 longhouse-server serve --daemon             # run in background
 longhouse-server serve --stop               # stop the background server`}
       </CodeBlock>

@@ -27,15 +27,17 @@ export default function QuickStartPage() {
       </p>
       <p>Or run your own on this machine (Linux or macOS):</p>
       <CodeBlock title="terminal">
-        {`curl -LsSf https://astral.sh/uv/install.sh | sh   # skip if you have uv
+        {`curl -fsSL https://get.longhouse.ai/install.sh | bash   # installs longhouse and longhouse-engine
+curl -LsSf https://astral.sh/uv/install.sh | sh          # skip if you have uv
 uv tool install --python 3.12 longhouse
 longhouse-server onboard`}
       </CodeBlock>
       <p>
-        That starts a Runtime Host at <code>http://127.0.0.1:8080</code>,
-        installs the Machine Agent, and asks what history to import, so you can
-        skip to step 4. It stops when the machine does; to keep one running,
-        see <Link to="/docs/configuration">Configuration</Link>.
+        The first line installs the native <code>longhouse</code> commands used
+        in steps 3, 5, and 6. <code>onboard</code> starts a Runtime Host at{" "}
+        <code>http://127.0.0.1:8080</code> and asks what history to import, so
+        you can skip to step 4. It stops when the machine does; to keep one
+        running, see <Link to="/docs/configuration">Configuration</Link>.
       </p>
 
       <h3>Your own always-on box, over Tailscale</h3>
@@ -44,11 +46,11 @@ longhouse-server onboard`}
         https. Tailscale already encrypts the link, so native clients accept
         plain <code>http://</code> to a Tailscale address (<code>100.x.y.z</code>,
         an <code>fd7a:115c:a1e0::</code> address, or a <code>*.ts.net</code>{" "}
-        name). Start the Runtime Host on the box; it prints a{" "}
-        <code>Tailscale:</code> address:
+        name). Start a password-protected Runtime Host on the box, as described
+        in <Link to="/docs/configuration">Configuration</Link>:
       </p>
       <CodeBlock title="on the always-on box">
-        {`longhouse-server serve --host 0.0.0.0`}
+        {`LONGHOUSE_PASSWORD='choose-a-strong-password' longhouse-server serve --host 0.0.0.0`}
       </CodeBlock>
       <CodeBlock title="on each dev machine">
         {`longhouse auth --url http://100.x.y.z:8080     # or http://my-box.your-tailnet.ts.net:8080
@@ -133,9 +135,10 @@ longhouse machine scope --since all            # everything, newest first (the d
       </p>
       <div className="docs-callout">
         <p>
-          <strong>No sessions yet?</strong> Run{" "}
-          <code>uv tool install --python 3.12 longhouse && longhouse-server serve --demo</code>{" "}
-          for a safe preview.
+          <strong>No sessions yet?</strong> An empty timeline fills when a
+          session starts or an import finishes. The installer&apos;s import
+          prompt copies history that is already on the machine into the
+          timeline.
         </p>
       </div>
       <div className="docs-callout">
