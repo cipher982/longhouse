@@ -414,7 +414,7 @@ def test_a_wake_without_rows_skips_a_backfill_and_an_unappended_commit():
             "provider": "codex",
             "lane": "live",
             "commit": {"render_append": "new_generation", "transcript_revision": 9},
-            "events": [],
+            "load_events": lambda: pytest.fail("ineligible wake decoded rows"),
             "records": [],
             "media_refs": [],
             **overrides,

@@ -355,12 +355,20 @@ def observe_paint(
         "seen_to_paint": seen_to_paint,
         "provider_to_paint": provider_to_paint,
     }
+    # One commit may paint in several tabs. These are correlation fields,
+    # never counters or metric labels. Older clients can omit them.
+    accounting = []
+    for key in ("commit_seq", "records", "raw_bytes", "body_bytes", "stored_bytes"):
+        value = trace.get(key)
+        if type(value) in (int, float) and 0 <= value < 2**53 and int(value) == value:
+            accounting.append(f"{key}={int(value)}")
     logger.info(
-        "transcript_latency session=%s via=%s reason=%s %s",
+        "transcript_latency session=%s via=%s reason=%s %s%s",
         session_id,
         via,
         reason or "-",
         " ".join(f"{name}={'-' if value is None else f'{value:.0f}'}" for name, value in hops.items()),
+        " " + " ".join(accounting) if accounting else "",
     )
     return hops
 

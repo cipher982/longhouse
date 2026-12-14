@@ -27,10 +27,10 @@ os.environ.setdefault("TESTING", "1")
 
 import zerg.routers.agents_storage_v2 as storage_router
 import zerg.services.raw_object_workers as raw_object_workers
+from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.catalogd.client import CatalogClient
 from zerg.catalogd.client import CatalogRemoteError
 from zerg.catalogd.client import CatalogUnavailable
-from tests_lite.live_catalog_harness import RustCatalogDaemon as CatalogDaemon
 from zerg.config import get_settings
 from zerg.dependencies.agents_auth import require_single_tenant
 from zerg.dependencies.agents_auth import verify_agents_token
@@ -891,6 +891,10 @@ async def test_storage_v2_envelope_is_accepted_before_worker_warmup_and_replayed
             commit_fields = {key: session_payload.pop(key) for key in ("transcript_revision", "catalog_commit_seq", "rows_skipped")}
             assert commit_fields["catalog_commit_seq"] == commit_fields["transcript_revision"] > 0
             assert commit_fields["rows_skipped"] == "new_transcript"
+            assert trace["commit_seq"] == commit_fields["catalog_commit_seq"]
+            assert trace["records"] == len(payload["records"])
+            assert trace["body_bytes"] == len(response.request.content)
+            assert trace["stored_bytes"] > 0 and trace["raw_bytes"] > 0
             assert trace["e"] == 40.0 and trace["u"] == 20.0 and trace["s"] >= 0
             assert session_payload == timeline_msg.payload
             assert session_msg.payload["kind"] == "ingest"
@@ -2977,3 +2981,17 @@ def test_stored_byte_ceiling_message_names_usage_and_limit():
 
     assert "5.0 GiB of 5.0 GiB" in message
     assert "existing sessions stay readable" in message
+
+
+@pytest.mark.asyncio
+async def test_storage_v2_dense_user_history_commits_and_replays(monkeypatch):
+    async with _storage_v2_stack(monkeypatch, render_pool_factory=_InlineRenderPool, prefix="lh2-dense-") as stack:
+        payload = _payload(tenant_id=get_settings().archive_primary_tenant_id, machine_id="cinder", epoch=uuid4())
+        template = payload["render"]["records"][0]
+        payload["render"]["records"] = [dict(template, event_id=f"user-{i}", event_subordinal=i) for i in range(257)]
+        receipts = []
+        for _ in range(2):
+            response = await stack.client.post("/agents/storage/v2/envelopes", json=payload, headers={"X-Longhouse-Storage-Lane": "repair"})
+            assert response.status_code == 200, response.text
+            receipts.append(response.json())
+        assert receipts[0]["commit_seq"] == receipts[1]["commit_seq"]

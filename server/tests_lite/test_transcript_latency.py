@@ -160,7 +160,8 @@ def test_observe_paint_times_wake_to_delta_only_for_rows_a_pushed_delta_brought(
     assert _count("client_wake_to_delta") == before + 1
 
 
-def test_transcript_latency_beacon_observes_painted_rows():
+def test_transcript_latency_beacon_observes_painted_rows(caplog):
+    caplog.set_level("INFO", logger="longhouse.transcript_latency")
     from zerg.routers.telemetry import beacon_router
 
     app = FastAPI()
@@ -174,7 +175,7 @@ def test_transcript_latency_beacon_observes_painted_rows():
             "samples": [
                 {
                     "session_id": "s-1",
-                    "trace": {"p": 5, "e": 20, "u": 10, "s": 60},
+                    "trace": {"p": 5, "e": 20, "u": 10, "s": 60, "commit_seq": 42, "stored_bytes": 513, "records": -1},
                     "server_fanout_at_ms": 1_000,
                     "frame_server_now_ms": 1_003,
                     "wake_to_delta_ms": 30,
@@ -188,6 +189,8 @@ def test_transcript_latency_beacon_observes_painted_rows():
     assert response.status_code == 200 and response.json() == {"accepted": 1}
     assert float(response.headers["X-Longhouse-Server-Ms"]) >= 0
     assert _count("client_commit_to_paint") == before + 1
+    assert "commit_seq=42 stored_bytes=513" in caplog.text
+    assert "records=-1" not in caplog.text
 
 
 def test_transcript_path_reports_every_hop_in_trip_order_with_p99():

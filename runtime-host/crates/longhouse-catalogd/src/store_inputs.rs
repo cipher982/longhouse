@@ -1293,6 +1293,18 @@ pub(crate) fn link_input_receipts_in_tx(
     candidates: &[InputLinkCandidateInput],
     observed_at: DateTime<Utc>,
 ) -> Result<Value, StoreError> {
+    // Imported sessions usually have no managed inputs. Avoid building large
+    // IN lists and issuing a timestamp update for every historical record.
+    if !conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM live_session_input_receipts WHERE session_id = ?1)",
+        [session_id],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(json!({
+            "linked": [],
+            "commit_seq": CatalogWriteStore::current_commit_seq(conn)?.to_string(),
+        }));
+    }
     let obs_ts = format_sqlite_naive_utc(observed_at);
     {
         let mut linked: Vec<Value> = Vec::new();
@@ -1483,6 +1495,7 @@ pub(crate) fn link_input_receipts_in_tx(
                         params![link.durable_event_id, obs_ts, link.receipt_id],
                     )
                     .map_err(StoreError::from)?;
+                    taken.insert(link.durable_event_id.clone());
                     linked.push(json!({
                         "receipt_id": link.receipt_id,
                         "client_request_id": link.client_request_id,
@@ -1492,7 +1505,7 @@ pub(crate) fn link_input_receipts_in_tx(
             }
 
             // 3. Fill durable_event_at for all candidates that are now linked.
-            for cand in candidates {
+            for cand in candidates.iter().filter(|cand| taken.contains(&cand.event_id)) {
                 let at_ts = format_sqlite_naive_utc(cand.timestamp);
                 conn.execute(
                     "UPDATE live_session_input_receipts \

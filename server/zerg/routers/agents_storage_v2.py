@@ -1496,7 +1496,7 @@ def _wake_commit_fields(
             provider=provider,
             lane=lane,
             commit=committed,
-            events=_wake_wire_events(render_spec),
+            load_events=lambda: _wake_wire_events(render_spec),
             records=list(render_spec.records),
             media_refs=list(media_refs) if isinstance(media_refs, (list, tuple)) else None,
         )
@@ -1791,11 +1791,8 @@ async def _commit_admitted_envelope(
             _record_committed_storage_bytes(committed_bytes, source_bytes=int(sealed.uncompressed_size))
             from zerg.services.io_ledger import record_ingest
 
-            record_ingest(
-                source_bytes=int(sealed.uncompressed_size),
-                stored_bytes=committed_bytes,
-                wire_bytes=_declared_body_bytes(request),
-            )
+            body_bytes = _declared_body_bytes(request)
+            record_ingest(source_bytes=int(sealed.uncompressed_size), stored_bytes=committed_bytes, wire_bytes=body_bytes)
             parent_session_id = committed.get("delegation_parent_session_id")
             trace = None
             if ship_trace is not None and lane == "live" and received_at is not None:
@@ -1806,6 +1803,15 @@ async def _commit_admitted_envelope(
                     newest_row_at_ms=newest_row_ms(render_spec.records) if render_spec is not None else None,
                     host_rendered=host_render is not None,
                     session_id=str(spec.session_id),
+                )
+                # The browser echoes this numeric map. Join paints to immutable
+                # catalog commits without logging message text or source paths.
+                trace.update(
+                    commit_seq=int(committed_receipt["commit_seq"]),
+                    records=len(spec.records),
+                    raw_bytes=int(sealed.uncompressed_size),
+                    body_bytes=body_bytes,
+                    stored_bytes=committed_bytes,
                 )
             _publish_storage_ingest_wake(
                 session_id=str(spec.session_id),

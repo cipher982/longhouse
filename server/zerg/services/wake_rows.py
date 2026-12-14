@@ -34,6 +34,7 @@ import json
 import logging
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -108,13 +109,13 @@ def build_wake_rows(
     provider: str,
     lane: str,
     commit: Mapping[str, Any],
-    events: list[dict[str, Any]] | None,
+    load_events: Callable[[], list[dict[str, Any]] | None],
     records: list[Any],
     media_refs: list[Any] | None,
 ) -> tuple[dict[str, Any] | None, str]:
     """The lite rows this commit added, or None and why not.
 
-    ``events`` are the commit's render records as the read's wire rows, in the
+    ``load_events`` returns the commit's render records as the read's wire rows, in the
     read's order and after its own filters (None when one could not be
     served); ``records`` are the render records themselves.
     """
@@ -129,13 +130,6 @@ def build_wake_rows(
         return _skip(str(append or "no_render"))
     if owner_id is None:
         return _skip("no_owner")
-    if events is None:
-        return _skip("unservable_row")
-    served_ids = [served_event_id(event) for event in events]
-    if len(set(served_ids)) != len(served_ids):
-        # A read serves a record held twice at one time once and names a later
-        # repeat by its place (``ReadCopies``, ``name_repeats``).
-        return _skip("repeated_row_id")
     if media_refs:
         return _skip("media")
     for record in records:
@@ -153,6 +147,17 @@ def build_wake_rows(
             return _skip("background_tool")
         if manage_task_call(getattr(record, "tool_name", None), getattr(record, "tool_input_json", None)) is not None:
             return _skip("task_tool")
+
+    # Decoding the sealed representation can cost a full JSON round trip.
+    # Do it only once we know these records are eligible for push.
+    events = load_events()
+    if events is None:
+        return _skip("unservable_row")
+    served_ids = [served_event_id(event) for event in events]
+    if len(set(served_ids)) != len(served_ids):
+        # A read serves a record held twice at one time once and names a later
+        # repeat by its place (``ReadCopies``, ``name_repeats``).
+        return _skip("repeated_row_id")
 
     stored = provider_facts_from_rows(list(append.get("facts") or []))
     call_ids = {str(event["tool_call_id"]) for event in events if event.get("tool_call_id")}

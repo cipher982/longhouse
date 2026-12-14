@@ -221,12 +221,16 @@ fn parse_session_facts(
     Ok((result, started_at, last_activity_at, ended_at))
 }
 
+// An archive envelope may contain a user message in every record. Keep
+// receipt linking bounded by the same limit as the records it describes.
+const MAX_ENVELOPE_RECORDS: usize = 10_000;
+
 fn parse_input_link_candidates(val: &Value) -> Result<Vec<InputLinkCandidateInput>, String> {
     let Some(arr) = val.as_array() else {
         return Err("candidates must be a list".to_string());
     };
-    if arr.len() > 256 {
-        return Err("candidates must contain at most 256 items".to_string());
+    if arr.len() > MAX_ENVELOPE_RECORDS {
+        return Err("candidates must contain at most 10000 items".to_string());
     }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -361,7 +365,7 @@ async fn dispatch_raw_object_commit(
         let Some(hashes_arr) = params.get("record_hashes").and_then(Value::as_array) else {
             return Err("record_hashes must contain at most 10000 lowercase SHA-256 values".to_string());
         };
-        if hashes_arr.len() > 10_000 {
+        if hashes_arr.len() > MAX_ENVELOPE_RECORDS {
             return Err("record_hashes must contain at most 10000 lowercase SHA-256 values".to_string());
         }
         let mut record_hashes = Vec::with_capacity(hashes_arr.len());
@@ -721,4 +725,22 @@ async fn dispatch_raw_object_commit(
         }
         Err(e) => map_writer_err(id, e),
     }
+}
+
+#[test]
+fn input_links_accept_a_full_envelope_and_validate_the_last_record() {
+    let mut rows = vec![json!({
+        "event_id": "event", "timestamp": "2026-01-01T00:00:00Z", "text": "hello"
+    }); MAX_ENVELOPE_RECORDS];
+    rows[256]["event_id"] = json!("after-boundary");
+    let mut value = Value::Array(rows);
+    let parsed = parse_input_link_candidates(&value).unwrap();
+    assert_eq!(parsed.len(), MAX_ENVELOPE_RECORDS);
+    assert_eq!(parsed[256].event_id, "after-boundary");
+    let extra = value[0].clone();
+    value.as_array_mut().unwrap().push(extra);
+    assert!(parse_input_link_candidates(&value).is_err());
+    value.as_array_mut().unwrap().pop();
+    value[MAX_ENVELOPE_RECORDS - 1]["text"] = Value::Null;
+    assert!(parse_input_link_candidates(&value).is_err());
 }

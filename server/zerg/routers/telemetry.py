@@ -502,7 +502,7 @@ async def transcript_latency_beacon(batch: TranscriptPaintBatch, request: Reques
     for sample in batch.samples:
         observe_paint(
             session_id=sample.session_id,
-            trace={key: sample.trace.get(key) for key in ("p", "e", "u", "s")},
+            trace=sample.trace,
             server_fanout_at_ms=sample.server_fanout_at_ms,
             frame_server_now_ms=sample.frame_server_now_ms,
             browser_rtt_ms=batch.rtt_ms,
