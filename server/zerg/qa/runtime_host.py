@@ -213,7 +213,11 @@ class RuntimeHost:
                 if self.process.poll() is not None:
                     code = self.process.returncode
                     self.stop()
-                    raise RuntimeError(f"Runtime Host exited during startup with {code}")
+                    tail = ""
+                    if self.log_path.is_file():
+                        tail = self.log_path.read_text(encoding="utf-8", errors="replace")[-1000:].strip()
+                    detail = f"\n{tail}" if tail else ""
+                    raise RuntimeError(f"Runtime Host exited during startup with {code}{detail}")
                 try:
                     response = client.get(f"{self.api_url}/api/health")
                     if response.status_code < 500:
