@@ -23,6 +23,7 @@ tenant data).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -33,6 +34,9 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_SCAN_SECONDS = 300.0
 _UNCOUNTED_NAMES = ("exports", "models")
+# The last scan's result, kept in the data directory (and not counted) so a
+# restarted host starts from it instead of walking the directory at boot.
+LAST_SCAN_FILE_NAME = ".tenant-disk-usage.json"
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,11 +56,17 @@ def scan_interval_seconds() -> float:
     return max(5.0, value)
 
 
-def measure_directory_bytes(root: Path, *, skip: frozenset[Path] = frozenset()) -> tuple[int, int]:
+def measure_directory_bytes(
+    root: Path,
+    *,
+    skip: frozenset[Path] = frozenset(),
+    skip_files: frozenset[str] = frozenset(),
+) -> tuple[int, int]:
     """Sum the apparent size of every regular file under ``root``.
 
-    Symlinks are not followed, and any directory in ``skip`` (resolved paths)
-    is not entered. A file or directory that disappears mid-walk is ignored.
+    Symlinks are not followed, any directory in ``skip`` (resolved paths) is
+    not entered, and a file whose path is in ``skip_files`` is not counted. A
+    file or directory that disappears mid-walk is ignored.
     """
 
     total = 0
@@ -76,6 +86,8 @@ def measure_directory_bytes(root: Path, *, skip: frozenset[Path] = frozenset()) 
                         if path.resolve() not in skip:
                             pending.append(path)
                     elif entry.is_file(follow_symlinks=False):
+                        if entry.path in skip_files:
+                            continue
                         total += entry.stat(follow_symlinks=False).st_size
                         files += 1
                 except OSError:
@@ -100,9 +112,49 @@ def scan_tenant_disk_usage(data_dir: Path | None = None) -> DiskUsage:
         data_dir = get_settings().data_dir
     root = Path(data_dir).expanduser().resolve()
     started = time.monotonic()
-    total, files = measure_directory_bytes(root, skip=_uncounted_paths(root))
+    total, files = measure_directory_bytes(root, skip=_uncounted_paths(root), skip_files=frozenset({str(root / LAST_SCAN_FILE_NAME)}))
     finished = time.monotonic()
-    return DiskUsage(bytes=total, files=files, scanned_at_monotonic=finished, elapsed_seconds=finished - started)
+    usage = DiskUsage(bytes=total, files=files, scanned_at_monotonic=finished, elapsed_seconds=finished - started)
+    _write_last_scan(root, usage)
+    return usage
 
 
-__all__ = ["DiskUsage", "measure_directory_bytes", "scan_interval_seconds", "scan_tenant_disk_usage"]
+def _write_last_scan(root: Path, usage: DiskUsage) -> None:
+    path = root / LAST_SCAN_FILE_NAME
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps({"bytes": usage.bytes, "files": usage.files, "elapsed_seconds": usage.elapsed_seconds, "scanned_at": time.time()})
+        )
+        os.replace(tmp, path)
+    except OSError as exc:
+        logger.debug("Could not keep the tenant disk scan: %s", exc)
+        tmp.unlink(missing_ok=True)
+
+
+def last_tenant_disk_scan(data_dir: Path | None = None) -> DiskUsage | None:
+    """The previous process's last scan, or None. ``scanned_at_monotonic`` is
+    left at 0; the caller decides when the next scan is due."""
+
+    if data_dir is None:
+        from zerg.config import get_settings
+
+        data_dir = get_settings().data_dir
+    try:
+        raw = json.loads((Path(data_dir).expanduser() / LAST_SCAN_FILE_NAME).read_text())
+        size, files, elapsed = raw["bytes"], raw["files"], raw.get("elapsed_seconds", 0.0)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    if type(size) is not int or type(files) is not int or size < 0 or files < 0:
+        return None
+    return DiskUsage(bytes=size, files=files, scanned_at_monotonic=0.0, elapsed_seconds=float(elapsed or 0.0))
+
+
+__all__ = [
+    "LAST_SCAN_FILE_NAME",
+    "DiskUsage",
+    "last_tenant_disk_scan",
+    "measure_directory_bytes",
+    "scan_interval_seconds",
+    "scan_tenant_disk_usage",
+]

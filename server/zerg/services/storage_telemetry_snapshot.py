@@ -19,6 +19,7 @@ from typing import Any
 
 from zerg.services.catalogd_supervisor import get_catalogd_client
 from zerg.services.tenant_disk_usage import DiskUsage
+from zerg.services.tenant_disk_usage import last_tenant_disk_scan
 from zerg.services.tenant_disk_usage import scan_interval_seconds
 from zerg.services.tenant_disk_usage import scan_tenant_disk_usage
 
@@ -155,10 +156,50 @@ async def refresh_storage_telemetry_snapshot(*, force: bool = False) -> StorageT
         return _snapshot
 
 
+# How long after boot the first disk scan waits when the last scan is kept.
+_DISK_SCAN_BOOT_QUIET_SECONDS = 120.0
+
+
+def seed_tenant_disk_usage_from_last_scan(*, now_monotonic: float | None = None) -> DiskUsage | None:
+    """Start from the previous process's last disk scan and defer the next one.
+
+    The walk stats every file outside ``objects-v2`` (268k on david010, mostly
+    the older archive): 2.6 s on an idle host, 7 s of a Python thread during a
+    boot, where it held the GIL against the first reads of every reconnecting
+    client. With the last result kept, the first scan runs
+    ``_DISK_SCAN_BOOT_QUIET_SECONDS`` after boot and the ceiling never reads an
+    undercount meanwhile. With nothing kept (a new host) it scans at once.
+    """
+
+    global _disk_usage, _snapshot
+    if _disk_usage is not None:
+        return _disk_usage
+    last = last_tenant_disk_scan()
+    if last is None:
+        return None
+    now = time.monotonic() if now_monotonic is None else now_monotonic
+    due_in = min(_DISK_SCAN_BOOT_QUIET_SECONDS, scan_interval_seconds())
+    _disk_usage = DiskUsage(
+        bytes=last.bytes,
+        files=last.files,
+        scanned_at_monotonic=now - scan_interval_seconds() + due_in,
+        elapsed_seconds=last.elapsed_seconds,
+    )
+    snapshot = _snapshot
+    _snapshot = StorageTelemetrySnapshot(
+        snapshot.payload, snapshot.refreshed_at_monotonic, snapshot.last_success_timestamp, snapshot.last_error, last.bytes
+    )
+    return _disk_usage
+
+
 async def run_storage_telemetry_refresh_loop() -> None:
     # The disk scan runs beside the loop, never inside it: a long walk must not
     # leave the catalog totals stale, which a ceiling reads as unknown usage.
     disk_scan: asyncio.Task | None = None
+    try:
+        seed_tenant_disk_usage_from_last_scan()
+    except Exception:
+        logger.exception("Could not read the last tenant disk scan")
     while True:
         try:
             await refresh_storage_telemetry_snapshot(force=True)
@@ -206,6 +247,7 @@ __all__ = [
     "get_tenant_disk_usage",
     "refresh_storage_telemetry_snapshot",
     "refresh_tenant_disk_usage",
+    "seed_tenant_disk_usage_from_last_scan",
     "reset_storage_telemetry_snapshot_for_tests",
     "run_storage_telemetry_refresh_loop",
 ]

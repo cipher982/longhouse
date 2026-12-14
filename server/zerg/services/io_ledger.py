@@ -40,6 +40,18 @@ from zerg.request_context import ambient_log_fields
 logger = logging.getLogger(__name__)
 
 SAMPLE_INTERVAL_SECONDS = 600
+# How long after boot the ledger waits before its first sample.
+_DEFAULT_BOOT_QUIET_SECONDS = 120.0
+
+
+def boot_quiet_seconds() -> float:
+    raw = os.getenv("LONGHOUSE_IO_LEDGER_BOOT_QUIET_SECONDS", "").strip()
+    try:
+        return max(0.0, float(raw)) if raw else _DEFAULT_BOOT_QUIET_SECONDS
+    except ValueError:
+        return _DEFAULT_BOOT_QUIET_SECONDS
+
+
 EXTENT_SAMPLE_EVERY = 6  # every hour at the default interval
 LEDGER_DIR = ".longhouse-metrics"
 LEDGER_FILE = "io-ledger.jsonl"
@@ -288,6 +300,10 @@ async def run_io_ledger_loop(data_root: Path | None = None) -> None:
     root = data_root or storage_v2_root().parent
     previous: dict | None = None
     tick = 0
+    # The first sample maps the catalog and search databases' extents (FIEMAP
+    # over ~24 GB of fragmented files on david010: 1.4 s of CPU). Taken at
+    # boot it competed with the first reads of every reconnecting client.
+    await asyncio.sleep(boot_quiet_seconds())
     while True:
         try:
             row = await take_sample(root, extents=tick % EXTENT_SAMPLE_EVERY == 0)

@@ -27,6 +27,7 @@ from zerg.dependencies.agents_auth import verify_agents_caller
 from zerg.routers import agents_storage_v2
 from zerg.services import storage_telemetry_snapshot as telemetry
 from zerg.services.historical_admission import reset_historical_admission_for_tests
+from zerg.services.tenant_disk_usage import last_tenant_disk_scan
 from zerg.services.tenant_disk_usage import scan_tenant_disk_usage
 
 OBJECT_BYTES = 1_000
@@ -217,3 +218,27 @@ async def test_image_send_checks_session_ownership_before_storage(data_dir, monk
     assert full.value.detail["error_code"] == "storage_ceiling"
     assert full.value.detail["disposition"] == "rejected"
     assert "out of storage" in full.value.detail["message"]
+
+
+@pytest.mark.asyncio
+async def test_a_restart_starts_from_the_kept_scan_and_defers_the_walk(data_dir, monkeypatch):
+    # A boot used to walk the data directory at once (7 s of a Python thread on
+    # david010) while every client reconnected. The last scan is kept, not
+    # counted, and a restarted host starts from it with the next walk deferred.
+    first = scan_tenant_disk_usage(data_dir)
+    assert (data_dir / ".tenant-disk-usage.json").exists()
+    assert scan_tenant_disk_usage(data_dir).bytes == first.bytes == 2_175
+
+    monkeypatch.setattr(telemetry, "last_tenant_disk_scan", lambda: telemetry.__dict__["_kept"])
+    monkeypatch.setitem(
+        telemetry.__dict__, "_kept", __import__("zerg.services.tenant_disk_usage", fromlist=["x"]).last_tenant_disk_scan(data_dir)
+    )
+    walks: list[int] = []
+    monkeypatch.setattr(telemetry, "scan_tenant_disk_usage", lambda: walks.append(1) or scan_tenant_disk_usage(data_dir))
+    _install_snapshot(monkeypatch, disk_bytes=None)
+
+    seeded = telemetry.seed_tenant_disk_usage_from_last_scan()
+    assert seeded is not None and seeded.bytes == 2_175
+    assert telemetry.get_storage_telemetry_snapshot().total_stored_bytes == OBJECT_BYTES + 2_175
+    assert await telemetry.refresh_tenant_disk_usage() is seeded
+    assert walks == []
