@@ -308,7 +308,13 @@ function SessionDetailWorkspaceRoute({
     }
     setMarkingDone(true);
     try {
-      const ok = await markDone(session.id, session.session_state.last_result_at ?? null);
+      const sessionId = session.id;
+      const ok = await markDone(sessionId, session.session_state.last_result_at ?? null, {
+        // Done navigates away from the session, so Undo brings it back into
+        // the main pane, not just back into the rail's Open list.
+        onUndo: () =>
+          navigate(`/timeline/${sessionId}`, { replace: true, state: { from: returnTo } }),
+      });
       // Wherever the rail sits beside the page, close the session but stay
       // put: the rail keeps its place and the user picks the next session
       // from it. On a phone the rail lives in the menu drawer, so go back to

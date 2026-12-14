@@ -81,6 +81,7 @@ vi.mock("react-hot-toast", () => {
   const toast = Object.assign(toastFn, {
     success: vi.fn(),
     error: vi.fn(),
+    dismiss: vi.fn(),
   });
   return {
     toast,
@@ -626,6 +627,41 @@ describe("SessionDetailPage", () => {
     await waitFor(() =>
       expect(navigate).toHaveBeenCalledWith("/timeline/done", { replace: true, state: { from: "/timeline" } }),
     );
+    navigateSpy.mockRestore();
+  });
+
+  it("Undo after Done reopens the session and brings it back into the main pane", async () => {
+    const user = userEvent.setup();
+    const navigate = vi.fn();
+    const navigateSpy = vi.spyOn(reactRouter, "useNavigate").mockReturnValue(navigate);
+    agentApiMocks.setSessionDone.mockResolvedValue(undefined);
+    const base = makeSession({ ended_at: null, status: "idle" });
+    const session = {
+      ...base,
+      session_state: makeSessionStateFacts({ mode: "console", activity: "quiescent", access: "live_control" }),
+    };
+    mockWorkspaceState({ session, model: buildTimelineModel([]) });
+    const toastMock = vi.mocked(toast);
+    toastMock.mockClear();
+
+    renderSessionDetailPage();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith("/timeline/done", { replace: true, state: { from: "/timeline" } }),
+    );
+
+    const renderToast = toastMock.mock.calls.find(([arg]) => typeof arg === "function")?.[0] as
+      | ((t: { id: string }) => React.ReactElement)
+      | undefined;
+    expect(renderToast).toBeDefined();
+    const toastView = render(renderToast!({ id: "toast-1" }));
+    await user.click(toastView.getByRole("button", { name: "Undo" }));
+
+    expect(navigate).toHaveBeenCalledWith("/timeline/session-codex", {
+      replace: true,
+      state: { from: "/timeline" },
+    });
+    await waitFor(() => expect(agentApiMocks.setSessionDone).toHaveBeenCalledWith("session-codex", false));
     navigateSpy.mockRestore();
   });
 

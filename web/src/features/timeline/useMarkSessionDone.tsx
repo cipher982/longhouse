@@ -85,7 +85,15 @@ export function useMarkSessionDone() {
   );
 
   const markDone = useCallback(
-    async (sessionId: string, doneThrough?: string | null) => {
+    async (
+      sessionId: string,
+      doneThrough?: string | null,
+      options?: {
+        // Runs when the person clicks Undo, alongside the reopen. A caller
+        // that navigated away on Done uses it to bring the session back.
+        onUndo?: () => void;
+      },
+    ) => {
       if (pendingRef.current.has(sessionId)) return false;
       pendingRef.current.add(sessionId);
       const optimisticDoneAt = doneThrough ?? new Date().toISOString();
@@ -104,6 +112,7 @@ export function useMarkSessionDone() {
                 onClick={async (event) => {
                   event.stopPropagation();
                   toast.dismiss(t.id);
+                  options?.onUndo?.();
                   await reopenSession(sessionId);
                 }}
               >
