@@ -148,9 +148,14 @@ const LOCAL_STATUS_INTERVAL_SECS: u64 = 5;
 /// Whether this engine has never tracked a source: a new machine's first
 /// import, not a restart. Unreadable state counts as a restart.
 fn first_run(conn: &rusqlite::Connection) -> bool {
-    conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM file_state)", [], |row| {
-        row.get::<_, bool>(0)
-    })
+    // Storage-v2 tracks sources in the epoch registry. A machine with only
+    // those sources can have an empty file_state for its entire lifetime.
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM source_epoch_registry)
+            AND NOT EXISTS (SELECT 1 FROM file_state)",
+        [],
+        |row| row.get::<_, bool>(0),
+    )
     .unwrap_or(false)
 }
 
@@ -5901,6 +5906,33 @@ mod tests {
 
                 assert!(discovery_tasks.is_empty());
             },
+        );
+    }
+
+    #[test]
+    fn startup_reconciliation_defers_history_after_a_storage_v2_restart() {
+        use crate::state::source_epoch::{observe_source, SourceChangeHint, SourceLane};
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut conn = open_db(Some(tmp.path())).unwrap();
+        observe_source(
+            &mut conn,
+            "codex",
+            "source",
+            "file",
+            100,
+            SourceLane::Durable,
+            0,
+            None,
+            None,
+            SourceChangeHint::None,
+        )
+        .unwrap();
+        drop(conn);
+        let reopened = open_db(Some(tmp.path())).unwrap();
+        assert_eq!(
+            startup_reconciliation_delay(first_run(&reopened)),
+            STARTUP_RECONCILIATION_SCAN_DELAY
         );
     }
 
