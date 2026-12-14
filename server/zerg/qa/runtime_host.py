@@ -1,24 +1,56 @@
 """Verifier-owned Runtime Host child process.
 
-Scenarios that judge the product start the real Runtime Host (`zerg.main:app`
-under uvicorn) as a child with auth off and an isolated data root, then talk to
-it over HTTP. The verifier never imports the product code it judges.
+Scenarios that judge the product start the pure-Rust Runtime Host
+(``longhouse-server serve``) as a child with auth off and an isolated data root,
+then talk to it over HTTP. The verifier never imports the product code it judges.
 """
 
 from __future__ import annotations
 
 import base64
 import os
+import shutil
 import signal
 import socket
 import subprocess
-import sys
 import time
 from collections.abc import Mapping
 from collections.abc import Sequence
 from pathlib import Path
 
 import httpx
+
+from zerg.qa.repo_root import default_repo_root
+
+
+def find_longhouse_server_binary(repo_root: Path | None = None) -> Path:
+    """Locate the compiled pure-Rust ``longhouse-server`` binary."""
+
+    explicit = os.environ.get("LONGHOUSE_SERVER_BIN", "").strip()
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+        raise RuntimeError(f"LONGHOUSE_SERVER_BIN is set to '{explicit}', which does not exist or is not executable")
+
+    root = repo_root or default_repo_root()
+    candidates = (
+        root / "runtime-host" / "target" / "ci-test" / "longhouse-server",
+        Path("/work/.build/runtime-host-target/ci-test/longhouse-server"),
+        root / "runtime-host" / "target" / "release" / "longhouse-server",
+        root / "runtime-host" / "target" / "debug" / "longhouse-server",
+        Path("/usr/local/bin/longhouse-server"),
+    )
+    for candidate in candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+
+    on_path = shutil.which("longhouse-server")
+    if on_path:
+        return Path(on_path)
+
+    checked = "\n".join(f"  - {candidate}" for candidate in candidates)
+    raise RuntimeError(f"Rust longhouse-server binary not found. Checked:\n{checked}\nBuild runtime-host or set LONGHOUSE_SERVER_BIN.")
 
 
 def free_port() -> int:
@@ -58,7 +90,10 @@ class RuntimeHost:
         self.process: subprocess.Popen[bytes] | None = None
         self._log_stream = None
 
-    def _child_environment(self, server_root: Path) -> dict[str, str]:
+    def _child_environment(self) -> dict[str, str]:
+        data_dir = self.root / "data"
+        objects_root = data_dir / "objects-v2"
+        objects_root.mkdir(parents=True, exist_ok=True)
         environment = dict(os.environ)
         # The verifier owns every Runtime Host dependency. Never borrow a host
         # or factory credential: inherited values make the check non-hermetic
@@ -67,15 +102,19 @@ class RuntimeHost:
         environment.pop("FERNET_SECRET", None)
         environment.update(
             {
-                "DATABASE_URL": f"sqlite:///{self.root / 'runtime.db'}",
+                "DATABASE_URL": f"sqlite:///{self.database_path}",
                 "FERNET_SECRET": ephemeral_fernet_secret(),
                 "TESTING": "1",
                 "AUTH_DISABLED": "1",
                 "SINGLE_TENANT": "1",
                 "INSTANCE_ID": self.instance_id,
-                "LONGHOUSE_DATA_DIR": str(self.root / "data"),
+                "DATA_DIR": str(data_dir),
+                "LONGHOUSE_DATA_DIR": str(data_dir),
+                "LONGHOUSE_OBJECTS_ROOT": str(objects_root),
                 "LONGHOUSE_HOME": str(self.root / "home"),
                 "LONGHOUSE_STORAGE_V2_ROOT": str(self.root / "storage-v2"),
+                "MODELS_CONFIG_PATH": str(self.repo_root / "config" / "models.json"),
+                "LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED": "1",
                 "E2E_LOG_SUPPRESS": "0",
                 "LOG_LEVEL": "INFO",
             }
@@ -83,28 +122,26 @@ class RuntimeHost:
         environment.update(self.extra_env)
         for name in self.drop_env:
             environment.pop(name, None)
-        environment["PYTHONPATH"] = os.pathsep.join(item for item in (str(server_root), environment.get("PYTHONPATH", "")) if item)
         return environment
 
     def start(self) -> None:
         if self.process is not None:
             raise RuntimeError("Runtime Host is already running")
-        server_root = self.repo_root / "server"
-        environment = self._child_environment(server_root)
+        executable = find_longhouse_server_binary(self.repo_root)
+        environment = self._child_environment()
         self._log_stream = self.log_path.open("ab")
         self.process = subprocess.Popen(
             [
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "zerg.main:app",
+                str(executable),
+                "serve",
                 "--host",
                 "127.0.0.1",
                 "--port",
                 str(self.port),
-                "--no-access-log",
+                "--database",
+                str(self.database_path),
             ],
-            cwd=server_root,
+            cwd=self.repo_root,
             env=environment,
             stdin=subprocess.DEVNULL,
             stdout=self._log_stream,
@@ -118,7 +155,7 @@ class RuntimeHost:
                 if self.process.poll() is not None:
                     raise RuntimeError(f"Runtime Host exited during startup with {self.process.returncode}")
                 try:
-                    response = client.get(f"{self.api_url}/health")
+                    response = client.get(f"{self.api_url}/api/health")
                     if response.status_code < 500:
                         return
                 except httpx.HTTPError:

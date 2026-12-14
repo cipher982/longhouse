@@ -266,11 +266,12 @@ def make_shards(
     rate: float,
     fault_engine: Path,
     fault_cli: Path,
-    server_copies: dict[str, Path],
+    server_copies: dict[str, Path] | None = None,
     embed_model_dir: Path | None = None,
 ) -> list[Shard]:
     """Unmutated cells in shards of a few providers per scenario; every other run in a shard of its own."""
 
+    del server_copies
     reply_flags = ["--tokens", str(tokens), "--rate", str(rate)]
     shards: list[Shard] = []
     grouped: dict[tuple[str, Options | None, int], list[Unit]] = {}
@@ -295,12 +296,8 @@ def make_shards(
     for name, unit in plan.mutated.items():
         mutation = next(m for m in plan.selected if m.name == name)
         flags = reply_flags if not unit.kinds else unit.options.flags()
-        if mutation.side == "server":
-            flags = [*flags, "--host-env", f"PYTHONPATH={server_copies[name]}"]
-            shards.append(Shard(_safe(unit.id), unit.scenario, [unit], engine, cli, flags))
-        else:
-            switched = [arg for key, value in mutations.engine_environment(mutation).items() for arg in ("--engine-env", f"{key}={value}")]
-            shards.append(Shard(_safe(unit.id), unit.scenario, [unit], fault_engine, fault_cli, [*flags, *switched]))
+        switched = [arg for key, value in mutations.engine_environment(mutation).items() for arg in ("--engine-env", f"{key}={value}")]
+        shards.append(Shard(_safe(unit.id), unit.scenario, [unit], fault_engine, fault_cli, [*flags, *switched]))
     for name, unit in plan.extras.items():
         _label, _cell, flags, _want = EXTRA_CHECKS[name]
         pace = ["--tokens", str(tokens), "--rate", str(rate / 2 if name == "half-speed" else rate)]
@@ -867,15 +864,9 @@ def run_all(args: argparse.Namespace) -> int:
     engine, cli = args.engine.resolve(), args.longhouse_cli.resolve()
     fault_engine = (args.fault_engine or args.engine).resolve()
     fault_cli = (args.fault_longhouse_cli or args.longhouse_cli).resolve()
-    server_copies: dict[str, Path] = {}
-    copies_root = SCRATCH_ROOT / "server-copies"
-    if plan.selected:
-        for m in plan.selected:
-            if m.side == "server":
-                server_copies[m.name] = mutations.prepare_server_copy(m, copies_root / m.name)
     shards = make_shards(
         plan, engine=engine, cli=cli, providers_per_shard=args.providers_per_shard, tokens=args.tokens, rate=args.rate,
-        fault_engine=fault_engine, fault_cli=fault_cli, server_copies=server_copies, embed_model_dir=args.embed_model_cache,
+        fault_engine=fault_engine, fault_cli=fault_cli, embed_model_dir=args.embed_model_cache,
     )  # fmt: skip
     args.jobs_asked = args.jobs
     scratch_root, alias = short_scratch(SCRATCH_ROOT)
@@ -955,7 +946,6 @@ def run_all(args: argparse.Namespace) -> int:
         if alias is not None:
             with contextlib.suppress(OSError):
                 alias.unlink()
-        shutil.rmtree(copies_root, ignore_errors=True)
         shutil.rmtree(SCRATCH_ROOT / "profiles", ignore_errors=True)
         for number, handler in previous_handlers.items():
             signal.signal(number, handler)

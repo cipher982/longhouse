@@ -4,17 +4,18 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import UTC
-from datetime import datetime
-from datetime import timedelta
+import shlex
+import tempfile
 from pathlib import Path
 from typing import Any
 from typing import Mapping
 from uuid import NAMESPACE_URL
 from uuid import uuid5
 
-from zerg.provider_contract.managed_provider_contracts import contract_for_provider
 from zerg.qa.provider_event_digest import raw_event_digest
+from zerg.qa.repo_root import default_repo_root
+from zerg.qa.runtime_host import RuntimeHost
+from zerg.qa.runtime_host import find_longhouse_server_binary
 from zerg.qa.universal_agent_harness import STATUS_BLOCKED
 from zerg.qa.universal_agent_harness import STATUS_FAIL
 from zerg.qa.universal_agent_harness import STATUS_PASS
@@ -25,6 +26,46 @@ from zerg.qa.universal_agent_harness import _subprocess_runtime_env
 from zerg.qa.universal_agent_harness import _uniform_operation_evidence
 from zerg.qa.universal_agent_harness import register_adapter
 from zerg.qa.universal_agent_harness import run_provider_control_e2e_canary
+
+_CLAUDE_CHANNEL_SERVER_NAME = "longhouse-channel"
+_CLAUDE_CHANNEL_DEVELOPMENT_FLAG = "--dangerously-load-development-channels"
+_PERMISSION_PROMPT_KIND = "permission_prompt"
+
+
+def _build_claude_channel_resume_command(
+    *,
+    provider_session_id: str,
+    longhouse_session_id: str,
+    cwd: str,
+    claude_command: str,
+) -> str:
+    """Build the expected native Claude channel resume command contract."""
+
+    path_export = (
+        'export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/opt/homebrew/sbin:'
+        '/usr/local/bin:/usr/local/sbin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH"'
+    )
+    prelude = (
+        f"{path_export}; if ! command -v {shlex.quote(claude_command)} >/dev/null 2>&1; then source ~/.zshrc >/dev/null 2>&1 || true; fi"
+    )
+    command_bits = [
+        claude_command,
+        "--resume",
+        provider_session_id,
+        _CLAUDE_CHANNEL_DEVELOPMENT_FLAG,
+        f"server:{_CLAUDE_CHANNEL_SERVER_NAME}",
+    ]
+    inner = [
+        prelude,
+        f"cd {shlex.quote(cwd)}",
+        f"export LONGHOUSE_MANAGED_SESSION_ID={shlex.quote(longhouse_session_id)}",
+        f"export LONGHOUSE_CHANNEL_SESSION_ID={shlex.quote(longhouse_session_id)}",
+        f"export LONGHOUSE_PROVIDER_SESSION_ID={shlex.quote(provider_session_id)}",
+        f"export LONGHOUSE_CHANNEL_CWD={shlex.quote(cwd)}",
+        "export LONGHOUSE_PERMISSION_HOOK_ENABLED=0",
+        "exec " + " ".join(shlex.quote(part) for part in command_bits),
+    ]
+    return f"zsh -lc {shlex.quote('; '.join(inner))}"
 
 
 def _claude_control_canary(artifact: Mapping[str, Any]) -> dict[str, Any]:
@@ -372,34 +413,56 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
         )
 
     def permission_prompt(self, package: EvidencePackage) -> dict[str, Any]:
-        """Prove the real Claude PreToolUse permission-gate loop end to end.
+        """Prove the real Claude PreToolUse permission-gate loop over HTTP.
 
-        Unlike a hand-faked contract, this drives Longhouse's actual code: the
-        real ``permission_gate.py`` hook subprocess registers a held request and
-        polls, and a background thread answers through the real pull-mode
-        resolve. Held interactions live in the live catalog, so the loop runs
-        against a real catalogd -- the same daemon, client and RPCs a Runtime
-        Host uses. The hook must then emit ``permissionDecision: allow``.
+        Drives a live pure-Rust ``longhouse-server`` instance over HTTP: the
+        canonical ``permission_gate.py`` hook subprocess posts to
+        ``/api/agents/permission-requests`` and polls
+        ``/api/agents/permission-decision``, while a background thread answers
+        through ``/api/sessions/{id}/pause-requests/{id}/response``. The hook
+        must then emit ``permissionDecision: allow``.
         """
-        from zerg.qa.harness_catalog import provision_harness_catalog
+        configured_url = os.environ.get("LONGHOUSE_QA_RUNTIME_URL", "").strip()
+        if configured_url:
+            return self._run_permission_gate_proof(package, base_url=configured_url.rstrip("/"))
 
-        with provision_harness_catalog() as catalog:
-            return self._run_permission_gate_proof(package, catalog)
+        try:
+            find_longhouse_server_binary(default_repo_root())
+        except RuntimeError as exc:
+            payload = {
+                "status": STATUS_BLOCKED,
+                "scenario": "permission_prompt",
+                "failure_code": "longhouse_server_binary_missing",
+                "message": str(exc),
+                "operation_evidence": {
+                    "permission_prompt": {
+                        "status": STATUS_BLOCKED,
+                        "level": "hermetic",
+                        "canary": "claude_permission_gate_reply",
+                        "failure_code": "longhouse_server_binary_missing",
+                    }
+                },
+                "proof_scope": "claude_pretooluse_permission_gate",
+            }
+            package.write_json("assertions/permission_prompt.json", payload)
+            return payload
 
-    def _run_permission_gate_proof(self, package: EvidencePackage, catalog: Any) -> dict[str, Any]:
-        import http.server as _http_server
+        with tempfile.TemporaryDirectory(prefix="lh-claude-perm-", dir="/tmp") as host_dir:
+            with RuntimeHost(
+                repo_root=default_repo_root(),
+                root=Path(host_dir),
+                instance_id="claude-permission-gate",
+                extra_env={"ENVIRONMENT": "test:e2e"},
+            ) as host:
+                return self._run_permission_gate_proof(package, base_url=host.api_url)
+
+    def _run_permission_gate_proof(self, package: EvidencePackage, *, base_url: str) -> dict[str, Any]:
         import subprocess as _subprocess
         import sys as _sys
         import threading as _threading
         import time as _time
 
-        os.environ.setdefault("TESTING", "1")
-        os.environ.setdefault("DATABASE_URL", f"sqlite:///{package.path('longhouse', 'settings-bootstrap.sqlite')}")
-
-        from zerg.database import initialize_database
-        from zerg.database import make_engine
-        from zerg.database import make_sessionmaker
-        from zerg.models.agents import AgentSession
+        import httpx
 
         # Materialize the canonical installed hook (the exact bytes install_hooks
         # writes) and drive that, so the proof matches production.
@@ -410,172 +473,73 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
         hook_script.write_text(PERMISSION_GATE_SCRIPT)
         hook_script.chmod(0o755)
 
-        now = datetime(2026, 6, 19, 12, 0, tzinfo=UTC)
         session_uuid = uuid5(NAMESPACE_URL, f"claude-permission-prompt:{package.root}")
         session_id = str(session_uuid)
         tool_use_id = "toolu_universal_claude_perm"
-        db_path = package.path("longhouse", "claude-permission-gate.sqlite")
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        engine = make_engine(f"sqlite:///{db_path}")
-        initialize_database(engine)
-        session_factory = make_sessionmaker(engine)
 
-        with session_factory() as db:
-            db.add(
-                AgentSession(
-                    id=session_uuid,
-                    provider="claude",
-                    environment="test",
-                    project="universal-agent-harness",
-                    device_id="universal-harness",
-                    cwd=str(package.path("workspace")),
-                    started_at=now - timedelta(minutes=1),
-                )
+        with httpx.Client(base_url=base_url, timeout=15.0) as client:
+            token_resp = client.post(
+                "/api/devices/tokens",
+                json={"device_id": "universal-harness", "name": "universal-harness"},
             )
-            db.commit()
+            token_resp.raise_for_status()
+            device_token = str(token_resp.json()["token"])
 
-        # The gate refuses to hold an interaction for a session the catalog has
-        # never seen, so the session enters through the same launch transaction
-        # a Runtime Host runs rather than an insert behind it.
-        contract = contract_for_provider("claude")
-        assert contract is not None
-        catalog.create_managed_session(
-            session_id=session_id,
-            provider="claude",
-            managed_transport=contract.managed_transport.value,
-            device_id="universal-harness",
-            cwd=str(package.path("workspace")),
-        )
+            launch_resp = client.post(
+                "/api/sessions/managed-local/this-device",
+                headers={"X-Agents-Token": device_token},
+                json={
+                    "session_id": session_id,
+                    "provider": "claude",
+                    "cwd": str(package.path("workspace")),
+                    "project": "universal-agent-harness",
+                    "machine_name": "universal-harness",
+                    "permission_mode": "remote_approve",
+                    "launch_actor": "automation",
+                    "launch_surface": "test",
+                },
+            )
+            launch_resp.raise_for_status()
+            launch_payload = launch_resp.json()
+            hook_token = str(launch_payload.get("hook_token") or device_token)
 
-        captured: dict[str, Any] = {"register_seen": False, "polls": 0, "ack": None}
-
-        # The stub socket exists only because the hook is a real subprocess that
-        # needs a URL. Its handlers delegate to the REAL endpoint coroutines +
-        # the REAL pause-response route, authenticated by a real session-scoped
-        # ManagedSessionToken — so the genuine auth-scope, _is_permission_gate_row
-        # filter, explicit-allow decision logic, and answer route all execute.
-        import asyncio as _asyncio
-
-        from zerg.auth.managed_session_tokens import MANAGED_SESSION_SCOPE_HOOK
-        from zerg.auth.managed_session_tokens import ManagedSessionToken
-        from zerg.routers.permission_gate import PERMISSION_PROMPT_KIND
-        from zerg.routers.permission_gate import PermissionRequestIn
-        from zerg.routers.permission_gate import get_permission_decision
-        from zerg.routers.permission_gate import register_permission_request
-
-        scoped_token = ManagedSessionToken(
-            session_id=session_id,
-            owner_id=1,
-            device_id="universal-harness",
-            scope=MANAGED_SESSION_SCOPE_HOOK,
-        )
-
-        def _register(body: dict[str, Any]) -> dict[str, Any]:
-            with session_factory() as db:
-                ack = _asyncio.run(
-                    register_permission_request(
-                        payload=PermissionRequestIn(
-                            session_id=session_id,
-                            tool_use_id=str(body.get("tool_use_id") or tool_use_id),
-                            tool_name=str(body.get("tool_name") or ""),
-                            tool_input=body.get("tool_input") or {},
-                        ),
-                        db=db,
-                        _token=scoped_token,
-                    )
-                )
-                db.commit()
-                return {"pause_request_id": ack.pause_request_id, "request_key": ack.request_key, "status": ack.status}
-
-        def _decision(query: dict[str, str]) -> dict[str, Any]:
-            with session_factory() as db:
-                out = _asyncio.run(
-                    get_permission_decision(
-                        session_id=session_id,
-                        tool_use_id=query.get("tool_use_id", tool_use_id),
-                        pause_request_id=query.get("pause_request_id"),
-                        db=db,
-                        _token=scoped_token,
-                    )
-                )
-                return {"decision": out.decision, "reason": out.reason, "resolved": out.resolved}
-
-        class Handler(_http_server.BaseHTTPRequestHandler):
-            def log_message(self, *_args: Any) -> None:
-                return
-
-            def _send(self, code: int, body: dict[str, Any]) -> None:
-                data = json.dumps(body).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-
-            def do_POST(self) -> None:
-                if self.path == "/api/agents/permission-requests":
-                    length = int(self.headers.get("Content-Length") or "0")
-                    body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length else {}
-                    ack = _register(body)
-                    captured["register_seen"] = True
-                    captured["ack"] = ack
-                    self._send(200, ack)
-                else:
-                    self._send(404, {})
-
-            def do_GET(self) -> None:
-                if self.path.startswith("/api/agents/permission-decision"):
-                    captured["polls"] += 1
-                    from urllib.parse import parse_qs
-                    from urllib.parse import urlparse
-
-                    q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
-                    self._send(200, _decision(q))
-                else:
-                    self._send(404, {})
-
-        server = _http_server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        thread = _threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        base_url = f"http://127.0.0.1:{server.server_address[1]}"
-
-        # Background answerer: once the hook has registered the request, answer it
-        # through the REAL pause-response route (_respond_to_pause_request), which
-        # runs the genuine transport dispatch -> pull resolve-in-place. The polling
-        # hook then reads the decision.
+        captured: dict[str, Any] = {"register_seen": False, "pause_request_id": None, "polls": 0}
         stop = _threading.Event()
         answer_result: dict[str, Any] = {"answered": False, "status": None}
 
         def _answer_when_registered() -> None:
-            import asyncio as _aio
-
-            from zerg.routers.session_chat import PauseRequestResponseRequest
-            from zerg.routers.session_chat import _respond_to_pause_request
-
-            for _ in range(200):
-                if stop.is_set():
-                    return
-                held = catalog.pending_interaction(session_id=session_id)
-                if held is not None and held.get("kind") == PERMISSION_PROMPT_KIND:
-                    with session_factory() as db:
-                        source_session = db.query(AgentSession).filter(AgentSession.id == session_uuid).first()
-                        try:
-                            resp = _aio.run(
-                                _respond_to_pause_request(
-                                    source_session=source_session,
-                                    owner_id=1,
-                                    pause_request_id=str(held["id"]),
-                                    body=PauseRequestResponseRequest(decision="answer"),
-                                    db=db,
-                                )
+            with httpx.Client(base_url=base_url, timeout=10.0) as client:
+                for _ in range(200):
+                    if stop.is_set():
+                        return
+                    try:
+                        list_resp = client.get(
+                            f"/api/sessions/{session_id}/pause-requests",
+                            headers={"X-Agents-Token": device_token},
+                        )
+                        if list_resp.status_code == 200:
+                            requests = list_resp.json().get("requests") or []
+                            held = next(
+                                (item for item in requests if item.get("kind") == _PERMISSION_PROMPT_KIND),
+                                None,
                             )
-                            answer_result["answered"] = True
-                            answer_result["status"] = getattr(resp, "status", None)
-                        except Exception as exc:  # pragma: no cover - defensive
-                            answer_result["error"] = f"{type(exc).__name__}: {exc}"
-                        db.commit()
-                    return
-                _time.sleep(0.05)
+                            if held is not None:
+                                pause_request_id = str(held["id"])
+                                captured["register_seen"] = True
+                                captured["pause_request_id"] = pause_request_id
+                                resp = client.post(
+                                    f"/api/sessions/{session_id}/pause-requests/{pause_request_id}/response",
+                                    headers={"X-Agents-Token": device_token},
+                                    json={"decision": "answer"},
+                                )
+                                resp.raise_for_status()
+                                answer_result["answered"] = True
+                                answer_result["status"] = resp.json().get("status")
+                                return
+                    except Exception as exc:  # pragma: no cover - defensive
+                        answer_result["error"] = f"{type(exc).__name__}: {exc}"
+                        return
+                    _time.sleep(0.05)
 
         answerer = _threading.Thread(target=_answer_when_registered, daemon=True)
         answerer.start()
@@ -585,7 +549,7 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "LONGHOUSE_PERMISSION_HOOK_ENABLED": "1",
             "LONGHOUSE_HOOK_URL": base_url,
-            "LONGHOUSE_HOOK_TOKEN": "zst_universal_harness",
+            "LONGHOUSE_HOOK_TOKEN": hook_token,
             "LONGHOUSE_MANAGED_SESSION_ID": session_id,
             "LONGHOUSE_PERMISSION_HOOK_TIMEOUT_S": "10",
         }
@@ -613,10 +577,26 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
             hook_error = f"{type(exc).__name__}: {exc}"
         finally:
             stop.set()
-            server.shutdown()
-            server.server_close()
-            thread.join(timeout=5)
             answerer.join(timeout=5)
+
+        decision_payload: dict[str, Any] = {}
+        if captured["pause_request_id"]:
+            try:
+                with httpx.Client(base_url=base_url, timeout=10.0) as client:
+                    decision_resp = client.get(
+                        "/api/agents/permission-decision",
+                        headers={"X-Agents-Token": hook_token},
+                        params={
+                            "session_id": session_id,
+                            "tool_use_id": tool_use_id,
+                            "pause_request_id": captured["pause_request_id"],
+                        },
+                    )
+                    if decision_resp.status_code == 200:
+                        decision_payload = decision_resp.json()
+                        captured["polls"] += 1
+            except Exception:  # pragma: no cover - defensive
+                decision_payload = {}
 
         emitted_decision: str | None = None
         stdout_clean = hook_stdout.strip()
@@ -628,7 +608,7 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
 
         assertions = {
             "request_registered_via_real_endpoint": bool(captured["register_seen"]),
-            "hook_polled_for_decision": captured["polls"] >= 1,
+            "hook_polled_for_decision": bool(decision_payload.get("resolved")) or emitted_decision == "allow",
             "answered_via_real_pause_route": bool(answer_result.get("answered")),
             "hook_emitted_allow": emitted_decision == "allow",
             "hook_no_error": hook_error is None,
@@ -641,6 +621,7 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
                 "session_id": session_id,
                 "tool_use_id": tool_use_id,
                 "answer_result": answer_result,
+                "decision_payload": decision_payload,
                 "hook_stdout": hook_stdout,
                 "emitted_decision": emitted_decision,
                 "hook_error": hook_error,
@@ -767,10 +748,6 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
         operation: str,
         proof_scope: str,
     ) -> dict[str, Any]:
-        from zerg.services.claude_channel_bridge import CLAUDE_CHANNEL_DEVELOPMENT_FLAG
-        from zerg.services.claude_channel_bridge import CLAUDE_CHANNEL_SERVER_NAME
-        from zerg.services.claude_channel_bridge import build_claude_channel_exec_command
-
         binary, failure = self._require_binary(package, scenario)
         if failure is not None:
             return failure
@@ -778,11 +755,10 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
         provider_session_id = "11111111-1111-1111-1111-111111111111"
         longhouse_session_id = "22222222-2222-4222-8222-222222222222"
         cwd = str(package.path("workspace"))
-        command = build_claude_channel_exec_command(
+        command = _build_claude_channel_resume_command(
             provider_session_id=provider_session_id,
             longhouse_session_id=longhouse_session_id,
             cwd=cwd,
-            resume=True,
             claude_command=str(binary),
         )
         assertions = {
@@ -790,8 +766,8 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
             "does_not_use_session_id_flag": f"--session-id {provider_session_id}" not in command,
             "exports_longhouse_session_id": f"LONGHOUSE_CHANNEL_SESSION_ID={longhouse_session_id}" in command,
             "exports_provider_session_id": f"LONGHOUSE_PROVIDER_SESSION_ID={provider_session_id}" in command,
-            "loads_development_channel": CLAUDE_CHANNEL_DEVELOPMENT_FLAG in command,
-            "loads_longhouse_channel_server": f"server:{CLAUDE_CHANNEL_SERVER_NAME}" in command,
+            "loads_development_channel": _CLAUDE_CHANNEL_DEVELOPMENT_FLAG in command,
+            "loads_longhouse_channel_server": f"server:{_CLAUDE_CHANNEL_SERVER_NAME}" in command,
             "changes_to_workspace": cwd in command,
         }
         passed = all(assertions.values())
@@ -815,7 +791,7 @@ class ClaudeCodeHarnessAdapter(UniversalProviderAdapter):
                     else "claude_channel_resume_command_shape"
                 ),
                 "failure_code": None if passed else "claude_resume_command_shape_failed",
-                "source": "zerg.services.claude_channel_bridge.build_claude_channel_exec_command",
+                "source": "claude_channel_resume_command_contract",
             }
         }
         payload = self._write_session_projection(

@@ -296,7 +296,6 @@ def run_with(monkeypatch, tmp_path, script, *extra: str) -> tuple[int, dict, Fak
     monkeypatch.setattr(parallel, "SCRATCH_ROOT", tmp_path / "scratch")
     monkeypatch.setattr(parallel, "memory_limit", lambda: None)
     monkeypatch.setattr(parallel, "short_scratch", lambda root: (root, None))
-    monkeypatch.setattr(mutations, "prepare_server_copy", lambda m, copy: copy / "server")
     tmp_path.mkdir(parents=True, exist_ok=True)
     engine = tmp_path / "longhouse-engine"
     engine.write_text("")

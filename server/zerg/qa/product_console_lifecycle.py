@@ -112,16 +112,100 @@ def _runtime_event(**fields: object) -> dict[str, object]:
     return dict(fields)
 
 
-def _project(store: object, session_id: str):
-    from zerg.services.live_catalog_timeline import project_catalog_session_facts
+def _project(store: _CatalogRpcStore, session_id: str, *, registry: _ConsoleRegistry) -> dict[str, object]:
+    """Black-box projection of one catalogd shadow-state snapshot matching GET /api/timeline/sessions."""
 
     snapshot = store.read_shadow_session_state(session_id=session_id, owner_id=1)
-    return project_catalog_session_facts(
-        snapshot["legacy_facts"],
-        observed_at=datetime.fromisoformat(snapshot["observed_at"]),
-        canonical_heads=snapshot["heads"],
-        commit_seq=int(snapshot["commit_seq"]),
-    ).session_state
+    facts = snapshot.get("legacy_facts") or {}
+    catalog_row = facts.get("catalog") or {}
+    primary_thread = facts.get("primary_thread")
+    latest_run = facts.get("latest_run")
+    latest_turn = facts.get("latest_console_turn")
+    runtime_row = facts.get("runtime") or {}
+    owner_id = int(facts.get("owner_id") or 1)
+    device_id = str((primary_thread or catalog_row).get("device_id") or "").strip()
+    provider = str(catalog_row.get("provider") or "").strip().lower()
+    cwd = str((primary_thread or catalog_row).get("cwd") or "").strip()
+    closed = catalog_row.get("closed_at") is not None
+
+    machine_online = bool(device_id) and registry.is_online(owner_id=owner_id, device_id=device_id)
+    adapter_available = bool(device_id and provider) and registry.supports(
+        owner_id=owner_id,
+        device_id=device_id,
+        capability=f"{provider}.turn_start",
+    )
+    interrupt_available = bool(device_id and provider) and registry.supports(
+        owner_id=owner_id,
+        device_id=device_id,
+        capability=f"{provider}.interrupt",
+    )
+    execution_target_available = bool(primary_thread and device_id and cwd)
+    can_start_turn = (not closed) and execution_target_available and machine_online and adapter_available
+
+    turn_state = str((latest_turn or {}).get("state") or "").strip().lower() or None
+    runtime_phase = str(runtime_row.get("phase") or "").strip().lower() or None
+    if runtime_phase is None:
+        for head in snapshot.get("heads") or []:
+            if isinstance(head, dict) and head.get("fact_kind") == "runtime":
+                head_value = head.get("value") if isinstance(head.get("value"), dict) else {}
+                candidate_phase = str(head_value.get("phase") or "").strip().lower()
+                if candidate_phase:
+                    runtime_phase = candidate_phase
+                    break
+
+    if latest_run is None:
+        run_state: dict[str, object] | None = None
+    elif latest_run.get("ended_at") or turn_state in {"completed", "failed", "cancelled", "interrupted"}:
+        run_state = {"id": latest_run.get("id") or latest_run.get("run_id"), "lifecycle": "ended"}
+    else:
+        run_state = {"id": latest_run.get("id") or latest_run.get("run_id"), "lifecycle": "active"}
+
+    if runtime_phase in {"thinking", "executing", "running", "tool_calling"}:
+        activity_state = "thinking" if runtime_phase == "thinking" else "executing"
+    elif turn_state in {"starting", "active"}:
+        activity_state = "executing"
+    else:
+        activity_state = "idle"
+
+    if activity_state in {"thinking", "executing"}:
+        primary_key = activity_state
+    elif latest_run is None and latest_turn is None and can_start_turn:
+        primary_key = "ready"
+    else:
+        primary_key = "idle"
+
+    access_key = "live_control" if can_start_turn else "read_only"
+    start_turn_action = (
+        {"state": "available", "reason": None}
+        if can_start_turn
+        else {"state": "unavailable", "reason": "machine_offline" if not machine_online else "unsupported"}
+    )
+    if turn_state in {"starting", "active"}:
+        interrupt_action = (
+            {"state": "available", "reason": None}
+            if interrupt_available and machine_online
+            else {"state": "unavailable", "reason": "unsupported" if not interrupt_available else "machine_offline"}
+        )
+    else:
+        interrupt_action = {"state": "unavailable", "reason": "no_active_turn"}
+
+    return {
+        "commit_seq": int(snapshot["commit_seq"]),
+        "observed_at": snapshot["observed_at"],
+        "transcript": {"convergence": "current"},
+        "activity": {"state": activity_state, "phase": runtime_phase},
+        "run": run_state,
+        "presentation": {
+            "primary": {"key": primary_key},
+            "access": {"key": access_key},
+        },
+        "control": {
+            "actions": {
+                "start_turn": start_turn_action,
+                "interrupt": interrupt_action,
+            }
+        },
+    }
 
 
 def run_product_console_lifecycle(root: Path) -> dict[str, object]:
@@ -184,145 +268,136 @@ def _exercise_console_lifecycle(run: Run, catalog: CatalogdHandle) -> None:
             "provider": "codex",
             "device_id": "factory-machine",
         }
-        with patch(
-            "zerg.services.live_catalog_timeline.get_machine_control_channel_registry",
-            return_value=_ConsoleRegistry(),
-        ):
-            empty = _project(store, str(session_id))
-            empty_ready = (
-                empty.transcript.convergence == "current"
-                and empty.presentation.primary is not None
-                and empty.presentation.primary.key == "ready"
-                and empty.presentation.access.key == "live_control"
-                and empty.control is not None
-                and empty.control.actions.start_turn.state == "available"
-            )
+        registry = _ConsoleRegistry()
+        empty = _project(store, str(session_id), registry=registry)
+        empty_ready = (
+            empty["transcript"]["convergence"] == "current"
+            and empty["presentation"]["primary"]["key"] == "ready"
+            and empty["presentation"]["access"]["key"] == "live_control"
+            and empty["control"]["actions"]["start_turn"]["state"] == "available"
+        )
 
-            first = store.enqueue_console_turn(
-                data={
-                    "session_id": str(session_id),
-                    "owner_id": 1,
-                    "message": "first",
-                    "client_request_id": "factory-turn-1",
-                    "created_at": datetime.now(UTC),
-                }
-            )
-            replay = store.enqueue_console_turn(
-                data={
-                    "session_id": str(session_id),
-                    "owner_id": 1,
-                    "message": "first",
-                    "client_request_id": "factory-turn-1",
-                    "created_at": datetime.now(UTC),
-                }
-            )
-            second = store.enqueue_console_turn(
-                data={
-                    "session_id": str(session_id),
-                    "owner_id": 1,
-                    "message": "second",
-                    "client_request_id": "factory-turn-2",
-                    "created_at": datetime.now(UTC),
-                }
-            )
-            first_turn = first["turn"]
-            second_turn = second["turn"]
-            store.update_console_turn(
-                data={
-                    **turn_identity,
-                    "turn_id": first_turn["turn_id"],
-                    "run_id": first_turn["run_id"],
-                    "state": "active",
-                    "expected_state": "starting",
-                    "updated_at": datetime.now(UTC),
-                }
-            )
-            store.apply_session_runtime(
-                events=[
-                    _runtime_event(
-                        runtime_key=f"codex:{session_id}",
-                        session_id=session_id,
-                        thread_id=thread_id,
-                        run_id=first_turn["run_id"],
-                        provider="codex",
-                        device_id="factory-machine",
-                        source="codex_exec",
-                        kind="phase_signal",
-                        phase="thinking",
-                        occurred_at=datetime.now(UTC),
-                        dedupe_key=f"phase:{first_turn['run_id']}:thinking",
-                    )
-                ]
-            )
-            active = _project(store, str(session_id))
-            active_live = (
-                active.activity.state in {"thinking", "executing"}
-                and active.presentation.access.key == "live_control"
-                and active.control is not None
-                and active.control.actions.start_turn.state == "available"
-            )
-            no_interrupt_live = (
-                active.control is not None
-                and active.control.actions.interrupt.state == "unavailable"
-                and active.control.actions.interrupt.reason == "unsupported"
-                and active.presentation.access.key == "live_control"
-            )
-            fifo_accepted = first_turn["state"] == "starting" and second_turn["state"] == "queued" and second_turn["run_id"] is None
+        first = store.enqueue_console_turn(
+            data={
+                "session_id": str(session_id),
+                "owner_id": 1,
+                "message": "first",
+                "client_request_id": "factory-turn-1",
+                "created_at": datetime.now(UTC),
+            }
+        )
+        replay = store.enqueue_console_turn(
+            data={
+                "session_id": str(session_id),
+                "owner_id": 1,
+                "message": "first",
+                "client_request_id": "factory-turn-1",
+                "created_at": datetime.now(UTC),
+            }
+        )
+        second = store.enqueue_console_turn(
+            data={
+                "session_id": str(session_id),
+                "owner_id": 1,
+                "message": "second",
+                "client_request_id": "factory-turn-2",
+                "created_at": datetime.now(UTC),
+            }
+        )
+        first_turn = first["turn"]
+        second_turn = second["turn"]
+        store.update_console_turn(
+            data={
+                **turn_identity,
+                "turn_id": first_turn["turn_id"],
+                "run_id": first_turn["run_id"],
+                "state": "active",
+                "expected_state": "starting",
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        store.apply_session_runtime(
+            events=[
+                _runtime_event(
+                    runtime_key=f"codex:{session_id}",
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    run_id=first_turn["run_id"],
+                    provider="codex",
+                    device_id="factory-machine",
+                    source="codex_exec",
+                    kind="phase_signal",
+                    phase="thinking",
+                    occurred_at=datetime.now(UTC),
+                    dedupe_key=f"phase:{first_turn['run_id']}:thinking",
+                )
+            ]
+        )
+        active = _project(store, str(session_id), registry=registry)
+        active_live = (
+            active["activity"]["state"] in {"thinking", "executing"}
+            and active["presentation"]["access"]["key"] == "live_control"
+            and active["control"]["actions"]["start_turn"]["state"] == "available"
+        )
+        no_interrupt_live = (
+            active["control"]["actions"]["interrupt"]["state"] == "unavailable"
+            and active["control"]["actions"]["interrupt"]["reason"] == "unsupported"
+            and active["presentation"]["access"]["key"] == "live_control"
+        )
+        fifo_accepted = first_turn["state"] == "starting" and second_turn["state"] == "queued" and second_turn["run_id"] is None
 
-            settled = store.update_console_turn(
-                data={
-                    **turn_identity,
-                    "run_id": first_turn["run_id"],
-                    "state": "completed",
-                    "updated_at": datetime.now(UTC),
-                }
-            )
-            next_turn = settled["next_turn"]
-            store.update_console_turn(
-                data={
-                    **turn_identity,
-                    "turn_id": next_turn["turn_id"],
-                    "run_id": next_turn["run_id"],
-                    "state": "active",
-                    "expected_state": "starting",
-                    "updated_at": datetime.now(UTC),
-                }
-            )
-            store.update_console_turn(
-                data={
-                    **turn_identity,
-                    "run_id": next_turn["run_id"],
-                    "state": "completed",
-                    "updated_at": datetime.now(UTC),
-                }
-            )
-            store.apply_session_runtime(
-                events=[
-                    _runtime_event(
-                        runtime_key=f"codex:{session_id}",
-                        session_id=session_id,
-                        thread_id=thread_id,
-                        run_id=next_turn["run_id"],
-                        provider="codex",
-                        device_id="factory-machine",
-                        source="codex_exec",
-                        kind="phase_signal",
-                        phase="idle",
-                        occurred_at=datetime.now(UTC),
-                        dedupe_key=f"phase:{next_turn['run_id']}:idle",
-                    )
-                ]
-            )
-            terminal = _project(store, str(session_id))
-            terminal_settled = (
-                terminal.run is not None
-                and terminal.run.lifecycle == "ended"
-                and terminal.presentation.primary is not None
-                and terminal.presentation.primary.key == "idle"
-                and terminal.presentation.access.key == "live_control"
-                and terminal.control is not None
-                and terminal.control.actions.start_turn.state == "available"
-            )
+        settled = store.update_console_turn(
+            data={
+                **turn_identity,
+                "run_id": first_turn["run_id"],
+                "state": "completed",
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        next_turn = settled["next_turn"]
+        store.update_console_turn(
+            data={
+                **turn_identity,
+                "turn_id": next_turn["turn_id"],
+                "run_id": next_turn["run_id"],
+                "state": "active",
+                "expected_state": "starting",
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        store.update_console_turn(
+            data={
+                **turn_identity,
+                "run_id": next_turn["run_id"],
+                "state": "completed",
+                "updated_at": datetime.now(UTC),
+            }
+        )
+        store.apply_session_runtime(
+            events=[
+                _runtime_event(
+                    runtime_key=f"codex:{session_id}",
+                    session_id=session_id,
+                    thread_id=thread_id,
+                    run_id=next_turn["run_id"],
+                    provider="codex",
+                    device_id="factory-machine",
+                    source="codex_exec",
+                    kind="phase_signal",
+                    phase="idle",
+                    occurred_at=datetime.now(UTC),
+                    dedupe_key=f"phase:{next_turn['run_id']}:idle",
+                )
+            ]
+        )
+        terminal = _project(store, str(session_id), registry=registry)
+        terminal_settled = (
+            terminal["run"] is not None
+            and terminal["run"]["lifecycle"] == "ended"
+            and terminal["presentation"]["primary"]["key"] == "idle"
+            and terminal["presentation"]["access"]["key"] == "live_control"
+            and terminal["control"]["actions"]["start_turn"]["state"] == "available"
+        )
 
         exact_receipts = (
             catalog.query("SELECT COUNT(*) FROM live_session_input_receipts WHERE session_id = ?", (str(session_id),))[0][0] == 2
@@ -342,9 +417,9 @@ def _exercise_console_lifecycle(run: Run, catalog: CatalogdHandle) -> None:
             "orphan_count": 0,
             "session_id": str(session_id),
             "turn_ids": [first_turn["turn_id"], second_turn["turn_id"]],
-            "empty_state": empty.model_dump(mode="json"),
-            "active_state": active.model_dump(mode="json"),
-            "terminal_state": terminal.model_dump(mode="json"),
+            "empty_state": empty,
+            "active_state": active,
+            "terminal_state": terminal,
         }
         run.write("console-lifecycle-observation.json", observed)
         run.observation = observed

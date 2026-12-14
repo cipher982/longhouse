@@ -30,15 +30,9 @@ def test_every_defect_of_2026_11_11_has_a_mutation_and_a_named_stage() -> None:
         "claude-helm-text-forward",
         "console-steer-dropped",
         "codex-helm-steer-as-follow-up",
-        "opencode-host-publish",
-        "cursor-host-publish",
         "omp-session-dir-rule",
         "antigravity-message-chunk-arm",
         "antigravity-helm-reader",
-        "host-live-item-drop",
-        "host-thinking-drop",
-        "host-call-ordered-against-reply",
-        "heartbeat-state-change-not-announced",
         "claude-helm-thinking-forward",
         "claude-helm-thinking-as-reply",
         "claude-helm-tool-forward",
@@ -246,8 +240,18 @@ def test_a_late_state_in_the_unmutated_cell_is_a_finding_and_does_not_stop_a_mut
 def test_a_late_state_stops_the_one_mutation_that_is_about_that_stage(monkeypatch, tmp_path) -> None:
     import json
 
-    mutation = next(m for m in MUTATIONS if m.name == "heartbeat-state-change-not-announced")
-    assert mutation.stages == ("state_shown",) and mutation.side == "server"
+    synthetic = mutations.Mutation(
+        name="synthetic-state-shown",
+        defect="synthetic state_shown check",
+        side="server",
+        file="",
+        old="",
+        new="",
+        cell="codex/helm",
+        stages=("state_shown",),
+        scenario="thinking",
+    )
+    monkeypatch.setattr(mutations, "MUTATIONS", (*MUTATIONS, synthetic))
     monkeypatch.setattr(mutations, "SCRATCH", tmp_path / "tt-mut")
     monkeypatch.setattr(mutations.tt, "load_expectations", lambda: {})
     calls = []
@@ -255,7 +259,7 @@ def test_a_late_state_stops_the_one_mutation_that_is_about_that_stage(monkeypatc
     monkeypatch.setattr(kinds, "kinds_expectation", lambda _r: {"ok": True, "stage": "-", "engine_posted": "live", "stream": "live"})
     out = tmp_path / "rows.json"
     args = mutations.argparse.Namespace(
-        engine=tmp_path / "engine", longhouse_cli=tmp_path / "cli", fault_engine=tmp_path / "engine", fault_longhouse_cli=tmp_path / "cli", only=[mutation.name],
+        engine=tmp_path / "engine", longhouse_cli=tmp_path / "cli", fault_engine=tmp_path / "engine", fault_longhouse_cli=tmp_path / "cli", only=[synthetic.name],
         tokens=100, rate=20.0, out=out,
     )  # fmt: skip
 
@@ -313,8 +317,7 @@ def test_the_environment_of_an_engine_defect_names_its_switch_and_an_asset_defec
     env = mutations.engine_environment(asset)
     (patch,) = json.loads(env["LONGHOUSE_QA_ASSET_PATCH"])
     assert patch == {"asset": "claude-mod/hooks/register.js", "old": asset.old, "new": asset.new}
-    server = next(m for m in MUTATIONS if m.side == "server")
-    assert mutations.engine_environment(server) == {}
+    assert all(m.side == "engine" for m in MUTATIONS)
 
 
 def test_the_qa_engine_environment_reaches_the_machine_agent_and_every_providers_launch() -> None:

@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from zerg.qa import scripted_model_profiles
+from zerg.qa.runtime_host import find_longhouse_server_binary
 from zerg.qa.scripted_model_server import Pacing
 from zerg.qa.terminal_truth_pty import _AMBIENT_KEEP  # noqa: F401 - re-exported through terminal_truth
 from zerg.qa.terminal_truth_pty import _AMBIENT_PREFIXES  # noqa: F401 - re-exported through terminal_truth
@@ -58,6 +59,9 @@ class ScratchRuntimeHost:
     def start(self) -> None:
         home = self.root / "host-home"
         home.mkdir(parents=True, exist_ok=True)
+        data_dir = self.root / "data"
+        objects_root = data_dir / "objects-v2"
+        objects_root.mkdir(parents=True, exist_ok=True)
         port = _free_port()
         environment = scripted_model_profiles.credential_free_environment(reject_ambient_credentials=False)
         environment.update(HOME=str(home), LLM_DISABLED="1", SKIP_DEMO_SEED="1", ENVIRONMENT="test:e2e")
@@ -65,13 +69,29 @@ class ScratchRuntimeHost:
         # Recall is not what a cell measures, and its embedding lane costs every host a 600 MB model, 0.9 GiB of memory
         # and four inference threads from its first session (measured 2026-11-13: host 184 MiB without, 1.1 GiB with).
         # ``--host-env LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED=0`` runs a host with it, as one shard of the gate does.
-        environment["LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED"] = "1"
+        environment.update(
+            AUTH_DISABLED="1",
+            DATA_DIR=str(data_dir),
+            LONGHOUSE_DATA_DIR=str(data_dir),
+            LONGHOUSE_OBJECTS_ROOT=str(objects_root),
+            MODELS_CONFIG_PATH=str(SERVER_ROOT.parent / "config" / "models.json"),
+            LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED="1",
+        )
         environment.update(self.extra_environment)
-        executable = Path(sys.executable).parent / "longhouse-server"
+        executable = find_longhouse_server_binary(SERVER_ROOT.parent)
         log = self.log_path.open("wb")
         self.process = subprocess.Popen(
-            [str(executable), "serve", "--port", str(port), "--db", f"sqlite:///{self.root / 'runtime-host.db'}"],
-            cwd=SERVER_ROOT,
+            [
+                str(executable),
+                "serve",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--database",
+                str(self.root / "runtime-host.db"),
+            ],
+            cwd=SERVER_ROOT.parent,
             env=environment,
             stdout=log,
             stderr=subprocess.STDOUT,

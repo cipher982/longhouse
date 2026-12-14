@@ -14,7 +14,7 @@ after each one, with what the failing live-kinds cell saw (checks, states served
 
     make terminal-truth-mutations ARGS="--engine <engine> --longhouse-cli <longhouse>"
 
-Server-side mutations shadow ``zerg`` with a patched copy for the scratch Runtime Host only. Engine mutations are runtime
+Engine mutations are runtime
 switches in one QA engine (``--features qa-fault-injection``): each defect is written into the engine's own source behind
 ``qa_fault::mutant("<switch>")``, and the check turns it on with ``LONGHOUSE_QA_MUTANT=<switch>`` for the mutated cell only.
 A defect in an embedded JS or TS asset is the same edit this table lists (``old`` -> ``new``), applied when the engine writes
@@ -60,7 +60,7 @@ SCRATCH = tt.SCRATCH_ROOT.parent / "tt-mut"
 class Mutation:
     name: str
     defect: str
-    side: str  # server | engine
+    side: str  # engine
     file: str  # repo-relative
     old: str  # must occur exactly once
     new: str
@@ -481,29 +481,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         scenario="tool",
     ),
     Mutation(
-        "opencode-host-publish",
-        "the host stops publishing OpenCode's nested live text (c510accaf)",
-        "server",
-        "server/zerg/routers/runtime.py",
-        '(event.provider or "").strip().lower() in {"pi", "omp", "opencode", "cursor"}',
-        '(event.provider or "").strip().lower() in {"pi", "omp", "cursor"}',
-        "opencode/console",
-        ("host_published",),
-    ),
-    Mutation(
-        "cursor-host-publish",
-        "the host stops publishing Cursor Console's live text, as before it streamed a preview",
-        # The gate that admits Cursor reply text to the live publish at all. Removing cursor from the provider set in
-        # _live_transcript_preview_payload tested nothing: an event that carries live_text is published by that
-        # function's generic fallback anyway, so that mutation passed every night from 2026-12-08.
-        "server",
-        "server/zerg/routers/runtime.py",
-        "    return _is_bridge_transcript_event(event)\n",
-        '    return _is_bridge_transcript_event(event) and (event.provider or "").strip().lower() != "cursor"\n',
-        "cursor/console",
-        ("host_published",),
-    ),
-    Mutation(
         "omp-session-dir-rule",
         "the launcher picks ~/.local/share/omp when XDG_DATA_HOME is unset, as before 125833163",
         "engine",
@@ -532,76 +509,6 @@ MUTATIONS: tuple[Mutation, ...] = (
         "const READER_ENABLED: bool = false;",
         "antigravity/helm",
         ("engine_posted",),
-    ),
-    Mutation(
-        "host-live-item-drop",
-        "the host stops publishing Claude Console's tool and subagent items (it allowlisted a few progress kinds and drew no other live item)",
-        "server",
-        "server/zerg/services/session_live_previews.py",
-        'if provider == "claude" and source.lower() == "claude_print" and progress_kind == "claude_print_stream":\n        return _claude_print_item_candidate(',
-        "if False:\n        return _claude_print_item_candidate(",
-        "claude/console",
-        ("host_published",),
-        scenario="tool",
-    ),
-    Mutation(
-        "host-thinking-drop",
-        "the host stops publishing Codex Console reasoning (no candidate for the app-server's item/reasoning deltas)",
-        "server",
-        "server/zerg/services/session_live_previews.py",
-        'if provider == "codex" and source.lower() == "codex_app_server" and progress_kind == "codex_app_server_jsonrpc":\n        return _codex_reasoning_candidate(',
-        "if False:\n        return _codex_reasoning_candidate(",
-        "codex/console",
-        ("host_published",),
-        scenario="thinking",
-    ),
-    Mutation(
-        "heartbeat-state-change-not-announced",
-        "a heartbeat that changes a session's served state wakes nobody again: the page keeps the label it read at the "
-        "runtime event (Antigravity Helm said Thinking through a tool run and after the turn had ended)",
-        "server",
-        "server/zerg/routers/heartbeat.py",
-        "        _publish_state_changes(result, commit_seq=commit_seq, exact_replay=exact_replay)\n",
-        "        pass\n",
-        "antigravity/helm",
-        ("state_shown",),
-        scenario="tool",
-        warm=True,
-    ),
-    Mutation(
-        "host-call-ordered-against-reply",
-        "the host keeps one preview per session in each post again, the one with the highest seq: behind 150 ms of network, "
-        "Antigravity's tool start shares a post with newer reply text and is not shown until the tool has finished",
-        "server",
-        "server/zerg/routers/runtime.py",
-        '        key = (sid, preview_lane(candidate) if candidate is not None else "")\n'
-        "        existing = latest_by_lane.get(key)\n"
-        "        if (\n"
-        "            existing is not None\n"
-        '            and key[1] in {"reply", "thinking"}\n'
-        '            and not continues_text(str(existing[1].get("text") or ""), str(preview.get("text") or ""))\n'
-        "        ):\n"
-        "            # The lane moved on to its next block within this batch: the block\n"
-        "            # it ends is published too, or its last words never reach a client.\n"
-        '            latest_by_lane[(sid, f"{key[1]}#{len(latest_by_lane)}")] = existing\n'
-        "            existing = None\n"
-        "        if existing is not None:\n"
-        "            if candidate is not None and existing[2] is not None:\n"
-        "                if not candidate_supersedes(candidate, existing[2]):\n"
-        "                    continue\n"
-        "            elif _preview_seq(preview) < _preview_seq(existing[1]):\n"
-        "                continue\n",
-        '        key = (sid, "")\n'
-        "        existing = latest_by_lane.get(key)\n"
-        "        if existing is not None:\n"
-        "            if _preview_seq(preview) < _preview_seq(existing[1]):\n"
-        "                continue\n",
-        "antigravity/helm",
-        ("host_published", "stream_delivered"),
-        scenario="tool",
-        warm=True,
-        text_before_tool=True,
-        engine_delay_ms=150,
     ),
     Mutation(
         "console-steer-dropped",
@@ -693,18 +600,6 @@ def engine_environment(mutation: Mutation) -> dict[str, str]:
         mutated_text(mutation, (REPO_ROOT / mutation.file).read_text())  # refuses unless the edit lands in exactly one place
         environment["LONGHOUSE_QA_ASSET_PATCH"] = json.dumps([{"asset": mutation.asset, "old": mutation.old, "new": mutation.new}])
     return environment
-
-
-def prepare_server_copy(mutation: Mutation, copy: Path) -> Path:
-    """A patched copy of the server package for one server-side mutation; returns the PYTHONPATH entry for the scratch host."""
-
-    shutil.rmtree(copy, ignore_errors=True)
-    # The host finds config/ relative to the package, so the copy keeps the repository's layout.
-    shutil.copytree(tt.SERVER_ROOT / "zerg", copy / "server" / "zerg", ignore=shutil.ignore_patterns("__pycache__"))
-    shutil.copytree(REPO_ROOT / "config", copy / "config")
-    target_file = copy / "server" / "zerg" / Path(mutation.file).relative_to("server/zerg")
-    target_file.write_text(mutated_text(mutation, target_file.read_text()))
-    return copy / "server"
 
 
 def judge_unmutated(mutation: Mutation, verdict: tuple[str, str | None, str]) -> tuple[str, str | None, str, str | None]:
@@ -875,18 +770,11 @@ def run_mutations(args: argparse.Namespace) -> int:
                 record(row)
                 continue
             started = time.monotonic()
-            if m.side == "server":
-                shadow = {"PYTHONPATH": str(prepare_server_copy(m, SCRATCH / f"server-{m.name}"))}
-                if m.scenario:
-                    mutated_kinds = scenario_cell(spec, base_engine, base_cli, host_environment=shadow, **m.run_options)
-                else:
-                    mutated = cell(spec, base_engine, base_cli, host_environment=shadow)
+            switched = engine_environment(m)
+            if m.scenario:
+                mutated_kinds = scenario_cell(spec, fault_engine, fault_cli, engine_environment=switched, **m.run_options)
             else:
-                switched = engine_environment(m)
-                if m.scenario:
-                    mutated_kinds = scenario_cell(spec, fault_engine, fault_cli, engine_environment=switched, **m.run_options)
-                else:
-                    mutated = cell(spec, fault_engine, fault_cli, engine_environment=switched)
+                mutated = cell(spec, fault_engine, fault_cli, engine_environment=switched)
             outcome, stage, reason = mutated_kinds if m.scenario else _verdict([mutated])
             row.update(observed_outcome=outcome, observed_stage=stage, reason=reason, seconds=round(time.monotonic() - started))
             row["ok"] = outcome == "fail" and stage in m.stages

@@ -3043,17 +3043,6 @@
       ]
     },
     {
-      "path": "server/zerg/qa/terminal_truth_mutations.py",
-      "providers": [
-        "claude",
-        "codex",
-        "cursor",
-        "omp",
-        "opencode",
-        "pi"
-      ]
-    },
-    {
       "path": "server/zerg/qa/terminal_truth_parallel.py",
       "providers": [
         "antigravity",

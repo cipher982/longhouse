@@ -24,6 +24,7 @@ from zerg.qa.conversation_reset import observation_exit_code
 from zerg.qa.conversation_reset import tail_sequence
 from zerg.qa.managed_claude_live import strip_terminal_controls
 from zerg.qa.pty_session import ProviderPtySession
+from zerg.qa.runtime_host import find_longhouse_server_binary
 
 _SESSION_ID = re.compile(r"Session ID:\s*([0-9a-fA-F-]{36})")
 
@@ -84,9 +85,13 @@ def _assistant_marker_path(marker: str, *, started_at: float) -> Path | None:
 
 
 def _tail(session_id: str) -> dict[str, Any] | None:
+    try:
+        server_bin = str(find_longhouse_server_binary())
+    except RuntimeError:
+        return None
     result = subprocess.run(
         [
-            "longhouse-server",
+            server_bin,
             "tail",
             session_id,
             "--limit",

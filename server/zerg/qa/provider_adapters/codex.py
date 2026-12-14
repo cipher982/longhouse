@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shlex
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from typing import Mapping
 
@@ -26,6 +26,27 @@ from zerg.qa.universal_agent_harness import UniversalProviderAdapter
 from zerg.qa.universal_agent_harness import _clean_optional_str
 from zerg.qa.universal_agent_harness import _uniform_operation_evidence
 from zerg.qa.universal_agent_harness import register_adapter
+
+
+def _build_codex_managed_local_attach_command(session_id: str) -> str:
+    """Build the native Codex managed-local attach command contract."""
+
+    path_export = (
+        'export PATH="$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/opt/homebrew/sbin:'
+        '/usr/local/bin:/usr/local/sbin:/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin:$PATH"'
+    )
+    prelude = (
+        f"{path_export}; "
+        "if ! command -v longhouse-engine >/dev/null 2>&1 || ! command -v codex >/dev/null 2>&1; then "
+        "source ~/.zshrc >/dev/null 2>&1 || true; fi"
+    )
+    inner_parts = [
+        prelude,
+        'engine="$(command -v longhouse-engine || true)"',
+        '[ -n "$engine" ] || { echo "longhouse-engine is not available" >&2; exit 12; }',
+        f'exec "$engine" codex-bridge attach --session-id {shlex.quote(session_id)}',
+    ]
+    return f"zsh -lc {shlex.quote('; '.join(inner_parts))}"
 
 
 def _first_codex_thread_id(artifact: Mapping[str, Any]) -> str | None:
@@ -1016,15 +1037,8 @@ class CodexOpenAIHarnessAdapter(UniversalProviderAdapter):
         canary_evidence_root: Path,
         source_artifact_kind: object,
     ) -> dict[str, Any]:
-        from zerg.provider_contract.session_execution_home import ManagedSessionTransport
-        from zerg.services.managed_local_transport import build_managed_local_attach_command
-
         longhouse_session_id = "33333333-3333-4333-8333-333333333333"
-        session = SimpleNamespace(
-            id=longhouse_session_id,
-            managed_transport=ManagedSessionTransport.CODEX_APP_SERVER.value,
-        )
-        command = build_managed_local_attach_command(session=session)
+        command = _build_codex_managed_local_attach_command(longhouse_session_id)
         assertions = {
             "command_built": command is not None,
             "uses_engine_bridge_attach": "codex-bridge attach" in str(command or ""),
@@ -1052,7 +1066,7 @@ class CodexOpenAIHarnessAdapter(UniversalProviderAdapter):
                 "level": "hermetic",
                 "canary": "codex_managed_local_attach_command_shape",
                 "failure_code": None if passed else "codex_reattach_command_shape_failed",
-                "source": "zerg.services.managed_local_transport.build_managed_local_attach_command",
+                "source": "codex_managed_local_attach_command_contract",
             },
             "live_reattach_canary": {
                 "status": STATUS_BLOCKED,
