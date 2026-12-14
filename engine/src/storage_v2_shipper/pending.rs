@@ -12,7 +12,11 @@ pub(super) fn persist_prepared(
     crate::launch_label::attach(&mut prepared.envelope);
     qa_fault_redact_ingest_marker(&mut prepared);
     let candidate = pending_candidate(source_path, &prepared)?;
-    let persisted = pending_source_envelope::persist_or_load(conn, &candidate)?;
+    let persisted = if prepared.media_objects.is_empty() && !candidate.has_more {
+        pending_source_envelope::persist_text_tail(conn, &candidate)?
+    } else {
+        pending_source_envelope::persist_or_load(conn, &candidate)?
+    };
     pending_to_prepared(persisted)
 }
 

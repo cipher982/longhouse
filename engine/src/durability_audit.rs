@@ -350,7 +350,7 @@ fn digest_prefix(path: &Path, limit: u64) -> Result<(u64, String, u64)> {
     Ok((records, format!("{:x}", hasher.finalize()), offset))
 }
 
-/// Re-read every payload file this epoch still references and re-hash it from
+/// Re-read every frozen payload this epoch still references and re-hash it from
 /// its own bytes. A missing file or a hash that does not match what the row
 /// recorded is the alarm; the row's recorded hash is the claim.
 fn audit_payloads(
@@ -361,7 +361,8 @@ fn audit_payloads(
 ) {
     let rows = conn
         .prepare(
-            "SELECT request_body_path, request_body_sha256, media_objects_path, media_objects_sha256
+            "SELECT request_body_path, request_body_sha256, media_objects_path, media_objects_sha256,
+                    request_body_zstd, media_objects_zstd
              FROM pending_source_envelope WHERE source_epoch = ?1",
         )
         .and_then(|mut stmt| {
@@ -371,6 +372,8 @@ fn audit_payloads(
                     row.get::<_, Option<String>>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, Vec<u8>>(5)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()
@@ -382,12 +385,23 @@ fn audit_payloads(
         );
         return;
     };
-    for (body_path, body_sha, media_path, media_sha) in rows {
-        for (label, relative, expected) in [
-            ("request_body", body_path, body_sha),
-            ("media_objects", media_path, media_sha),
+    for (body_path, body_sha, media_path, media_sha, body, media) in rows {
+        for (label, relative, expected, bytes) in [
+            ("request_body", body_path, body_sha, body),
+            ("media_objects", media_path, media_sha, media),
         ] {
-            let (Some(relative), Some(expected)) = (relative, expected) else {
+            let Some(expected) = expected else {
+                continue;
+            };
+            let Some(relative) = relative else {
+                if payload_store::hash_bytes(&bytes) == expected {
+                    audit.payload_bytes += bytes.len() as u64;
+                } else {
+                    audit.alarm(
+                        "payload_unverifiable",
+                        format!("{label} inline hash mismatch"),
+                    );
+                }
                 continue;
             };
             match payload_store::read(payload_root, &relative, &expected) {
@@ -509,6 +523,35 @@ mod tests {
             .alarms
             .iter()
             .any(|alarm| alarm.starts_with("local_cursor_ahead_of_host")));
+    }
+
+    #[test]
+    fn inline_payloads_are_counted_and_checked_without_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let conn = open_db(Some(&db)).unwrap();
+        let source = dir.path().join("session.jsonl");
+        std::fs::write(&source, b"one\n").unwrap();
+        seed_epoch(&conn, "epoch-1", &source, 4, 4);
+        conn.execute(
+            "UPDATE pending_source_envelope SET request_body_zstd = ?1, request_body_sha256 = ?2",
+            rusqlite::params![b"body".as_slice(), payload_store::hash_bytes(b"body")],
+        )
+        .unwrap();
+        let receipts = HashMap::from([("epoch-1".to_string(), 4)]);
+        let report = audit(&db, &receipts, None, None).unwrap();
+        assert_eq!(report.epochs[0].payload_files, 0);
+        assert_eq!(report.epochs[0].payload_bytes, 4);
+        conn.execute(
+            "UPDATE pending_source_envelope SET request_body_zstd = X'01'",
+            [],
+        )
+        .unwrap();
+        let report = audit(&db, &receipts, None, None).unwrap();
+        assert!(report.epochs[0]
+            .alarms
+            .iter()
+            .any(|alarm| alarm.starts_with("payload_unverifiable")));
     }
 
     #[test]

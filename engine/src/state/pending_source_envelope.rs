@@ -10,6 +10,12 @@ use serde::Serialize;
 use std::path::Path;
 use uuid::Uuid;
 
+// Keep a small text update in the same WAL commit as its retry cursor.
+// Bound both one row and the entire working set to avoid turning the
+// shipper database back into a large payload store during an outage.
+const MAX_INLINE_ENVELOPE_BYTES: u64 = 2048;
+const MAX_INLINE_OUTBOX_BYTES: u64 = 256 * 1024;
+
 const MAX_PENDING_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Identify a superseded request body without storing it.
@@ -24,10 +30,7 @@ const MAX_PENDING_OUTBOX_BYTES: u64 = 1024 * 1024 * 1024;
 /// prove which body was replaced by which. It does not let you reconstruct
 /// them, which nothing asks to do.
 pub(crate) fn body_digest(body: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(body);
-    format!("{:x}", hasher.finalize())
+    crate::state::payload_store::hash_bytes(body)
 }
 
 fn pending_outbox_has_capacity(current_bytes: u64, candidate_bytes: u64, byte_limit: u64) -> bool {
@@ -43,6 +46,25 @@ fn retained_envelope_bytes(conn: &Connection) -> Result<u64> {
         |row| row.get(0),
     )?;
     u64::try_from(bytes).context("pending outbox size is negative")
+}
+
+// A large file-backed upload must not push unrelated tiny tails onto disk.
+// Usually even the entire queue fits, so only scan again during a backlog.
+fn inline_capacity(conn: &Connection, total: u64, incoming: u64) -> Result<bool> {
+    if pending_outbox_has_capacity(total, incoming, MAX_INLINE_OUTBOX_BYTES) {
+        return Ok(true);
+    }
+    let inline: u64 = conn.query_row(
+        "SELECT COALESCE(SUM(length(request_body_zstd) + length(media_objects_zstd)), 0)
+         FROM pending_source_envelope",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(pending_outbox_has_capacity(
+        inline,
+        incoming,
+        MAX_INLINE_OUTBOX_BYTES,
+    ))
 }
 
 /// Serialize timestamps used in SQLite ordering with a fixed-width fraction.
@@ -248,8 +270,8 @@ pub struct PendingSourceEnvelope {
     pub request_body_zstd: Vec<u8>,
     pub media_objects_zstd: Vec<u8>,
     /// Where the media payload is sealed, when it is file-backed. `None` means
-    /// the bytes in `media_objects_zstd` are the stored copy (a row written
-    /// before payloads moved out of the database).
+    /// the bytes in `media_objects_zstd` are the stored copy. New inline
+    /// rows also carry a digest, just like file-backed rows.
     pub media_objects_path: Option<String>,
     pub media_objects_sha256: Option<String>,
     /// Same, for the frozen request body.
@@ -505,6 +527,23 @@ fn persist_or_load_with_limit(
     candidate: &PendingSourceEnvelope,
     byte_limit: u64,
 ) -> Result<PendingSourceEnvelope> {
+    persist(conn, candidate, byte_limit, false)
+}
+
+pub(crate) fn persist_text_tail(
+    conn: &mut Connection,
+    candidate: &PendingSourceEnvelope,
+) -> Result<PendingSourceEnvelope> {
+    let inline = candidate_payload_bytes(candidate)? <= MAX_INLINE_ENVELOPE_BYTES;
+    persist(conn, candidate, MAX_PENDING_OUTBOX_BYTES, inline)
+}
+
+fn persist(
+    conn: &mut Connection,
+    candidate: &PendingSourceEnvelope,
+    byte_limit: u64,
+    inline: bool,
+) -> Result<PendingSourceEnvelope> {
     // Write and fsync both payload files before taking SQLite's writer lock.
     // Sealing used to happen inside the IMMEDIATE transaction below, so every
     // prepared envelope held the one writer lock across two file writes, two
@@ -514,7 +553,8 @@ fn persist_or_load_with_limit(
     // is locked". The plain reads here only decide whether sealing is worth
     // doing; the transaction re-checks everything under the lock.
     let root = crate::state::payload_store::root_for_connection(conn)?;
-    let presealed = if !exists_for_epoch(conn, candidate.source_epoch)?
+    let presealed = if !inline
+        && !exists_for_epoch(conn, candidate.source_epoch)?
         && pending_outbox_has_capacity(
             retained_envelope_bytes(conn)?,
             candidate_payload_bytes(candidate)?,
@@ -558,18 +598,29 @@ fn persist_or_load_with_limit(
     if !pending_outbox_has_capacity(current_bytes, candidate_bytes, byte_limit) {
         bail!("storage-v2 pending outbox byte limit exceeded ({byte_limit} bytes)");
     }
-    // Seal both payloads outside the row: an orphan left by a failed insert is
-    // swept, while a row without its payload would be an unshippable intent.
-    // Normally they were sealed before the lock and this only confirms the
-    // files are still there.
-    let (request_presealed, media_presealed) = match presealed {
-        Some((request, media)) => (request, media),
-        None => (None, None),
+    if inline && !inline_capacity(&tx, current_bytes, candidate_bytes)? {
+        // Release the writer before sealing any files. The file path checks
+        // for an existing row again, including a concurrent winner.
+        tx.rollback()?;
+        return persist_or_load_with_limit(conn, candidate, byte_limit);
+    }
+    let (request_presealed, media_presealed) = presealed.unwrap_or_default();
+    let columns = |bytes: &[u8], sealed| {
+        if inline {
+            Ok((
+                bytes.to_vec(),
+                None,
+                Some(body_digest(bytes)),
+                bytes.len() as i64,
+            ))
+        } else {
+            keep_sealed_for_row(&root, bytes, sealed)
+        }
     };
     let (request_blob, request_path, request_sha256, request_len) =
-        keep_sealed_for_row(&root, &candidate.request_body_zstd, request_presealed)?;
+        columns(&candidate.request_body_zstd, request_presealed)?;
     let (media_blob, media_path, media_sha256, media_len) =
-        keep_sealed_for_row(&root, &candidate.media_objects_zstd, media_presealed)?;
+        columns(&candidate.media_objects_zstd, media_presealed)?;
     tx.execute(
         "INSERT INTO pending_source_envelope (
             source_epoch, source_path, range_start, range_end, envelope_id,
@@ -2534,17 +2585,28 @@ fn hydrate_media_from(
     envelope: PendingSourceEnvelope,
 ) -> Result<PendingSourceEnvelope> {
     let mut hydrated = envelope;
-    if let (Some(path), Some(sha256)) = (
-        hydrated.media_objects_path.clone(),
-        hydrated.media_objects_sha256.clone(),
-    ) {
-        hydrated.media_objects_zstd = crate::state::payload_store::read(root, &path, &sha256)?;
-    }
-    if let (Some(path), Some(sha256)) = (
-        hydrated.request_body_path.clone(),
-        hydrated.request_body_sha256.clone(),
-    ) {
-        hydrated.request_body_zstd = crate::state::payload_store::read(root, &path, &sha256)?;
+    for (path, digest, bytes) in [
+        (
+            &hydrated.media_objects_path,
+            &hydrated.media_objects_sha256,
+            &mut hydrated.media_objects_zstd,
+        ),
+        (
+            &hydrated.request_body_path,
+            &hydrated.request_body_sha256,
+            &mut hydrated.request_body_zstd,
+        ),
+    ] {
+        if let Some(expected) = digest {
+            if let Some(path) = path {
+                *bytes = crate::state::payload_store::read(root, path, expected)?;
+            } else {
+                anyhow::ensure!(
+                    body_digest(bytes) == *expected,
+                    "inline frozen payload does not match its recorded hash"
+                );
+            }
+        }
     }
     // The reference is storage, not identity: a loaded envelope must compare
     // equal to the candidate that produced it, and every consumer works from the
@@ -3478,6 +3540,76 @@ mod tests {
         ] {
             assert_eq!(super::BlockKind::parse(value).as_str(), value);
         }
+    }
+
+    #[test]
+    fn tiny_tail_is_atomic_with_its_row_and_verified_on_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("state.db");
+        let epoch = Uuid::new_v4();
+        let original = candidate(epoch, "/tmp/tail.jsonl");
+        {
+            let mut conn = open_db(Some(&db)).unwrap();
+            register_epoch(&conn, epoch, "codex");
+            assert_eq!(
+                super::persist_text_tail(&mut conn, &original).unwrap(),
+                original
+            );
+            assert_eq!(retained_envelope_bytes(&conn).unwrap(), 2);
+            let inline: bool = conn
+                .query_row(
+                    "SELECT request_body_path IS NULL AND media_objects_path IS NULL
+                    AND length(request_body_zstd) = 1 AND length(media_objects_zstd) = 1
+                 FROM pending_source_envelope",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(inline);
+        }
+        let mut conn = open_db(Some(&db)).unwrap();
+        super::reconcile_frozen_payloads(&conn).unwrap();
+        let mut changed = original.clone();
+        changed.request_body_zstd = vec![9];
+        assert_eq!(
+            super::persist_text_tail(&mut conn, &changed).unwrap(),
+            original
+        );
+        conn.execute(
+            "UPDATE pending_source_envelope SET request_body_zstd = X'00'",
+            [],
+        )
+        .unwrap();
+        assert!(super::load_for_epoch(&conn, epoch)
+            .unwrap_err()
+            .to_string()
+            .contains("recorded hash"));
+    }
+
+    #[test]
+    fn text_tails_spill_to_files_for_large_bodies_or_a_full_working_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = open_db(Some(&dir.path().join("state.db"))).unwrap();
+        let mut persist_size = |size: u64| {
+            let epoch = Uuid::new_v4();
+            register_epoch(&conn, epoch, "codex");
+            let mut row = candidate(epoch, "/tmp/tail.jsonl");
+            // The fixture already has a one-byte media field.
+            row.request_body_zstd = vec![3; size as usize - 1];
+            assert_eq!(super::persist_text_tail(&mut conn, &row).unwrap(), row);
+            conn.query_row(
+                "SELECT request_body_path IS NULL AND media_objects_path IS NULL
+                 FROM pending_source_envelope WHERE source_epoch = ?1",
+                [epoch.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        };
+        assert!(!persist_size(super::MAX_INLINE_OUTBOX_BYTES + 1));
+        for _ in 0..super::MAX_INLINE_OUTBOX_BYTES / super::MAX_INLINE_ENVELOPE_BYTES {
+            assert!(persist_size(super::MAX_INLINE_ENVELOPE_BYTES));
+        }
+        assert!(!persist_size(2));
     }
 
     #[test]

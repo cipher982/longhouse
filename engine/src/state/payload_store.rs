@@ -1,4 +1,4 @@
-//! Frozen payload bytes, stored as files and referenced by row.
+//! File storage for frozen payloads that exceed the bounded inline outbox.
 //!
 //! A storage-v2 write intent has to be immutable before it crosses the network:
 //! the July 2026 incident showed that persisting only range metadata loses the
@@ -9,8 +9,9 @@
 //! identity bind lost the write lock, and why reclaiming it needed a 25-minute
 //! VACUUM that a restarting daemon never got around to running.
 //!
-//! So: bytes to files, metadata to rows, exactly one authoritative
-//! representation per unacknowledged range. A payload is sealed under its
+//! Small text tails can share the SQLite commit with their metadata. Larger
+//! payloads live here, with one authoritative representation per range.
+//! A file is sealed under its
 //! content hash, so a re-seal of the same bytes is the same file; a read
 //! verifies that hash, so a truncated or replaced file is a typed error rather
 //! than a silent empty ship; and a payload is only removed after the row that
