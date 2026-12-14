@@ -365,6 +365,7 @@ def _prove_resume(api: RuntimeApi, plan: CellPlan, last_marker: str, diagnostics
     step = plan.turns[0]
     deadline = time.monotonic() + (95 if plan.spec.provider == "codex" else 45)
     sent = False
+    events = ""
     while time.monotonic() < deadline:
         status, body = api.get(f"/api/timeline/sessions/{sid}/workspace", browser=True)
         if status != 200:
