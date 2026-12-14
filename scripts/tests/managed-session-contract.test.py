@@ -37,23 +37,6 @@ crate::managed_launch_lifecycle::register_managed_launch();
 crate::managed_launch_lifecycle::ManagedLaunchTransaction::new();
 """,
     )
-    _write(
-        root / "server/zerg/services/managed_session_contracts.py",
-        """
-def capture_provider_version(provider_binary_path, *, timeout_seconds: float = 1.0):
-    return None
-
-def remove_managed_session_contract(*, provider, session_id, base_dir=None):
-    return None
-""",
-    )
-    _write(
-        root / "server/zerg/services/local_health/__init__.py",
-        """
-managed_session_ids = {session["session_id"] for session in managed_sessions}
-collect_managed_session_contract_diagnostics(base_dir=longhouse_home, session_ids=managed_session_ids)
-""",
-    )
 
 
 def _run_check(root: Path) -> subprocess.CompletedProcess[str]:

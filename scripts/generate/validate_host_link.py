@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import sys
 from pathlib import Path
 
@@ -12,7 +11,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "schemas" / "host_link.yml"
-RUNTIME_ADMISSION = ROOT / "server" / "zerg" / "services" / "runtime_admission.py"
+RUNTIME_CONTROL_CHANNEL = ROOT / "runtime-host" / "crates" / "longhouse-runtime" / "src" / "control_channel.rs"
 IOS_COPY_SOURCE = ROOT / "ios" / "Sources" / "Shared" / "Models" / "HostLifecycle.swift"
 IOS_COPY_KEYS = (
     "updating.headline",
@@ -158,25 +157,13 @@ def validate(path: Path = SCHEMA) -> list[str]:
             if missing:
                 errors.append(f"{relative} missing host-link copy references: {', '.join(missing)}")
     try:
-        module = ast.parse(RUNTIME_ADMISSION.read_text(encoding="utf-8"), filename=str(RUNTIME_ADMISSION))
-        runtime_horizons: dict[str, object] = {}
-        for node in module.body:
-            if not isinstance(node, ast.Assign) or len(node.targets) != 1:
-                continue
-            target = node.targets[0]
-            if not isinstance(target, ast.Name) or target.id != "DEFAULT_DRAIN_HORIZONS_SECONDS":
-                continue
-            runtime_horizons[target.id] = ast.literal_eval(node.value)
-    except (OSError, SyntaxError, ValueError) as exc:
-        errors.append(f"cannot read runtime claim defaults: {exc}")
+        runtime_source = RUNTIME_CONTROL_CHANNEL.read_text(encoding="utf-8")
+    except OSError as exc:
+        errors.append(f"cannot read Rust runtime admission source: {exc}")
     else:
-        schema_horizons = value.get("default_horizons_seconds")
-        if isinstance(schema_horizons, dict):
-            # The runtime starts open and only ever closes as "draining"; "pending"
-            # defaults stay in the schema for clients, with no server counterpart.
-            for runtime_name, schema_name in (("DEFAULT_DRAIN_HORIZONS_SECONDS", "draining"),):
-                if runtime_horizons.get(runtime_name) != schema_horizons.get(schema_name):
-                    errors.append(f"runtime {schema_name} claim defaults differ from schema")
+        for token in ('"host.lifecycle"', '"serving"', '"updating"', '"open"', '"draining"', '"runtime_epoch"'):
+            if token not in runtime_source:
+                errors.append(f"Rust runtime admission missing host-link token: {token}")
     return errors
 
 

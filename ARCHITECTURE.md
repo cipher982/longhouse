@@ -8,7 +8,7 @@ product thesis and invariants are in [`VISION.md`](VISION.md).
 | Component | What it is | Runs on |
 |---|---|---|
 | Machine Agent | Rust engine (`longhouse-engine`). Drains the hook output provider CLIs write, ships session events to the Runtime Host with durable retry, sends heartbeats | each machine where you work |
-| Runtime Host | `longhouse-server serve`: FastAPI API, bundled web UI, SQLite state | an always-on box (VPS, homelab, Mac mini), or hosted |
+| Runtime Host | Pure-Rust `longhouse-server serve` (`runtime-host/`): Axum HTTP/WebSocket API, in-process `catalogd` and `searchd`, `NormalizerPool`, `HostEmbedder`, bundled web UI, SQLite state | an always-on box (VPS, homelab, Mac mini), or hosted |
 
 On a laptop both run together as a trial, and stop when the laptop sleeps.
 Durability comes from where you put the Runtime Host.
@@ -162,12 +162,13 @@ which paths are generated and where one concept lives across server, web and iOS
 
 | Path | What |
 | --- | --- |
-| `server/` | Python Runtime Host: FastAPI API, `longhouse-server` CLI, SQLite state, QA producers |
+| `runtime-host/` | Pure-Rust Runtime Host (`longhouse-server`): `HostContext` / `TenantContext` (`runtime-host/crates/longhouse-runtime/src/context.rs`), CLI (`runtime-host/crates/longhouse-runtime/src/cli.rs`), in-process `catalogd` (`runtime-host/crates/longhouse-catalogd/src/lib.rs`) and `searchd` (`runtime-host/crates/longhouse-searchd/src/lib.rs`), `NormalizerPool` (`runtime-host/crates/longhouse-runtime/src/normalizer_pool.rs`), `HostEmbedder` (`runtime-host/crates/longhouse-runtime/src/embedder.rs`), and shared state contract (`runtime-host/crates/longhouse-core/src/state_contract.rs`) |
+| `server/` | Python QA producers (`server/zerg/qa/`), provider contract modules (`server/zerg/provider_contract/`), contract JSON/generated copies, and integration test harness (`server/tests_lite/`) |
 | `web/` | React/TypeScript UI bundled into the Runtime Host, plus the iOS transcript document source |
 | `engine/` | Rust Machine Agent (`longhouse-engine`) and the native `longhouse` CLI (`engine/src/longhouse.rs`) |
 | `ios/` | SwiftUI iOS app, widget and Live Activity (read/steer client) |
 | `desktop/` | macOS Desktop App menu bar (Swift package `desktop/LonghouseMenuBarHarness/`) |
-| `schemas/` | Source-of-truth contracts: `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, WS protocol, transcript shapes |
+| `schemas/` | Source-of-truth contracts: `schemas/openapi.json`, `schemas/routes.json`, `schemas/managed_providers.yml`, `schemas/session_state_contract.yml`, WS protocol, transcript shapes |
 | `config/` | Checked-in config: `config/models.json`, `config/tool-tiers.json`, `config/provider-brands.json`, fixtures |
 | `tests/fixtures/` | Cross-client fixtures that server, web and iOS tests all read |
 | `e2e/` | Playwright end-to-end suites and probes |
@@ -186,7 +187,7 @@ Never edit these by hand. `make validate` fails when one is stale.
 
 | Output | Source | Written by |
 | --- | --- | --- |
-| `web/src/generated/openapi-types.ts`, `ios/Sources/Shared/Generated/SessionAPI.generated.swift` | server routes and models | `make generate-sdk` (`server/scripts/export_openapi.py`, `scripts/generate/ios_api_models.py`) |
+| `web/src/generated/openapi-types.ts`, `ios/Sources/Shared/Generated/SessionAPI.generated.swift` | `schemas/openapi.json` | `make generate-sdk` (`scripts/generate/ios_api_models.py`) |
 | `web/src/generated/ws-messages.ts`, `server/zerg/generated/ws_messages.py` | `schemas/ws-protocol-asyncapi.yml` | `make regen-ws` (`scripts/generate/generate-ws-types-modern.py`) |
 | `web/src/generated/provider-brands.ts`, `server/zerg/generated/provider_brands.py`, `ios/Sources/Shared/Generated/ProviderBrands.generated.swift`, `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/ProviderBrands.generated.swift` | `config/provider-brands.json`, `schemas/managed_providers.yml` (managed provider ids) | `make generate-provider-brands` (`scripts/generate/provider_brands.py`) |
 | `web/src/generated/provider-capabilities.ts` | `schemas/managed_providers.yml` | `make generate-provider-capabilities` (`scripts/generate/provider_capabilities_ts.py`) |
@@ -201,22 +202,24 @@ Never edit these by hand. `make validate` fails when one is stale.
 
 `scripts/generate/generate_session_state_contract.py` generates nothing; it
 checks that the session-state contract version is the same in the schema, the
-Python projector, OpenAPI and both clients.
+Rust projector (`runtime-host/crates/longhouse-core/src/state_contract.rs` and
+`runtime-host/crates/longhouse-core/src/state_projector.rs`), OpenAPI, and both
+clients.
 
 ### Where to look for X
 
 | Topic | Server | Web | iOS |
 | --- | --- | --- | --- |
-| Status wording ("Thinking", "Running a command", "Waiting on 2 subagents · 1 command") | `_primary` in `server/zerg/services/session_state_contract.py` authors it from the canonical tool `status` phrases in `config/tool-tiers.json` (`tool_status_phrase`); `server/zerg/services/session_state_facts_projector.py` serves it | `web/src/shared/session/sessionStatus.ts` (freshness gate, served label) | `ios/Sources/Shared/Models/TimelineSignal.swift`, `ios/Sources/Shared/Models/SessionRuntimeCopy.swift`, `ios/Sources/LonghouseApp/Session/Runtime/SessionRuntimeDock.swift`, `ios/Sources/Shared/LiveActivity/` |
-| Transcript rendering | `server/zerg/services/transcript_content.py`, `server/zerg/services/tool_presentation.py` | `web/src/features/session/TimelinePane.tsx` over `web/src/shared/session/model/timelineModel.ts` | `ios/Sources/LonghouseApp/Session/Transcript/WebTranscriptView.swift` sends served events (payload in `WebTranscriptPayloadBuilder.swift`, bridge and scroll in `WebTranscriptCoordinator.swift`) to the document from `web/src/embeds/ios-transcript/`, which groups them with `web/src/shared/session/model/presentTranscript.ts` |
-| Session titles | `server/zerg/services/title_generator.py`, `server/zerg/provider_contract/session_title.py`, `server/zerg/services/storage_session_titles.py`; engine `engine/src/state/session_title.rs` | `web/src/shared/session/sessionLabels.ts` | `ios/Sources/Shared/Models/SessionSummary.swift` (`driftTitle`), `ios/Sources/Shared/Models/SessionDetail.swift` (`displayTitle`) |
-| Model/context line ("opus 5 · high · 501k ctx") | `usage_label` in `server/zerg/services/session_provider_facts.py` authors `usage_latest.label` from the newest `step.usage` fact; clients render it verbatim | header identity line in `web/src/features/session/SessionDetailPage.tsx`; `ReadoutRail.tsx` draws the fill bar only when a window is reported | `SessionUsageChip` in `ios/Sources/LonghouseApp/Session/SessionView.swift` |
-| Timeline stream | `server/zerg/services/timeline_session_stream.py`, `server/zerg/routers/timeline.py` | `web/src/features/timeline/useTimelineSessionStream.ts` | `ios/Sources/Shared/Streams/TimelineSessionsStream.swift` |
-| Launch | `server/zerg/services/session_launch_lifecycle.py`, `server/zerg/services/managed_local_launcher.py`; engine `engine/src/managed_launch_lifecycle.rs` | `web/src/features/launch/` | `ios/Sources/LonghouseApp/Launch/` |
+| Status wording ("Thinking", "Running a command", "Waiting on 2 subagents · 1 command") | `runtime-host/crates/longhouse-core/src/state_contract.rs` and `runtime-host/crates/longhouse-core/src/state_projector.rs` author it from the canonical tool `status` phrases in `config/tool-tiers.json` | `web/src/shared/session/sessionStatus.ts` (freshness gate, served label) | `ios/Sources/Shared/Models/TimelineSignal.swift`, `ios/Sources/Shared/Models/SessionRuntimeCopy.swift`, `ios/Sources/LonghouseApp/Session/Runtime/SessionRuntimeDock.swift`, `ios/Sources/Shared/LiveActivity/` |
+| Transcript rendering | `runtime-host/crates/longhouse-runtime/src/transcript_render.rs` | `web/src/features/session/TimelinePane.tsx` over `web/src/shared/session/model/timelineModel.ts` | `ios/Sources/LonghouseApp/Session/Transcript/WebTranscriptView.swift` sends served events (payload in `WebTranscriptPayloadBuilder.swift`, bridge and scroll in `WebTranscriptCoordinator.swift`) to the document from `web/src/embeds/ios-transcript/`, which groups them with `web/src/shared/session/model/presentTranscript.ts` |
+| Session titles | `runtime-host/crates/longhouse-runtime/src/routes_workspace.rs`, `server/zerg/provider_contract/session_title.py`; engine `engine/src/state/session_title.rs` | `web/src/shared/session/sessionLabels.ts` | `ios/Sources/Shared/Models/SessionSummary.swift` (`driftTitle`), `ios/Sources/Shared/Models/SessionDetail.swift` (`displayTitle`) |
+| Model/context line ("opus 5 · high · 501k ctx") | `runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs` and `runtime-host/crates/longhouse-runtime/src/transcript_render.rs` author `usage_latest.label` from the newest `step.usage` fact; clients render it verbatim | header identity line in `web/src/features/session/SessionDetailPage.tsx`; `ReadoutRail.tsx` draws the fill bar only when a window is reported | `SessionUsageChip` in `ios/Sources/LonghouseApp/Session/SessionView.swift` |
+| Timeline stream | `runtime-host/crates/longhouse-runtime/src/routes_streams.rs`, `runtime-host/crates/longhouse-runtime/src/control_channel.rs` | `web/src/features/timeline/useTimelineSessionStream.ts` | `ios/Sources/Shared/Streams/TimelineSessionsStream.swift` |
+| Launch | `runtime-host/crates/longhouse-runtime/src/control_dispatch.rs`; engine `engine/src/managed_launch_lifecycle.rs` | `web/src/features/launch/` | `ios/Sources/LonghouseApp/Launch/` |
 | Hearth (row flame) | none: reads served facts | `web/src/shared/instruments/hearth/` (`signals.ts` maps facts to flame) | `ios/Sources/LonghouseApp/DesignSystem/EmberChrome.swift` (background light only) |
 | Provider support | `schemas/managed_providers.yml` | `web/src/generated/provider-capabilities.ts` | none |
-| Plaintext-http rule (which Runtime Host addresses native clients may reach without https: loopback, Tailscale, an opted-in LAN address) | `server/zerg/services/plaintext_http.py`; engine `engine/src/plaintext_http.rs`; Desktop `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/PlaintextHTTP.swift` (byte-identical to the iOS copy); shared cases `schemas/plaintext-http-vectors.json` | none | `ios/Sources/Shared/Auth/PlaintextHTTP.swift` |
-| Import scope (which local history a Machine Agent may ship) and uninstall | `server/zerg/cli/onboard.py` asks what to import; `server/zerg/routers/device_tokens.py` revokes a device token; engine `engine/src/import_scope.rs` and `engine/src/machine_scope.rs` enforce the scope, `engine/src/machine_uninstall.rs` implements `longhouse uninstall` | `web/src/features/machines/` (revoke a machine) | none |
+| Plaintext-http rule (which Runtime Host addresses native clients may reach without https: loopback, Tailscale, an opted-in LAN address) | `runtime-host/crates/longhouse-runtime/src/routes_utility.rs`; engine `engine/src/plaintext_http.rs`; Desktop `desktop/LonghouseMenuBarHarness/Sources/LonghouseMenuBarCore/PlaintextHTTP.swift` (byte-identical to the iOS copy); shared cases `schemas/plaintext-http-vectors.json` | none | `ios/Sources/Shared/Auth/PlaintextHTTP.swift` |
+| Import scope (which local history a Machine Agent may ship) and uninstall | `runtime-host/crates/longhouse-runtime/src/cli.rs` (`onboard`), `runtime-host/crates/longhouse-runtime/src/routes_auth.rs` (device token revocation); engine `engine/src/import_scope.rs` and `engine/src/machine_scope.rs` enforce the scope, `engine/src/machine_uninstall.rs` implements `longhouse uninstall` | `web/src/features/machines/` (revoke a machine) | none |
 
 ## Read next
 

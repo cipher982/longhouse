@@ -130,10 +130,10 @@ capture-ledger-journeys: ## Exercise production Ledger with isolated HTTP/SSE fa
 	@bun scripts/qa/capture-ledger-journeys.ts --url "http://127.0.0.1:$(LAB_PORT)" $(if $(CAPTURE),--capture "$(CAPTURE)",) $(if $(OUTPUT),--output "$(OUTPUT)",) $(if $(INSPECT),--inspect,)
 
 demo-db: ## Build demo SQLite database
-	@uv run --project server python server/scripts/build_demo_db.py --force
+	@echo "Use longhouse-server serve --demo-fresh to initialize a fresh demo database."
 
 stop: ## Stop dev services
-	@pkill -f "uvicorn zerg.main:app" 2>/dev/null || true
+	@pkill -f "longhouse-server serve" 2>/dev/null || true
 	@pkill -f "vite" 2>/dev/null || true
 	@echo "Stopped"
 
@@ -499,8 +499,8 @@ test-engine-single: ## @internal Filtered Rust engine unit tests (TEST="module::
 
 test-engine-focused: test-engine-single test-engine-projection-failure ## @internal Focused native checks sharing one isolated build (TEST required)
 
-build-runtime-host: ## Build Rust runtime-host binaries (longhouse-catalogd, longhouse-searchd, longhouse-runtime)
-	cd runtime-host && cargo build --locked --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime
+build-runtime-host: ## Build Rust runtime-host binaries (longhouse-server, longhouse-catalogd, longhouse-searchd, longhouse-runtime)
+	cd runtime-host && cargo build --locked --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime
 
 ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries with ci-test profile if missing
 	@if [ -d /work/.build/runtime-host-target ] && [ "$(CURDIR)" = "/work" ]; then \
@@ -508,13 +508,18 @@ ensure-runtime-host-test-bins: ## @internal Build Rust runtime-host binaries wit
 	else \
 		rh_target="$(CURDIR)/runtime-host/target"; \
 	fi; \
-	if [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ] || [ ! -x "$$rh_target/ci-test/longhouse-runtime" ]; then \
-		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
+	if [ ! -x "$$rh_target/ci-test/longhouse-server" ] || [ ! -x "$$rh_target/ci-test/longhouse-catalogd" ] || [ ! -x "$$rh_target/ci-test/longhouse-searchd" ] || [ ! -x "$$rh_target/ci-test/longhouse-runtime" ]; then \
+		(cd runtime-host && CARGO_TARGET_DIR="$$rh_target" cargo build --locked --profile ci-test --bin longhouse-server --bin longhouse-catalogd --bin longhouse-searchd --bin longhouse-runtime); \
 	fi
 
 runtime-host-test: build-runtime-host ## Run Rust runtime-host workspace tests and integration suite
 	cd runtime-host && cargo test --workspace --locked
-	cd server && TESTING=1 uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q
+	cd server && TESTING=1 \
+		LONGHOUSE_SERVER_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-server" \
+		LONGHOUSE_RUNTIME_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-runtime" \
+		LONGHOUSE_CATALOGD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-catalogd" \
+		LONGHOUSE_SEARCHD_BIN="$(CURDIR)/runtime-host/target/debug/longhouse-searchd" \
+		uv run --extra dev pytest tests_lite/test_rust_runtime_inprocess.py -q
 
 test-codex-console-warm-canary: ## @internal Real stock-Codex Console warm-path canary
 	@python3 scripts/build/generate_build_identity.py
@@ -692,13 +697,13 @@ check-push-readiness: ## Before pushing: stale duplicate commits on main and ver
 install-precommit-autofix: ## Once per clone: self-staging pre-commit shims; retires only its own obsolete pre-push hook
 	@./scripts/ops/install-precommit-autofix.sh
 
-test-ci: ## Broad local check: backend, frontend, engine, wheel, shipper (CI covers the same on every push; the release no longer runs it)
+test-ci: ## Broad local check: backend, frontend, engine, runtime-host, shipper (CI covers the same on every push; the release no longer runs it)
 	$(MAKE) validate
 	$(MAKE) import-smoke
 	$(MAKE) test TEST=
 	$(MAKE) test-frontend
 	$(MAKE) test-engine TEST=
-	$(MAKE) test-wheel-package
+	$(MAKE) runtime-host-test
 	$(MAKE) test-shipper-e2e
 
 test-full: ## Full suite — all tiers (>10min)
@@ -851,7 +856,7 @@ validate-codemap: ## @internal Every path the ARCHITECTURE.md code map cites exi
 
 validate-web-api-routes: ## @internal Every API path the web client builds is a served route
 	@python3 scripts/tests/check-web-api-routes.test.py
-	@cd server && uv run --no-sync python ../scripts/ci/check-web-api-routes.py
+	@python3 scripts/ci/check-web-api-routes.py --frozen
 
 validate-web-layout: ## @internal web/src stays in app/, features/, shared/ (no file-type roots)
 	@bun web/scripts/check-layout.mjs
@@ -1239,8 +1244,7 @@ validate-sdk: ## @internal OpenAPI/SDK drift check
 	fi
 
 validate-ios-api: ## @internal iOS OpenAPI DTO drift check
-	@cd server && uv run python scripts/export_openapi.py >/dev/null
-	@python3 scripts/generate/ios_api_models.py --check
+	@python3 scripts/generate/ios_api_models.py --schema schemas/openapi.json --check
 
 validate-provider-brands: ## @internal Provider brand config drift check
 	@$(MAKE) generate-provider-brands >/dev/null
@@ -1274,16 +1278,15 @@ regen-ws: ## Regenerate WebSocket contract code
 
 generate-sdk: ## Regenerate OpenAPI types
 	@$(MAKE) ensure-js-deps
-	@cd server && uv run python scripts/export_openapi.py >/dev/null
-	@cd web && bun run openapi-typescript ../openapi.json --output src/generated/openapi-types.ts
-	@python3 scripts/generate/ios_api_models.py
+	@cd web && bun run openapi-typescript ../schemas/openapi.json --output src/generated/openapi-types.ts
+	@python3 scripts/generate/ios_api_models.py --schema schemas/openapi.json
 
 generate-ios-transcript: ## Rebuild the iOS transcript document from web/src/embeds/ios-transcript
 	@$(MAKE) --no-print-directory ensure-js-deps
 	@cd web && bun scripts/build-ios-transcript.mjs
 
-generate-ios-api: ## Regenerate iOS OpenAPI DTOs from openapi.json
-	@python3 scripts/generate/ios_api_models.py
+generate-ios-api: ## Regenerate iOS OpenAPI DTOs from schemas/openapi.json
+	@python3 scripts/generate/ios_api_models.py --schema schemas/openapi.json
 
 generate-provider-brands: ## Regenerate provider identity config (Python + TS + Swift)
 	@python3 scripts/generate/provider_brands.py

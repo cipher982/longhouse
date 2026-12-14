@@ -221,7 +221,8 @@ class FailureArtifactTests(unittest.TestCase):
         children = []
 
         def spawn_service(command, **kwargs):
-            self.assertEqual(command[:5], ["uv", "run", "python", "-m", "zerg.cli.main"])
+            self.assertEqual(Path(command[0]).name, "longhouse-server")
+            self.assertEqual(command[1], "serve")
             process = real_popen(
                 [sys.executable, "-c", "import time; time.sleep(60)"],
                 stdout=kwargs["stdout"], stderr=kwargs["stderr"], start_new_session=True,

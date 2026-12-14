@@ -24,16 +24,16 @@ transcript_signal_surfaces:
     surface_proof: web/src/embeds/ios-transcript/__tests__/render.test.ts
   turn.duration:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   session.recap:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   session.title:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   step.usage:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   step.thinking:
     disposition: implemented
     surface_proof: web/src/shared/session/model/__tests__/sessionWorkspace.test.ts
@@ -48,7 +48,7 @@ transcript_signal_surfaces:
     owner_action: "Project queued input items once ingest exists across launch providers"
   delegation.spawn:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   delegation.background:
     disposition: implemented
     surface_proof: web/src/embeds/ios-transcript/__tests__/render.test.ts
@@ -57,16 +57,16 @@ transcript_signal_surfaces:
     owner_action: "Surface workflow delegation signal once ingest is implemented"
   delegation.scheduled:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   delegation.peer_message:
     disposition: not_implemented
     owner_action: "Surface peer message delegation signal once ingest is implemented"
   session.checklist:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
   session.goal:
     disposition: implemented
-    surface_proof: server/tests_lite/test_storage_v2_provider_facts.py
+    surface_proof: runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs
 # requires_longhouse_cli means the Machine Agent still needs the
 # Python-packaged longhouse CLI for remote-control shellouts. It does not mean
 # all device Python has been removed; the no-Python device inventory separately
@@ -111,7 +111,7 @@ providers:
   # CODEX_HOOK_SCRIPT -- the hook installed into ~/.codex/hooks -- lives here.
   # It is part of Codex's control surface, but only Claude claimed this file,
   # so a change to Codex's own hook left the Codex digest untouched.
-  - server/zerg/services/shipper/hooks.py
+  - server/zerg/provider_contract/hook_scripts.py
   - engine/src/claude_channel_server.rs
   - engine/src/codex_bridge.rs
   - engine/src/codex_bridge_ownership.rs
@@ -762,7 +762,7 @@ providers:
   control_plane_aliases: []
   adapter_sources:
   - engine/src/claude_channel_server.rs
-  - server/zerg/services/shipper/hooks.py
+  - server/zerg/provider_contract/hook_scripts.py
   - engine/src/claude_print.rs
   - engine/src/console_sink.rs
   - engine/src/console_lifecycle.rs
@@ -1846,7 +1846,7 @@ providers:
     source: antigravity_hook_state
   control_plane_aliases: []
   adapter_sources:
-  - server/zerg/services/managed_local_control.py
+  - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs
   - engine/src/managed_antigravity_scan.rs
   - engine/src/antigravity_acp.rs
   - engine/src/console_sink.rs
@@ -2430,7 +2430,7 @@ providers:
   adapter_sources:
   - engine/src/cursor_helm_launcher.rs
   - engine/src/cursor_hooks.rs
-  - server/zerg/services/managed_local_control.py
+  - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs
   - engine/src/cursor_helm_control.rs
   - engine/src/cursor_print.rs
   - engine/src/console_sink.rs
@@ -3385,8 +3385,8 @@ providers:
   - engine/src/console_sink.rs
   - engine/src/console_rpc.rs
   - engine/src/console_lifecycle.rs
-  - server/zerg/services/session_live_previews.py
-  - server/zerg/services/session_runtime.py
+  - runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs
+  - runtime-host/crates/longhouse-core/src/state_projector.rs
   - server/zerg/provider_contract/provider_interaction_semantics.py
   - server/zerg/qa/provider_adapters/omp.py
   - server/zerg/qa/omp_console_producer.py

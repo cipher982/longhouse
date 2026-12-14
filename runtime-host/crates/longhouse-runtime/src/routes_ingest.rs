@@ -1158,6 +1158,51 @@ fn parse_render_records_from_json(
     Ok(out)
 }
 
+fn enrich_render_spec_interaction_kinds(spec: &mut RenderObjectSpec, provider_facts: &[Value]) {
+    let mut facts_by_pos: HashMap<u64, Vec<&str>> = HashMap::new();
+    for fact in provider_facts {
+        let Some(pos) = fact.get("source_position").and_then(Value::as_u64) else {
+            continue;
+        };
+        let Some(kind) = fact.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        facts_by_pos.entry(pos).or_default().push(kind);
+    }
+
+    for rec in &mut spec.records {
+        if rec.interaction_kind.is_some() {
+            continue;
+        }
+        if let Some(kinds) = facts_by_pos.get(&rec.source_position) {
+            if rec.role == "system"
+                && kinds.iter().any(|k| {
+                    matches!(
+                        *k,
+                        "delegation.task_notification" | "delegation.waiting" | "step.api_error"
+                    )
+                })
+            {
+                rec.interaction_kind = Some(INTERACTION_PROVIDER_NOTIFICATION.to_string());
+                continue;
+            }
+            if rec.role == "system" && kinds.contains(&"context.compaction") {
+                rec.interaction_kind = Some(INTERACTION_COMPACTION_BOUNDARY.to_string());
+                continue;
+            }
+        }
+        if rec.role == "system" {
+            if let Some(txt) = rec.content_text.as_deref().map(str::trim) {
+                if txt.starts_with("<task-notification>")
+                    || (txt.starts_with("Waiting for ") && txt.ends_with(" to finish"))
+                {
+                    rec.interaction_kind = Some(INTERACTION_PROVIDER_NOTIFICATION.to_string());
+                }
+            }
+        }
+    }
+}
+
 fn parse_render_spec_wire(
     val: Option<&Value>,
     session_id: Uuid,
@@ -1940,7 +1985,8 @@ async fn try_inline_host_normalize(
             #[cfg(unix)]
             if !existed {
                 use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&spool_dir, std::fs::Permissions::from_mode(0o700));
+                let _ =
+                    std::fs::set_permissions(&spool_dir, std::fs::Permissions::from_mode(0o700));
             }
             let (spool_path, mut file) = create_private_temp_file(&spool_dir, "ingest.spool")?;
             let mut spooled_records = Vec::with_capacity(raw_records.len());
@@ -2488,7 +2534,7 @@ pub async fn commit_storage_v2_envelope_handler(
 
     // Inline host normalization if eligible and available; fallback to laptop render or raw-only.
     let host_normalized = try_inline_host_normalize(&state, &parsed, principal.owner_id).await;
-    let (final_render_spec, render_source, object_parser_rev, host_generation) =
+    let (mut final_render_spec, render_source, object_parser_rev, host_generation) =
         match host_normalized {
             Some((spec, src, rev, hg)) => (Some(spec), src, Some(rev), hg),
             None => {
@@ -2499,6 +2545,9 @@ pub async fn commit_storage_v2_envelope_handler(
                 (parsed.render_spec.clone(), "laptop", rev, false)
             }
         };
+    if let Some(ref mut spec) = final_render_spec {
+        enrich_render_spec_interaction_kinds(spec, &parsed.provider_facts);
+    }
 
     // Re-acquire bounded lane permit for CPU-heavy compression & fsync sealing.
     let seal_permit = match state.ingest.acquire_lane_permit(lane).await {
@@ -3906,9 +3955,8 @@ pub async fn read_storage_v2_session_raw_handler(
                     .ok_or_else(|| "missing envelope_id".to_string())?;
 
                 let expected_tenant = obj.get("tenant_id").and_then(Value::as_str);
-                let decoded =
-                    read_raw_object(&objects_root, obj_path, obj_hash, expected_tenant)
-                        .map_err(|e| e.to_string())?;
+                let decoded = read_raw_object(&objects_root, obj_path, obj_hash, expected_tenant)
+                    .map_err(|e| e.to_string())?;
                 let spec = &decoded.spec;
                 if spec.session_id != session_id
                     || decoded.envelope_id != expected_env

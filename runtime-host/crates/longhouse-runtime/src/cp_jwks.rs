@@ -99,12 +99,14 @@ pub fn normalize_instance_id(value: Option<&str>) -> Option<String> {
 
 /// Resolve persistent tenant data directory, mirroring `Settings.data_dir`.
 pub fn resolve_data_dir() -> PathBuf {
-    if let Ok(raw) = std::env::var("LONGHOUSE_DATA_DIR") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            let _ = fs::create_dir_all(&p);
-            return p;
+    for key in ["LONGHOUSE_DATA_DIR", "DATA_DIR"] {
+        if let Ok(raw) = std::env::var(key) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                let _ = fs::create_dir_all(&p);
+                return p;
+            }
         }
     }
     let docker_data = PathBuf::from("/data");
@@ -608,7 +610,9 @@ impl CpJwksVerifier {
         let header = parse_unverified_header(token)
             .map_err(|e| CpTokenError::Invalid(format!("Invalid CP token header ({e})")))?;
         if header.alg.as_deref() != Some("RS256") {
-            return Err(CpTokenError::Invalid("CP token alg must be RS256".to_string()));
+            return Err(CpTokenError::Invalid(
+                "CP token alg must be RS256".to_string(),
+            ));
         }
         let kid = header.kid.unwrap_or_default();
         if kid.is_empty() {
@@ -700,7 +704,9 @@ pub fn verify_cp_runtime_token_with_jwk(
         .and_then(Value::as_str)
         .ok_or_else(|| CpTokenError::Invalid("CP token iss must be a string".to_string()))?;
     if iss != expected_issuer {
-        return Err(CpTokenError::Invalid("CP token issuer mismatch".to_string()));
+        return Err(CpTokenError::Invalid(
+            "CP token issuer mismatch".to_string(),
+        ));
     }
 
     // Exact string audience match (not array or substring).
@@ -724,11 +730,7 @@ pub fn verify_cp_runtime_token_with_jwk(
         ));
     }
 
-    if payload
-        .get("iat")
-        .and_then(json_numeric_f64)
-        .is_none()
-    {
+    if payload.get("iat").and_then(json_numeric_f64).is_none() {
         return Err(CpTokenError::Invalid("CP token iat is invalid".to_string()));
     }
 
@@ -758,9 +760,9 @@ pub fn verify_cp_runtime_token_with_jwk(
             "CP token sub must be a decimal user id".to_string(),
         ));
     }
-    let cp_user_id = sub.parse::<i64>().map_err(|_| {
-        CpTokenError::Invalid("CP token sub must be a decimal user id".to_string())
-    })?;
+    let cp_user_id = sub
+        .parse::<i64>()
+        .map_err(|_| CpTokenError::Invalid("CP token sub must be a decimal user id".to_string()))?;
 
     let email = payload
         .get("email")
@@ -769,7 +771,9 @@ pub fn verify_cp_runtime_token_with_jwk(
         .trim()
         .to_ascii_lowercase();
     if email.is_empty() || !email.contains('@') {
-        return Err(CpTokenError::Invalid("CP token email is invalid".to_string()));
+        return Err(CpTokenError::Invalid(
+            "CP token email is invalid".to_string(),
+        ));
     }
 
     let email_verified = payload
@@ -904,8 +908,7 @@ impl CpContinuationStore {
         nonce_bytes: [u8; 12],
     ) -> Result<String, &'static str> {
         let key_bytes = Self::seal_key(refresh_token);
-        let unbound =
-            UnboundKey::new(&AES_256_GCM, &key_bytes).map_err(|_| "invalid_aes_key")?;
+        let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes).map_err(|_| "invalid_aes_key")?;
         let key = LessSafeKey::new(unbound);
         let nonce = Nonce::assume_unique_for_key(nonce_bytes);
         let mut in_out = runtime_token.as_bytes().to_vec();
@@ -1388,9 +1391,7 @@ pub fn verify_google_id_token_with_jwk(
     // Audience may be a string or an array containing the client ID (RFC 7519).
     let aud_matches = match payload.get("aud") {
         Some(Value::String(s)) => s == expected_client_id,
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .any(|v| v.as_str() == Some(expected_client_id)),
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_client_id)),
         _ => false,
     };
     if !aud_matches {
@@ -1477,7 +1478,9 @@ mod tests {
     }
 
     fn sign_rs256_jwt(kid: &str, payload: &Value) -> String {
-        let pkcs8 = STANDARD.decode(TEST_RSA_PKCS8_B64).expect("valid pkcs8 b64");
+        let pkcs8 = STANDARD
+            .decode(TEST_RSA_PKCS8_B64)
+            .expect("valid pkcs8 b64");
         let kp = RsaKeyPair::from_pkcs8(&pkcs8).expect("valid rsa pkcs8");
         let header = json!({"alg": "RS256", "typ": "JWT", "kid": kid});
         let h_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).unwrap());
@@ -1485,13 +1488,8 @@ mod tests {
         let signing_input = format!("{h_b64}.{p_b64}");
         let rng = SystemRandom::new();
         let mut sig = vec![0u8; kp.public().modulus_len()];
-        kp.sign(
-            &RSA_PKCS1_SHA256,
-            &rng,
-            signing_input.as_bytes(),
-            &mut sig,
-        )
-        .expect("rs256 sign");
+        kp.sign(&RSA_PKCS1_SHA256, &rng, signing_input.as_bytes(), &mut sig)
+            .expect("rs256 sign");
         let s_b64 = URL_SAFE_NO_PAD.encode(&sig);
         format!("{signing_input}.{s_b64}")
     }
@@ -1645,7 +1643,9 @@ mod tests {
         assert!(!store.grant_allows("sid-1", "jti-1", 7, Some(t0 + 10.0)));
 
         // First outage failure starts grace timer; must refuse before OUTAGE_GRACE_SECONDS (180s).
-        assert!(store.continue_session("rt-live-1", Some(t0 + 600.0)).is_none());
+        assert!(store
+            .continue_session("rt-live-1", Some(t0 + 600.0))
+            .is_none());
         assert!(store
             .continue_session("rt-live-1", Some(t0 + 600.0 + 120.0))
             .is_none());
@@ -1670,7 +1670,10 @@ mod tests {
 
     #[test]
     fn normalize_instance_id_matches_python_grammar() {
-        assert_eq!(normalize_instance_id(Some("David010")), Some("david010".to_string()));
+        assert_eq!(
+            normalize_instance_id(Some("David010")),
+            Some("david010".to_string())
+        );
         assert_eq!(normalize_instance_id(Some("a-b")), Some("a-b".to_string()));
         assert_eq!(normalize_instance_id(Some("ab")), None); // < 3 chars
         assert_eq!(normalize_instance_id(Some("-abc")), None);

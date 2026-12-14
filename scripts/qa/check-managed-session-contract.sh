@@ -72,29 +72,6 @@ require_contains(
     r"managed_launch_lifecycle::ManagedLaunchTransaction",
 )
 
-# Runtime diagnostics remain server-side and must stay bounded and scoped to
-# active managed sessions.
-require_contains(
-    "server/zerg/services/managed_session_contracts.py",
-    "provider version capture must be bounded",
-    r"def\s+capture_provider_version\([^)]*timeout_seconds:\s*float\s*=\s*1\.0",
-)
-require_contains(
-    "server/zerg/services/managed_session_contracts.py",
-    "stale contract removal helper",
-    r"def\s+remove_managed_session_contract\(",
-)
-require_contains(
-    "server/zerg/services/local_health/__init__.py",
-    "local-health filters contracts to active managed session ids",
-    r"managed_session_ids\s*=\s*\{[^}]*for\s+session\s+in\s+managed_sessions",
-)
-require_contains(
-    "server/zerg/services/local_health/__init__.py",
-    "local-health passes active session ids into contract scan",
-    r"collect_managed_session_contract_diagnostics\([^)]*session_ids\s*=\s*managed_session_ids",
-)
-
 # Longhouse-owned contracts must never move back under a provider-owned home.
 for scan_root in [root / "server/zerg", root / "engine", root / "scripts", root / ".github"]:
     if not scan_root.exists():

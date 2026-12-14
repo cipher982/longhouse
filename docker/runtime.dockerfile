@@ -1,32 +1,27 @@
-# Unified Runtime Dockerfile for Longhouse
-# Single container serving both frontend (static) and backend (API)
+# Unified Runtime Dockerfile for Longhouse (Pure-Rust, Zero-Python)
+# Single container serving both frontend (static) and backend (API) via `longhouse-server`.
 #
 # BUILD CONTEXT: repo root
 # Example: docker build -f docker/runtime.dockerfile -t longhouse-runtime .
 #
 # For hosted instances provisioned by control plane.
-# Backend serves frontend via StaticFiles mount (no nginx needed).
+# Rust Runtime Host serves frontend assets directly (no nginx, no Python).
 
 ARG BUN_VERSION=1.2.20
 ARG BUN_SHA256_X64=4e9edc4cba0c7c1623a288be01e53bbde11a4d073f2cf339cab026627858b548
 ARG BUN_SHA256_AARCH64=98d2e0b2c09421569172b4d46b6f81378c2dbdd77480ebb27f3989dd4e72e18b
 
+ARG ORT_VERSION=1.22.0
+ARG ORT_SHA256_AMD64=8344d55f93d5bc5021ce342db50f62079daf39aaafb5d311a451846228be49b3
+ARG ORT_SHA256_ARM64=bb76395092d150b52c7092dc6b8f2fe4d80f0f3bf0416d2f269193e347e24702
+
 # Every base is digest-pinned (literal FROM lines so Dependabot can bump them).
-# The production image is plain python:slim; uv is copied only into the stages
-# that build the virtual environment.
-FROM ghcr.io/astral-sh/uv:0.12.19@sha256:04d046b13e60d6bcec73cbc5e1cad25d680dea90c8573340950a0ac2d1aef424 AS uv
-
-FROM python:3.12-slim-bookworm@sha256:392307d22300de8b5986851a12d9176dfc0fc073e65bf6523ebd7dcbeb23564e AS python-base
-
-FROM python-base AS python-uv
-COPY --from=uv /uv /uvx /usr/local/bin/
-# Build the venv on this image's interpreter, the one production runs.
-ENV UV_PYTHON_DOWNLOADS=never
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS debian-base
 
 # =============================================================================
 # Stage 1: Build Frontend
 # =============================================================================
-FROM python-base AS frontend-builder
+FROM debian-base AS frontend-builder
 
 ARG TARGETARCH
 ARG BUN_VERSION
@@ -68,8 +63,7 @@ COPY video/src/ ./video/src/
 COPY video/scripts/ ./video/scripts/
 WORKDIR /app/web
 
-# Build for production (same-origin mode - no cross-origin API URLs needed)
-# The backend will serve both static files and API from the same origin.
+# Build for production (same-origin mode - no cross-origin API URLs needed).
 # The page names the commit the server reports, from the build identity
 # generate_build_identity.py stages (gitignored, so mounted, not copied: a
 # build without it still succeeds and the page's identity stays unknown).
@@ -77,111 +71,91 @@ RUN --mount=type=bind,source=server/zerg,target=/tmp/zerg-identity \
     LONGHOUSE_BUILD_IDENTITY=/tmp/zerg-identity/build_identity.json bun run build
 
 # =============================================================================
-# Stage 1.5: Build pysqlite3 wheel with pinned SQLite amalgamation
+# Stage 2: Fetch the checksum-pinned embedding model (Zero-Python)
 # =============================================================================
-FROM python-base AS pysqlite-builder
-
-ARG SQLITE_VERSION=3510300
-ARG SQLITE_SHA3=581215771b32ea4c4062e6fb9842c4aa43d0a7fb2b6670ff6fa4ebb807781204
-ARG PYSQLITE3_VERSION=0.6.0
-ARG PYSQLITE3_SHA256=ecf5112b62a4e6c04438957e343fe9672707bd3191f789ecae6c95b226aa6bb6
-ARG PYSQLITE3_URL=https://files.pythonhosted.org/packages/fa/84/6e586bef5f6337dee60066eef752c73fa6fcb93c1e7997b550d3105ed4f9/pysqlite3-0.6.0.tar.gz
-# setuptools ships bdist_wheel itself and has no dependencies to hash-pin.
-ARG SETUPTOOLS_REQUIREMENT="setuptools==84.0.0 --hash=sha256:51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670"
+FROM debian-base AS embedding-model
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates curl openssl \
+    ca-certificates curl jq \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /tmp
-# CFLAGS replaces Python's own -O3 for this build, so without -O2 SQLite
-# compiles unoptimized: plain queries 204 vs 112 ms and FTS5 47 vs 19 ms on one
-# micro-benchmark, slower than Debian's stdlib 3.40.1. catalogd and searchd
-# both run on this module.
-RUN echo "${SETUPTOOLS_REQUIREMENT}" > /tmp/build-requirements.txt \
-    && pip install --no-cache-dir --require-hashes -r /tmp/build-requirements.txt \
-    && curl -fsSLO "https://sqlite.org/2026/sqlite-autoconf-${SQLITE_VERSION}.tar.gz" \
-    && test "$(openssl dgst -sha3-256 "sqlite-autoconf-${SQLITE_VERSION}.tar.gz" | awk '{print $2}')" = "${SQLITE_SHA3}" \
-    && tar -xzf "sqlite-autoconf-${SQLITE_VERSION}.tar.gz" \
-    && curl -fsSL -o "pysqlite3-${PYSQLITE3_VERSION}.tar.gz" "${PYSQLITE3_URL}" \
-    && echo "${PYSQLITE3_SHA256}  pysqlite3-${PYSQLITE3_VERSION}.tar.gz" | sha256sum -c - \
-    && tar -xzf "pysqlite3-${PYSQLITE3_VERSION}.tar.gz" \
-    && cp "sqlite-autoconf-${SQLITE_VERSION}/sqlite3.c" "sqlite-autoconf-${SQLITE_VERSION}/sqlite3.h" "pysqlite3-${PYSQLITE3_VERSION}/" \
-    && cd "pysqlite3-${PYSQLITE3_VERSION}" && CFLAGS="-O2 -DSQLITE_ENABLE_DBSTAT_VTAB" python setup.py bdist_wheel \
-    && mkdir -p /dist && cp dist/*.whl /dist/
-
-# =============================================================================
-# Stage 2: Build the virtual environment (dependencies + the project install)
-# =============================================================================
-# Layer order is the publish-speed contract (control-plane
-# docs/specs/runtime-image-build.md): the production stage stacks the model,
-# then this venv, then the code, so a code-only commit republishes only the
-# code and web layers (~10 MB), not the ~580 MB model and venv. So this stage
-# reads nothing a code-only commit changes: the lockfile, the project metadata
-# hatchling turns into the editable install (pyproject.toml, hatch_build.py,
-# README.md) and an empty `zerg` package standing in for the source. The
-# editable install is a .pth naming /app plus the longhouse-server console
-# script; neither depends on the code. Only .venv leaves this stage.
-FROM python-uv AS dependencies
-
-ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
-
-# Build the venv at /app, the path production runs it from: uv writes absolute
-# interpreter paths into console-script shebangs (bin/longhouse-server) and the
-# editable install's .pth, so a venv built elsewhere and copied to /app has
-# entry points that exit 127.
-WORKDIR /app
-
-COPY server/uv.lock server/pyproject.toml ./
-RUN uv sync --frozen --no-install-project --no-dev
-
-# The project install and the pysqlite3 wheel (statically links modern SQLite).
-COPY server/hatch_build.py server/README.md ./
-COPY --from=pysqlite-builder /dist/ /tmp/pysqlite3-dist/
-RUN mkdir zerg && touch zerg/__init__.py \
-    && uv sync --frozen --no-dev \
-    && uv pip install /tmp/pysqlite3-dist/*.whl
-
-# =============================================================================
-# Stage 3: Fetch the checksum-pinned embedding model
-# =============================================================================
-FROM python-base AS embedding-model
-
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-WORKDIR /provision
-
-# Keep this layer independent of the application source. Backend-only changes
-# must not redownload a 600MB immutable model or consume Hugging Face rate limit.
-COPY server/zerg/__init__.py ./zerg/__init__.py
-COPY server/zerg/services/__init__.py ./zerg/services/__init__.py
-COPY server/zerg/embedding_space.py ./zerg/embedding_space.py
-COPY server/zerg/services/embedding_artifact.py ./zerg/services/embedding_artifact.py
+# Keep this layer independent of application source. Code-only changes must not
+# redownload the ~600 MB immutable model or consume Hugging Face rate limit.
 COPY config/models.json /config/models.json
 
-# The production stage copies /out/ to / as a layer of its own. Every entry in
-# it, the opt/ and opt/longhouse/ directories included, gets a fixed owner and
-# mtime, so rebuilding this stage (after a cache eviction) yields the same
-# layer digest, which the registry already holds. /opt/longhouse stays owned
-# by longhouse (uid/gid 1000): runtime startup re-verifies the model under a
-# lock file it creates there (zerg/services/embedding_artifact.py).
-RUN MODELS_CONFIG_PATH=/config/models.json \
-    LONGHOUSE_EMBED_MODEL_DIR=/opt/longhouse/embedding-model \
-    PYTHONPATH=/provision \
-    python -c "from zerg.services.embedding_artifact import provision_embedding_artifact; provision_embedding_artifact()" \
-    && mkdir -p /out/opt/longhouse \
-    && mv /opt/longhouse/embedding-model /out/opt/longhouse/embedding-model \
-    && chown -R 1000:1000 /out/opt/longhouse \
+# Download every pinned model file from Hugging Face, verifying exact byte count
+# and SHA-256 against config/models.json. Files are flattened by basename into
+# /out/opt/longhouse/embedding-model/ so LONGHOUSE_EMBED_MODEL_DIR resolves
+# model_fp16.onnx, model_fp16.onnx_data, and tokenizer.json directly (matching
+# runtime-host/crates/longhouse-runtime/src/embedder.rs).
+# Fixed owner and mtime keep the layer digest deterministic across rebuilds.
+RUN set -eu; \
+    repo="$(jq -er '.embedding.default.artifact.repository' /config/models.json)"; \
+    rev="$(jq -er '.embedding.default.artifact.revision' /config/models.json)"; \
+    dest="/out/opt/longhouse/embedding-model"; \
+    mkdir -p "${dest}"; \
+    jq -er '.embedding.default.artifact.files[] | [.path, (.bytes | tostring), .sha256] | @tsv' \
+      /config/models.json > /tmp/embedding-files.tsv; \
+    test -s /tmp/embedding-files.tsv; \
+    tab="$(printf '\t')"; \
+    while IFS="${tab}" read -r rel_path expected_bytes expected_sha; do \
+      name="$(basename "${rel_path}")"; \
+      target="${dest}/${name}"; \
+      url="https://huggingface.co/${repo}/resolve/${rev}/${rel_path}"; \
+      curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 --max-time 600 \
+        -A "Longhouse embedding artifact provisioner" \
+        -o "${target}" "${url}"; \
+      actual_bytes="$(stat -c '%s' "${target}")"; \
+      if [ "${actual_bytes}" != "${expected_bytes}" ]; then \
+        echo "Byte size mismatch for ${name}: got ${actual_bytes}, expected ${expected_bytes}" >&2; \
+        exit 1; \
+      fi; \
+      echo "${expected_sha}  ${target}" | sha256sum -c -; \
+    done < /tmp/embedding-files.tsv; \
+    rm -f /tmp/embedding-files.tsv; \
+    test -f "${dest}/model_fp16.onnx" && test ! -L "${dest}/model_fp16.onnx"; \
+    test -f "${dest}/tokenizer.json" && test ! -L "${dest}/tokenizer.json"; \
+    chown -R 1000:1000 /out/opt/longhouse; \
+    find /out -exec touch -h -d @0 {} +
+
+# =============================================================================
+# Stage 3: Fetch checksum-pinned Microsoft ONNX Runtime C library
+# =============================================================================
+FROM debian-base AS onnxruntime-lib
+
+ARG TARGETARCH
+ARG ORT_VERSION
+ARG ORT_SHA256_AMD64
+ARG ORT_SHA256_ARM64
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && case "${TARGETARCH}" in \
+        amd64) ORT_ARCH=x64; ORT_SHA256="${ORT_SHA256_AMD64}" ;; \
+        arm64) ORT_ARCH=aarch64; ORT_SHA256="${ORT_SHA256_ARM64}" ;; \
+        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+      esac \
+    && ORT_TGZ="onnxruntime-linux-${ORT_ARCH}-${ORT_VERSION}.tgz" \
+    && curl -fsSL --retry 5 --retry-all-errors \
+      -o "/tmp/${ORT_TGZ}" \
+      "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${ORT_TGZ}" \
+    && echo "${ORT_SHA256}  /tmp/${ORT_TGZ}" | sha256sum -c - \
+    && mkdir -p /tmp/ort /out/usr/local/lib \
+    && tar -xzf "/tmp/${ORT_TGZ}" -C /tmp/ort \
+    && cp -a /tmp/ort/onnxruntime-linux-*/lib/libonnxruntime.so* /out/usr/local/lib/ \
+    && if [ ! -e /out/usr/local/lib/libonnxruntime.so ]; then \
+         ln -s "libonnxruntime.so.${ORT_VERSION}" /out/usr/local/lib/libonnxruntime.so; \
+       fi \
+    && test -e /out/usr/local/lib/libonnxruntime.so \
+    && rm -rf "/tmp/${ORT_TGZ}" /tmp/ort \
     && find /out -exec touch -h -d @0 {} +
 
 # =============================================================================
-# Normalizer: `longhouse-normalizer`, built at this image's commit from only the
-# engine modules listed in engine/src/normalizer.rs. The Runtime Host
-# runs it to turn stored raw provider records
-# into render rows with the same code laptops run (host-normalized-transcripts
-# spec). Dependencies build in a layer keyed only by the manifests; cache
-# mounts keep the registry and target between builds on the same builder.
+# Stage 4: Normalizer (`longhouse-normalizer`)
+# Built at this image's commit from only the engine modules listed in
+# engine/src/normalizer.rs. Dependencies build in a layer keyed only by the
+# manifests; cache mounts keep the registry and target between builds.
 # =============================================================================
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS engine-builder
 WORKDIR /src
@@ -216,8 +190,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && install -D -m 0755 target/ci/longhouse-normalizer /out/longhouse-normalizer
 
 # =============================================================================
-# Rust Runtime Host strangler front-end (`longhouse-runtime`).
-# Speaks catalogd over pooled LHR2 UDS sockets with zero SQLite ownership conflict.
+# Stage 5: Pure-Rust Runtime Host (`longhouse-server`, `longhouse-runtime`,
+# `longhouse-searchd`, `longhouse-catalogd`) with local ONNX embedder enabled
 # =============================================================================
 FROM rust:1-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e AS runtime-host-builder
 WORKDIR /src
@@ -231,54 +205,82 @@ COPY runtime-host/crates/longhouse-search-core/Cargo.toml runtime-host/crates/lo
 COPY runtime-host/crates/longhouse-searchd/Cargo.toml runtime-host/crates/longhouse-searchd/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
+    set -eu; \
     mkdir -p runtime-host/crates/longhouse-catalog-core/src \
              runtime-host/crates/longhouse-catalogd/src \
              runtime-host/crates/longhouse-core/src/bin \
              runtime-host/crates/longhouse-runtime/src \
              runtime-host/crates/longhouse-search-core/src \
-             runtime-host/crates/longhouse-searchd/src \
-    && printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs \
-    && printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs \
-    && printf '' > runtime-host/crates/longhouse-core/src/lib.rs \
-    && printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs \
-    && printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs \
-    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-catalogd/src/main.rs \
-    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs \
-    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/main.rs \
-    && printf 'fn main() {}\n' > runtime-host/crates/longhouse-searchd/src/main.rs \
-    && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
-        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd --bin longhouse-catalogd \
-    && cd /src && rm -rf runtime-host/crates/longhouse-catalog-core/src \
-                         runtime-host/crates/longhouse-catalogd/src \
-                         runtime-host/crates/longhouse-core/src \
-                         runtime-host/crates/longhouse-runtime/src \
-                         runtime-host/crates/longhouse-search-core/src \
-                         runtime-host/crates/longhouse-searchd/src
+             runtime-host/crates/longhouse-searchd/src; \
+    printf '' > runtime-host/crates/longhouse-catalog-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-catalogd/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-search-core/src/lib.rs; \
+    printf '' > runtime-host/crates/longhouse-searchd/src/lib.rs; \
+    printf 'fn main() {}\n' > runtime-host/crates/longhouse-core/src/bin/golden_parity.rs; \
+    for manifest in runtime-host/crates/*/Cargo.toml; do \
+      crate_dir="$(dirname "${manifest}")"; \
+      (grep -E '^[[:space:]]*path[[:space:]]*=' "${manifest}" || true) \
+        | sed -E 's/^[^"]*"([^"]+)".*/\1/' \
+        | while IFS= read -r rel; do \
+            [ -n "${rel}" ] || continue; \
+            mkdir -p "$(dirname "${crate_dir}/${rel}")"; \
+            case "${rel}" in \
+              *lib.rs) printf '' > "${crate_dir}/${rel}" ;; \
+              *) printf 'fn main() {}\n' > "${crate_dir}/${rel}" ;; \
+            esac; \
+          done; \
+    done; \
+    if ! grep -q 'name = "longhouse-server"' runtime-host/crates/longhouse-runtime/Cargo.toml; then \
+      mkdir -p runtime-host/crates/longhouse-runtime/src/bin; \
+      printf 'fn main() {}\n' > runtime-host/crates/longhouse-runtime/src/bin/longhouse-server.rs; \
+    fi; \
+    cd runtime-host; \
+    CARGO_TARGET_DIR=/src/target-rh cargo build \
+      --locked --profile ci -p longhouse-runtime --features local-embedder \
+      --bin longhouse-server --bin longhouse-runtime; \
+    CARGO_TARGET_DIR=/src/target-rh cargo build \
+      --locked --profile ci \
+      --bin longhouse-searchd --bin longhouse-catalogd; \
+    cd /src; \
+    rm -rf runtime-host/crates/longhouse-catalog-core/src \
+           runtime-host/crates/longhouse-catalogd/src \
+           runtime-host/crates/longhouse-core/src \
+           runtime-host/crates/longhouse-runtime/src \
+           runtime-host/crates/longhouse-search-core/src \
+           runtime-host/crates/longhouse-searchd/src
 COPY runtime-host/crates/ runtime-host/crates/
 COPY config/tool-tiers.json config/
 RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,target=/src/target-rh,sharing=locked \
     find runtime-host -type f \( -name '*.rs' -o -name Cargo.toml \) -exec touch {} + \
-    && cd runtime-host && CARGO_TARGET_DIR=/src/target-rh cargo build \
-        --locked --profile ci --bin longhouse-runtime --bin longhouse-searchd --bin longhouse-catalogd \
+    && cd runtime-host \
+    && CARGO_TARGET_DIR=/src/target-rh cargo build \
+        --locked --profile ci -p longhouse-runtime --features local-embedder \
+        --bin longhouse-server --bin longhouse-runtime \
+    && CARGO_TARGET_DIR=/src/target-rh cargo build \
+        --locked --profile ci \
+        --bin longhouse-searchd --bin longhouse-catalogd \
+    && install -D -m 0755 /src/target-rh/ci/longhouse-server /out/longhouse-server \
     && install -D -m 0755 /src/target-rh/ci/longhouse-runtime /out/longhouse-runtime \
     && install -D -m 0755 /src/target-rh/ci/longhouse-searchd /out/longhouse-searchd \
     && install -D -m 0755 /src/target-rh/ci/longhouse-catalogd /out/longhouse-catalogd \
+    && /out/longhouse-server --help > /dev/null \
     && /out/longhouse-runtime --help > /dev/null \
     && /out/longhouse-searchd --help > /dev/null \
     && /out/longhouse-catalogd --help > /dev/null
 
 # =============================================================================
-# Stage 4: Production Runtime
+# Stage 6: Production Runtime (Zero-Python Debian Slim + Rust Binaries + ORT)
 # =============================================================================
-FROM python-base AS production
+FROM debian-base AS production
 
-# curl serves the HEALTHCHECK. The server is SQLite-only and never shells out
-# to git or ssh, and nothing here runs uv or pip: the venv arrives prebuilt
-# (without pip).
+# curl serves the HEALTHCHECK, ca-certificates provides TLS roots, and
+# libstdc++6 is required by libonnxruntime.so. Zero Python, zero Node.js.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
     ca-certificates \
+    curl \
+    libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
@@ -296,62 +298,48 @@ WORKDIR /app
 # Least to most often changed. Each --link COPY is a layer of its own, reused
 # from cache (and already in the registry) whenever its source is unchanged,
 # whatever changed in the layers before it.
-# 1. The model (~480 MB). The build stage downloads and checksum-verifies the
-#    exact immutable model; runtime startup verifies the copied bytes again
-#    before loading ONNX.
+# 1. The pinned embedding model (~608 MB).
 COPY --link --from=embedding-model /out/ /
-# 2. The venv (~100 MB): dependencies, pysqlite3 and the editable project install.
-COPY --link --chown=1000:1000 --from=dependencies /app/.venv /app/.venv
-# 3. Shared config and the shape census.
+# 2. The pinned ONNX Runtime C shared library (~15 MB).
+COPY --link --from=onnxruntime-lib /out/ /
+RUN ldconfig
+# 3. Shared runtime config and transcript shape catalog.
 COPY --link --chown=1000:1000 config/models.json config/model-capabilities.json config/tool-tiers.json config/speed-slos.toml /config/
 COPY --link --chown=1000:1000 schemas/transcript_shapes /schemas/transcript_shapes
-COPY --link --chown=1000:1000 scripts/qa/transcript_census.py /schemas/transcript_census.py
-# 4. The code. build-identity.json is already staged into server/zerg/ by
-#    scripts/build/generate_build_identity.py before the Docker build context
-#    is sent, so importlib.resources.files("zerg") / "build_identity.json"
-#    resolves inside the container with no extra COPY.
-COPY --link --chown=1000:1000 server/ /app/
-# 5. The frontend dist, where the backend expects it.
+# 4. The frontend dist, where routes_health::resolve_frontend_dist_dir() expects it.
 COPY --link --chown=1000:1000 --from=frontend-builder /app/web/dist /app/web/dist
+# 5. Build identity staged by scripts/build/generate_build_identity.py.
+COPY --link --chown=1000:1000 server/zerg/build_identity.json /app/build_identity.json
+# 6. Compiled Rust binaries.
 COPY --link --from=engine-builder /out/longhouse-normalizer /usr/local/bin/longhouse-normalizer
+COPY --link --from=runtime-host-builder /out/longhouse-server /usr/local/bin/longhouse-server
 COPY --link --from=runtime-host-builder /out/longhouse-runtime /usr/local/bin/longhouse-runtime
 COPY --link --from=runtime-host-builder /out/longhouse-searchd /usr/local/bin/longhouse-searchd
 COPY --link --from=runtime-host-builder /out/longhouse-catalogd /usr/local/bin/longhouse-catalogd
-# Prove all Rust binaries run on this base image (glibc, loader), not only in the builders.
-RUN echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
-    && /usr/local/bin/longhouse-runtime --help > /dev/null \
-    && /usr/local/bin/longhouse-searchd --help > /dev/null
-
-# Compile the app's bytecode into the image. The root filesystem is read-only
-# and PYTHONDONTWRITEBYTECODE is set, so without this every process start
-# compiled all ~450 zerg modules from source: about 1 s of the 4 s import on
-# david010, paid again by every worker process. unchecked-hash: the image is
-# immutable, so imports skip the per-module source check; a dev bind mount over
-# /app/zerg hides these caches along with the files they were built from.
-RUN /app/.venv/bin/python -m compileall -q -j 0 --invalidation-mode unchecked-hash /app/zerg \
-    && test -n "$(find /app/zerg/__pycache__ -name 'main.*.pyc')"
-
-# Create the durable Runtime Host data root. User uploads live below this
-# volume; application source remains immutable and replaceable.
-RUN mkdir -p /data \
-    && chown -R longhouse:longhouse /data \
-    && chmod 755 /data
 
 # Entrypoint script (a plain exec wrapper)
 COPY --chown=root:root docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
+# Create the durable Runtime Host data root and symlink /app/zerg/build_identity.json
+# so routes_health.rs locates the staged build identity via either candidate path.
+RUN mkdir -p /data /app/zerg \
+    && ln -sf /app/build_identity.json /app/zerg/build_identity.json \
+    && chown -R longhouse:longhouse /data /app/zerg \
+    && chmod 755 /data
+
 USER longhouse
 
 # Environment
-ENV PATH="/app/.venv/bin:$PATH" \
-    PYTHONPATH="/app" \
-    PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1 \
-    MODELS_CONFIG_PATH="/config/models.json" \
+ENV MODELS_CONFIG_PATH="/config/models.json" \
     LONGHOUSE_EMBED_MODEL_DIR="/opt/longhouse/embedding-model" \
+    ORT_DYLIB_PATH="/usr/local/lib/libonnxruntime.so" \
+    FRONTEND_DIST_DIR="/app/web/dist" \
+    LONGHOUSE_BUILD_IDENTITY="/app/build_identity.json" \
+    LONGHOUSE_NORMALIZER_BIN="/usr/local/bin/longhouse-normalizer" \
     LONGHOUSE_RUNTIME_PORT="8000" \
-    LONGHOUSE_LOG_FORMAT="json"
+    LONGHOUSE_DATA_DIR="/data" \
+    DATA_DIR="/data"
 
 # NOTE: this image binds 0.0.0.0, so the public-bind safety gate refuses to
 # start when auth is disabled. A public no-auth deployment (e.g. the maintainer's
@@ -359,29 +347,18 @@ ENV PATH="/app/.venv/bin:$PATH" \
 # in the *deployment* environment — intentionally NOT baked into the image so a
 # pulled image is not public-no-auth by default.
 
-# The console-script entry point must run in the shipped image (its shebang
-# names the venv interpreter by absolute path; see the dependencies stage).
-# Then the SQLite probe. Its version floor comes from
-# zerg.searchd.constants.MIN_SQLITE_VERSION (not a number copied in here) so this
-# smoke test can never drift stale against the schema that actually needs it --
-# which is exactly how the 2026-09-24 contentless_delete change silently outran
-# this assert's old (3, 35, 0) floor until a candidate host crash-looped on it
-# two days later. The probe table exercises contentless_delete itself, not a
-# plain fts5 table.
-RUN longhouse-server --help > /dev/null \
-    && python -c "\
-import pysqlite3, sys; sys.modules['sqlite3'] = pysqlite3; \
-from zerg.searchd.constants import MIN_SQLITE_VERSION; \
-v = pysqlite3.sqlite_version; \
-parts = tuple(int(x) for x in v.split('.')); \
-required = '.'.join(str(p) for p in MIN_SQLITE_VERSION); \
-assert parts >= MIN_SQLITE_VERSION, f'SQLite {v} < {required}'; \
-conn = pysqlite3.connect(':memory:'); \
-conn.execute(\"create virtual table t using fts5(x, content='', contentless_delete=1)\"); \
-conn.execute('select count(*) from dbstat').fetchone(); \
-assert hasattr(conn, 'set_progress_handler'), 'set_progress_handler unavailable'; \
-assert hasattr(conn, 'interrupt'), 'interrupt unavailable'; \
-conn.close(); print(f'pysqlite3 OK: SQLite {v} >= {required}, FTS5 contentless_delete + dbstat + progress handler available')"
+# Build-time assertions:
+# 1. Hard zero-Python guarantee in the production image.
+# 2. Prove every Rust binary loads cleanly against this base image's glibc/loader
+#    and bundled SQLite satisfies FTS5/contentless_delete/dbstat requirements.
+RUN test ! -x /usr/bin/python3 && test ! -x /usr/bin/python \
+    && echo '{}' | /usr/local/bin/longhouse-normalizer | grep -q '"error":"bad request' \
+    && /usr/local/bin/longhouse-server --help > /dev/null \
+    && /usr/local/bin/longhouse-server version --json \
+    && /usr/local/bin/longhouse-server db sqlite-check \
+    && /usr/local/bin/longhouse-runtime --help > /dev/null \
+    && /usr/local/bin/longhouse-searchd --help > /dev/null \
+    && /usr/local/bin/longhouse-catalogd --help > /dev/null
 
 # Health check — /api/readyz returns 503 on unhealthy (unlike /api/health which always 200s)
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
@@ -394,4 +371,4 @@ ENTRYPOINT ["/entrypoint.sh"]
 # `exec` so the server replaces the shell as PID 1 and receives SIGTERM. A
 # shell PID 1 does not forward it: every stop waited out Docker's full stop
 # timeout and SIGKILLed the server (20 s of dead time per tenant deploy).
-CMD ["sh", "-lc", "exec /app/.venv/bin/python -m zerg.cli.main serve --host 0.0.0.0 --port ${LONGHOUSE_RUNTIME_PORT}"]
+CMD ["sh", "-lc", "exec /usr/local/bin/longhouse-server serve --host 0.0.0.0 --port ${LONGHOUSE_RUNTIME_PORT}"]

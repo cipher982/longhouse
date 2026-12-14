@@ -10,7 +10,6 @@ both reader bounds.
 from __future__ import annotations
 
 import argparse
-import ast
 import json
 import re
 import subprocess
@@ -18,7 +17,6 @@ from pathlib import Path
 from typing import Any
 
 
-SCHEMA_PATH = Path("server/zerg/catalogd/schema.py")
 READER_PATH = Path("runtime-host/crates/longhouse-catalogd/src/dispatch_writer.rs")
 RUST_CORE_PATH = Path("runtime-host/crates/longhouse-catalog-core/src/lib.rs")
 
@@ -46,42 +44,6 @@ def _source_text(root: Path, path: Path, git_ref: str | None) -> str:
         raise SchemaResolutionError(f"unable to read candidate {path}") from exc
 
 
-def _catalog_schema_version(source: str) -> int:
-    try:
-        tree = ast.parse(source, filename=str(SCHEMA_PATH))
-    except SyntaxError as exc:
-        raise SchemaResolutionError(
-            f"candidate schema source is not valid Python: {exc}"
-        ) from exc
-
-    values: list[int] = []
-    for node in ast.walk(tree):
-        target: ast.expr | None = None
-        value: ast.expr | None = None
-        if isinstance(node, ast.Assign):
-            if len(node.targets) == 1:
-                target, value = node.targets[0], node.value
-        elif isinstance(node, ast.AnnAssign):
-            target, value = node.target, node.value
-        if not isinstance(target, ast.Name) or target.id != "CATALOG_SCHEMA_VERSION":
-            continue
-        if (
-            not isinstance(value, ast.Constant)
-            or type(value.value) is not int
-            or value.value < 0
-        ):
-            raise SchemaResolutionError(
-                "CATALOG_SCHEMA_VERSION must be a non-negative integer literal"
-            )
-        values.append(value.value)
-
-    if len(values) != 1:
-        raise SchemaResolutionError(
-            f"candidate must define exactly one CATALOG_SCHEMA_VERSION literal (found {len(values)})"
-        )
-    return values[0]
-
-
 def _rust_catalog_schema_version(source: str) -> int:
     matches = re.findall(
         r"pub\s+const\s+CATALOG_SCHEMA_VERSION\s*:\s*i64\s*=\s*(\d+)\s*;", source
@@ -107,20 +69,15 @@ def _reader_bounds(source: str) -> None:
 
 
 def resolve_schema(root: Path, git_ref: str | None = None) -> dict[str, Any]:
-    version = _catalog_schema_version(_source_text(root, SCHEMA_PATH, git_ref))
-    rust_version = _rust_catalog_schema_version(
+    version = _rust_catalog_schema_version(
         _source_text(root, RUST_CORE_PATH, git_ref)
     )
-    if rust_version != version:
-        raise SchemaResolutionError(
-            f"CATALOG_SCHEMA_VERSION mismatch: Python={version} Rust={rust_version}"
-        )
     _reader_bounds(_source_text(root, READER_PATH, git_ref))
     return {
         "schema_version": version,
         "schema_min_reader": version,
         "schema_max_reader": version,
-        "schema_authority": str(SCHEMA_PATH),
+        "schema_authority": str(RUST_CORE_PATH),
         "reader_authority": str(READER_PATH),
     }
 

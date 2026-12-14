@@ -50,9 +50,11 @@ use futures_util::stream::Stream;
 use longhouse_catalogd::events::{
     CatalogChangeEvent, CatalogEventKind, CatalogEventStream, CatalogStreamItem, CatalogTryRecv,
 };
+use longhouse_core::state_contract::SessionStateFacts;
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 
@@ -60,6 +62,7 @@ use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAut
 use crate::auth::{authenticate_headers, AuthOutcome};
 use crate::control_channel::{ConnectedMachine, SseStreamGuard};
 use crate::routes_auth::authenticate_user;
+use crate::transcript_render::strip_noise;
 use crate::{proxy_fallback, AppState};
 
 // ---------------------------------------------------------------------------
@@ -356,10 +359,7 @@ impl ClientWsHub {
     #[allow(dead_code)]
     pub fn topic_subscriber_count(&self, topic: &str) -> usize {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .topic_subscribers
-            .get(topic)
-            .map_or(0, HashSet::len)
+        guard.topic_subscribers.get(topic).map_or(0, HashSet::len)
     }
 
     /// Send a JSON payload to one client through its bounded queue.
@@ -466,7 +466,11 @@ impl ClientWsHub {
             return true;
         }
         if let Some(normalized) = normalize_origin(origin) {
-            if self.allowed_origins.iter().any(|allowed| allowed == &normalized) {
+            if self
+                .allowed_origins
+                .iter()
+                .any(|allowed| allowed == &normalized)
+            {
                 return true;
             }
         }
@@ -641,7 +645,10 @@ async fn authorize_browser_caller(
     let effective_headers: HeaderMap;
     let hdrs = if headers.contains_key("authorization")
         || headers.contains_key("cookie")
-        || query_token.map(str::trim).filter(|s| !s.is_empty()).is_none()
+        || query_token
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
     {
         headers
     } else {
@@ -667,15 +674,17 @@ async fn authorize_browser_caller(
             user: None,
             token_exp,
         },
-        AuthOutcome::DeviceToken(raw_tok) => match resolve_device_token_raw(&raw_tok, state).await {
-            Ok(principal) => BrowserAuthResult::Authenticated {
-                owner_id: principal.owner_id,
-                is_admin: false,
-                user: None,
-                token_exp: None,
-            },
-            Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
-        },
+        AuthOutcome::DeviceToken(raw_tok) => {
+            match resolve_device_token_raw(&raw_tok, state).await {
+                Ok(principal) => BrowserAuthResult::Authenticated {
+                    owner_id: principal.owner_id,
+                    is_admin: false,
+                    user: None,
+                    token_exp: None,
+                },
+                Err((code, body)) => BrowserAuthResult::Http((code, Json(body)).into_response()),
+            }
+        }
         AuthOutcome::DelegateToUpstream => {
             if state.upstream.is_some() {
                 return BrowserAuthResult::DelegateToUpstream;
@@ -955,17 +964,17 @@ async fn lookup_owned_session(
         .pointer("/legacy_facts/catalog/provider")
         .and_then(Value::as_str)
         .map(String::from);
-    let transcript_revision = snap
-        .pointer("/legacy_facts/transcript_coordinates/transcript_revision")
-        .and_then(parse_i64_value)
-        .or_else(|| {
-            snap.pointer("/legacy_facts/card/transcript_revision")
-                .and_then(parse_i64_value)
-        })
-        .or_else(|| {
-            snap.pointer("/legacy_facts/catalog/transcript_revision")
-                .and_then(parse_i64_value)
-        });
+    let transcript_revision = [
+        snap.pointer("/legacy_facts/transcript_coordinates/transcript_revision")
+            .and_then(parse_i64_value),
+        snap.pointer("/legacy_facts/card/transcript_revision")
+            .and_then(parse_i64_value),
+        snap.pointer("/legacy_facts/catalog/transcript_revision")
+            .and_then(parse_i64_value),
+    ]
+    .into_iter()
+    .flatten()
+    .max();
 
     Ok(Some(OwnedSessionSnapshot {
         effective_session_id: effective_id,
@@ -975,6 +984,694 @@ async fn lookup_owned_session(
         transcript_revision,
         raw_snapshot: snap,
     }))
+}
+
+fn bool_field(obj: &Value, key: &str) -> bool {
+    obj.get(key)
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
+        .unwrap_or(false)
+}
+
+fn provider_display_name(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "claude" => "Claude",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "opencode" => "OpenCode",
+        "omp" => "OMP",
+        "pi" => "Pi",
+        "cursor" => "Cursor",
+        "antigravity" => "Antigravity",
+        _ => "Agent",
+    }
+}
+
+fn extract_first_user_message<'a>(card: &'a Value, catalog: &'a Value) -> Option<&'a str> {
+    str_field(card, "first_user_message_preview")
+        .or_else(|| str_field(catalog, "first_user_message_preview"))
+        .or_else(|| str_field(card, "first_user_message"))
+        .or_else(|| str_field(catalog, "first_user_message"))
+}
+
+fn resolve_timeline_title(
+    anchor_title: Option<&str>,
+    summary_title: Option<&str>,
+    first_user_message: Option<&str>,
+    project: Option<&str>,
+) -> (String, &'static str, &'static str) {
+    if let Some(t) = anchor_title {
+        return (t.to_string(), "ai", "ready");
+    }
+    if let Some(t) = summary_title {
+        return (t.to_string(), "ai", "ready");
+    }
+    if let Some(msg) = first_user_message {
+        let cleaned = strip_noise(msg);
+        let first_line = cleaned.lines().next().unwrap_or("").trim();
+        let trimmed = if first_line.chars().count() > 100 {
+            let cut: String = first_line.chars().take(97).collect();
+            format!("{}...", cut.trim_end())
+        } else {
+            first_line.to_string()
+        };
+        if !trimmed.is_empty() {
+            return (trimmed, "prompt", "pending");
+        }
+    }
+    (
+        project
+            .map(|p| format!("{p} session"))
+            .unwrap_or_else(|| "Untitled session".to_string()),
+        "project",
+        "awaiting_input",
+    )
+}
+
+fn project_pause_request_display(pending_interaction: Option<&Value>) -> Value {
+    let Some(interaction) = pending_interaction.filter(|v| v.is_object()) else {
+        return Value::Null;
+    };
+    if str_field(interaction, "status") != Some("pending") {
+        return Value::Null;
+    }
+    let mut proj = interaction
+        .get("projection")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if !proj.contains_key("id") {
+        if let Some(id) = interaction.get("id") {
+            proj.insert("id".to_string(), id.clone());
+        }
+    }
+    if !proj.contains_key("kind") {
+        if let Some(kind) = interaction.get("kind") {
+            proj.insert("kind".to_string(), kind.clone());
+        }
+    }
+    if !proj.contains_key("provider") {
+        if let Some(provider) = interaction.get("provider") {
+            proj.insert("provider".to_string(), provider.clone());
+        }
+    }
+    proj.insert(
+        "status".to_string(),
+        interaction
+            .get("status")
+            .cloned()
+            .unwrap_or_else(|| json!("pending")),
+    );
+    proj.insert(
+        "can_respond".to_string(),
+        json!(interaction.get("can_respond").and_then(Value::as_bool) == Some(true)),
+    );
+    proj.insert(
+        "occurred_at".to_string(),
+        interaction
+            .get("occurred_at")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    proj.insert(
+        "last_seen_at".to_string(),
+        interaction
+            .get("last_seen_at")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    proj.insert(
+        "resolved_at".to_string(),
+        interaction
+            .get("resolved_at")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    proj.insert(
+        "expires_at".to_string(),
+        interaction
+            .get("expires_at")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    Value::Object(proj)
+}
+
+fn build_session_capabilities_json(catalog: &Value, state: &SessionStateFacts) -> Value {
+    let provider = str_field(catalog, "provider").unwrap_or("claude");
+    let provider_label = provider_display_name(provider);
+    let host_label = str_field(catalog, "device_name")
+        .or_else(|| str_field(catalog, "device_id"))
+        .map(String::from);
+    let host_state = state.host.state.as_str();
+    let lifecycle = state.disposition.state.as_str();
+    let mode = state.mode.as_str();
+    let launch_state = state.launch.as_ref().map(|l| l.state.as_str());
+    let launch_failed = matches!(
+        launch_state,
+        Some("failed" | "abandoned" | "launch_failed" | "launch_orphaned")
+    );
+    let runtime_offline = matches!(host_state, "offline" | "stale" | "lost");
+    let lifecycle_closed = lifecycle == "closed";
+    let control = state.control.as_ref();
+
+    let can_send = control.is_some_and(|c| c.actions.send_input.state == "available");
+    let can_start = control.is_some_and(|c| c.actions.start_turn.state == "available");
+    let can_reattach = control.is_some_and(|c| c.actions.reattach.state == "available");
+    let can_interrupt = control.is_some_and(|c| c.actions.interrupt.state == "available");
+    let can_terminate = control.is_some_and(|c| c.actions.terminate.state == "available");
+    let can_resume = control.is_some_and(|c| c.actions.resume.state == "available");
+    let is_executing = matches!(
+        state.activity.state.as_str(),
+        "thinking" | "executing" | "waiting_input"
+    );
+
+    let live_control_available =
+        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
+    let reply_available = live_control_available && can_send;
+    let can_follow_up = live_control_available && (can_send || can_start);
+    let can_steer = live_control_available && can_send && is_executing;
+
+    let input_mode = if mode == "console" {
+        "console"
+    } else if mode == "helm" && live_control_available {
+        "steer"
+    } else {
+        "read_only"
+    };
+
+    let composer_enabled = !launch_failed && (can_send || can_start);
+    let send_disabled_reason: Option<&str> = if launch_failed {
+        Some("read_only")
+    } else if composer_enabled {
+        None
+    } else if lifecycle_closed {
+        Some("session_closed")
+    } else if runtime_offline {
+        Some("machine_offline")
+    } else {
+        Some("read_only")
+    };
+
+    let (display_label, display_detail, display_tone) = if launch_failed {
+        let msg = state
+            .launch
+            .as_ref()
+            .and_then(|l| l.error_message.as_deref())
+            .unwrap_or("The session did not start.");
+        ("Launch failed", msg.to_string(), "accent")
+    } else if mode == "console" && composer_enabled {
+        (
+            "Console",
+            host_label
+                .as_deref()
+                .map(|h| format!("Managed by Longhouse on {h}."))
+                .unwrap_or_else(|| "Managed by Longhouse.".to_string()),
+            "live",
+        )
+    } else if mode == "helm" && live_control_available {
+        (
+            "Helm",
+            host_label
+                .as_deref()
+                .map(|h| format!("Live terminal control on {h}."))
+                .unwrap_or_else(|| "Live terminal control.".to_string()),
+            "live",
+        )
+    } else {
+        (
+            "Shadow",
+            format!("Read-only {provider_label} transcript."),
+            "neutral",
+        )
+    };
+
+    let composer_placeholder = if composer_enabled {
+        if is_executing {
+            format!("Steer {provider_label}...")
+        } else {
+            format!("Message {provider_label}...")
+        }
+    } else if lifecycle_closed {
+        "Session ended".to_string()
+    } else if runtime_offline {
+        "Machine offline".to_string()
+    } else {
+        "Read-only session".to_string()
+    };
+
+    let machine_online: Value = match host_state {
+        "online" => json!(true),
+        "offline" | "stale" | "lost" => json!(false),
+        _ => Value::Null,
+    };
+
+    json!({
+        "live_control_available": live_control_available,
+        "host_reattach_available": can_reattach && !lifecycle_closed,
+        "reply_to_live_session_available": reply_available,
+        "can_follow_up": can_follow_up,
+        "can_steer_active_turn": can_steer,
+        "can_send_input": can_send,
+        "can_start_turn": can_start,
+        "can_interrupt": can_interrupt,
+        "can_terminate": can_terminate,
+        "can_resume": can_resume,
+        "display_label": display_label,
+        "display_detail": display_detail,
+        "display_tone": display_tone,
+        "input_mode": input_mode,
+        "default_input_intent": if is_executing { "steer" } else { "follow_up" },
+        "composer_enabled": composer_enabled,
+        "composer_placeholder": composer_placeholder,
+        "target_machine_name": if matches!(mode, "helm" | "console") || composer_enabled { host_label } else { None },
+        "target_machine_online": machine_online,
+        "composer_disabled_reason": if composer_enabled { Value::Null } else { json!(display_detail) },
+        "send_disabled_reason": send_disabled_reason,
+        "machine_online": machine_online,
+        "attachments_supported": mode == "console" && matches!(provider, "claude" | "codex"),
+    })
+}
+
+fn build_runtime_display_json(
+    state: &SessionStateFacts,
+    pending_interaction: Option<&Value>,
+) -> Value {
+    let primary = state.presentation.primary.as_ref();
+    let label = primary.map(|p| p.label.as_str()).unwrap_or("Completed");
+    let tone = primary.map(|p| p.tone.as_str()).unwrap_or("neutral");
+    let phase = primary.map(|p| p.key.as_str()).unwrap_or("completed");
+    let presence_state = match state.activity.state.as_str() {
+        "thinking" => Some("thinking"),
+        "executing" => Some("running"),
+        "waiting_input" | "blocked" => Some("needs_user"),
+        "idle" | "quiescent" if state.disposition.state == "open" => Some("idle"),
+        _ => None,
+    };
+    let is_executing = matches!(state.activity.state.as_str(), "thinking" | "executing");
+    let is_idle = matches!(state.activity.state.as_str(), "idle" | "quiescent")
+        && state.disposition.state == "open";
+    let is_stalled = state.activity.state == "stalled";
+    let is_live = state.presentation.signal.state == "working";
+    let needs_attention = state.presentation.signal.state == "attention"
+        || state
+            .pending_interaction
+            .as_ref()
+            .is_some_and(|p| p.can_respond);
+    let pause_request = if state.pending_interaction.is_some() {
+        project_pause_request_display(pending_interaction)
+    } else {
+        Value::Null
+    };
+    let is_managed = state
+        .control
+        .as_ref()
+        .is_some_and(|c| c.ownership == "owned");
+    json!({
+        "phase": phase,
+        "phase_label": label,
+        "headline": label,
+        "detail": Value::Null,
+        "label": label,
+        "tone": tone,
+        "lifecycle": state.disposition.state,
+        "host_state": state.host.state,
+        "state": presence_state,
+        "presence_state": presence_state,
+        "active_tool": state.activity.tool,
+        "compact_tool_label": state.activity.tool,
+        "is_executing": is_executing,
+        "is_idle": is_idle,
+        "is_live": is_live,
+        "is_stalled": is_stalled,
+        "is_managed_local_truth": is_managed,
+        "needs_attention": needs_attention,
+        "has_signal": state.presentation.signal.state != "unknown",
+        "control_path": if is_managed { "managed" } else { "unmanaged" },
+        "activity_recency": if is_live { "live" } else { "stale" },
+        "signal_tier": if is_managed { "managed" } else { "archive" },
+        "truth_tier": if is_managed { "managed_local" } else { "archive" },
+        "terminal_reason": state.disposition.close_reason,
+        "pause_request": pause_request,
+        "confidence": if is_live { "live" } else { "stale" },
+        "signal_state": state.presentation.signal.state,
+    })
+}
+
+fn build_session_json(
+    sid: &str,
+    legacy_facts: &Value,
+    proj: &longhouse_core::state_projector::ProjectedCatalogSession,
+    observed_at: &str,
+) -> Value {
+    let catalog = legacy_facts.get("catalog").unwrap_or(&Value::Null);
+    let card = legacy_facts.get("card").unwrap_or(&Value::Null);
+    let runtime_row = legacy_facts
+        .get("runtime")
+        .or_else(|| legacy_facts.get("runtime_state"))
+        .unwrap_or(&Value::Null);
+    let primary_thread = legacy_facts.get("primary_thread").unwrap_or(&Value::Null);
+    let latest_run = legacy_facts.get("latest_run").unwrap_or(&Value::Null);
+    let config = legacy_facts.get("console_config").unwrap_or(&Value::Null);
+    let pending_interaction = legacy_facts.get("pending_interaction");
+
+    let provider = str_field(catalog, "provider").unwrap_or("unknown");
+    let provider_session_id = str_field(catalog, "provider_session_id")
+        .or_else(|| str_field(primary_thread, "provider_session_id"));
+    let project = str_field(catalog, "project");
+    let device_id = str_field(catalog, "device_id");
+    let environment = str_field(catalog, "environment");
+    let cwd = str_field(catalog, "cwd");
+    let git_repo = str_field(catalog, "git_repo");
+    let git_branch = str_field(catalog, "git_branch");
+    let started_at =
+        normalize_iso_dt(catalog.get("started_at")).unwrap_or_else(|| observed_at.to_string());
+    let ended_at = normalize_iso_dt(catalog.get("ended_at"));
+
+    let user_messages = card
+        .get("user_messages")
+        .and_then(parse_i64_value)
+        .or_else(|| catalog.get("user_messages").and_then(parse_i64_value))
+        .unwrap_or(0);
+    let assistant_messages = card
+        .get("assistant_messages")
+        .and_then(parse_i64_value)
+        .or_else(|| catalog.get("assistant_messages").and_then(parse_i64_value))
+        .unwrap_or(0);
+    let tool_calls = card
+        .get("tool_calls")
+        .and_then(parse_i64_value)
+        .or_else(|| catalog.get("tool_calls").and_then(parse_i64_value))
+        .unwrap_or(0);
+
+    let summary = str_field(card, "summary").or_else(|| str_field(catalog, "summary"));
+    let summary_title =
+        str_field(card, "summary_title").or_else(|| str_field(catalog, "summary_title"));
+    let anchor_title = str_field(catalog, "anchor_title");
+    let first_user_message = extract_first_user_message(card, catalog);
+    let (timeline_title, title_source, title_state) =
+        resolve_timeline_title(anchor_title, summary_title, first_user_message, project);
+
+    let summary_status = if summary.is_some() {
+        "ready"
+    } else if user_messages + assistant_messages > 0 {
+        "pending"
+    } else {
+        "unavailable"
+    };
+
+    let state = &proj.session_state;
+    let capabilities = build_session_capabilities_json(catalog, state);
+    let runtime_display = build_runtime_display_json(state, pending_interaction);
+    let presence_state = runtime_display
+        .get("presence_state")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let status_str = match state.activity.state.as_str() {
+        "thinking" | "executing" => "working",
+        "waiting_input" | "blocked" => "active",
+        "idle" | "quiescent" if state.disposition.state == "open" => "idle",
+        _ => "completed",
+    };
+
+    let control_obj = state.control.as_ref().map(|c| {
+        json!({
+            "managed_transport": str_field(catalog, "managed_transport").or(c.control_plane.as_deref()),
+            "execution_home": str_field(catalog, "execution_home"),
+            "device_id": device_id,
+            "control_plane": c.control_plane,
+            "connection_id": c.connection_id,
+            "connection": c.connection,
+            "ownership": c.ownership,
+            "lease_generation": c.lease_generation,
+            "terminal_attached": c.terminal_attached,
+            "run_id": state.run.as_ref().and_then(|r| r.id.as_deref()).or_else(|| str_field(latest_run, "run_id")),
+        })
+    });
+
+    let primary_thread_config_val: Option<Value> = primary_thread
+        .get("provider_config_json")
+        .and_then(|v| match v {
+            Value::Object(_) => Some(v.clone()),
+            Value::String(s) => serde_json::from_str::<Value>(s).ok(),
+            _ => None,
+        });
+    let selected_model = primary_thread_config_val
+        .as_ref()
+        .and_then(|c| str_field(c, "model"))
+        .or_else(|| str_field(config, "model"))
+        .or_else(|| str_field(catalog, "selected_model"));
+    let selected_effort = primary_thread_config_val
+        .as_ref()
+        .and_then(|c| str_field(c, "effort"))
+        .or_else(|| str_field(config, "effort"))
+        .or_else(|| str_field(catalog, "selected_effort"));
+    let permission_mode =
+        str_field(catalog, "permission_mode").or_else(|| str_field(runtime_row, "permission_mode"));
+
+    let thread_root = str_field(catalog, "thread_root_session_id").unwrap_or(sid);
+    let continued_from = str_field(catalog, "continued_from_session_id");
+    let continuation_kind = str_field(catalog, "continuation_kind");
+    let origin_label = str_field(catalog, "origin_label").or(environment);
+    let home_label = str_field(catalog, "home_label").or_else(|| {
+        str_field(catalog, "device_name")
+            .or(device_id)
+            .or(Some("Local"))
+    });
+    let user_hidden = bool_field(catalog, "user_hidden_from_timeline");
+    let hidden_from_default = bool_field(catalog, "hidden_from_default_timeline") || user_hidden;
+
+    let mut out = Map::new();
+    out.insert("id".to_string(), json!(sid));
+    out.insert(
+        "origin_kind".to_string(),
+        json!(str_field(catalog, "origin_kind")),
+    );
+    out.insert("provider".to_string(), json!(provider));
+    out.insert(
+        "provider_session_id".to_string(),
+        json!(provider_session_id),
+    );
+    out.insert("project".to_string(), json!(project));
+    out.insert("device_id".to_string(), json!(device_id));
+    out.insert("environment".to_string(), json!(environment));
+    out.insert("cwd".to_string(), json!(cwd));
+    out.insert("git_repo".to_string(), json!(git_repo));
+    out.insert("git_branch".to_string(), json!(git_branch));
+    out.insert("started_at".to_string(), json!(started_at));
+    out.insert("ended_at".to_string(), json!(ended_at));
+    out.insert("user_messages".to_string(), json!(user_messages));
+    out.insert("assistant_messages".to_string(), json!(assistant_messages));
+    out.insert("tool_calls".to_string(), json!(tool_calls));
+    out.insert("last_activity_at".to_string(), json!(proj.last_activity_at));
+    out.insert(
+        "timeline_anchor_at".to_string(),
+        json!(proj.timeline_anchor_at),
+    );
+    out.insert(
+        "runtime_phase".to_string(),
+        json!(str_field(runtime_row, "runtime_phase")),
+    );
+    out.insert(
+        "phase_started_at".to_string(),
+        json!(normalize_iso_dt(runtime_row.get("phase_started_at"))),
+    );
+    out.insert(
+        "last_progress_at".to_string(),
+        json!(normalize_iso_dt(runtime_row.get("last_progress_at"))),
+    );
+    out.insert(
+        "runtime_source".to_string(),
+        json!(str_field(runtime_row, "runtime_source")),
+    );
+    out.insert(
+        "terminal_state".to_string(),
+        json!(
+            str_field(runtime_row, "terminal_state").or(state.disposition.close_reason.as_deref())
+        ),
+    );
+    out.insert(
+        "runtime_version".to_string(),
+        json!(runtime_row.get("runtime_version").and_then(parse_i64_value)),
+    );
+    out.insert("status".to_string(), json!(status_str));
+    out.insert("presence_state".to_string(), presence_state);
+    out.insert("presence_tool".to_string(), json!(state.activity.tool));
+    out.insert(
+        "presence_updated_at".to_string(),
+        json!(state.activity.observed_at),
+    );
+    out.insert(
+        "last_live_at".to_string(),
+        json!(state.activity.observed_at),
+    );
+    out.insert(
+        "display_phase".to_string(),
+        runtime_display.get("label").cloned().unwrap_or(Value::Null),
+    );
+    out.insert("active_tool".to_string(), json!(state.activity.tool));
+    out.insert(
+        "confidence".to_string(),
+        runtime_display
+            .get("confidence")
+            .cloned()
+            .unwrap_or(Value::Null),
+    );
+    out.insert("summary".to_string(), json!(summary));
+    out.insert("summary_title".to_string(), json!(summary_title));
+    out.insert("anchor_title".to_string(), json!(anchor_title));
+    out.insert("timeline_title".to_string(), json!(timeline_title));
+    out.insert("title_state".to_string(), json!(title_state));
+    out.insert("title_source".to_string(), json!(title_source));
+    out.insert(
+        "hidden_from_default_timeline".to_string(),
+        json!(hidden_from_default),
+    );
+    out.insert("user_hidden_from_timeline".to_string(), json!(user_hidden));
+    out.insert(
+        "launch_actor".to_string(),
+        json!(str_field(catalog, "launch_actor")),
+    );
+    out.insert(
+        "launch_surface".to_string(),
+        json!(str_field(catalog, "launch_surface")),
+    );
+    out.insert("summary_status".to_string(), json!(summary_status));
+    out.insert("first_user_message".to_string(), json!(first_user_message));
+    out.insert("match_event_id".to_string(), Value::Null);
+    out.insert("match_snippet".to_string(), Value::Null);
+    out.insert("match_role".to_string(), Value::Null);
+    out.insert("match_score".to_string(), Value::Null);
+    out.insert("thread_root_session_id".to_string(), json!(thread_root));
+    out.insert("thread_head_session_id".to_string(), json!(sid));
+    out.insert("thread_continuation_count".to_string(), json!(1));
+    out.insert(
+        "continued_from_session_id".to_string(),
+        json!(continued_from),
+    );
+    out.insert("continuation_kind".to_string(), json!(continuation_kind));
+    out.insert("origin_label".to_string(), json!(origin_label));
+    out.insert("provider_sign_in_notice".to_string(), Value::Null);
+    out.insert("home_label".to_string(), json!(home_label));
+    out.insert("branched_from_event_id".to_string(), Value::Null);
+    out.insert("is_writable_head".to_string(), json!(true));
+    out.insert(
+        "is_sidechain".to_string(),
+        json!(bool_field(catalog, "is_sidechain")),
+    );
+    out.insert("control".to_string(), json!(control_obj));
+    out.insert("capabilities".to_string(), capabilities);
+    out.insert("session_state".to_string(), json!(state));
+    out.insert("runtime_display".to_string(), runtime_display);
+    out.insert("transcript_preview".to_string(), Value::Null);
+    out.insert("input_receipts".to_string(), json!([]));
+    out.insert("last_turn".to_string(), Value::Null);
+    out.insert("recap".to_string(), Value::Null);
+    out.insert("goal".to_string(), Value::Null);
+    out.insert("sync_warning".to_string(), Value::Null);
+    out.insert("checklist".to_string(), Value::Null);
+    out.insert("selected_model".to_string(), json!(selected_model));
+    out.insert("selected_effort".to_string(), json!(selected_effort));
+    out.insert("usage_latest".to_string(), Value::Null);
+    out.insert("permission_mode".to_string(), json!(permission_mode));
+    Value::Object(out)
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
+fn build_workspace_revision_json(
+    snap: &OwnedSessionSnapshot,
+    legacy_facts: &Value,
+    proj: &longhouse_core::state_projector::ProjectedCatalogSession,
+) -> Value {
+    let runtime_version = legacy_facts
+        .pointer("/runtime/runtime_version")
+        .or_else(|| legacy_facts.pointer("/runtime_state/runtime_version"))
+        .and_then(parse_i64_value)
+        .unwrap_or(0);
+    let latest_session_updated_at = legacy_facts
+        .pointer("/catalog/updated_at")
+        .and_then(|v| parse_dt(v, true))
+        .map(format_utc)
+        .or_else(|| proj.last_activity_at.clone());
+    let latest_runtime_signal_at = proj.session_state.activity.observed_at.clone();
+    let pause_interaction = legacy_facts
+        .get("pending_interaction")
+        .filter(|v| str_field(v, "status") == Some("pending"));
+    let pause_request_count = if pause_interaction.is_some() { 1 } else { 0 };
+    let pause_request_fingerprint = pause_interaction
+        .and_then(|p| str_field(p, "id"))
+        .map(String::from);
+
+    let mut hasher = Sha256::new();
+    hasher.update(snap.effective_session_id.as_bytes());
+    hasher.update(b"|");
+    hasher.update(
+        snap.transcript_revision
+            .unwrap_or(proj.session_state.transcript.transcript_revision)
+            .to_string()
+            .as_bytes(),
+    );
+    hasher.update(b"|");
+    hasher.update(snap.commit_seq.to_string().as_bytes());
+    hasher.update(b"|");
+    hasher.update(runtime_version.to_string().as_bytes());
+    if let Some(ref pfp) = pause_request_fingerprint {
+        hasher.update(b"|");
+        hasher.update(pfp.as_bytes());
+    }
+    let fp = hex_encode(&hasher.finalize())[..16].to_string();
+
+    json!({
+        "latest_event_id": 0,
+        "latest_session_updated_at": latest_session_updated_at,
+        "latest_runtime_signal_at": latest_runtime_signal_at,
+        "runtime_version_sum": runtime_version,
+        "pause_request_count": pause_request_count,
+        "pause_request_fingerprint": pause_request_fingerprint,
+        "managed_control_count": if proj.session_state.control.is_some() { 1 } else { 0 },
+        "managed_control_fingerprint": Value::Null,
+        "live_preview_updated_at": Value::Null,
+        "thread_session_count": 1,
+        "fingerprint": fp,
+    })
+}
+
+/// Stable content signature of a session's workspace state, excluding volatile
+/// global `commit_seq` and wall-clock `observed_at` timestamps so unrelated
+/// tenant mutations (e.g. background search/title projector ticks) do not emit
+/// spurious `workspace_changed` / `state_delta` frames.
+fn workspace_state_signature(snap: &OwnedSessionSnapshot) -> String {
+    let legacy_facts = snap
+        .raw_snapshot
+        .get("legacy_facts")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let row = json!({
+        "facts": &legacy_facts,
+        "heads_truncated": snap.raw_snapshot.get("heads_truncated").cloned().unwrap_or(json!(false)),
+        "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
+    });
+    let proj = project_catalog_session_facts(&row, 0, "1970-01-01T00:00:00Z");
+    let session_json = build_session_json(
+        &snap.effective_session_id,
+        &legacy_facts,
+        &proj,
+        "1970-01-01T00:00:00Z",
+    );
+    let sig_input = json!({
+        "transcript_revision": snap.transcript_revision.unwrap_or(proj.session_state.transcript.transcript_revision),
+        "session": session_json,
+        "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
+    });
+    hex_encode(&Sha256::digest(sig_input.to_string().as_bytes()))
 }
 
 fn project_owned_session_state_delta(snap: &OwnedSessionSnapshot) -> Value {
@@ -989,33 +1686,20 @@ fn project_owned_session_state_delta(snap: &OwnedSessionSnapshot) -> Value {
         "heads": snap.raw_snapshot.get("heads").cloned().unwrap_or(json!([])),
     });
     let proj = project_catalog_session_facts(&row, snap.commit_seq, &snap.observed_at);
-    let catalog = legacy_facts.get("catalog").unwrap_or(&Value::Null);
-    let card = legacy_facts.get("card").unwrap_or(&Value::Null);
-    let session_payload = json!({
-        "id": snap.effective_session_id,
-        "provider": catalog.get("provider"),
-        "origin_kind": catalog.get("origin_kind"),
-        "project": catalog.get("project"),
-        "device_id": catalog.get("device_id"),
-        "environment": catalog.get("environment"),
-        "cwd": catalog.get("cwd"),
-        "git_repo": catalog.get("git_repo"),
-        "git_branch": catalog.get("git_branch"),
-        "started_at": catalog.get("started_at"),
-        "ended_at": catalog.get("ended_at"),
-        "last_activity_at": proj.last_activity_at,
-        "timeline_anchor_at": proj.timeline_anchor_at,
-        "summary_title": card.get("summary_title").or_else(|| catalog.get("summary_title")),
-        "anchor_title": catalog.get("anchor_title"),
-        "user_messages": card.get("user_messages").or_else(|| catalog.get("user_messages")).unwrap_or(&json!(0)),
-        "assistant_messages": card.get("assistant_messages").or_else(|| catalog.get("assistant_messages")).unwrap_or(&json!(0)),
-        "tool_calls": card.get("tool_calls").or_else(|| catalog.get("tool_calls")).unwrap_or(&json!(0)),
-        "session_state": proj.session_state,
-    });
+    let session_payload = build_session_json(
+        &snap.effective_session_id,
+        &legacy_facts,
+        &proj,
+        &snap.observed_at,
+    );
+    let workspace_revision = build_workspace_revision_json(snap, &legacy_facts, &proj);
+    let transcript_revision = snap
+        .transcript_revision
+        .unwrap_or(proj.session_state.transcript.transcript_revision);
     json!({
         "session": session_payload,
-        "transcript_revision": snap.transcript_revision,
-        "workspace_revision": snap.commit_seq,
+        "transcript_revision": transcript_revision,
+        "workspace_revision": workspace_revision,
     })
 }
 
@@ -1043,7 +1727,10 @@ pub struct TimelineStreamQuery {
     pub skip_initial_replay: Option<bool>,
 }
 
-fn validate_timeline_stream_contract(query: Option<&str>, sort: Option<&str>) -> Result<(), Response> {
+fn validate_timeline_stream_contract(
+    query: Option<&str>,
+    sort: Option<&str>,
+) -> Result<(), Response> {
     let has_query = query.is_some_and(|q| !q.trim().is_empty());
     let effective_sort = sort
         .map(str::trim)
@@ -1067,43 +1754,25 @@ fn parse_timeline_resume_seq(last_event_id: Option<&str>, stream_epoch: &str) ->
     seq_str.parse::<i64>().ok().filter(|&s| s >= 0)
 }
 
-fn project_timeline_card(row: &Value, commit_seq: i64, observed_at: &str) -> Option<(String, String, Value)> {
+fn project_timeline_card(
+    row: &Value,
+    commit_seq: i64,
+    observed_at: &str,
+) -> Option<(String, String, Value)> {
     let proj = project_catalog_session_facts(row, commit_seq, observed_at);
-    let catalog = row.pointer("/facts/catalog")?;
-    let card = row.pointer("/facts/card");
-    let sid = catalog.get("session_id").and_then(Value::as_str)?.to_string();
+    let facts = row.get("facts")?;
+    let catalog = facts.get("catalog")?;
+    let sid = catalog
+        .get("session_id")
+        .and_then(Value::as_str)?
+        .to_string();
     let thread_id = row
         .get("thread_id")
         .and_then(Value::as_str)
         .unwrap_or(&sid)
         .to_string();
     let environment = catalog.get("environment");
-    let summary_title = card
-        .and_then(|c| c.get("summary_title"))
-        .or_else(|| catalog.get("summary_title"));
-    let anchor_title = catalog.get("anchor_title");
-    let head = json!({
-        "id": sid,
-        "thread_root_session_id": sid,
-        "provider": catalog.get("provider"),
-        "origin_kind": catalog.get("origin_kind"),
-        "project": catalog.get("project"),
-        "device_id": catalog.get("device_id"),
-        "environment": environment,
-        "cwd": catalog.get("cwd"),
-        "git_repo": catalog.get("git_repo"),
-        "git_branch": catalog.get("git_branch"),
-        "started_at": catalog.get("started_at"),
-        "ended_at": catalog.get("ended_at"),
-        "last_activity_at": proj.last_activity_at,
-        "timeline_anchor_at": proj.timeline_anchor_at,
-        "summary_title": summary_title,
-        "anchor_title": anchor_title,
-        "user_messages": card.and_then(|c| c.get("user_messages")).or_else(|| catalog.get("user_messages")).unwrap_or(&json!(0)),
-        "assistant_messages": card.and_then(|c| c.get("assistant_messages")).or_else(|| catalog.get("assistant_messages")).unwrap_or(&json!(0)),
-        "tool_calls": card.and_then(|c| c.get("tool_calls")).or_else(|| catalog.get("tool_calls")).unwrap_or(&json!(0)),
-        "session_state": proj.session_state,
-    });
+    let head = build_session_json(&sid, facts, &proj, observed_at);
     let card_json = json!({
         "thread_id": thread_id,
         "timeline_anchor_at": proj.timeline_anchor_at,
@@ -1113,6 +1782,18 @@ fn project_timeline_card(row: &Value, commit_seq: i64, observed_at: &str) -> Opt
         "head_origin_label": environment,
     });
     Some((thread_id, sid, card_json))
+}
+
+fn timeline_card_diff_key(card: &Value) -> Value {
+    let mut normalized = card.clone();
+    if let Some(ss) = normalized
+        .pointer_mut("/head/session_state")
+        .and_then(Value::as_object_mut)
+    {
+        ss.remove("commit_seq");
+        ss.remove("observed_at");
+    }
+    normalized
 }
 
 struct TimelineSnapshot {
@@ -1150,7 +1831,10 @@ async fn fetch_timeline_snapshot(
         .call("session.timeline.list.v2", rpc_params)
         .await
         .map_err(|e| e.to_string())?;
-    let commit_seq = snap.get("commit_seq").and_then(parse_i64_value).unwrap_or(0);
+    let commit_seq = snap
+        .get("commit_seq")
+        .and_then(parse_i64_value)
+        .unwrap_or(0);
     let observed_at = str_field(&snap, "observed_at")
         .map(String::from)
         .unwrap_or_else(|| format_utc(Utc::now()));
@@ -1203,7 +1887,9 @@ pub async fn timeline_sessions_stream_handler(
         BrowserAuthResult::Http(resp) => return resp,
     };
 
-    if let Err(resp) = validate_timeline_stream_contract(query.query.as_deref(), query.sort.as_deref()) {
+    if let Err(resp) =
+        validate_timeline_stream_contract(query.query.as_deref(), query.sort.as_deref())
+    {
         return resp;
     }
     let days_back = query.days_back.unwrap_or(state.default_list_days_back);
@@ -1319,15 +2005,18 @@ fn build_timeline_sessions_sse_stream(
             let ev_id = format!("{stream_epoch}:{last_commit_seq}");
             for (thread_id, sid, card) in snap.cards {
                 if replay_initial {
-                    let ev = Event::default().event("session_upsert").id(ev_id.clone()).data(
-                        json!({
-                            "session": card,
-                            "server_now_ms": now_ms(),
-                            "total": snap.total,
-                            "has_real_sessions": snap.has_real_sessions,
-                        })
-                        .to_string(),
-                    );
+                    let ev = Event::default()
+                        .event("session_upsert")
+                        .id(ev_id.clone())
+                        .data(
+                            json!({
+                                "session": card,
+                                "server_now_ms": now_ms(),
+                                "total": snap.total,
+                                "has_real_sessions": snap.has_real_sessions,
+                            })
+                            .to_string(),
+                        );
                     if tx.send(Ok(ev)).await.is_err() {
                         return;
                     }
@@ -1498,8 +2187,13 @@ fn build_timeline_sessions_sse_stream(
 
                 // Emit upserts for new or modified cards (or all cards on lag resync when changed).
                 for (tid, sid, card) in snap.cards {
+                    let next_key = timeline_card_diff_key(&card);
                     let changed = force_resync
-                        || previous.get(&tid).map(|(_, old)| old) != Some(&card);
+                        || previous
+                            .get(&tid)
+                            .map(|(_, old)| timeline_card_diff_key(old))
+                            .as_ref()
+                            != Some(&next_key);
                     previous.insert(tid, (sid, card.clone()));
                     if changed {
                         let ev = Event::default()
@@ -1558,18 +2252,14 @@ fn build_machine_directory_entry(
         .map(|c| c.machine_name.as_str())
         .filter(|s| !s.is_empty())
         .or_else(|| {
-            enrollment.and_then(|e| {
-                str_field(e, "machine_name").or_else(|| str_field(e, "device_name"))
-            })
+            enrollment
+                .and_then(|e| str_field(e, "machine_name").or_else(|| str_field(e, "device_name")))
         })
         .unwrap_or(device_id);
-    let last_seen_at = connected
-        .map(|c| c.connected_at.clone())
-        .or_else(|| {
-            enrollment.and_then(|e| {
-                normalize_iso_dt(e.get("last_used_at").or_else(|| e.get("last_seen_at")))
-            })
-        });
+    let last_seen_at = connected.map(|c| c.connected_at.clone()).or_else(|| {
+        enrollment
+            .and_then(|e| normalize_iso_dt(e.get("last_used_at").or_else(|| e.get("last_seen_at"))))
+    });
 
     if let Some(conn) = connected {
         let ops_by_provider = derive_operations_by_provider(&conn.supports);
@@ -1593,7 +2283,11 @@ fn build_machine_directory_entry(
         let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
             (Value::Null, "live", "Ready")
         } else if conn.supports.is_empty() {
-            (json!("no_launch_support"), "attention", "Can't start sessions")
+            (
+                json!("no_launch_support"),
+                "attention",
+                "Can't start sessions",
+            )
         } else {
             (json!("no_launch_support"), "live", "Online")
         };
@@ -1649,7 +2343,10 @@ fn build_machine_directory_entry(
     }
 }
 
-async fn fetch_machines_directory_body(state: &AppState, owner_id: i64) -> Result<(Value, i64), String> {
+async fn fetch_machines_directory_body(
+    state: &AppState,
+    owner_id: i64,
+) -> Result<(Value, i64), String> {
     let enrolled_resp = state
         .catalog
         .call(
@@ -1692,16 +2389,16 @@ async fn fetch_machines_directory_body(state: &AppState, owner_id: i64) -> Resul
     let mut machines: Vec<Value> = all_ids
         .into_iter()
         .map(|did| {
-            build_machine_directory_entry(
-                &did,
-                enrolled_by_id.get(&did),
-                connected_by_id.get(&did),
-            )
+            build_machine_directory_entry(&did, enrolled_by_id.get(&did), connected_by_id.get(&did))
         })
         .collect();
     machines.sort_by(|a, b| {
-        let an = str_field(a, "machine_name").unwrap_or("").to_ascii_lowercase();
-        let bn = str_field(b, "machine_name").unwrap_or("").to_ascii_lowercase();
+        let an = str_field(a, "machine_name")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let bn = str_field(b, "machine_name")
+            .unwrap_or("")
+            .to_ascii_lowercase();
         an.cmp(&bn)
     });
 
@@ -1905,11 +2602,7 @@ pub struct WorkspaceStreamQuery {
     pub wake_rows: Option<bool>,
 }
 
-fn workspace_event_matches(
-    ev: &CatalogChangeEvent,
-    owner_id: i64,
-    session_id: &str,
-) -> bool {
+fn workspace_event_matches(ev: &CatalogChangeEvent, owner_id: i64, session_id: &str) -> bool {
     if ev.owner_id.is_some_and(|id| id != owner_id) {
         return false;
     }
@@ -2031,6 +2724,7 @@ fn build_workspace_sse_stream(
         let include_state = query.include_state.unwrap_or(false);
         let mut last_commit_seq = initial_snap.commit_seq;
         let mut transcript_revision = initial_snap.transcript_revision;
+        let mut last_state_sig = workspace_state_signature(&initial_snap);
         let mut pubsub_seq: i64 = last_event_id.unwrap_or(0);
 
         // 1. Emit `connected` + `host_lifecycle`.
@@ -2063,7 +2757,7 @@ fn build_workspace_sse_stream(
             .filter(|s| !s.is_empty())
             .is_some_and(|e| e != stream_epoch);
         let mut skip_initial = query.skip_initial.unwrap_or(false);
-        if skip_initial && (last_event_id.is_none() || epoch_mismatch) {
+        if skip_initial && epoch_mismatch {
             skip_initial = false;
         }
         if epoch_mismatch {
@@ -2115,6 +2809,7 @@ fn build_workspace_sse_stream(
             }
 
             let mut matched_kind: Option<&'static str> = None;
+            let mut explicit_session_match = false;
             let mut lagged_missed: Option<u64> = None;
             let mut from_fallback = false;
             let mut woke_seq: i64 = last_commit_seq;
@@ -2157,6 +2852,9 @@ fn build_workspace_sse_stream(
                             {
                                 woke_seq = woke_seq.max(ev.commit_seq);
                                 matched_kind = Some(change_kind_for_catalog_event(ev.kind));
+                                if ev.session_id.as_deref() == Some(session_id.as_str()) {
+                                    explicit_session_match = true;
+                                }
                             }
                             let (more, lagged) = wake.try_drain_all();
                             if let Some(m) = lagged {
@@ -2167,6 +2865,9 @@ fn build_workspace_sse_stream(
                                     && e.commit_seq > last_commit_seq
                                 {
                                     woke_seq = woke_seq.max(e.commit_seq);
+                                    if e.session_id.as_deref() == Some(session_id.as_str()) {
+                                        explicit_session_match = true;
+                                    }
                                     // Prefer "ingest" over other kinds if a burst included transcript writes.
                                     let k = change_kind_for_catalog_event(e.kind);
                                     if matched_kind != Some("ingest") {
@@ -2200,7 +2901,13 @@ fn build_workspace_sse_stream(
                     {
                         continue;
                     }
+                    let next_state_sig = workspace_state_signature(&snap);
                     last_commit_seq = last_commit_seq.max(snap.commit_seq).max(woke_seq);
+                    if !explicit_session_match && !is_lag_resync && next_state_sig == last_state_sig
+                    {
+                        continue;
+                    }
+                    last_state_sig = next_state_sig;
                     transcript_revision = snap.transcript_revision;
                     pubsub_seq += 1;
 
@@ -2299,7 +3006,8 @@ fn extract_canary_marker_from_snapshot(snap: &OwnedSessionSnapshot) -> Option<(i
     let candidates = [
         snap.raw_snapshot.pointer("/legacy_facts/runtime_meta"),
         snap.raw_snapshot.pointer("/legacy_facts/runtime_state"),
-        snap.raw_snapshot.pointer("/legacy_facts/runtime_state/payload"),
+        snap.raw_snapshot
+            .pointer("/legacy_facts/runtime_state/payload"),
     ];
     for candidate in candidates.into_iter().flatten() {
         if let Some(pair) = extract_canary_pair(candidate) {
@@ -2625,12 +3333,7 @@ pub struct ClientWsQuery {
     pub worker: Option<String>,
 }
 
-fn make_envelope(
-    message_type: &str,
-    topic: &str,
-    data: Value,
-    req_id: Option<&str>,
-) -> Value {
+fn make_envelope(message_type: &str, topic: &str, data: Value, req_id: Option<&str>) -> Value {
     json!({
         "v": 1,
         "type": message_type.to_ascii_lowercase(),
@@ -2716,16 +3419,17 @@ pub async fn client_ws_handler(
 
     ws.on_upgrade(move |mut socket| async move {
         let client_id = Uuid::new_v4().to_string();
-        let outbound_rx = match state
-            .client_ws_hub
-            .try_register(client_id.clone(), owner_id, is_admin)
-        {
-            Ok(rx) => rx,
-            Err(WsHubError::CapacityExceeded) => {
-                close_ws(&mut socket, 1013, "Too many active WebSocket connections").await;
-                return;
-            }
-        };
+        let outbound_rx =
+            match state
+                .client_ws_hub
+                .try_register(client_id.clone(), owner_id, is_admin)
+            {
+                Ok(rx) => rx,
+                Err(WsHubError::CapacityExceeded) => {
+                    close_ws(&mut socket, 1013, "Too many active WebSocket connections").await;
+                    return;
+                }
+            };
         handle_client_ws_socket(
             socket,
             state,
@@ -3214,7 +3918,10 @@ async fn dispatch_ws_client_message(
         }
     } else if let Some(t) = parsed.get("type").and_then(Value::as_str) {
         let lower = t.to_ascii_lowercase();
-        if !matches!(lower.as_str(), "ping" | "pong" | "subscribe" | "unsubscribe") {
+        if !matches!(
+            lower.as_str(),
+            "ping" | "pong" | "subscribe" | "unsubscribe"
+        ) {
             let err_env = make_envelope(
                 "error",
                 "system",
@@ -3255,11 +3962,19 @@ async fn dispatch_ws_client_message(
     match msg_type.as_str() {
         "ping" => {
             let ts = data.get("timestamp").and_then(Value::as_i64);
-            if data.get("timestamp").is_some_and(|v| !v.is_null() && ts.is_none_or(|n| n < 0)) {
+            if data
+                .get("timestamp")
+                .is_some_and(|v| !v.is_null() && ts.is_none_or(|n| n < 0))
+            {
                 send_ws_error(state, client_id, "INVALID_PAYLOAD", req_id.as_deref());
                 return Some((CLOSE_PROTOCOL_ERROR, "Invalid payload"));
             }
-            let pong = make_envelope("pong", "system", json!({"timestamp": ts}), req_id.as_deref());
+            let pong = make_envelope(
+                "pong",
+                "system",
+                json!({"timestamp": ts}),
+                req_id.as_deref(),
+            );
             state.client_ws_hub.send_to_client(client_id, &pong);
         }
         "pong" => {
@@ -3490,8 +4205,7 @@ async fn handle_ws_subscribe(
                     }
                 };
                 state.client_ws_hub.subscribe(client_id, trimmed);
-                let state_env =
-                    make_envelope("user_update", trimmed, user_data, Some(message_id));
+                let state_env = make_envelope("user_update", trimmed, user_data, Some(message_id));
                 state.client_ws_hub.send_to_client(client_id, &state_env);
                 send_subscribe_ack(state, client_id, message_id, &[trimmed.to_string()]);
             }
@@ -3544,12 +4258,7 @@ async fn handle_ws_subscribe(
                             Some(message_id),
                         );
                         state.client_ws_hub.send_to_client(client_id, &state_env);
-                        send_subscribe_ack(
-                            state,
-                            client_id,
-                            message_id,
-                            &[canonical_topic],
-                        );
+                        send_subscribe_ack(state, client_id, message_id, &[canonical_topic]);
                     }
                     Ok(None) => {
                         send_subscribe_error(
@@ -3756,7 +4465,6 @@ mod tests {
                 "/api/timeline/sessions/summary",
                 get(|| async { StatusCode::OK }),
             )
-            .route("/api/timeline/sessions", get(|| async { StatusCode::OK }))
             .merge(crate::routes_workspace::router())
             .merge(router());
         // Axum panics immediately on conflicting route definitions when building the Router.
@@ -3837,7 +4545,10 @@ mod tests {
         assert!(hub.is_origin_allowed("http://localhost:5173", Some("127.0.0.1:8080")));
         assert!(hub.is_origin_allowed("http://127.0.0.1:3000", None));
         assert!(hub.is_origin_allowed("https://app.longhouse.ai", Some("api.other.test")));
-        assert!(hub.is_origin_allowed("https://david010.longhouse.ai", Some("david010.longhouse.ai")));
+        assert!(hub.is_origin_allowed(
+            "https://david010.longhouse.ai",
+            Some("david010.longhouse.ai")
+        ));
         assert!(!hub.is_origin_allowed("https://evil.example.com", Some("david010.longhouse.ai")));
         assert!(!hub.is_origin_allowed("not-a-url", Some("localhost")));
 
@@ -3852,10 +4563,8 @@ mod tests {
 
     #[tokio::test]
     async fn timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly() {
-        let tmp = std::env::temp_dir().join(format!(
-            "longhouse-streams-tl-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("longhouse-streams-tl-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let (_tenant, state, db_path) = make_tenant(
             &tmp,
@@ -3926,8 +4635,11 @@ mod tests {
         // Bump commit_seq in DB meta so snapshot seq advances past initial seq.
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
-            conn.execute("UPDATE sessions SET commit_seq = 50 WHERE session_id = ?1", [&sid2])
-                .unwrap();
+            conn.execute(
+                "UPDATE sessions SET commit_seq = 50 WHERE session_id = ?1",
+                [&sid2],
+            )
+            .unwrap();
         }
         bus.publish(CatalogChangeEvent {
             commit_seq: 50,
@@ -3974,7 +4686,10 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_sid3, "lag resync must emit full authoritative snapshot including {sid3}");
+        assert!(
+            saw_sid3,
+            "lag resync must emit full authoritative snapshot including {sid3}"
+        );
 
         // 4. TenantCancel terminates stream immediately after emitting host_lifecycle.
         state.lifecycle.cancel.cancel();
@@ -3989,7 +4704,10 @@ mod tests {
                 other => panic!("unexpected result on cancel: {other:?}"),
             }
         }
-        assert!(closed, "SSE stream must terminate immediately on TenantCancel");
+        assert!(
+            closed,
+            "SSE stream must terminate immediately on TenantCancel"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -4034,7 +4752,9 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method(Method::GET)
-                    .uri(format!("/api/timeline/sessions/{owner1_session}/workspace/stream"))
+                    .uri(format!(
+                        "/api/timeline/sessions/{owner1_session}/workspace/stream"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -4048,7 +4768,9 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method(Method::GET)
-                    .uri(format!("/api/timeline/sessions/{owner1_session}/workspace/stream"))
+                    .uri(format!(
+                        "/api/timeline/sessions/{owner1_session}/workspace/stream"
+                    ))
                     .header("authorization", format!("Bearer {owner2_jwt}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -4078,7 +4800,9 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method(Method::GET)
-                    .uri(format!("/api/telemetry/canary-stream?session_id={owner1_canary}"))
+                    .uri(format!(
+                        "/api/telemetry/canary-stream?session_id={owner1_canary}"
+                    ))
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -4092,7 +4816,9 @@ mod tests {
             .oneshot(
                 HttpRequest::builder()
                     .method(Method::GET)
-                    .uri(format!("/api/telemetry/canary-stream?session_id={owner1_canary}"))
+                    .uri(format!(
+                        "/api/telemetry/canary-stream?session_id={owner1_canary}"
+                    ))
                     .header("x-canary-token", "secret-canary-tok")
                     .body(Body::empty())
                     .unwrap(),
@@ -4144,17 +4870,18 @@ mod tests {
         let ended = tokio::time::timeout(Duration::from_millis(500), canary_stream.next())
             .await
             .unwrap();
-        assert!(ended.is_none(), "canary SSE must close immediately on TenantCancel");
+        assert!(
+            ended.is_none(),
+            "canary SSE must close immediately on TenantCancel"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]
     async fn client_ws_auth_origin_topics_catalog_forwarding_and_tenant_cancel() {
-        let tmp = std::env::temp_dir().join(format!(
-            "longhouse-streams-ws-{}",
-            Uuid::new_v4().simple()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("longhouse-streams-ws-{}", Uuid::new_v4().simple()));
         std::fs::create_dir_all(&tmp).unwrap();
         let secret = ["ws", "jwt", "test", "987654"].join("-");
         let (_tenant, state, db_path) = make_tenant(
@@ -4184,9 +4911,10 @@ mod tests {
 
         // 1. Bad Origin rejected pre-upgrade with 403 Forbidden.
         let mut bad_origin_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
-        bad_origin_req
-            .headers_mut()
-            .insert("Origin", HeaderValue::from_static("https://evil.example.com"));
+        bad_origin_req.headers_mut().insert(
+            "Origin",
+            HeaderValue::from_static("https://evil.example.com"),
+        );
         bad_origin_req.headers_mut().insert(
             "Authorization",
             HeaderValue::from_str(&format!("Bearer {jwt}")).unwrap(),
@@ -4211,10 +4939,9 @@ mod tests {
 
         // 3. Authenticated WS connection via cookie -> auth_ready -> ping/pong -> subscribe -> TenantCancel!
         let mut authed_req = format!("ws://{addr}/api/ws").into_client_request().unwrap();
-        authed_req.headers_mut().insert(
-            "Origin",
-            HeaderValue::from_static("http://localhost:5173"),
-        );
+        authed_req
+            .headers_mut()
+            .insert("Origin", HeaderValue::from_static("http://localhost:5173"));
         authed_req.headers_mut().insert(
             "Cookie",
             HeaderValue::from_str(&format!("longhouse_session={jwt}")).unwrap(),
@@ -4292,9 +5019,15 @@ mod tests {
                 _ => {}
             }
         }
-        assert!(saw_session_state, "expected session_state on session:{sid} subscribe");
+        assert!(
+            saw_session_state,
+            "expected session_state on session:{sid} subscribe"
+        );
         assert!(saw_timeline_ack, "expected subscribe_ack for timeline");
-        assert!(saw_forbidden_user, "expected FORBIDDEN subscribe_error for user:999");
+        assert!(
+            saw_forbidden_user,
+            "expected FORBIDDEN subscribe_error for user:999"
+        );
 
         // Trigger a real in-process catalog mutation -> CatalogEventBus wakes WS via ClientWsHub!
         let mut_res = state
@@ -4518,8 +5251,11 @@ mod tests {
         // 3. Matching session event wakes immediately and emits workspace_changed + state_delta.
         {
             let conn = rusqlite::Connection::open(&db_path).unwrap();
-            conn.execute("UPDATE sessions SET commit_seq = 25 WHERE session_id = ?1", [&sid])
-                .unwrap();
+            conn.execute(
+                "UPDATE sessions SET commit_seq = 25 WHERE session_id = ?1",
+                [&sid],
+            )
+            .unwrap();
         }
         bus.publish(CatalogChangeEvent {
             commit_seq: 25,
@@ -4580,8 +5316,292 @@ mod tests {
                 other => panic!("unexpected result on cancel: {other:?}"),
             }
         }
-        assert!(ended, "workspace SSE stream must close immediately on TenantCancel");
+        assert!(
+            ended,
+            "workspace SSE stream must close immediately on TenantCancel"
+        );
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn state_delta_includes_capabilities_runtime_display_pause_request_and_workspace_revision() {
+        let sid = Uuid::new_v4().to_string();
+        let pause_id = Uuid::new_v4().to_string();
+        let base_snap = |pending_interaction: Value| OwnedSessionSnapshot {
+            effective_session_id: sid.clone(),
+            commit_seq: 42,
+            observed_at: "2026-12-14T20:00:00Z".to_string(),
+            provider: Some("claude".to_string()),
+            transcript_revision: Some(17),
+            raw_snapshot: json!({
+                "found": true,
+                "commit_seq": 42,
+                "observed_at": "2026-12-14T20:00:00Z",
+                "heads": [],
+                "heads_truncated": false,
+                "legacy_facts": {
+                    "catalog": {
+                        "session_id": sid,
+                        "provider": "claude",
+                        "origin_kind": "shadow",
+                        "project": "ask-user-hot-plane",
+                        "device_id": "Cinder",
+                        "environment": "e2e-machine",
+                        "started_at": "2026-12-14T19:59:00Z",
+                        "first_user_message_preview": "choose-path-abc123",
+                        "user_messages": 1,
+                        "assistant_messages": 1,
+                        "tool_calls": 1,
+                        "transcript_revision": 17,
+                    },
+                    "card": {
+                        "first_user_message_preview": "choose-path-abc123",
+                        "user_messages": 1,
+                        "assistant_messages": 1,
+                        "tool_calls": 1,
+                        "transcript_revision": 17,
+                    },
+                    "transcript_coordinates": {
+                        "transcript_revision": 17,
+                    },
+                    "pending_interaction": pending_interaction,
+                },
+            }),
+        };
+
+        // 1. Pending AskUserQuestion interaction
+        let pending_snap = base_snap(json!({
+            "id": pause_id,
+            "session_id": sid,
+            "provider": "claude",
+            "kind": "structured_question",
+            "status": "pending",
+            "can_respond": true,
+            "occurred_at": "2026-12-14T19:59:30Z",
+            "last_seen_at": "2026-12-14T19:59:30Z",
+            "resolved_at": null,
+            "expires_at": null,
+            "projection": {
+                "id": pause_id,
+                "kind": "structured_question",
+                "title": "How should I fix the drag feel?",
+                "summary": "Waiting for your answer.",
+                "questions": [{
+                    "id": "q1",
+                    "question": "How should I fix the drag feel?",
+                    "options": [{"label": "Use dnd-kit"}, {"label": "Keep inset line"}],
+                }],
+            },
+        }));
+        let delta = project_owned_session_state_delta(&pending_snap);
+        assert_eq!(delta["transcript_revision"], json!(17));
+        assert!(
+            delta["workspace_revision"].is_object(),
+            "workspace_revision must be an object, got: {}",
+            delta["workspace_revision"]
+        );
+        assert_eq!(delta["workspace_revision"]["pause_request_count"], json!(1));
+        assert!(delta["workspace_revision"]["fingerprint"]
+            .as_str()
+            .is_some());
+
+        let sess = &delta["session"];
+        assert!(
+            sess["capabilities"].is_object(),
+            "state_delta.session must always carry capabilities to avoid crashing SessionDetailPage"
+        );
+        assert_eq!(sess["first_user_message"], json!("choose-path-abc123"));
+        assert_eq!(sess["timeline_title"], json!("choose-path-abc123"));
+        assert_eq!(sess["title_source"], json!("prompt"));
+        assert!(sess["runtime_display"].is_object());
+        assert_eq!(
+            sess["runtime_display"]["pause_request"]["status"],
+            json!("pending")
+        );
+        assert_eq!(
+            sess["runtime_display"]["pause_request"]["can_respond"],
+            json!(true)
+        );
+
+        // 2. Resolved interaction clears pause_request
+        let resolved_snap = base_snap(Value::Null);
+        let resolved_delta = project_owned_session_state_delta(&resolved_snap);
+        assert!(resolved_delta["session"]["capabilities"].is_object());
+        assert!(resolved_delta["session"]["runtime_display"]["pause_request"].is_null());
+        assert_eq!(
+            resolved_delta["workspace_revision"]["pause_request_count"],
+            json!(0)
+        );
+    }
+
+    #[test]
+    fn timeline_card_projection_populates_first_user_message_and_timeline_title() {
+        let sid = Uuid::new_v4().to_string();
+        let row = json!({
+            "thread_id": sid,
+            "heads": [],
+            "heads_truncated": false,
+            "facts": {
+                "catalog": {
+                    "session_id": sid,
+                    "provider": "claude",
+                    "origin_kind": "shadow",
+                    "project": "runtime-stream-1234",
+                    "environment": "e2e-machine",
+                    "started_at": "2026-12-14T19:55:00Z",
+                    "first_user_message_preview": "older-stream-session-1234",
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                },
+                "card": {
+                    "first_user_message_preview": "older-stream-session-1234",
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                },
+            },
+        });
+        let (_tid, out_sid, card) =
+            project_timeline_card(&row, 10, "2026-12-14T20:00:00Z").expect("projected card");
+        assert_eq!(out_sid, sid);
+        assert_eq!(
+            card["head"]["first_user_message"],
+            json!("older-stream-session-1234")
+        );
+        assert_eq!(
+            card["head"]["timeline_title"],
+            json!("older-stream-session-1234")
+        );
+        assert_eq!(card["head"]["title_source"], json!("prompt"));
+        assert!(card["head"]["capabilities"].is_object());
+        assert!(card["head"]["runtime_display"].is_object());
+    }
+
+    #[tokio::test]
+    async fn workspace_sse_ignores_spurious_generic_mutation_and_honors_skip_initial() {
+        let tmp = std::env::temp_dir().join(format!(
+            "longhouse-streams-ws-noop-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let (_tenant, state, db_path) = make_tenant(
+            &tmp,
+            "workspace-sse-noop",
+            AuthConfig {
+                auth_disabled: true,
+                jwt_secret: None,
+                default_owner_id: 1,
+                control_plane_auth: false,
+            },
+            None,
+        );
+
+        let sid = Uuid::new_v4().to_string();
+        seed_session(&db_path, 1, &sid, "codex", "managed-local-detail");
+
+        let bus = CatalogEventBus::new(8);
+        let wake = CatalogWakeSource::from_event_stream(bus.subscribe());
+        let initial_snap = lookup_owned_session(&state, &sid, 1)
+            .await
+            .unwrap()
+            .unwrap();
+        let guard = state.sse_limiter.try_acquire(1).unwrap();
+        let query = WorkspaceStreamQuery {
+            skip_initial: Some(true),
+            include_state: Some(true),
+            ..WorkspaceStreamQuery::default()
+        };
+        let mut stream = Box::pin(build_workspace_sse_stream(
+            state.clone(),
+            1,
+            initial_snap,
+            query,
+            None,
+            wake,
+            guard,
+        ));
+
+        // 1. With skip_initial=true (no epoch mismatch), only connected + host_lifecycle are emitted.
+        let ev0 = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), stream.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(format!("{ev0:?}").contains("connected"));
+        assert!(format!("{ev1:?}").contains("host_lifecycle"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(120), stream.next())
+                .await
+                .is_err(),
+            "skip_initial=true must not emit an initial workspace_changed frame"
+        );
+
+        // 2. Unrelated background GenericMutation (e.g. search-v2 claim/ack with session_id=None)
+        // must NOT emit a spurious workspace_changed / state_delta when session state is unchanged.
+        bus.publish(CatalogChangeEvent {
+            commit_seq: 100,
+            kind: CatalogEventKind::GenericMutation,
+            owner_id: Some(1),
+            session_id: None,
+            device_id: None,
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), stream.next())
+                .await
+                .is_err(),
+            "unchanged GenericMutation must not emit spurious state_delta"
+        );
+
+        // 3. Explicit TranscriptAppended for this session emits workspace_changed + full state_delta
+        // carrying capabilities and object workspace_revision.
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "UPDATE sessions SET transcript_revision = 105, commit_seq = 105 WHERE session_id = ?1",
+                [&sid],
+            )
+            .unwrap();
+        }
+        bus.publish(CatalogChangeEvent {
+            commit_seq: 105,
+            kind: CatalogEventKind::TranscriptAppended,
+            owner_id: Some(1),
+            session_id: Some(sid.clone()),
+            device_id: None,
+        });
+        let changed = tokio::time::timeout(Duration::from_millis(500), stream.next())
+            .await
+            .expect("explicit ingest should emit workspace_changed")
+            .unwrap()
+            .unwrap();
+        let delta = tokio::time::timeout(Duration::from_millis(500), stream.next())
+            .await
+            .expect("include_state=true should emit state_delta")
+            .unwrap()
+            .unwrap();
+        let changed_str = format!("{changed:?}").replace("\\\"", "\"");
+        let delta_str = format!("{delta:?}").replace("\\\"", "\"");
+        assert!(
+            changed_str.contains("\"transcript_revision\":105"),
+            "changed_str={changed_str}"
+        );
+        assert!(
+            delta_str.contains("\"capabilities\":"),
+            "delta_str={delta_str}"
+        );
+        assert!(
+            delta_str.contains("\"fingerprint\":"),
+            "delta_str={delta_str}"
+        );
+
+        state.lifecycle.cancel.cancel();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

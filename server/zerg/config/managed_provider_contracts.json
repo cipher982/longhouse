@@ -15,19 +15,19 @@
     },
     "turn.duration": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "session.recap": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "session.title": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "step.usage": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "step.thinking": {
       "disposition": "implemented",
@@ -47,7 +47,7 @@
     },
     "delegation.spawn": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "delegation.background": {
       "disposition": "implemented",
@@ -59,7 +59,7 @@
     },
     "delegation.scheduled": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "delegation.peer_message": {
       "disposition": "not_implemented",
@@ -67,11 +67,11 @@
     },
     "session.checklist": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     },
     "session.goal": {
       "disposition": "implemented",
-      "surface_proof": "server/tests_lite/test_storage_v2_provider_facts.py"
+      "surface_proof": "runtime-host/crates/longhouse-catalog-core/src/provider_facts.rs"
     }
   },
   "providers": [
@@ -110,7 +110,7 @@
         "codex_app_server"
       ],
       "adapter_sources": [
-        "server/zerg/services/shipper/hooks.py",
+        "server/zerg/provider_contract/hook_scripts.py",
         "engine/src/claude_channel_server.rs",
         "engine/src/codex_bridge.rs",
         "engine/src/codex_bridge_ownership.rs",
@@ -1081,7 +1081,7 @@
       "control_plane_aliases": [],
       "adapter_sources": [
         "engine/src/claude_channel_server.rs",
-        "server/zerg/services/shipper/hooks.py",
+        "server/zerg/provider_contract/hook_scripts.py",
         "engine/src/claude_print.rs",
         "engine/src/console_sink.rs",
         "engine/src/console_lifecycle.rs"
@@ -3109,7 +3109,7 @@
       },
       "control_plane_aliases": [],
       "adapter_sources": [
-        "server/zerg/services/managed_local_control.py",
+        "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
         "engine/src/managed_antigravity_scan.rs",
         "engine/src/antigravity_acp.rs",
         "engine/src/console_sink.rs",
@@ -3954,7 +3954,7 @@
       "adapter_sources": [
         "engine/src/cursor_helm_launcher.rs",
         "engine/src/cursor_hooks.rs",
-        "server/zerg/services/managed_local_control.py",
+        "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
         "engine/src/cursor_helm_control.rs",
         "engine/src/cursor_print.rs",
         "engine/src/console_sink.rs",
@@ -5694,8 +5694,8 @@
         "engine/src/console_sink.rs",
         "engine/src/console_rpc.rs",
         "engine/src/console_lifecycle.rs",
-        "server/zerg/services/session_live_previews.py",
-        "server/zerg/services/session_runtime.py",
+        "runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs",
+        "runtime-host/crates/longhouse-core/src/state_projector.rs",
         "server/zerg/provider_contract/provider_interaction_semantics.py",
         "server/zerg/qa/provider_adapters/omp.py",
         "server/zerg/qa/omp_console_producer.py",

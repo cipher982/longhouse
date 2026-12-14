@@ -65,6 +65,7 @@ ios:
 e2e:
   - 'e2e/**'
   - 'engine/**'
+  - 'runtime-host/**'
   - 'server/**'
   - 'web/**'
   - 'config/**'

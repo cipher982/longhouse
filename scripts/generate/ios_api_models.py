@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_SCHEMA = REPO / "openapi.json"
+DEFAULT_SCHEMA = REPO / "schemas" / "openapi.json"
 DEFAULT_OUTPUT = REPO / "ios" / "Sources" / "Shared" / "Generated" / "SessionAPI.generated.swift"
 
 ROOT_SCHEMAS = [
@@ -256,7 +256,7 @@ import Foundation
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Swift DTOs for the iOS session API from OpenAPI.")
-    parser.add_argument("--schema", type=Path, default=DEFAULT_SCHEMA)
+    parser.add_argument("--schema", "--spec", dest="schema", type=Path, default=DEFAULT_SCHEMA)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--check", action="store_true", help="Fail if the generated file is stale.")
     args = parser.parse_args()

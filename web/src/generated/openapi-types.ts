@@ -4,20 +4,23 @@
  */
 
 export interface paths {
-    "/api/models/": {
+    "/api/admin/reset-database": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Get Models
-         * @description Return available models filtered for non-admins if allowlist set.
-         */
-        get: operations["get_models_models__get"];
+        get?: never;
         put?: never;
-        post?: never;
+        /**
+         * Reset Database
+         * @description Clear the E2E catalog and search stores between Playwright runs.
+         *
+         *     This is a test fixture, not an operator tool: no deployment outside
+         *     ``test:e2e`` has a reset path, so every other environment is refused.
+         */
+        post: operations["reset_database_admin_reset_database_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -44,29 +47,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/admin/reset-database": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reset Database
-         * @description Clear the E2E catalog and search stores between Playwright runs.
-         *
-         *     This is a test fixture, not an operator tool: no deployment outside
-         *     ``test:e2e`` has a reset path, so every other environment is refused.
-         */
-        post: operations["reset_database_admin_reset_database_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/admin/test/sessions/{session_id}/runtime": {
         parameters: {
             query?: never;
@@ -81,6 +61,1515 @@ export interface paths {
          * @description Materialize managed runtime facts through the canonical E2E catalog.
          */
         post: operations["configure_test_session_runtime_admin_test_sessions__session_id__runtime_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/device-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Own Device Token
+         * @description Revoke exactly the device token presented on this request.
+         *
+         *     Used by `longhouse auth --clear` and `longhouse uninstall` so a machine that
+         *     disconnects does not leave a live credential behind. Any later use of the
+         *     same token answers 401, including a second call to this route.
+         */
+        delete: operations["revoke_own_device_token_agents_device_token_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/directed-inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Directed Inputs
+         * @description Recover durable directed input for the authenticated current session.
+         */
+        get: operations["list_directed_inputs_agents_directed_inputs_get"];
+        put?: never;
+        /**
+         * Create Directed Input
+         * @description Persist attributed input for another session, then deliver when safe.
+         */
+        post: operations["create_directed_input_agents_directed_inputs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/directed-inputs/{directed_input_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reply To Directed Input
+         * @description Reply to an inbound directed input without copying a session id.
+         */
+        post: operations["reply_to_directed_input_agents_directed_inputs__directed_input_id__reply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/heartbeat": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Heartbeat
+         * @description Accept a heartbeat from an engine daemon.
+         *
+         *     Upserts (inserts) a new heartbeat row per device. History is retained
+         *     for 30 days; older rows are cleaned up by the stale agent detection job.
+         */
+        post: operations["ingest_heartbeat_agents_heartbeat_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/ingest-health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Ingest Health
+         * @description Check ingest freshness -- detects if sessions have stopped shipping.
+         */
+        get: operations["get_ingest_health_agents_ingest_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machine-presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Update Machine Presence */
+        post: operations["update_machine_presence_agents_machine_presence_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machine-presence/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Machine Presence Policy */
+        get: operations["get_machine_presence_policy_agents_machine_presence_policy_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machine-sleeps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Machine Sleeps
+         * @description When this machine slept, so its sessions' timelines can say so.
+         *
+         *     Not gated by the presence policy: it says when the machine itself was
+         *     asleep, not whether a person was at it.
+         */
+        post: operations["record_machine_sleeps_agents_machine_sleeps_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Machines
+         * @description List enrolled machines for this owner with live control-channel status.
+         */
+        get: operations["list_machines_agents_machines_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Machine Health */
+        get: operations["list_machine_health_agents_machines_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/import-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Import Status
+         * @description How far each machine's history import has got, how fast, and what is still being indexed.
+         */
+        get: operations["get_import_status_agents_machines_import_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Machine Summaries
+         * @description Directory, activity and sync for every enrolled machine.
+         */
+        get: operations["list_machine_summaries_agents_machines_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/{device_id}/archive-backlog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Machine Archive Backlog */
+        get: operations["get_machine_archive_backlog_agents_machines__device_id__archive_backlog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/{device_id}/archive-backlog/control": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Control Machine Archive Backlog */
+        post: operations["control_machine_archive_backlog_agents_machines__device_id__archive_backlog_control_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/machines/{device_id}/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Machine Workspaces
+         * @description Frecency-ranked recent workspaces for the launch picker, scoped to one machine.
+         */
+        get: operations["list_machine_workspaces_agents_machines__device_id__workspaces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/observability/checks/session_titles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Agent Session Title Health Check
+         * @description Dependency-only product health with no retired archive-store reads.
+         */
+        get: operations["read_agent_session_title_health_check_agents_observability_checks_session_titles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/permission-decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Permission Decision
+         * @description Return the resolved permission decision, or pending if not yet answered.
+         *
+         *     Polls by the unique pause_request_id returned at register when available, so
+         *     concurrent or repeated tool_use_ids resolve independently; falls back to the
+         *     (session, tool_use_id)-derived request_key only when no id was provided.
+         */
+        get: operations["get_permission_decision_agents_permission_decision_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/permission-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Permission Request
+         * @description Register a held Claude permission request from a PreToolUse hook.
+         */
+        post: operations["register_permission_request_agents_permission_requests_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/permission-requests/{pause_request_id}/expire": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Expire Permission Request
+         * @description Expire the exact held prompt when its provider-side wait deadline ends.
+         */
+        post: operations["expire_permission_request_agents_permission_requests__pause_request_id__expire_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/presence": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upsert Presence
+         * @description Upsert real-time presence state for a session.
+         */
+        post: operations["upsert_presence_agents_presence_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/providers/action-coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Provider Action Coverage */
+        get: operations["list_provider_action_coverage_agents_providers_action_coverage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/recall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Recall Sessions
+         * @description Recall specific knowledge from past sessions.
+         */
+        get: operations["recall_sessions_agents_recall_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/recall/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Recall Context
+         * @description Open one recall card under a fixed total evidence budget.
+         */
+        get: operations["recall_context_agents_recall_context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/reports/{report_id}/files/{filename}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Bug Report File */
+        get: operations["get_bug_report_file_agents_reports__report_id__files__filename__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/reports/{report_id}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Bug Report Manifest */
+        get: operations["get_bug_report_manifest_agents_reports__report_id__manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/runtime/events/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Runtime Observation Batch
+         * @description Ingest normalized runtime observations and materialize runtime state.
+         */
+        post: operations["ingest_runtime_observation_batch_agents_runtime_events_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/session-state/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session State Reducer Health
+         * @description Expose bounded reducer health without claiming cutover readiness.
+         */
+        get: operations["get_session_state_reducer_health_agents_session_state_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Sessions
+         * @description List sessions with optional filters.
+         */
+        get: operations["list_sessions_agents_sessions_get"];
+        put?: never;
+        /**
+         * Create Console Session
+         * @description Create one idle Console thread; no provider process starts here.
+         */
+        post: operations["create_console_session_agents_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/archive-manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Archive Manifest
+         * @description List sessions for archive sync/backfill without product-surface pagination limits.
+         *
+         *     `days_back` applies to recent session activity, not strictly to session start.
+         *     Full-fidelity archival callers should pass `include_test=true` and
+         *     `hide_autonomous=false` explicitly.
+         */
+        get: operations["list_archive_manifest_agents_sessions_archive_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/startup-context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Startup Context
+         * @description Return a small project-scoped continuity block for session-start hooks.
+         */
+        get: operations["get_startup_context_agents_sessions_startup_context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Agent Sessions
+         * @description Stream the canonical session projection to machine clients.
+         *
+         *     The initial replay is the cold-start snapshot. After that, commit-driven
+         *     upsert/remove events are the hot path; reconnecting performs a new replay.
+         */
+        get: operations["stream_agent_sessions_agents_sessions_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/wall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Wall Query
+         * @description Wall query: raw signal metadata for sessions on a repo.
+         *
+         *     Schema-on-read: returns raw timestamps and facts. The consuming agent
+         *     or UI decides what's relevant — no status bucketing, no pre-computed summaries.
+         */
+        get: operations["wall_query_agents_sessions_wall_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session
+         * @description Get a single session by ID, projected for the machine surface.
+         */
+        get: operations["get_session_agents_sessions__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/archive-bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Session Archive Bundle
+         * @description Export a versioned archive bundle for the current session head.
+         */
+        get: operations["export_session_archive_bundle_agents_sessions__session_id__archive_bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Session Config
+         * @description Persist next-turn model and/or reasoning effort selection on a session.
+         */
+        patch: operations["patch_session_config_agents_sessions__session_id__config_patch"];
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/coordination-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Issue Session Coordination Token
+         * @description Issue fresh adapter-only authority when a managed session is resumed.
+         */
+        post: operations["issue_session_coordination_token_agents_sessions__session_id__coordination_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/event-bodies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Event Bodies
+         * @description Full tool bodies for rows a lite transcript page sent as previews.
+         */
+        get: operations["get_session_event_bodies_agents_sessions__session_id__event_bodies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Events
+         * @description Get events for a session.
+         */
+        get: operations["get_session_events_agents_sessions__session_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Session
+         * @description Export session as JSONL for Claude Code --resume.
+         */
+        get: operations["export_session_agents_sessions__session_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Input Agents Endpoint
+         * @description Machine-facing explicit input path with auto, steer, and follow_up intent.
+         */
+        post: operations["create_session_input_agents_endpoint_agents_sessions__session_id__input_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/inputs/{input_id}/attachments/{attachment_id}/blob": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch Attachment Blob
+         * @description Stream a single attachment blob to the engine.
+         *
+         *     Always returns 404 on any cross-row mismatch (wrong session, wrong
+         *     input). The engine still verifies sha256 before handing the path to
+         *     Codex — the 404 is a defense-in-depth boundary, not a primary
+         *     integrity contract.
+         */
+        get: operations["fetch_attachment_blob_agents_sessions__session_id__inputs__input_id__attachments__attachment_id__blob_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/interrupt-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Interrupt Live Session Agents
+         * @description Machine-facing explicit interrupt for managed-local sessions.
+         *
+         *     A successful response means the interrupt command was dispatched on the
+         *     source machine. It does not confirm that the provider stopped the turn.
+         */
+        post: operations["interrupt_live_session_agents_agents_sessions__session_id__interrupt_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/launch-outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record Managed Local Launch Outcome
+         * @description Confirm provider readiness or abort a registered launch, exactly once.
+         */
+        post: operations["record_managed_local_launch_outcome_agents_sessions__session_id__launch_outcome_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/objects/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Session Object Manifest
+         * @description List the immutable raw objects that make up one session's transcript.
+         *
+         *     This is the replication inventory: metadata only, paged, and bounded by the
+         *     page limit rather than by session size. Bytes move through the per-object
+         *     fetch route, never through here. ``deleted`` is surfaced instead of being
+         *     turned into a 404 so a replica can tell "this session is gone" from "this
+         *     session was never here", which is what lets deletion propagate.
+         *
+         *     The cursor is source-ordered, so it is only a resume point inside one
+         *     inventory. A new source epoch can insert rows *before* a saved cursor; a
+         *     consumer that must not miss appends re-lists the session when the transcript
+         *     revision changes and diffs against what it already holds.
+         */
+        get: operations["read_session_object_manifest_agents_sessions__session_id__objects_manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/objects/{envelope_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch Session Object
+         * @description Serve one immutable raw object exactly as it is stored.
+         *
+         *     The body is the stored zstd bytes of a single content-addressed object,
+         *     bounded by the storage layer's own 40 MiB cap. The bytes are hash-verified
+         *     in a background worker lane before any header is sent, so corruption is a
+         *     503 rather than a truncated body. Replication reads on that lane on purpose:
+         *     the user-read lane is one worker wide, and a replica sweep must never turn an
+         *     ordinary session read into a 503.
+         */
+        get: operations["fetch_session_object_agents_sessions__session_id__objects__envelope_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/pause-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Pause Requests Agents */
+        get: operations["list_pause_requests_agents_agents_sessions__session_id__pause_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/pause-requests/{pause_request_id}/response": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Respond To Pause Request Agents */
+        post: operations["respond_to_pause_request_agents_agents_sessions__session_id__pause_requests__pause_request_id__response_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Session Preferences
+         * @description Update user-owned session preferences (done, read_through, hidden, notification_muted).
+         */
+        patch: operations["patch_session_preferences_agents_sessions__session_id__preferences_patch"];
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/projection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Projection
+         * @description Get the stitched lineage-path projection for a focused session.
+         */
+        get: operations["get_session_projection_agents_sessions__session_id__projection_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/resume-intent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Resume Intent
+         * @description Return an exact local terminal handoff when cold Helm Resume is proven.
+         */
+        post: operations["create_session_resume_intent_agents_sessions__session_id__resume_intent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/send-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send To Live Session Agents
+         * @description Machine-facing explicit live-send surface for managed-local sessions.
+         */
+        post: operations["send_to_live_session_agents_agents_sessions__session_id__send_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/state-diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session State Diagnostics
+         * @description Inspect canonical session-state projection and explainability without mutating state.
+         */
+        get: operations["get_session_state_diagnostics_agents_sessions__session_id__state_diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/subagents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Subagents
+         * @description List the worker transcripts this session spawned.
+         *
+         *     These rows are hidden from the timeline on purpose — a subagent is a turn
+         *     artifact, not a session someone started. This is the route that makes them
+         *     reachable from the work they belong to.
+         */
+        get: operations["list_session_subagents_agents_sessions__session_id__subagents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/tail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Session Tail
+         * @description Return the last N events from a session for cross-session reading.
+         *
+         *     Tail-biased: fetches the most recent events, then returns them in
+         *     chronological order (oldest first). The reading agent interprets the
+         *     raw log — no summary layer in between.
+         *
+         *     ``roles`` filters before the limit applies. Tool output dominates most
+         *     transcripts, so an unfiltered tail of a tool-heavy session can be almost
+         *     entirely noise; ``roles=user,assistant`` returns that many real turns.
+         *
+         *     Content over ``max_content_chars`` is cut and annotated rather than dropped
+         *     silently — the last message is usually the point of reading a tail at all.
+         */
+        get: operations["session_tail_agents_sessions__session_id__tail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/terminate-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Terminate Live Session Agents
+         * @description Machine-facing explicit terminate for managed-local sessions.
+         *
+         *     A successful response means the terminate command was dispatched on the
+         *     source machine (the engine signalled the provider child). It is not a
+         *     confirmation that the OS has reaped the process, though most managed
+         *     transports kill the child synchronously.
+         */
+        post: operations["terminate_live_session_agents_agents_sessions__session_id__terminate_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Thread
+         * @description Get all concrete continuations in a logical thread.
+         */
+        get: operations["get_session_thread_agents_sessions__session_id__thread_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/turn-index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agents Session Turn Index
+         * @description The newest `limit` user turns of the session, oldest first, from the catalog's turn index.
+         */
+        get: operations["get_agents_session_turn_index_agents_sessions__session_id__turn_index_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Console Turn
+         * @description Accept one normal Console message and start or queue its turn.
+         */
+        post: operations["create_console_turn_agents_sessions__session_id__turns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/turns/current/interrupt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Interrupt Current Console Turn Agents */
+        post: operations["interrupt_current_console_turn_agents_agents_sessions__session_id__turns_current_interrupt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/sessions/{session_id}/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Workspace
+         * @description Get the focused session, its thread, and the first projection page in one round trip.
+         */
+        get: operations["get_session_workspace_agents_sessions__session_id__workspace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Storage V2 Capabilities */
+        get: operations["storage_v2_capabilities_agents_storage_v2_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/envelopes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Commit Storage V2 Envelope */
+        post: operations["commit_storage_v2_envelope_agents_storage_v2_envelopes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/media/claims": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Claim Storage V2 Media
+         * @description Return the exact media hashes that still need verified immutable bytes.
+         */
+        post: operations["claim_storage_v2_media_agents_storage_v2_media_claims_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/media/{media_hash}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Storage V2 Media
+         * @description Hash-verify, fsync, rename, then publish one immutable media manifest.
+         */
+        put: operations["put_storage_v2_media_agents_storage_v2_media__media_hash__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** Head Storage V2 Media */
+        head: operations["head_storage_v2_media_agents_storage_v2_media__media_hash__head"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/media/{media_hash}/blob": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Storage V2 Media */
+        get: operations["get_storage_v2_media_agents_storage_v2_media__media_hash__blob_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Storage V2 Sessions */
+        get: operations["list_storage_v2_sessions_agents_storage_v2_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Storage V2 Session Events */
+        get: operations["read_storage_v2_session_events_agents_storage_v2_sessions__session_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/sessions/{session_id}/native-state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Storage V2 Session Native State
+         * @description Download a cached compressed native-state snapshot for cross-device fork.
+         */
+        get: operations["get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get"];
+        /**
+         * Put Storage V2 Session Native State
+         * @description Store a compressed native-state snapshot for cross-device continuation.
+         */
+        put: operations["put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/sessions/{session_id}/raw": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Storage V2 Session Raw */
+        get: operations["read_storage_v2_session_raw_agents_storage_v2_sessions__session_id__raw_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/source-epochs/{source_epoch}/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Storage V2 Source Epoch Manifest
+         * @description Return bounded per-range proof for one authenticated machine source.
+         */
+        get: operations["storage_v2_source_epoch_manifest_agents_storage_v2_source_epochs__source_epoch__manifest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/storage/v2/sources/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Storage V2 Source Resume
+         * @description Report, per source, the open epoch and prefix evidence this machine already has on the host.
+         *
+         *     Read-only and scoped to the authenticated machine: a source that is not this
+         *     machine's reads as not found, so nothing about other machines is revealed.
+         */
+        post: operations["storage_v2_source_resume_agents_storage_v2_sources_resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agents/worklog/day": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Export Worklog Day
+         * @description Return one day of session messages for machine worklog consumers.
+         */
+        get: operations["export_worklog_day_agents_worklog_day_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/accept-native-handoff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Accept Native Handoff */
+        post: operations["accept_native_handoff_auth_accept_native_handoff_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/cli-login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cli Login */
+        post: operations["cli_login_auth_cli_login_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -121,40 +1610,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/auth/verify": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Verify Session */
-        get: operations["verify_session_auth_verify_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Auth Status */
-        get: operations["auth_status_auth_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/auth/logout": {
         parameters: {
             query?: never;
@@ -166,26 +1621,6 @@ export interface paths {
         put?: never;
         /** Logout */
         post: operations["logout_auth_logout_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/refresh": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Refresh Session
-         * @description Rotate the hosted CP refresh family or the local catalog family.
-         */
-        post: operations["refresh_session_auth_refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -226,7 +1661,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/auth/cli-login": {
+    "/api/auth/refresh": {
         parameters: {
             query?: never;
             header?: never;
@@ -235,55 +1670,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Cli Login */
-        post: operations["cli_login_auth_cli_login_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/start-handoff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
         /**
-         * Start Handoff
-         * @description Machine half of hosted login, for a browser signed in to the control plane.
-         *
-         *     Sets a tenant-side CSRF cookie and 302s to the control plane
-         *     `/auth/start?tenant=...&return_to=...&tenant_state=...`, which mints a
-         *     one-use code and 302s to the tenant's `/api/auth/accept-handoff`. A browser
-         *     that is not signed in gets the login page there, and the control plane sends
-         *     it back here afterwards for a fresh state.
-         *
-         *     Self-host tenants (no CONTROL_PLANE_URL) get a redirect to the
-         *     local `/login` React route instead, which renders the tenant's
-         *     own login form.
+         * Refresh Session
+         * @description Rotate the hosted CP refresh family or the local catalog family.
          */
-        get: operations["start_handoff_auth_start_handoff_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/accept-native-handoff": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Accept Native Handoff */
-        post: operations["accept_native_handoff_auth_accept_native_handoff_post"];
+        post: operations["refresh_session_auth_refresh_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -324,7 +1715,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/users/me": {
+    "/api/auth/start-handoff": {
         parameters: {
             query?: never;
             header?: never;
@@ -332,110 +1723,1583 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read Current User
-         * @description Return the authenticated user's profile.
-         */
-        get: operations["read_current_user_users_me_get"];
-        /**
-         * Update Current User
-         * @description Patch the authenticated user's profile (display name, avatar, prefs).
-         */
-        put: operations["update_current_user_users_me_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/users/me/notifications": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read Current User Notification Settings
-         * @description Return the authenticated user's mobile notification settings.
-         */
-        get: operations["read_current_user_notification_settings_users_me_notifications_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Update Current User Notification Settings
-         * @description Update mobile notification preferences for the authenticated user.
-         */
-        patch: operations["update_current_user_notification_settings_users_me_notifications_patch"];
-        trace?: never;
-    };
-    "/api/users/me/client-presence": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Update Current User Client Presence
-         * @description Record whether a browser client is actively watching Longhouse.
-         */
-        post: operations["update_current_user_client_presence_users_me_client_presence_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/users/me/avatar": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upload Current User Avatar
-         * @description Handle *multipart/form-data* avatar upload for the authenticated user.
-         */
-        post: operations["upload_current_user_avatar_users_me_avatar_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/user-data/sessions/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Delete User Session
-         * @description Delete one of the caller's sessions from every store.
+         * Start Handoff
+         * @description Machine half of hosted login, for a browser signed in to the control plane.
          *
-         *     A caller who cannot prove ownership gets 404 whether the session never
-         *     existed or belongs to someone else. Distinguishing those would turn a
-         *     guessed UUID into an existence oracle. A session the caller owns that was
-         *     already deleted answers 200 with ``already_deleted`` true, so a retry after
-         *     a partial failure finishes the job instead of failing.
+         *     Sets a tenant-side CSRF cookie and 302s to the control plane
+         *     `/auth/start?tenant=...&return_to=...&tenant_state=...`, which mints a
+         *     one-use code and 302s to the tenant's `/api/auth/accept-handoff`. A browser
+         *     that is not signed in gets the login page there, and the control plane sends
+         *     it back here afterwards for a fresh state.
          *
-         *     Existing export archives are removed too: each is a full copy of the
-         *     caller's transcripts, including this session.
+         *     Self-host tenants (no CONTROL_PLANE_URL) get a redirect to the
+         *     local `/login` React route instead, which renders the tenant's
+         *     own login form.
          */
-        delete: operations["delete_user_session_user_data_sessions__session_id__delete"];
+        get: operations["start_handoff_auth_start_handoff_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Auth Status */
+        get: operations["auth_status_auth_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Verify Session */
+        get: operations["verify_session_auth_verify_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/apns-live-activity/end": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * End Apns Live Activity
+         * @description Mark an ActivityKit update token as ended after the user stops watching.
+         */
+        post: operations["end_apns_live_activity_devices_apns_live_activity_end_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/apns-live-activity/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Apns Live Activity
+         * @description Register or refresh an ActivityKit update token for one watched session.
+         */
+        post: operations["register_apns_live_activity_devices_apns_live_activity_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/apns-register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Register Apns Device
+         * @description Register or refresh an APNs device token for the current browser user.
+         */
+        post: operations["register_apns_device_devices_apns_register_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/connect-codes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Connect Code
+         * @description Approve a waiting `longhouse auth` without minting anything yet.
+         */
+        post: operations["create_connect_code_devices_connect_codes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/connect-codes/redeem": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeem Connect Code
+         * @description Exchange a connect code and its PKCE verifier for a new device token.
+         *
+         *     Unauthenticated by design: the code proves the owner approved it, the
+         *     verifier proves this caller started the flow. A code is spent on the first
+         *     attempt, right or wrong, so it cannot be guessed at.
+         */
+        post: operations["redeem_connect_code_devices_connect_codes_redeem_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/machines/{device_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Machine
+         * @description Revoke every currently valid device token issued to one device name.
+         *
+         *     Each `longhouse auth` mints a new token and the older ones stay valid, so
+         *     disconnecting a machine means revoking all of them, not the latest.
+         *     Scoped to the calling owner; a name with no live token revokes nothing and
+         *     still answers 200.
+         */
+        post: operations["revoke_machine_devices_machines__device_id__revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Device Tokens
+         * @description List all device tokens for the current user.
+         *
+         *     By default, only shows valid (non-revoked) tokens.
+         *     Use include_revoked=true to see revoked tokens as well.
+         */
+        get: operations["list_device_tokens_devices_tokens_get"];
+        put?: never;
+        /**
+         * Create Device Token
+         * @description Create a new device token.
+         *
+         *     The plain token is returned only once during creation. Store it securely.
+         *     Subsequent API calls will use this token in the X-Agents-Token header.
+         *
+         *     The owner must be signed in, and must have signed in recently
+         *     (``reauth_required`` otherwise): a device token outlives the session that
+         *     minted it. A device token cannot mint another one.
+         */
+        post: operations["create_device_token_devices_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/tokens/revoke-all": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke All Device Tokens
+         * @description Revoke every live device token the owner has: the panic button.
+         *
+         *     Every connected machine stops shipping until it runs `longhouse auth`
+         *     again. Needs the owner signed in; a device token cannot do it.
+         */
+        post: operations["revoke_all_device_tokens_devices_tokens_revoke_all_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/devices/tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Device Token
+         * @description Get details of a specific device token.
+         */
+        get: operations["get_device_token_devices_tokens__token_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Device Token
+         * @description Revoke a device token.
+         *
+         *     A revoked token can no longer be used for authentication.
+         *     This action cannot be undone. A device token may revoke only itself: the
+         *     engine retires a token it redeemed but could not store this way.
+         */
+        delete: operations["revoke_device_token_devices_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health Check
+         * @description Health probe: core dependencies are available.
+         *
+         *     Returns HTTP 503 when any critical check fails so monitors and the README
+         *     smoke test (`curl -sf`) correctly treat an unhealthy body as a failure.
+         *
+         *     Verbose, infra-revealing detail (DB path, email addresses, migration log,
+         *     env specifics) is included only for trusted callers (loopback, admin
+         *     session, or internal token); public callers get a minimal status body.
+         */
+        get: operations["health_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/health/db": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Health Db
+         * @description Database readiness check - verifies the catalog is answering.
+         *
+         *     Returns ready/error. The catalog ping payload is operator-only; untrusted
+         *     callers get a bare status so this isn't a public schema-disclosure surface.
+         */
+        get: operations["health_db_check"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/livez": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Livez Check
+         * @description Liveness probe: process is up and serving requests.
+         */
+        get: operations["livez_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{sha256}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /**
+         * Head Browser Media Blob
+         * @description Cheap browser integrity probe for a visible media blob.
+         */
+        head: operations["head_browser_media_blob_media__sha256__head"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/media/{sha256}/blob": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Browser Media Blob
+         * @description Fetch a browser-visible media blob by hash.
+         *
+         *     The bytes come from the storage-v2 media store, which owns the live table
+         *     and verifies each object on read. The legacy agents models are not consulted:
+         *     their columns are not the ones the catalog writes, so they could never
+         *     resolve a hash the engine uploaded.
+         */
+        get: operations["get_browser_media_blob_media__sha256__blob_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/models/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Models
+         * @description Return available models filtered for non-admins if allowlist set.
+         */
+        get: operations["get_models_models__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/observability/machines/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Machine Health */
+        get: operations["list_machine_health_observability_machines_health_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/ops/errors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Frontend Errors
+         * @description Admin-only: view recent frontend errors captured via beacon.
+         */
+        get: operations["get_frontend_errors_ops_errors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/readyz": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readyz Check
+         * @description Readiness probe: returns 503 when core dependencies are unavailable.
+         *
+         *     Readiness is catalog readiness: catalogd owns the database, so a compatible
+         *     ping over its socket is the whole check. The probe carries a short timeout
+         *     so it never blocks behind a long write transaction.
+         */
+        get: operations["readyz_check_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload Bug Report
+         * @description Publish the reviewed phone report before any Console execution starts.
+         */
+        post: operations["upload_bug_report_reports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/console": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Console Session Endpoint
+         * @description Create an empty Console conversation without starting a provider.
+         */
+        post: operations["create_console_session_endpoint_sessions_console_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/managed-local/this-device": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Launch Managed Local This Device
+         * @description Start a managed local AI agent session on the calling machine's Machine Agent.
+         */
+        post: operations["launch_managed_local_this_device_sessions_managed_local_this_device_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Branch Endpoint
+         * @description Branch an ended Helm session into a new Console session on its machine.
+         */
+        post: operations["create_session_branch_endpoint_sessions__session_id__branches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/continuation-brief": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Agent Handoff */
+        get: operations["preview_agent_handoff_sessions__session_id__continuation_brief_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/continuation-targets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Continuation Targets Endpoint
+         * @description List enrolled machines that can run or continue this session.
+         */
+        get: operations["list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/continuations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Continuation Endpoint
+         * @description Continue a session on another agent or machine as a linked child Console session.
+         */
+        post: operations["create_session_continuation_endpoint_sessions__session_id__continuations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/input": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Session Input Endpoint */
+        post: operations["create_session_input_endpoint_sessions__session_id__input_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/input-attachments/{client_request_id}/{index}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Fetch Input Attachment Preview
+         * @description Stream one image the signed-in owner attached to a send, for the transcript thumbnail.
+         *
+         *     Addressed by the send's client request id and the image's upload position,
+         *     which is what a transcript row already carries. Bytes expire with the
+         *     attachment (24 h); after that this is a plain 404 and the row keeps its
+         *     "N images attached" label.
+         */
+        get: operations["fetch_input_attachment_preview_sessions__session_id__input_attachments__client_request_id___index__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/inputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Session Inputs Endpoint
+         * @description List inputs or look up one exact server-owned operation.
+         *
+         *     With ``client_request_id``, returns [] when no receipt exists or one
+         *     accepted receipt with delivery status and optional Console turn identity.
+         *     Without it, returns queued + recently settled inputs for the chip UI and
+         *     emits a weak ETag for unchanged status/turn state.
+         */
+        get: operations["list_session_inputs_endpoint_sessions__session_id__inputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/inputs-multipart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Session Input With Attachments
+         * @description Send, steer or follow up with a user input that carries one or more images.
+         *
+         *     Any intent the JSON route accepts (``auto``, ``steer``, ``follow_up``) on
+         *     any session that accepts images; text may be empty.
+         */
+        post: operations["create_session_input_with_attachments_sessions__session_id__inputs_multipart_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/inputs/live/{live_input_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Live Session Input Endpoint */
+        delete: operations["cancel_live_session_input_endpoint_sessions__session_id__inputs_live__live_input_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/inputs/{input_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Session Input Endpoint */
+        delete: operations["cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/interrupt-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Interrupt Live Session
+         * @description Browser-authenticated explicit interrupt for managed-local sessions.
+         */
+        post: operations["interrupt_live_session_sessions__session_id__interrupt_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/lock": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Session Lock Status
+         * @description Check if a session is currently locked.
+         *
+         *     Used by UI to show lock status before attempting to chat.
+         */
+        get: operations["get_session_lock_status_sessions__session_id__lock_get"];
+        put?: never;
+        post?: never;
+        /**
+         * Force Release Lock
+         * @description Force release a session lock (admin operation).
+         *
+         *     Use with caution - may cause issues if a chat is in progress.
+         */
+        delete: operations["force_release_lock_sessions__session_id__lock_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/pause-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Pause Requests Endpoint */
+        get: operations["list_pause_requests_endpoint_sessions__session_id__pause_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/pause-requests/{pause_request_id}/response": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Respond To Pause Request Endpoint */
+        post: operations["respond_to_pause_request_endpoint_sessions__session_id__pause_requests__pause_request_id__response_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/send-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send To Live Session
+         * @description Send text into the live managed-local session and return a fast JSON ack.
+         */
+        post: operations["send_to_live_session_sessions__session_id__send_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/terminate-live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Terminate Live Session
+         * @description Browser-authenticated explicit terminate for managed-local sessions.
+         */
+        post: operations["terminate_live_session_sessions__session_id__terminate_live_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/turns/current/interrupt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Interrupt Current Console Turn
+         * @description Interrupt the current headless Console invocation on its owning machine.
+         */
+        post: operations["interrupt_current_console_turn_sessions__session_id__turns_current_interrupt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/speed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Speed
+         * @description SLOs, propagation waterfall, route table, slowest exemplars, web vitals and the catalogd writer.
+         *
+         *     Percentiles come from per-minute bucket deltas in speed.db, so the current
+         *     minute is not in them yet. The catalogd writer's depth and slowest labels
+         *     are live (``writer.stats.v2``).
+         */
+        get: operations["read_speed_speed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Capabilities
+         * @description Return system capability flags for graceful degradation.
+         *
+         *     Single source of truth: config/models.json. A capability is available
+         *     iff the provider configured for it has its required API key env var set.
+         */
+        get: operations["system_capabilities_system_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * System Info
+         * @description Return non-sensitive runtime switches used by the SPA at startup.
+         */
+        get: operations["system_info_system_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/reset-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reset Sessions
+         * @description Clear all agent sessions (admin only).
+         *
+         *     Destructive: deletes all events and sessions. Used by ui-capture for
+         *     deterministic empty-state testing. Requires an admin session (in
+         *     auth-disabled local/dev mode the local owner is admin); never reachable
+         *     unauthenticated on a public bind. Always disabled in production.
+         */
+        post: operations["reset_sessions_system_reset_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/system/seed-demo-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Seed Demo Sessions
+         * @description Seed demo agent sessions for marketing/onboarding.
+         *
+         *     Writes synthetic demo sessions into the database. Requires an admin
+         *     session (in auth-disabled local/dev mode the local owner is admin); never
+         *     reachable unauthenticated on a public bind. Disabled in production unless
+         *     demo_mode is enabled.
+         */
+        post: operations["seed_demo_sessions_system_seed_demo_sessions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/file-sandbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * File Sandbox
+         * @description An opaque origin with no shared cookies, fetch, frames, forms or external resources.
+         */
+        get: operations["file_sandbox_timeline_file_sandbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/filters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Filters */
+        get: operations["get_timeline_filters_timeline_filters_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Browser Machines
+         * @description Browser machines directory. Same body shape as ``/api/agents/machines``.
+         */
+        get: operations["list_browser_machines_timeline_machines_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/import-status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Browser Import Status
+         * @description Browser import panel. Same body shape as ``/api/agents/machines/import-status``.
+         */
+        get: operations["get_browser_import_status_timeline_machines_import_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Browser Machines
+         * @description Push ``/timeline/machines`` as machines connect, change readiness or drop.
+         *
+         *     Event ``machines`` carries the same body as the REST read: a snapshot on
+         *     connect, then one whenever the directory changes.
+         */
+        get: operations["stream_browser_machines_timeline_machines_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Browser Machine Summaries
+         * @description Browser Machines surface. Same body shape as ``/api/agents/machines/summary``.
+         */
+        get: operations["list_browser_machine_summaries_timeline_machines_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/models": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Browser Machine Models
+         * @description Every provider's picker models for one machine. Clients keep it and revalidate in the background.
+         */
+        get: operations["list_browser_machine_models_timeline_machines__device_id__models_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/providers/{provider}/sign-in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Sign In
+         * @description Start the provider's own login on the machine and return its URL/code.
+         */
+        post: operations["start_sign_in_timeline_machines__device_id__providers__provider__sign_in_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/sign-in/{attempt_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Cancel Sign In */
+        delete: operations["cancel_sign_in_timeline_machines__device_id__sign_in__attempt_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/sign-in/{attempt_id}/code": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Submit Sign In Code
+         * @description Pass the code from the provider's callback page back to the waiting CLI.
+         */
+        post: operations["submit_sign_in_code_timeline_machines__device_id__sign_in__attempt_id__code_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/machines/{device_id}/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Browser Machine Workspaces
+         * @description Browser launch-picker workspaces. Same body shape as ``/api/agents/machines/{id}/workspaces``.
+         */
+        get: operations["list_browser_machine_workspaces_timeline_machines__device_id__workspaces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/recall": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recall Timeline Sessions */
+        get: operations["recall_timeline_sessions_timeline_recall_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/recall/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Recall Timeline Context */
+        get: operations["recall_timeline_context_timeline_recall_context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Timeline Sessions */
+        get: operations["list_timeline_sessions_timeline_sessions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Timeline Sessions */
+        get: operations["stream_timeline_sessions_timeline_sessions_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Timeline Session Summaries */
+        get: operations["list_timeline_session_summaries_timeline_sessions_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session */
+        get: operations["get_timeline_session_timeline_sessions__session_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Timeline Session Config */
+        patch: operations["patch_timeline_session_config_timeline_sessions__session_id__config_patch"];
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/event-bodies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Session Event Bodies
+         * @description Full tool bodies for rows a lite transcript page sent as previews.
+         */
+        get: operations["get_timeline_session_event_bodies_timeline_sessions__session_id__event_bodies_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session Events */
+        get: operations["get_timeline_session_events_timeline_sessions__session_id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Timeline Session */
+        get: operations["export_timeline_session_timeline_sessions__session_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/mobile-tail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session Mobile Tail */
+        get: operations["get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Timeline Session Preferences */
+        patch: operations["patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch"];
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Timeline Session */
+        get: operations["preview_timeline_session_timeline_sessions__session_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/preview-file": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Session File
+         * @description Read a bounded file on the recorded device, only for the signed-in viewer.
+         */
+        post: operations["preview_session_file_timeline_sessions__session_id__preview_file_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/projection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session Projection */
+        get: operations["get_timeline_session_projection_timeline_sessions__session_id__projection_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/resume-intent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Timeline Session Resume Intent */
+        post: operations["create_timeline_session_resume_intent_timeline_sessions__session_id__resume_intent_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/subagents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Session Subagents
+         * @description Workers this session spawned (browser-auth mirror of the machine route).
+         *
+         *     Hidden from the timeline by design; this is how they stay reachable from the
+         *     tool call that spawned them.
+         */
+        get: operations["get_timeline_session_subagents_timeline_sessions__session_id__subagents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/thread": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session Thread */
+        get: operations["get_timeline_session_thread_timeline_sessions__session_id__thread_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/turn-index": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Timeline Session Turn Index
+         * @description The newest `limit` user turns of the session, oldest first, from the catalog's turn index.
+         */
+        get: operations["get_timeline_session_turn_index_timeline_sessions__session_id__turn_index_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/workspace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Timeline Session Workspace */
+        get: operations["get_timeline_session_workspace_timeline_sessions__session_id__workspace_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/timeline/sessions/{session_id}/workspace/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Stream Session Workspace
+         * @description SSE stream that emits workspace_changed when the session's data mutates.
+         *
+         *     The browser subscribes on session detail page load and uses each event to
+         *     invalidate React Query caches — replacing the 5-second polling interval
+         *     with event-driven refresh.
+         */
+        get: operations["stream_session_workspace_timeline_sessions__session_id__workspace_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -528,75 +3392,60 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/system/info": {
+    "/api/user-data/sessions/{session_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * System Info
-         * @description Return non-sensitive runtime switches used by the SPA at startup.
-         */
-        get: operations["system_info_system_info_get"];
+        get?: never;
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/system/capabilities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
         /**
-         * System Capabilities
-         * @description Return system capability flags for graceful degradation.
+         * Delete User Session
+         * @description Delete one of the caller's sessions from every store.
          *
-         *     Single source of truth: config/models.json. A capability is available
-         *     iff the provider configured for it has its required API key env var set.
-         */
-        get: operations["system_capabilities_system_capabilities_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/system/reset-sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reset Sessions
-         * @description Clear all agent sessions (admin only).
+         *     A caller who cannot prove ownership gets 404 whether the session never
+         *     existed or belongs to someone else. Distinguishing those would turn a
+         *     guessed UUID into an existence oracle. A session the caller owns that was
+         *     already deleted answers 200 with ``already_deleted`` true, so a retry after
+         *     a partial failure finishes the job instead of failing.
          *
-         *     Destructive: deletes all events and sessions. Used by ui-capture for
-         *     deterministic empty-state testing. Requires an admin session (in
-         *     auth-disabled local/dev mode the local owner is admin); never reachable
-         *     unauthenticated on a public bind. Always disabled in production.
+         *     Existing export archives are removed too: each is a full copy of the
+         *     caller's transcripts, including this session.
          */
-        post: operations["reset_sessions_system_reset_sessions_post"];
+        delete: operations["delete_user_session_user_data_sessions__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Current User
+         * @description Return the authenticated user's profile.
+         */
+        get: operations["read_current_user_users_me_get"];
+        /**
+         * Update Current User
+         * @description Patch the authenticated user's profile (display name, avatar, prefs).
+         */
+        put: operations["update_current_user_users_me_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/system/seed-demo-sessions": {
+    "/api/users/me/avatar": {
         parameters: {
             query?: never;
             header?: never;
@@ -606,42 +3455,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Seed Demo Sessions
-         * @description Seed demo agent sessions for marketing/onboarding.
-         *
-         *     Writes synthetic demo sessions into the database. Requires an admin
-         *     session (in auth-disabled local/dev mode the local owner is admin); never
-         *     reachable unauthenticated on a public bind. Disabled in production unless
-         *     demo_mode is enabled.
+         * Upload Current User Avatar
+         * @description Handle *multipart/form-data* avatar upload for the authenticated user.
          */
-        post: operations["seed_demo_sessions_system_seed_demo_sessions_post"];
+        post: operations["upload_current_user_avatar_users_me_avatar_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/ops/errors": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Frontend Errors
-         * @description Admin-only: view recent frontend errors captured via beacon.
-         */
-        get: operations["get_frontend_errors_ops_errors_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/reports": {
+    "/api/users/me/client-presence": {
         parameters: {
             query?: never;
             header?: never;
@@ -651,2862 +3475,38 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upload Bug Report
-         * @description Publish the reviewed phone report before any Console execution starts.
+         * Update Current User Client Presence
+         * @description Record whether a browser client is actively watching Longhouse.
          */
-        post: operations["upload_bug_report_reports_post"];
+        post: operations["update_current_user_client_presence_users_me_client_presence_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/agents/reports/{report_id}/manifest": {
+    "/api/users/me/notifications": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Bug Report Manifest */
-        get: operations["get_bug_report_manifest_agents_reports__report_id__manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/reports/{report_id}/files/{filename}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Bug Report File */
-        get: operations["get_bug_report_file_agents_reports__report_id__files__filename__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/observability/machines/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Machine Health */
-        get: operations["list_machine_health_observability_machines_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/observability/checks/session_titles": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read Agent Session Title Health Check
-         * @description Dependency-only product health with no retired archive-store reads.
-         */
-        get: operations["read_agent_session_title_health_check_agents_observability_checks_session_titles_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/speed": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read Speed
-         * @description SLOs, propagation waterfall, route table, slowest exemplars, web vitals and the catalogd writer.
-         *
-         *     Percentiles come from per-minute bucket deltas in speed.db, so the current
-         *     minute is not in them yet. The catalogd writer's depth and slowest labels
-         *     are live (``writer.stats.v2``).
-         */
-        get: operations["read_speed_speed_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/media/{sha256}/blob": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Browser Media Blob
-         * @description Fetch a browser-visible media blob by hash.
-         *
-         *     The bytes come from the storage-v2 media store, which owns the live table
-         *     and verifies each object on read. The legacy agents models are not consulted:
-         *     their columns are not the ones the catalog writes, so they could never
-         *     resolve a hash the engine uploaded.
-         */
-        get: operations["get_browser_media_blob_media__sha256__blob_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/media/{sha256}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        /**
-         * Head Browser Media Blob
-         * @description Cheap browser integrity probe for a visible media blob.
-         */
-        head: operations["head_browser_media_blob_media__sha256__head"];
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/send-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Send To Live Session
-         * @description Send text into the live managed-local session and return a fast JSON ack.
-         */
-        post: operations["send_to_live_session_sessions__session_id__send_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/interrupt-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Interrupt Live Session
-         * @description Browser-authenticated explicit interrupt for managed-local sessions.
-         */
-        post: operations["interrupt_live_session_sessions__session_id__interrupt_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/turns/current/interrupt": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Interrupt Current Console Turn
-         * @description Interrupt the current headless Console invocation on its owning machine.
-         */
-        post: operations["interrupt_current_console_turn_sessions__session_id__turns_current_interrupt_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/terminate-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Terminate Live Session
-         * @description Browser-authenticated explicit terminate for managed-local sessions.
-         */
-        post: operations["terminate_live_session_sessions__session_id__terminate_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/pause-requests": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Pause Requests Endpoint */
-        get: operations["list_pause_requests_endpoint_sessions__session_id__pause_requests_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/pause-requests/{pause_request_id}/response": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Respond To Pause Request Endpoint */
-        post: operations["respond_to_pause_request_endpoint_sessions__session_id__pause_requests__pause_request_id__response_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/managed-local/this-device": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Launch Managed Local This Device
-         * @description Start a managed local AI agent session on the calling machine's Machine Agent.
-         */
-        post: operations["launch_managed_local_this_device_sessions_managed_local_this_device_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/console": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Console Session Endpoint
-         * @description Create an empty Console conversation without starting a provider.
-         */
-        post: operations["create_console_session_endpoint_sessions_console_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/branches": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Session Branch Endpoint
-         * @description Branch an ended Helm session into a new Console session on its machine.
-         */
-        post: operations["create_session_branch_endpoint_sessions__session_id__branches_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/continuation-targets": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Session Continuation Targets Endpoint
-         * @description List enrolled machines that can run or continue this session.
-         */
-        get: operations["list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/continuation-brief": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Preview Agent Handoff */
-        get: operations["preview_agent_handoff_sessions__session_id__continuation_brief_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/continuations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Session Continuation Endpoint
-         * @description Continue a session on another agent or machine as a linked child Console session.
-         */
-        post: operations["create_session_continuation_endpoint_sessions__session_id__continuations_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/lock": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Lock Status
-         * @description Check if a session is currently locked.
-         *
-         *     Used by UI to show lock status before attempting to chat.
-         */
-        get: operations["get_session_lock_status_sessions__session_id__lock_get"];
-        put?: never;
-        post?: never;
-        /**
-         * Force Release Lock
-         * @description Force release a session lock (admin operation).
-         *
-         *     Use with caution - may cause issues if a chat is in progress.
-         */
-        delete: operations["force_release_lock_sessions__session_id__lock_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/input": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Create Session Input Endpoint */
-        post: operations["create_session_input_endpoint_sessions__session_id__input_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/inputs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Session Inputs Endpoint
-         * @description List inputs or look up one exact server-owned operation.
-         *
-         *     With ``client_request_id``, returns [] when no receipt exists or one
-         *     accepted receipt with delivery status and optional Console turn identity.
-         *     Without it, returns queued + recently settled inputs for the chip UI and
-         *     emits a weak ETag for unchanged status/turn state.
-         */
-        get: operations["list_session_inputs_endpoint_sessions__session_id__inputs_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/inputs/live/{live_input_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Cancel Live Session Input Endpoint */
-        delete: operations["cancel_live_session_input_endpoint_sessions__session_id__inputs_live__live_input_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/inputs/{input_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Cancel Session Input Endpoint */
-        delete: operations["cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/send-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Send To Live Session Agents
-         * @description Machine-facing explicit live-send surface for managed-local sessions.
-         */
-        post: operations["send_to_live_session_agents_agents_sessions__session_id__send_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/interrupt-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Interrupt Live Session Agents
-         * @description Machine-facing explicit interrupt for managed-local sessions.
-         *
-         *     A successful response means the interrupt command was dispatched on the
-         *     source machine. It does not confirm that the provider stopped the turn.
-         */
-        post: operations["interrupt_live_session_agents_agents_sessions__session_id__interrupt_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/turns/current/interrupt": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Interrupt Current Console Turn Agents */
-        post: operations["interrupt_current_console_turn_agents_agents_sessions__session_id__turns_current_interrupt_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/terminate-live": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Terminate Live Session Agents
-         * @description Machine-facing explicit terminate for managed-local sessions.
-         *
-         *     A successful response means the terminate command was dispatched on the
-         *     source machine (the engine signalled the provider child). It is not a
-         *     confirmation that the OS has reaped the process, though most managed
-         *     transports kill the child synchronously.
-         */
-        post: operations["terminate_live_session_agents_agents_sessions__session_id__terminate_live_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/pause-requests": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Pause Requests Agents */
-        get: operations["list_pause_requests_agents_agents_sessions__session_id__pause_requests_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/pause-requests/{pause_request_id}/response": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Respond To Pause Request Agents */
-        post: operations["respond_to_pause_request_agents_agents_sessions__session_id__pause_requests__pause_request_id__response_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/input": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Session Input Agents Endpoint
-         * @description Machine-facing explicit input path with auto, steer, and follow_up intent.
-         */
-        post: operations["create_session_input_agents_endpoint_agents_sessions__session_id__input_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/inputs-multipart": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Session Input With Attachments
-         * @description Send, steer or follow up with a user input that carries one or more images.
-         *
-         *     Any intent the JSON route accepts (``auto``, ``steer``, ``follow_up``) on
-         *     any session that accepts images; text may be empty.
-         */
-        post: operations["create_session_input_with_attachments_sessions__session_id__inputs_multipart_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/sessions/{session_id}/input-attachments/{client_request_id}/{index}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Fetch Input Attachment Preview
-         * @description Stream one image the signed-in owner attached to a send, for the transcript thumbnail.
-         *
-         *     Addressed by the send's client request id and the image's upload position,
-         *     which is what a transcript row already carries. Bytes expire with the
-         *     attachment (24 h); after that this is a plain 404 and the row keeps its
-         *     "N images attached" label.
-         */
-        get: operations["fetch_input_attachment_preview_sessions__session_id__input_attachments__client_request_id___index__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/inputs/{input_id}/attachments/{attachment_id}/blob": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Fetch Attachment Blob
-         * @description Stream a single attachment blob to the engine.
-         *
-         *     Always returns 404 on any cross-row mismatch (wrong session, wrong
-         *     input). The engine still verifies sha256 before handing the path to
-         *     Codex — the 404 is a defense-in-depth boundary, not a primary
-         *     integrity contract.
-         */
-        get: operations["fetch_attachment_blob_agents_sessions__session_id__inputs__input_id__attachments__attachment_id__blob_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Stream Browser Machines
-         * @description Push ``/timeline/machines`` as machines connect, change readiness or drop.
-         *
-         *     Event ``machines`` carries the same body as the REST read: a snapshot on
-         *     connect, then one whenever the directory changes.
-         */
-        get: operations["stream_browser_machines_timeline_machines_stream_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Stream Timeline Sessions */
-        get: operations["stream_timeline_sessions_timeline_sessions_stream_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/workspace/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Stream Session Workspace
-         * @description SSE stream that emits workspace_changed when the session's data mutates.
-         *
-         *     The browser subscribes on session detail page load and uses each event to
-         *     invalidate React Query caches — replacing the 5-second polling interval
-         *     with event-driven refresh.
-         */
-        get: operations["stream_session_workspace_timeline_sessions__session_id__workspace_stream_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Browser Machines
-         * @description Browser machines directory. Same body shape as ``/api/agents/machines``.
-         */
-        get: operations["list_browser_machines_timeline_machines_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Browser Machine Summaries
-         * @description Browser Machines surface. Same body shape as ``/api/agents/machines/summary``.
-         */
-        get: operations["list_browser_machine_summaries_timeline_machines_summary_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/import-status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Browser Import Status
-         * @description Browser import panel. Same body shape as ``/api/agents/machines/import-status``.
-         */
-        get: operations["get_browser_import_status_timeline_machines_import_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/{device_id}/workspaces": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Browser Machine Workspaces
-         * @description Browser launch-picker workspaces. Same body shape as ``/api/agents/machines/{id}/workspaces``.
-         */
-        get: operations["list_browser_machine_workspaces_timeline_machines__device_id__workspaces_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/{device_id}/models": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Browser Machine Models
-         * @description Every provider's picker models for one machine. Clients keep it and revalidate in the background.
-         */
-        get: operations["list_browser_machine_models_timeline_machines__device_id__models_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/recall/context": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recall Timeline Context */
-        get: operations["recall_timeline_context_timeline_recall_context_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/recall": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Recall Timeline Sessions */
-        get: operations["recall_timeline_sessions_timeline_recall_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Timeline Sessions */
-        get: operations["list_timeline_sessions_timeline_sessions_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Timeline Session Summaries */
-        get: operations["list_timeline_session_summaries_timeline_sessions_summary_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/preview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Preview Timeline Session */
-        get: operations["preview_timeline_session_timeline_sessions__session_id__preview_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/filters": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Filters */
-        get: operations["get_timeline_filters_timeline_filters_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/preferences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Patch Timeline Session Preferences */
-        patch: operations["patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch"];
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /** Patch Timeline Session Config */
-        patch: operations["patch_timeline_session_config_timeline_sessions__session_id__config_patch"];
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session */
-        get: operations["get_timeline_session_timeline_sessions__session_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/file-sandbox": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * File Sandbox
-         * @description An opaque origin with no shared cookies, fetch, frames, forms or external resources.
-         */
-        get: operations["file_sandbox_timeline_file_sandbox_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/preview-file": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Preview Session File
-         * @description Read a bounded file on the recorded device, only for the signed-in viewer.
-         */
-        post: operations["preview_session_file_timeline_sessions__session_id__preview_file_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/resume-intent": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Create Timeline Session Resume Intent */
-        post: operations["create_timeline_session_resume_intent_timeline_sessions__session_id__resume_intent_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/thread": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Thread */
-        get: operations["get_timeline_session_thread_timeline_sessions__session_id__thread_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/subagents": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Timeline Session Subagents
-         * @description Workers this session spawned (browser-auth mirror of the machine route).
-         *
-         *     Hidden from the timeline by design; this is how they stay reachable from the
-         *     tool call that spawned them.
-         */
-        get: operations["get_timeline_session_subagents_timeline_sessions__session_id__subagents_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/events": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Events */
-        get: operations["get_timeline_session_events_timeline_sessions__session_id__events_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/projection": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Projection */
-        get: operations["get_timeline_session_projection_timeline_sessions__session_id__projection_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/workspace": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Workspace */
-        get: operations["get_timeline_session_workspace_timeline_sessions__session_id__workspace_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/turn-index": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Timeline Session Turn Index
-         * @description The newest `limit` user turns of the session, oldest first, from the catalog's turn index.
-         */
-        get: operations["get_timeline_session_turn_index_timeline_sessions__session_id__turn_index_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/event-bodies": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Timeline Session Event Bodies
-         * @description Full tool bodies for rows a lite transcript page sent as previews.
-         */
-        get: operations["get_timeline_session_event_bodies_timeline_sessions__session_id__event_bodies_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/mobile-tail": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Timeline Session Mobile Tail */
-        get: operations["get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/sessions/{session_id}/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Export Timeline Session */
-        get: operations["export_timeline_session_timeline_sessions__session_id__export_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/{device_id}/providers/{provider}/sign-in": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Start Sign In
-         * @description Start the provider's own login on the machine and return its URL/code.
-         */
-        post: operations["start_sign_in_timeline_machines__device_id__providers__provider__sign_in_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/{device_id}/sign-in/{attempt_id}/code": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Submit Sign In Code
-         * @description Pass the code from the provider's callback page back to the waiting CLI.
-         */
-        post: operations["submit_sign_in_code_timeline_machines__device_id__sign_in__attempt_id__code_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/timeline/machines/{device_id}/sign-in/{attempt_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /** Cancel Sign In */
-        delete: operations["cancel_sign_in_timeline_machines__device_id__sign_in__attempt_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machine-presence/policy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Machine Presence Policy */
-        get: operations["get_machine_presence_policy_agents_machine_presence_policy_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machine-presence": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Update Machine Presence */
-        post: operations["update_machine_presence_agents_machine_presence_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machine-sleeps": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Record Machine Sleeps
-         * @description When this machine slept, so its sessions' timelines can say so.
-         *
-         *     Not gated by the presence policy: it says when the machine itself was
-         *     asleep, not whether a person was at it.
-         */
-        post: operations["record_machine_sleeps_agents_machine_sleeps_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Machines
-         * @description List enrolled machines for this owner with live control-channel status.
-         */
-        get: operations["list_machines_agents_machines_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/summary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Machine Summaries
-         * @description Directory, activity and sync for every enrolled machine.
-         */
-        get: operations["list_machine_summaries_agents_machines_summary_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/import-status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Import Status
-         * @description How far each machine's history import has got, how fast, and what is still being indexed.
-         */
-        get: operations["get_import_status_agents_machines_import_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Machine Health */
-        get: operations["list_machine_health_agents_machines_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/{device_id}/workspaces": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Machine Workspaces
-         * @description Frecency-ranked recent workspaces for the launch picker, scoped to one machine.
-         */
-        get: operations["list_machine_workspaces_agents_machines__device_id__workspaces_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/{device_id}/archive-backlog": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Machine Archive Backlog */
-        get: operations["get_machine_archive_backlog_agents_machines__device_id__archive_backlog_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/machines/{device_id}/archive-backlog/control": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Control Machine Archive Backlog */
-        post: operations["control_machine_archive_backlog_agents_machines__device_id__archive_backlog_control_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/providers/action-coverage": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Provider Action Coverage */
-        get: operations["list_provider_action_coverage_agents_providers_action_coverage_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/recall/context": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Recall Context
-         * @description Open one recall card under a fixed total evidence budget.
-         */
-        get: operations["recall_context_agents_recall_context_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/recall": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Recall Sessions
-         * @description Recall specific knowledge from past sessions.
-         */
-        get: operations["recall_sessions_agents_recall_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Stream Agent Sessions
-         * @description Stream the canonical session projection to machine clients.
-         *
-         *     The initial replay is the cold-start snapshot. After that, commit-driven
-         *     upsert/remove events are the hot path; reconnecting performs a new replay.
-         */
-        get: operations["stream_agent_sessions_agents_sessions_stream_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/worklog/day": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export Worklog Day
-         * @description Return one day of session messages for machine worklog consumers.
-         */
-        get: operations["export_worklog_day_agents_worklog_day_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Sessions
-         * @description List sessions with optional filters.
-         */
-        get: operations["list_sessions_agents_sessions_get"];
-        put?: never;
-        /**
-         * Create Console Session
-         * @description Create one idle Console thread; no provider process starts here.
-         */
-        post: operations["create_console_session_agents_sessions_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/archive-manifest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Archive Manifest
-         * @description List sessions for archive sync/backfill without product-surface pagination limits.
-         *
-         *     `days_back` applies to recent session activity, not strictly to session start.
-         *     Full-fidelity archival callers should pass `include_test=true` and
-         *     `hide_autonomous=false` explicitly.
-         */
-        get: operations["list_archive_manifest_agents_sessions_archive_manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/startup-context": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Startup Context
-         * @description Return a small project-scoped continuity block for session-start hooks.
-         */
-        get: operations["get_startup_context_agents_sessions_startup_context_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/wall": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Wall Query
-         * @description Wall query: raw signal metadata for sessions on a repo.
-         *
-         *     Schema-on-read: returns raw timestamps and facts. The consuming agent
-         *     or UI decides what's relevant — no status bucketing, no pre-computed summaries.
-         */
-        get: operations["wall_query_agents_sessions_wall_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/tail": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Session Tail
-         * @description Return the last N events from a session for cross-session reading.
-         *
-         *     Tail-biased: fetches the most recent events, then returns them in
-         *     chronological order (oldest first). The reading agent interprets the
-         *     raw log — no summary layer in between.
-         *
-         *     ``roles`` filters before the limit applies. Tool output dominates most
-         *     transcripts, so an unfiltered tail of a tool-heavy session can be almost
-         *     entirely noise; ``roles=user,assistant`` returns that many real turns.
-         *
-         *     Content over ``max_content_chars`` is cut and annotated rather than dropped
-         *     silently — the last message is usually the point of reading a tail at all.
-         */
-        get: operations["session_tail_agents_sessions__session_id__tail_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/turns": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Console Turn
-         * @description Accept one normal Console message and start or queue its turn.
-         */
-        post: operations["create_console_turn_agents_sessions__session_id__turns_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/preferences": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Patch Session Preferences
-         * @description Update user-owned session preferences (done, read_through, hidden, notification_muted).
-         */
-        patch: operations["patch_session_preferences_agents_sessions__session_id__preferences_patch"];
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        /**
-         * Patch Session Config
-         * @description Persist next-turn model and/or reasoning effort selection on a session.
-         */
-        patch: operations["patch_session_config_agents_sessions__session_id__config_patch"];
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session
-         * @description Get a single session by ID, projected for the machine surface.
-         */
-        get: operations["get_session_agents_sessions__session_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/subagents": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Session Subagents
-         * @description List the worker transcripts this session spawned.
-         *
-         *     These rows are hidden from the timeline on purpose — a subagent is a turn
-         *     artifact, not a session someone started. This is the route that makes them
-         *     reachable from the work they belong to.
-         */
-        get: operations["list_session_subagents_agents_sessions__session_id__subagents_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/resume-intent": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Session Resume Intent
-         * @description Return an exact local terminal handoff when cold Helm Resume is proven.
-         */
-        post: operations["create_session_resume_intent_agents_sessions__session_id__resume_intent_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/thread": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Thread
-         * @description Get all concrete continuations in a logical thread.
-         */
-        get: operations["get_session_thread_agents_sessions__session_id__thread_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/events": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Events
-         * @description Get events for a session.
-         */
-        get: operations["get_session_events_agents_sessions__session_id__events_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/projection": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Projection
-         * @description Get the stitched lineage-path projection for a focused session.
-         */
-        get: operations["get_session_projection_agents_sessions__session_id__projection_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/workspace": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Workspace
-         * @description Get the focused session, its thread, and the first projection page in one round trip.
-         */
-        get: operations["get_session_workspace_agents_sessions__session_id__workspace_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/turn-index": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Agents Session Turn Index
-         * @description The newest `limit` user turns of the session, oldest first, from the catalog's turn index.
-         */
-        get: operations["get_agents_session_turn_index_agents_sessions__session_id__turn_index_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/event-bodies": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session Event Bodies
-         * @description Full tool bodies for rows a lite transcript page sent as previews.
-         */
-        get: operations["get_session_event_bodies_agents_sessions__session_id__event_bodies_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/export": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export Session
-         * @description Export session as JSONL for Claude Code --resume.
-         */
-        get: operations["export_session_agents_sessions__session_id__export_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/objects/manifest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Read Session Object Manifest
-         * @description List the immutable raw objects that make up one session's transcript.
-         *
-         *     This is the replication inventory: metadata only, paged, and bounded by the
-         *     page limit rather than by session size. Bytes move through the per-object
-         *     fetch route, never through here. ``deleted`` is surfaced instead of being
-         *     turned into a 404 so a replica can tell "this session is gone" from "this
-         *     session was never here", which is what lets deletion propagate.
-         *
-         *     The cursor is source-ordered, so it is only a resume point inside one
-         *     inventory. A new source epoch can insert rows *before* a saved cursor; a
-         *     consumer that must not miss appends re-lists the session when the transcript
-         *     revision changes and diffs against what it already holds.
-         */
-        get: operations["read_session_object_manifest_agents_sessions__session_id__objects_manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/objects/{envelope_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Fetch Session Object
-         * @description Serve one immutable raw object exactly as it is stored.
-         *
-         *     The body is the stored zstd bytes of a single content-addressed object,
-         *     bounded by the storage layer's own 40 MiB cap. The bytes are hash-verified
-         *     in a background worker lane before any header is sent, so corruption is a
-         *     503 rather than a truncated body. Replication reads on that lane on purpose:
-         *     the user-read lane is one worker wide, and a replica sweep must never turn an
-         *     ordinary session read into a 503.
-         */
-        get: operations["fetch_session_object_agents_sessions__session_id__objects__envelope_id__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/archive-bundle": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Export Session Archive Bundle
-         * @description Export a versioned archive bundle for the current session head.
-         */
-        get: operations["export_session_archive_bundle_agents_sessions__session_id__archive_bundle_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/launch-outcome": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Record Managed Local Launch Outcome
-         * @description Confirm provider readiness or abort a registered launch, exactly once.
-         */
-        post: operations["record_managed_local_launch_outcome_agents_sessions__session_id__launch_outcome_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/coordination-token": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Issue Session Coordination Token
-         * @description Issue fresh adapter-only authority when a managed session is resumed.
-         */
-        post: operations["issue_session_coordination_token_agents_sessions__session_id__coordination_token_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/directed-inputs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Directed Inputs
-         * @description Recover durable directed input for the authenticated current session.
-         */
-        get: operations["list_directed_inputs_agents_directed_inputs_get"];
-        put?: never;
-        /**
-         * Create Directed Input
-         * @description Persist attributed input for another session, then deliver when safe.
-         */
-        post: operations["create_directed_input_agents_directed_inputs_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/directed-inputs/{directed_input_id}/reply": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reply To Directed Input
-         * @description Reply to an inbound directed input without copying a session id.
-         */
-        post: operations["reply_to_directed_input_agents_directed_inputs__directed_input_id__reply_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/session-state/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session State Reducer Health
-         * @description Expose bounded reducer health without claiming cutover readiness.
-         */
-        get: operations["get_session_state_reducer_health_agents_session_state_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/sessions/{session_id}/state-diagnostics": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Session State Diagnostics
-         * @description Inspect canonical session-state projection and explainability without mutating state.
-         */
-        get: operations["get_session_state_diagnostics_agents_sessions__session_id__state_diagnostics_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/media/claims": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Claim Storage V2 Media
-         * @description Return the exact media hashes that still need verified immutable bytes.
-         */
-        post: operations["claim_storage_v2_media_agents_storage_v2_media_claims_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/media/{media_hash}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Put Storage V2 Media
-         * @description Hash-verify, fsync, rename, then publish one immutable media manifest.
-         */
-        put: operations["put_storage_v2_media_agents_storage_v2_media__media_hash__put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        /** Head Storage V2 Media */
-        head: operations["head_storage_v2_media_agents_storage_v2_media__media_hash__head"];
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/media/{media_hash}/blob": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Storage V2 Media */
-        get: operations["get_storage_v2_media_agents_storage_v2_media__media_hash__blob_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/capabilities": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Storage V2 Capabilities */
-        get: operations["storage_v2_capabilities_agents_storage_v2_capabilities_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/sources/resume": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Storage V2 Source Resume
-         * @description Report, per source, the open epoch and prefix evidence this machine already has on the host.
-         *
-         *     Read-only and scoped to the authenticated machine: a source that is not this
-         *     machine's reads as not found, so nothing about other machines is revealed.
-         */
-        post: operations["storage_v2_source_resume_agents_storage_v2_sources_resume_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/source-epochs/{source_epoch}/manifest": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Storage V2 Source Epoch Manifest
-         * @description Return bounded per-range proof for one authenticated machine source.
-         */
-        get: operations["storage_v2_source_epoch_manifest_agents_storage_v2_source_epochs__source_epoch__manifest_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/sessions": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** List Storage V2 Sessions */
-        get: operations["list_storage_v2_sessions_agents_storage_v2_sessions_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/sessions/{session_id}/raw": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Read Storage V2 Session Raw */
-        get: operations["read_storage_v2_session_raw_agents_storage_v2_sessions__session_id__raw_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/sessions/{session_id}/native-state": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Storage V2 Session Native State
-         * @description Download a cached compressed native-state snapshot for cross-device fork.
-         */
-        get: operations["get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get"];
-        /**
-         * Put Storage V2 Session Native State
-         * @description Store a compressed native-state snapshot for cross-device continuation.
-         */
-        put: operations["put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/sessions/{session_id}/events": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Read Storage V2 Session Events */
-        get: operations["read_storage_v2_session_events_agents_storage_v2_sessions__session_id__events_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/storage/v2/envelopes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Commit Storage V2 Envelope */
-        post: operations["commit_storage_v2_envelope_agents_storage_v2_envelopes_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/ingest-health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Ingest Health
-         * @description Check ingest freshness -- detects if sessions have stopped shipping.
-         */
-        get: operations["get_ingest_health_agents_ingest_health_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/heartbeat": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Ingest Heartbeat
-         * @description Accept a heartbeat from an engine daemon.
-         *
-         *     Upserts (inserts) a new heartbeat row per device. History is retained
-         *     for 30 days; older rows are cleaned up by the stale agent detection job.
-         */
-        post: operations["ingest_heartbeat_agents_heartbeat_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/presence": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upsert Presence
-         * @description Upsert real-time presence state for a session.
-         */
-        post: operations["upsert_presence_agents_presence_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/permission-requests": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Register Permission Request
-         * @description Register a held Claude permission request from a PreToolUse hook.
-         */
-        post: operations["register_permission_request_agents_permission_requests_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/permission-decision": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Permission Decision
-         * @description Return the resolved permission decision, or pending if not yet answered.
-         *
-         *     Polls by the unique pause_request_id returned at register when available, so
-         *     concurrent or repeated tool_use_ids resolve independently; falls back to the
-         *     (session, tool_use_id)-derived request_key only when no id was provided.
-         */
-        get: operations["get_permission_decision_agents_permission_decision_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/permission-requests/{pause_request_id}/expire": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Expire Permission Request
-         * @description Expire the exact held prompt when its provider-side wait deadline ends.
-         */
-        post: operations["expire_permission_request_agents_permission_requests__pause_request_id__expire_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/runtime/events/batch": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Ingest Runtime Observation Batch
-         * @description Ingest normalized runtime observations and materialize runtime state.
-         */
-        post: operations["ingest_runtime_observation_batch_agents_runtime_events_batch_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/tokens": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Device Tokens
-         * @description List all device tokens for the current user.
-         *
-         *     By default, only shows valid (non-revoked) tokens.
-         *     Use include_revoked=true to see revoked tokens as well.
-         */
-        get: operations["list_device_tokens_devices_tokens_get"];
-        put?: never;
-        /**
-         * Create Device Token
-         * @description Create a new device token.
-         *
-         *     The plain token is returned only once during creation. Store it securely.
-         *     Subsequent API calls will use this token in the X-Agents-Token header.
-         *
-         *     The owner must be signed in, and must have signed in recently
-         *     (``reauth_required`` otherwise): a device token outlives the session that
-         *     minted it. A device token cannot mint another one.
-         */
-        post: operations["create_device_token_devices_tokens_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/connect-codes": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Create Connect Code
-         * @description Approve a waiting `longhouse auth` without minting anything yet.
-         */
-        post: operations["create_connect_code_devices_connect_codes_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/connect-codes/redeem": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Redeem Connect Code
-         * @description Exchange a connect code and its PKCE verifier for a new device token.
-         *
-         *     Unauthenticated by design: the code proves the owner approved it, the
-         *     verifier proves this caller started the flow. A code is spent on the first
-         *     attempt, right or wrong, so it cannot be guessed at.
-         */
-        post: operations["redeem_connect_code_devices_connect_codes_redeem_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/apns-register": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Register Apns Device
-         * @description Register or refresh an APNs device token for the current browser user.
-         */
-        post: operations["register_apns_device_devices_apns_register_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/apns-live-activity/register": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Register Apns Live Activity
-         * @description Register or refresh an ActivityKit update token for one watched session.
-         */
-        post: operations["register_apns_live_activity_devices_apns_live_activity_register_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/apns-live-activity/end": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * End Apns Live Activity
-         * @description Mark an ActivityKit update token as ended after the user stops watching.
-         */
-        post: operations["end_apns_live_activity_devices_apns_live_activity_end_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/tokens/{token_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Device Token
-         * @description Get details of a specific device token.
-         */
-        get: operations["get_device_token_devices_tokens__token_id__get"];
-        put?: never;
-        post?: never;
-        /**
-         * Revoke Device Token
-         * @description Revoke a device token.
-         *
-         *     A revoked token can no longer be used for authentication.
-         *     This action cannot be undone. A device token may revoke only itself: the
-         *     engine retires a token it redeemed but could not store this way.
-         */
-        delete: operations["revoke_device_token_devices_tokens__token_id__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/tokens/revoke-all": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Revoke All Device Tokens
-         * @description Revoke every live device token the owner has: the panic button.
-         *
-         *     Every connected machine stops shipping until it runs `longhouse auth`
-         *     again. Needs the owner signed in; a device token cannot do it.
-         */
-        post: operations["revoke_all_device_tokens_devices_tokens_revoke_all_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/devices/machines/{device_id}/revoke": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Revoke Machine
-         * @description Revoke every currently valid device token issued to one device name.
-         *
-         *     Each `longhouse auth` mints a new token and the older ones stay valid, so
-         *     disconnecting a machine means revoking all of them, not the latest.
-         *     Scoped to the calling owner; a name with no live token revokes nothing and
-         *     still answers 200.
-         */
-        post: operations["revoke_machine_devices_machines__device_id__revoke_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/agents/device-token": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post?: never;
-        /**
-         * Revoke Own Device Token
-         * @description Revoke exactly the device token presented on this request.
-         *
-         *     Used by `longhouse auth --clear` and `longhouse uninstall` so a machine that
-         *     disconnects does not leave a live credential behind. Any later use of the
-         *     same token answers 401, including a second call to this route.
-         */
-        delete: operations["revoke_own_device_token_agents_device_token_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/health/db": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Health Db
-         * @description Database readiness check - verifies the catalog is answering.
-         *
-         *     Returns ready/error. The catalog ping payload is operator-only; untrusted
-         *     callers get a bare status so this isn't a public schema-disclosure surface.
-         */
-        get: operations["health_db_check"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/livez": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Livez Check
-         * @description Liveness probe: process is up and serving requests.
-         */
-        get: operations["livez_check_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/readyz": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
         /**
-         * Readyz Check
-         * @description Readiness probe: returns 503 when core dependencies are unavailable.
-         *
-         *     Readiness is catalog readiness: catalogd owns the database, so a compatible
-         *     ping over its socket is the whole check. The probe carries a short timeout
-         *     so it never blocks behind a long write transaction.
+         * Read Current User Notification Settings
+         * @description Return the authenticated user's mobile notification settings.
          */
-        get: operations["readyz_check_get"];
+        get: operations["read_current_user_notification_settings_users_me_notifications_get"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/health": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
         /**
-         * Health Check
-         * @description Health probe: core dependencies are available.
-         *
-         *     Returns HTTP 503 when any critical check fails so monitors and the README
-         *     smoke test (`curl -sf`) correctly treat an unhealthy body as a failure.
-         *
-         *     Verbose, infra-revealing detail (DB path, email addresses, migration log,
-         *     env specifics) is included only for trusted callers (loopback, admin
-         *     session, or internal token); public callers get a minimal status body.
+         * Update Current User Notification Settings
+         * @description Update mobile notification preferences for the authenticated user.
          */
-        get: operations["health_check_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
+        patch: operations["update_current_user_notification_settings_users_me_notifications_patch"];
         trace?: never;
     };
 }
@@ -3526,12 +3526,8 @@ export interface components {
          * @description Register or refresh one ActivityKit push token for a watched session.
          */
         APNSLiveActivityRegisterRequest: {
-            /** Session Id */
-            session_id: string;
             /** Activity Id */
             activity_id: string;
-            /** Push Token */
-            push_token: string;
             /** App Build Id */
             app_build_id?: string | null;
             /**
@@ -3540,35 +3536,41 @@ export interface components {
              * @enum {string}
              */
             push_environment: "sandbox" | "production";
+            /** Push Token */
+            push_token: string;
+            /** Session Id */
+            session_id: string;
         };
         /**
          * APNSLiveActivityRegisterResponse
          * @description Response for ActivityKit push-token registration upsert.
          */
         APNSLiveActivityRegisterResponse: {
-            /** Id */
-            id: string;
-            /** Session Id */
-            session_id: string;
             /** Activity Id */
             activity_id: string;
-            /** Push Token Suffix */
-            push_token_suffix: string;
-            /** Push Environment */
-            push_environment: string;
             /** App Build Id */
             app_build_id?: string | null;
+            /** Id */
+            id: string;
             /**
              * Last Seen At
              * Format: date-time
              */
             last_seen_at: string;
+            /** Push Environment */
+            push_environment: string;
+            /** Push Token Suffix */
+            push_token_suffix: string;
+            /** Session Id */
+            session_id: string;
         };
         /**
          * APNSRegisterRequest
          * @description Register or refresh an iOS APNs device token for the current user.
          */
         APNSRegisterRequest: {
+            /** App Build Id */
+            app_build_id?: string | null;
             /** Device Token */
             device_token: string;
             /**
@@ -3577,8 +3579,6 @@ export interface components {
              * @enum {string}
              */
             platform: "ios" | "ios_widget";
-            /** App Build Id */
-            app_build_id?: string | null;
             /**
              * Push Environment
              * @default sandbox
@@ -3591,21 +3591,21 @@ export interface components {
          * @description Response for APNs device registration upsert.
          */
         APNSRegisterResponse: {
-            /** Id */
-            id: string;
-            /** Platform */
-            platform: string;
-            /** Device Token Suffix */
-            device_token_suffix: string;
-            /** Push Environment */
-            push_environment: string;
             /** App Build Id */
             app_build_id?: string | null;
+            /** Device Token Suffix */
+            device_token_suffix: string;
+            /** Id */
+            id: string;
             /**
              * Last Seen At
              * Format: date-time
              */
             last_seen_at: string;
+            /** Platform */
+            platform: string;
+            /** Push Environment */
+            push_environment: string;
         };
         /** AccountDeletionRequest */
         AccountDeletionRequest: {
@@ -3622,15 +3622,31 @@ export interface components {
         };
         /** AccountDeletionResponse */
         AccountDeletionResponse: {
-            /** Owner Id */
-            owner_id: number;
-            /** Sessions Deleted */
-            sessions_deleted: number;
+            /** Archive Files Removed */
+            archive_files_removed: number;
+            /** Archive Rows Deleted */
+            archive_rows_deleted: number;
             /**
              * Complete
              * @description True only when nothing was left behind. When false, `partial` names every store that still holds data.
              */
             complete: boolean;
+            /** Device Tokens Revoked */
+            device_tokens_revoked: number;
+            /** Exports Removed */
+            exports_removed: number;
+            /** Live Rows Removed */
+            live_rows_removed: number;
+            /** Manifest Rows Retired */
+            manifest_rows_retired: number;
+            /** Media Objects Deleted */
+            media_objects_deleted: number;
+            /** Media Objects Retained Shared */
+            media_objects_retained_shared: number;
+            /** Object Bytes Deleted */
+            object_bytes_deleted: number;
+            /** Owner Id */
+            owner_id: number;
             /**
              * Partial
              * @description Human-readable statements of what was NOT deleted. Empty only when `complete` is true.
@@ -3640,28 +3656,12 @@ export interface components {
             raw_objects_deleted: number;
             /** Render Objects Deleted */
             render_objects_deleted: number;
-            /** Media Objects Deleted */
-            media_objects_deleted: number;
-            /** Media Objects Retained Shared */
-            media_objects_retained_shared: number;
-            /** Object Bytes Deleted */
-            object_bytes_deleted: number;
-            /** Manifest Rows Retired */
-            manifest_rows_retired: number;
-            /** Live Rows Removed */
-            live_rows_removed: number;
             /** Search Indexes Removed */
             search_indexes_removed: number;
-            /** Archive Rows Deleted */
-            archive_rows_deleted: number;
-            /** Archive Files Removed */
-            archive_files_removed: number;
+            /** Sessions Deleted */
+            sessions_deleted: number;
             /** Tiers */
             tiers: components["schemas"]["TierStatusResponse"][];
-            /** Exports Removed */
-            exports_removed: number;
-            /** Device Tokens Revoked */
-            device_tokens_revoked: number;
             /**
              * Workspace Removal
              * @description requested, not_applicable, or failed
@@ -3677,27 +3677,27 @@ export interface components {
         ActivityRecency: "live" | "recent" | "stale" | "none";
         /** AgentHandoffPreview */
         AgentHandoffPreview: {
-            /** Text */
-            text: string;
             /** Digest */
             digest: string;
             /** Estimated Tokens */
             estimated_tokens: number;
+            /** Text */
+            text: string;
         };
         /** ArchiveBacklogControlRequest */
         ArchiveBacklogControlRequest: {
-            /**
-             * Mode
-             * @description Archive repair mode to apply on the Machine Agent.
-             * @enum {string}
-             */
-            mode: "paused" | "trickle" | "drain";
             /**
              * Lease Seconds
              * @description Expiry for trickle/drain control; ignored for paused mode.
              * @default 3600
              */
             lease_seconds: number;
+            /**
+             * Mode
+             * @description Archive repair mode to apply on the Machine Agent.
+             * @enum {string}
+             */
+            mode: "paused" | "trickle" | "drain";
             /**
              * Timeout Secs
              * @description Machine-control command timeout.
@@ -3707,15 +3707,15 @@ export interface components {
         /** ArchiveBacklogControlResponse */
         ArchiveBacklogControlResponse: {
             /**
-             * Device Id
-             * @description Machine that received the archive control command.
-             */
-            device_id: string;
-            /**
              * Command Id
              * @description Machine-control command id.
              */
             command_id: string;
+            /**
+             * Device Id
+             * @description Machine that received the archive control command.
+             */
+            device_id: string;
             /** Result */
             result?: {
                 [key: string]: unknown;
@@ -3723,36 +3723,36 @@ export interface components {
         };
         /** ArchiveBacklogResponse */
         ArchiveBacklogResponse: {
+            /** Archive Repair */
+            archive_repair?: {
+                [key: string]: unknown;
+            };
             /**
              * Device Id
              * @description Machine whose archive backlog was inspected.
              */
             device_id: string;
-            /** Archive Repair */
-            archive_repair?: {
-                [key: string]: unknown;
-            };
         };
         /** Body_create_session_input_with_attachments_sessions__session_id__inputs_multipart_post */
         Body_create_session_input_with_attachments_sessions__session_id__inputs_multipart_post: {
-            /**
-             * Text
-             * @default
-             */
-            text: string;
+            /** Attachments */
+            attachments: string[];
+            /** Client Request Id */
+            client_request_id: string;
+            /** Effort */
+            effort?: string | null;
             /**
              * Intent
              * @default auto
              */
             intent: string;
-            /** Client Request Id */
-            client_request_id: string;
             /** Model */
             model?: string | null;
-            /** Effort */
-            effort?: string | null;
-            /** Attachments */
-            attachments: string[];
+            /**
+             * Text
+             * @default
+             */
+            text: string;
         };
         /** Body_preview_session_file_timeline_sessions__session_id__preview_file_post */
         Body_preview_session_file_timeline_sessions__session_id__preview_file_post: {
@@ -3761,22 +3761,22 @@ export interface components {
         };
         /** Body_upload_bug_report_reports_post */
         Body_upload_bug_report_reports_post: {
-            /** Description */
-            description: string;
+            /** Client Report Id */
+            client_report_id?: string | null;
             /**
              * Context Json
              * @default {}
              */
             context_json: string;
-            /** Source Session Id */
-            source_session_id?: string | null;
-            /** Client Report Id */
-            client_report_id?: string | null;
+            /** Description */
+            description: string;
             /**
              * Files
              * @default []
              */
             files: string[];
+            /** Source Session Id */
+            source_session_id?: string | null;
         };
         /** Body_upload_current_user_avatar_users_me_avatar_post */
         Body_upload_current_user_avatar_users_me_avatar_post: {
@@ -3788,16 +3788,16 @@ export interface components {
         };
         /** BugReportResponse */
         BugReportResponse: {
-            /** Report Id */
-            report_id: string;
             /** Created At */
             created_at: string;
-            /** Source Session Id */
-            source_session_id: string | null;
             /** Files */
             files: {
                 [key: string]: unknown;
             }[];
+            /** Report Id */
+            report_id: string;
+            /** Source Session Id */
+            source_session_id: string | null;
         };
         /** CLILoginRequest */
         CLILoginRequest: {
@@ -3815,16 +3815,25 @@ export interface components {
          */
         CompactionResponse: {
             /**
+             * Covers
+             * @description Other keys that name this same compaction
+             */
+            covers?: string[];
+            /**
+             * Derived
+             * @description Counts computed from several provider fields rather than recorded
+             */
+            derived?: string[];
+            /**
+             * Duration Ms
+             * @description How long the compaction took
+             */
+            duration_ms?: number | null;
+            /**
              * Key
              * @description The provider's own id for the compaction
              */
             key: string;
-            /**
-             * Part
-             * @description marker (the boundary), summary (the text the agent resumed from), or whole (both in one record)
-             * @enum {string}
-             */
-            part: "marker" | "summary" | "whole";
             /**
              * Kind
              * @description full (the conversation replaced by a summary) or micro (old tool output cleared, conversation kept)
@@ -3833,20 +3842,32 @@ export interface components {
              */
             kind: "full" | "micro";
             /**
-             * Trigger
-             * @description auto or manual, as the provider named it
+             * Legacy
+             * @description Read from a render made before the engine recorded compactions; key is the row's own
+             * @default false
              */
-            trigger?: string | null;
+            legacy: boolean;
+            /**
+             * Part
+             * @description marker (the boundary), summary (the text the agent resumed from), or whole (both in one record)
+             * @enum {string}
+             */
+            part: "marker" | "summary" | "whole";
+            /**
+             * Post Tokens
+             * @description Context tokens after the compaction
+             */
+            post_tokens?: number | null;
             /**
              * Pre Tokens
              * @description Context tokens before the compaction
              */
             pre_tokens?: number | null;
             /**
-             * Post Tokens
-             * @description Context tokens after the compaction
+             * Summary
+             * @description text when this row's content_text is the summary; encrypted when the provider stored it unreadable
              */
-            post_tokens?: number | null;
+            summary?: ("text" | "encrypted") | null;
             /**
              * Summary Tokens
              * @description Tokens the provider spent writing the summary
@@ -3858,31 +3879,10 @@ export interface components {
              */
             tokens_saved?: number | null;
             /**
-             * Duration Ms
-             * @description How long the compaction took
+             * Trigger
+             * @description auto or manual, as the provider named it
              */
-            duration_ms?: number | null;
-            /**
-             * Summary
-             * @description text when this row's content_text is the summary; encrypted when the provider stored it unreadable
-             */
-            summary?: ("text" | "encrypted") | null;
-            /**
-             * Derived
-             * @description Counts computed from several provider fields rather than recorded
-             */
-            derived?: string[];
-            /**
-             * Covers
-             * @description Other keys that name this same compaction
-             */
-            covers?: string[];
-            /**
-             * Legacy
-             * @description Read from a render made before the engine recorded compactions; key is the row's own
-             * @default false
-             */
-            legacy: boolean;
+            trigger?: string | null;
         };
         /**
          * ConfigureTestSessionRuntimeRequest
@@ -3890,35 +3890,35 @@ export interface components {
          */
         ConfigureTestSessionRuntimeRequest: {
             /**
-             * Provider
-             * @default codex
-             * @enum {string}
-             */
-            provider: "codex" | "claude" | "opencode" | "antigravity" | "cursor" | "pi" | "omp";
-            /**
-             * Project
-             * @default e2e
-             */
-            project: string;
-            /**
              * Cwd
              * @default /tmp
              */
             cwd: string;
+            /** Device Id */
+            device_id?: string | null;
             /**
              * Execution Home
              * @default managed_local
              * @constant
              */
             execution_home: "managed_local";
-            /** Managed Transport */
-            managed_transport?: ("claude_channel_bridge" | "codex_app_server" | "opencode_server_bridge" | "opencode_process" | "antigravity_hook_inbox" | "antigravity_process") | null;
-            /** Device Id */
-            device_id?: string | null;
             /** Managed Session Name */
             managed_session_name?: string | null;
+            /** Managed Transport */
+            managed_transport?: ("claude_channel_bridge" | "codex_app_server" | "opencode_server_bridge" | "opencode_process" | "antigravity_hook_inbox" | "antigravity_process") | null;
             /** Observed At */
             observed_at?: string | null;
+            /**
+             * Project
+             * @default e2e
+             */
+            project: string;
+            /**
+             * Provider
+             * @default codex
+             * @enum {string}
+             */
+            provider: "codex" | "claude" | "opencode" | "antigravity" | "cursor" | "pi" | "omp";
         };
         /** ConnectCodeRedeemRequest */
         ConnectCodeRedeemRequest: {
@@ -3932,13 +3932,13 @@ export interface components {
         };
         /** ConnectCodeRequest */
         ConnectCodeRequest: {
-            /** Device Id */
-            device_id: string;
             /**
              * Code Challenge
              * @description base64url(SHA-256(code_verifier)), unpadded
              */
             code_challenge: string;
+            /** Device Id */
+            device_id: string;
         };
         /** ConnectCodeResponse */
         ConnectCodeResponse: {
@@ -3952,18 +3952,12 @@ export interface components {
         };
         /** ConsoleSessionCreate */
         ConsoleSessionCreate: {
-            /** Device Id */
-            device_id: string;
-            /** Provider */
-            provider: string;
             /** Cwd */
             cwd: string;
-            /** Project */
-            project?: string | null;
+            /** Device Id */
+            device_id: string;
             /** Display Name */
             display_name?: string | null;
-            /** Model */
-            model?: string | null;
             /** Effort */
             effort?: string | null;
             /**
@@ -3971,21 +3965,21 @@ export interface components {
              * @default api
              */
             launch_surface: string;
+            /** Model */
+            model?: string | null;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider: string;
         };
         /** ConsoleSessionCreateRequest */
         ConsoleSessionCreateRequest: {
-            /** Device Id */
-            device_id: string;
-            /** Provider */
-            provider: string;
             /** Cwd */
             cwd: string;
-            /** Project */
-            project?: string | null;
+            /** Device Id */
+            device_id: string;
             /** Display Name */
             display_name?: string | null;
-            /** Model */
-            model?: string | null;
             /**
              * Effort
              * @description Reasoning effort for the session (Claude: low, medium, high, xhigh, max). Omitted: the provider default.
@@ -3996,6 +3990,12 @@ export interface components {
              * @default web
              */
             launch_surface: string;
+            /** Model */
+            model?: string | null;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider: string;
             /** Session Id */
             session_id?: string | null;
             /** Thread Id */
@@ -4003,52 +4003,52 @@ export interface components {
         };
         /** ConsoleTurnCreate */
         ConsoleTurnCreate: {
-            /** Message */
-            message: string;
             /** Client Request Id */
             client_request_id: string;
-            /** Model */
-            model?: string | null;
             /** Effort */
             effort?: string | null;
+            /** Message */
+            message: string;
+            /** Model */
+            model?: string | null;
         };
         /** ConsoleTurnCreateResponse */
         ConsoleTurnCreateResponse: {
-            /** Turn Id */
-            turn_id: number | string;
-            /** Run Id */
-            run_id?: string | null;
-            /** State */
-            state: string;
+            /** Created */
+            created: boolean;
             /**
              * Origin
              * @default user
              * @enum {string}
              */
             origin: "user" | "wake";
-            /** Created */
-            created: boolean;
+            /** Run Id */
+            run_id?: string | null;
+            /** State */
+            state: string;
+            /** Turn Id */
+            turn_id: number | string;
         };
         /** ConsoleTurnReceiptResponse */
         ConsoleTurnReceiptResponse: {
-            /** Turn Id */
-            turn_id: string;
+            /**
+             * Is Fresh
+             * @description Terminal turns are authoritative; for nonterminal turns, true means the last update is within the Runtime Host's current-work freshness horizon.
+             */
+            is_fresh?: boolean | null;
+            /**
+             * Origin
+             * @default user
+             */
+            origin: string;
             /** Receipt Id */
             receipt_id?: string | null;
             /** Run Id */
             run_id?: string | null;
             /** State */
             state: string;
-            /**
-             * Origin
-             * @default user
-             */
-            origin: string;
-            /**
-             * Is Fresh
-             * @description Terminal turns are authoritative; for nonterminal turns, true means the last update is within the Runtime Host's current-work freshness horizon.
-             */
-            is_fresh?: boolean | null;
+            /** Turn Id */
+            turn_id: string;
         };
         /**
          * ControlPath
@@ -4074,26 +4074,26 @@ export interface components {
          */
         CreateTokenResponse: {
             /**
-             * Id
-             * @description Token UUID (for management)
+             * Created At
+             * Format: date-time
+             * @description When the token was created
              */
-            id: string;
+            created_at: string;
             /**
              * Device Id
              * @description Device identifier
              */
             device_id: string;
             /**
+             * Id
+             * @description Token UUID (for management)
+             */
+            id: string;
+            /**
              * Token
              * @description The plain token (shown only once)
              */
             token: string;
-            /**
-             * Created At
-             * Format: date-time
-             * @description When the token was created
-             */
-            created_at: string;
         };
         /**
          * DelegationSnapshotIn
@@ -4105,94 +4105,96 @@ export interface components {
              * @default 0
              */
             count: number;
+            /** Freshness Ms */
+            freshness_ms?: number | null;
+            /** Items */
+            items?: components["schemas"]["DelegationTaskIn"][] | null;
             /** Kinds */
             kinds?: {
                 [key: string]: number;
             };
-            /** Items */
-            items?: components["schemas"]["DelegationTaskIn"][] | null;
-            /** Recent Items */
-            recent_items?: components["schemas"]["DelegationTaskIn"][] | null;
             /** Observed At */
             observed_at?: string | null;
-            /** Freshness Ms */
-            freshness_ms?: number | null;
+            /** Recent Items */
+            recent_items?: components["schemas"]["DelegationTaskIn"][] | null;
         };
         /** DelegationTaskIn */
         DelegationTaskIn: {
-            /** Id */
-            id: string;
-            /** Kind */
-            kind: string;
-            /** Status */
-            status: string;
-            /** Description */
-            description?: string | null;
-            /** Internal */
-            internal?: boolean | null;
             /** Agent Type */
             agent_type?: string | null;
-            /** Model */
-            model?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Id */
+            id: string;
+            /** Internal */
+            internal?: boolean | null;
             /** Is Fork */
             is_fork?: boolean | null;
-            /** Parent Agent Id */
-            parent_agent_id?: string | null;
-            /** Spawn Depth */
-            spawn_depth?: number | null;
-            /** Parent Tool Call Id */
-            parent_tool_call_id?: string | null;
+            /** Kind */
+            kind: string;
+            /** Model */
+            model?: string | null;
             /** Native Child Id */
             native_child_id?: string | null;
             /** Native Child Source Path */
             native_child_source_path?: string | null;
+            native_progress?: components["schemas"]["SessionDelegationProgress"] | null;
+            /** Parent Agent Id */
+            parent_agent_id?: string | null;
+            /** Parent Tool Call Id */
+            parent_tool_call_id?: string | null;
             /** Registered At */
             registered_at?: string | null;
-            native_progress?: components["schemas"]["SessionDelegationProgress"] | null;
-            /** Ended At */
-            ended_at?: string | null;
+            /** Spawn Depth */
+            spawn_depth?: number | null;
+            /** Status */
+            status: string;
         };
         /**
          * DelegationUpdateIn
          * @description One native child edge, upserted task, or subagent/teammate sync, never a shell-wiping registry.
          */
         DelegationUpdateIn: {
-            /**
-             * Operation
-             * @enum {string}
-             */
-            operation: "observe" | "remove" | "sync_agents";
+            item?: components["schemas"]["DelegationTaskIn"] | null;
+            /** Items */
+            items?: components["schemas"]["DelegationTaskIn"][] | null;
             /**
              * Membership
              * @default existing_exact_link_only
              * @enum {string}
              */
             membership: "existing_exact_link_only" | "upsert";
-            item?: components["schemas"]["DelegationTaskIn"] | null;
-            /** Items */
-            items?: components["schemas"]["DelegationTaskIn"][] | null;
             /**
              * Observed At
              * Format: date-time
              */
             observed_at: string;
             /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "observe" | "remove" | "sync_agents";
+            /** Source Agent Id */
+            source_agent_id?: string | null;
+            /** Source Agent Transcript Path */
+            source_agent_transcript_path?: string | null;
+            /** Source Agent Type */
+            source_agent_type?: string | null;
+            /**
              * Source Event
              * @enum {string}
              */
             source_event: "SubagentStart" | "SubagentStop" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "TaskCreated" | "TaskCompleted" | "ClaudeModState";
-            /** Source Agent Id */
-            source_agent_id?: string | null;
-            /** Source Agent Type */
-            source_agent_type?: string | null;
-            /** Source Agent Transcript Path */
-            source_agent_transcript_path?: string | null;
         };
         /**
          * DirectedInputCreate
          * @description Create provider-neutral input for another managed session.
          */
         DirectedInputCreate: {
+            /** Client Request Id */
+            client_request_id: string;
             /**
              * Target Session Id
              * Format: uuid
@@ -4200,18 +4202,16 @@ export interface components {
             target_session_id: string;
             /** Text */
             text: string;
-            /** Client Request Id */
-            client_request_id: string;
         };
         /**
          * DirectedInputReply
          * @description Reply to one inbound directed input.
          */
         DirectedInputReply: {
-            /** Text */
-            text: string;
             /** Client Request Id */
             client_request_id: string;
+            /** Text */
+            text: string;
         };
         /**
          * EventMediaRefResponse
@@ -4219,10 +4219,25 @@ export interface components {
          */
         EventMediaRefResponse: {
             /**
-             * Sha256
-             * @description Content-addressed media sha256
+             * Blob Url
+             * @description Browser/API blob URL
              */
-            sha256: string;
+            blob_url: string;
+            /**
+             * Byte Size
+             * @description Stored media byte size when present
+             */
+            byte_size?: number | null;
+            /**
+             * Height
+             * @description Intrinsic pixel height, so a row can reserve layout
+             */
+            height?: number | null;
+            /**
+             * Json Pointer
+             * @description JSON pointer to the redacted media field when known
+             */
+            json_pointer?: string | null;
             /**
              * Media State
              * @description Media lifecycle state: pending|present|failed
@@ -4234,15 +4249,25 @@ export interface components {
              */
             mime_type?: string | null;
             /**
-             * Byte Size
-             * @description Stored media byte size when present
+             * Original Kind
+             * @description Original media source kind
              */
-            byte_size?: number | null;
+            original_kind: string;
             /**
-             * Blob Url
-             * @description Browser/API blob URL
+             * Sha256
+             * @description Content-addressed media sha256
              */
-            blob_url: string;
+            sha256: string;
+            /**
+             * Source Offset
+             * @description Provider source byte offset for the media reference
+             */
+            source_offset?: number | null;
+            /**
+             * Source Path
+             * @description Provider source path that contained the media reference
+             */
+            source_path?: string | null;
             /**
              * Thumb Url
              * @description Browser/API thumbnail URL when a thumbnail exists
@@ -4253,31 +4278,6 @@ export interface components {
              * @description Intrinsic pixel width, so a row can reserve layout
              */
             width?: number | null;
-            /**
-             * Height
-             * @description Intrinsic pixel height, so a row can reserve layout
-             */
-            height?: number | null;
-            /**
-             * Source Path
-             * @description Provider source path that contained the media reference
-             */
-            source_path?: string | null;
-            /**
-             * Source Offset
-             * @description Provider source byte offset for the media reference
-             */
-            source_offset?: number | null;
-            /**
-             * Json Pointer
-             * @description JSON pointer to the redacted media field when known
-             */
-            json_pointer?: string | null;
-            /**
-             * Original Kind
-             * @description Original media source kind
-             */
-            original_kind: string;
         };
         /**
          * EventResponse
@@ -4285,86 +4285,146 @@ export interface components {
          */
         EventResponse: {
             /**
-             * Id
-             * @description Stable legacy or storage-v2 event ID
+             * Api Error
+             * @description Provider API error and retry notice metadata when applicable
              */
-            id: number | string;
+            api_error?: {
+                [key: string]: unknown;
+            } | null;
             /**
-             * Cursor
-             * @description Opaque storage-v2 transcript cursor; names this event for /event-bodies and delta reads
+             * Branch Id
+             * @description Session branch ID for rewind-aware projections
              */
-            cursor?: string | null;
-            /**
-             * Role
-             * @description Message role
-             */
-            role: string;
+            branch_id?: number | null;
+            /** @description On a compaction_boundary row, the compaction this row records (or is part of) */
+            compaction?: components["schemas"]["CompactionResponse"] | null;
             /**
              * Content Text
              * @description Message content
              */
             content_text?: string | null;
             /**
+             * Cursor
+             * @description Opaque storage-v2 transcript cursor; names this event for /event-bodies and delta reads
+             */
+            cursor?: string | null;
+            /**
+             * Event Origin
+             * @description Event origin: durable|live_provisional
+             * @default durable
+             */
+            event_origin: string;
+            /**
+             * Id
+             * @description Stable legacy or storage-v2 event ID
+             */
+            id: number | string;
+            /**
+             * In Active Context
+             * @description True when event is inside the current active model context boundary
+             * @default true
+             */
+            in_active_context: boolean;
+            /** @description Semantic origin for user-authored input events */
+            input_origin?: components["schemas"]["InputOriginResponse"] | null;
+            /**
              * Interaction Kind
              * @description Parser-owned semantic kind, e.g. provider_notification
              */
             interaction_kind?: string | null;
+            /**
+             * Is Head Branch
+             * @description True when event belongs to the active head branch
+             * @default true
+             */
+            is_head_branch: boolean;
             /** @description Canonical item facts: phase, reasoning visibility, tool intent, turn end */
             item?: components["schemas"]["ItemFactsResponse"] | null;
+            /**
+             * Machine Sleep
+             * @description When this row says the session's machine was asleep: machine, slept_at, woke_at
+             */
+            machine_sleep?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Media Refs
+             * @description Content-addressed media objects referenced by this event
+             */
+            media_refs?: components["schemas"]["EventMediaRefResponse"][];
+            /**
+             * Message Phase
+             * @description Assistant text phase relative to tool execution vs turn completion
+             */
+            message_phase?: ("commentary" | "final_answer") | null;
+            /**
+             * Provisional Complete
+             * @description True when the provider bridge reported the provisional turn complete
+             * @default false
+             */
+            provisional_complete: boolean;
+            /**
+             * Provisional Cursor
+             * @description Monotonic live snapshot cursor for provisional events
+             */
+            provisional_cursor?: string | null;
+            /**
+             * Provisional State
+             * @description Provisional lifecycle state when event_origin=live_provisional
+             */
+            provisional_state?: string | null;
             /**
              * Raw Content Text
              * @description Raw provider content when it differs from display content
              */
             raw_content_text?: string | null;
-            /** @description Semantic origin for user-authored input events */
-            input_origin?: components["schemas"]["InputOriginResponse"] | null;
-            /** @description Set on the event a provider-reported turn ended on: 'Worked for 2m 9s · done 9:15 AM' */
-            turn_end?: components["schemas"]["TurnEndResponse"] | null;
             /**
-             * Tool Name
-             * @description Tool name
+             * Reasoning Withheld
+             * @description True when the provider returned a signature/redacted thinking block with no visible text
+             * @default false
              */
-            tool_name?: string | null;
+            reasoning_withheld: boolean;
+            /**
+             * Reconciled Event Id
+             * @description Durable event id that replaced this provisional event
+             */
+            reconciled_event_id?: number | null;
+            /**
+             * Role
+             * @description Message role
+             */
+            role: string;
+            /**
+             * Task Notification
+             * @description Structured metadata for a Claude background task-notification row
+             */
+            task_notification?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Timestamp
+             * Format: date-time
+             * @description Event timestamp
+             */
+            timestamp: string;
+            /**
+             * Tool Call Id
+             * @description Cross-provider call/result linkage ID
+             */
+            tool_call_id?: string | null;
+            /** @description Lifecycle of an assistant tool call: running|completed|dropped|failed. Set only on assistant events that have tool_name. Server-authoritative. */
+            tool_call_state?: components["schemas"]["ToolCallState"] | null;
             /**
              * Tool Input Json
              * @description Lossless JSON tool input; may be an object, string, or scalar
              */
             tool_input_json?: unknown;
             /**
-             * Tool Output Text
-             * @description Tool output
-             */
-            tool_output_text?: string | null;
-            /**
-             * Tool Output Truncated
-             * @description True when tool_output_text was shortened for this response
-             * @default false
-             */
-            tool_output_truncated: boolean;
-            /**
-             * Tool Output Original Chars
-             * @description Original tool output length when truncated
-             */
-            tool_output_original_chars?: number | null;
-            /**
              * Tool Input Truncated
              * @description Lite pages: tool_input_json was cut to what its collapsed row needs; fetch the whole from /event-bodies
              * @default false
              */
             tool_input_truncated: boolean;
-            /**
-             * Tool Output Failed
-             * @description Lite pages: the full output (not sent) reads as a structured failure
-             * @default false
-             */
-            tool_output_failed: boolean;
-            /**
-             * Tool Call Id
-             * @description Cross-provider call/result linkage ID
-             */
-            tool_call_id?: string | null;
-            /** @description Versioned read-time tool presentation with raw-provider provenance */
-            tool_presentation?: components["schemas"]["ToolPresentationResponse"] | null;
             /**
              * Tool Intent
              * @description One-line label for this tool call: the provider-authored purpose when the agent wrote one, else text Longhouse derived from the arguments (path tail, pattern, query, first command line). tool_intent_source says which.
@@ -4376,122 +4436,52 @@ export interface components {
              */
             tool_intent_source?: ("authored" | "derived") | null;
             /**
+             * Tool Name
+             * @description Tool name
+             */
+            tool_name?: string | null;
+            /**
+             * Tool Output Failed
+             * @description Lite pages: the full output (not sent) reads as a structured failure
+             * @default false
+             */
+            tool_output_failed: boolean;
+            /**
+             * Tool Output Original Chars
+             * @description Original tool output length when truncated
+             */
+            tool_output_original_chars?: number | null;
+            /**
+             * Tool Output Text
+             * @description Tool output
+             */
+            tool_output_text?: string | null;
+            /**
+             * Tool Output Truncated
+             * @description True when tool_output_text was shortened for this response
+             * @default false
+             */
+            tool_output_truncated: boolean;
+            /** @description Versioned read-time tool presentation with raw-provider provenance */
+            tool_presentation?: components["schemas"]["ToolPresentationResponse"] | null;
+            /**
              * Tool Target
              * @description The literal target of this call: the full command, file path(s), pattern or URL. Clients show it on hover or as a mono line under an authored purpose; never a summary.
              */
             tool_target?: string | null;
-            /**
-             * Message Phase
-             * @description Assistant text phase relative to tool execution vs turn completion
-             */
-            message_phase?: ("commentary" | "final_answer") | null;
-            /**
-             * Reasoning Withheld
-             * @description True when the provider returned a signature/redacted thinking block with no visible text
-             * @default false
-             */
-            reasoning_withheld: boolean;
-            /**
-             * Task Notification
-             * @description Structured metadata for a Claude background task-notification row
-             */
-            task_notification?: {
-                [key: string]: unknown;
-            } | null;
+            /** @description Set on the event a provider-reported turn ended on: 'Worked for 2m 9s · done 9:15 AM' */
+            turn_end?: components["schemas"]["TurnEndResponse"] | null;
             /**
              * Waiting Background Agents
              * @description Count of pending background agents when a turn ended waiting on them
              */
             waiting_background_agents?: number | null;
-            /**
-             * Api Error
-             * @description Provider API error and retry notice metadata when applicable
-             */
-            api_error?: {
-                [key: string]: unknown;
-            } | null;
-            /** @description On a compaction_boundary row, the compaction this row records (or is part of) */
-            compaction?: components["schemas"]["CompactionResponse"] | null;
-            /**
-             * Machine Sleep
-             * @description When this row says the session's machine was asleep: machine, slept_at, woke_at
-             */
-            machine_sleep?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Timestamp
-             * Format: date-time
-             * @description Event timestamp
-             */
-            timestamp: string;
-            /**
-             * In Active Context
-             * @description True when event is inside the current active model context boundary
-             * @default true
-             */
-            in_active_context: boolean;
-            /**
-             * Branch Id
-             * @description Session branch ID for rewind-aware projections
-             */
-            branch_id?: number | null;
-            /**
-             * Is Head Branch
-             * @description True when event belongs to the active head branch
-             * @default true
-             */
-            is_head_branch: boolean;
-            /**
-             * Event Origin
-             * @description Event origin: durable|live_provisional
-             * @default durable
-             */
-            event_origin: string;
-            /**
-             * Provisional State
-             * @description Provisional lifecycle state when event_origin=live_provisional
-             */
-            provisional_state?: string | null;
-            /**
-             * Provisional Cursor
-             * @description Monotonic live snapshot cursor for provisional events
-             */
-            provisional_cursor?: string | null;
-            /**
-             * Provisional Complete
-             * @description True when the provider bridge reported the provisional turn complete
-             * @default false
-             */
-            provisional_complete: boolean;
-            /**
-             * Reconciled Event Id
-             * @description Durable event id that replaced this provisional event
-             */
-            reconciled_event_id?: number | null;
-            /** @description Lifecycle of an assistant tool call: running|completed|dropped|failed. Set only on assistant events that have tool_name. Server-authoritative. */
-            tool_call_state?: components["schemas"]["ToolCallState"] | null;
-            /**
-             * Media Refs
-             * @description Content-addressed media objects referenced by this event
-             */
-            media_refs?: components["schemas"]["EventMediaRefResponse"][];
         };
         /**
          * EventsListResponse
          * @description Response for events list.
          */
         EventsListResponse: {
-            /** Events */
-            events: components["schemas"]["EventResponse"][];
-            /** Total */
-            total: number;
-            /**
-             * Branch Mode
-             * @description Branch projection mode: head|all
-             * @default head
-             */
-            branch_mode: string;
             /**
              * Abandoned Events
              * @description Events excluded from head projection due to rewind branches
@@ -4499,95 +4489,101 @@ export interface components {
              */
             abandoned_events: number;
             /**
+             * Branch Mode
+             * @description Branch projection mode: head|all
+             * @default head
+             */
+            branch_mode: string;
+            /** Events */
+            events: components["schemas"]["EventResponse"][];
+            /**
              * Generation Id
              * @description Storage-v2 render generation for cursor validation
              */
             generation_id?: string | null;
-            /**
-             * Next Cursor
-             * @description Exclusive cursor for the next storage-v2 page
-             */
-            next_cursor?: string | null;
             /**
              * Has More
              * @description Whether another storage-v2 page is available
              * @default false
              */
             has_more: boolean;
+            /**
+             * Next Cursor
+             * @description Exclusive cursor for the next storage-v2 page
+             */
+            next_cursor?: string | null;
+            /** Total */
+            total: number;
         };
         /** ExportStatusResponse */
         ExportStatusResponse: {
-            /** Export Id */
-            export_id: string;
-            /**
-             * State
-             * @description queued, running, ready, failed or expired
-             */
-            state: string;
-            /** Created At */
-            created_at: string;
-            /** Sessions Total */
-            sessions_total: number;
-            /** Sessions Done */
-            sessions_done: number;
-            /** Files Written */
-            files_written: number;
             /** Bytes Written */
             bytes_written: number;
-            /** Finished At */
-            finished_at?: string | null;
-            /** Expires At */
-            expires_at?: string | null;
-            /** Zip Bytes */
-            zip_bytes?: number | null;
-            /** Error */
-            error?: string | null;
+            /** Created At */
+            created_at: string;
             /**
              * Download Url
              * @description Present only while the archive is ready and unexpired. Owner-only.
              */
             download_url?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Expires At */
+            expires_at?: string | null;
+            /** Export Id */
+            export_id: string;
+            /** Files Written */
+            files_written: number;
+            /** Finished At */
+            finished_at?: string | null;
+            /** Sessions Done */
+            sessions_done: number;
+            /** Sessions Total */
+            sessions_total: number;
+            /**
+             * State
+             * @description queued, running, ready, failed or expired
+             */
+            state: string;
+            /** Zip Bytes */
+            zip_bytes?: number | null;
         };
         /**
          * FactHeadDiagnostic
          * @description Winning reducer coordinate used by the pure projection.
          */
         FactHeadDiagnostic: {
+            /** Evidence Hash */
+            evidence_hash: string;
             /**
              * Family
              * @enum {string}
              */
             family: "activity" | "delegation" | "control";
-            /** Subject Key */
-            subject_key: string;
-            /** Source */
-            source: string;
-            /** Source Epoch */
-            source_epoch: string;
-            /** Evidence Hash */
-            evidence_hash: string;
             /**
              * Observed At
              * Format: date-time
              */
             observed_at: string;
+            /** Source */
+            source: string;
+            /** Source Epoch */
+            source_epoch: string;
+            /** Subject Key */
+            subject_key: string;
+            /** Updated Commit Seq */
+            updated_commit_seq?: number | null;
             /**
              * Valid Until
              * Format: date-time
              */
             valid_until: string;
-            /** Updated Commit Seq */
-            updated_commit_seq?: number | null;
         };
         /**
          * FidelityAnomaly
          * @description A structural representation anomaly observed on a served session projection. Codes only, never content.
          */
         FidelityAnomaly: {
-            /** Provider */
-            provider: string;
-            /** Kind */
-            kind: string;
             /** Count */
             count: number;
             /**
@@ -4595,26 +4591,30 @@ export interface components {
              * Format: date-time
              */
             first_seen_at: string;
+            /** Kind */
+            kind: string;
             /**
              * Last Seen At
              * Format: date-time
              */
             last_seen_at: string;
+            /** Provider */
+            provider: string;
         };
         /**
          * FiltersResponse
          * @description Response for filters endpoint.
          */
         FiltersResponse: {
-            /** Projects */
-            projects: string[];
-            /** Providers */
-            providers: string[];
             /**
              * Machines
              * @default []
              */
             machines: string[];
+            /** Projects */
+            projects: string[];
+            /** Providers */
+            providers: string[];
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -4623,36 +4623,36 @@ export interface components {
         };
         /** HistoryImportProgress */
         HistoryImportProgress: {
-            /** Acknowledged Source Bytes */
-            acknowledged_source_bytes: number;
-            /** Remaining Source Bytes */
-            remaining_source_bytes: number;
             /** Acknowledged Records */
             acknowledged_records: number;
-            /** Remaining Records */
-            remaining_records: number;
-            /** Pending Outbox Count */
-            pending_outbox_count: number;
-            /** Pending Outbox Bytes */
-            pending_outbox_bytes: number;
-            /** Blocked Source Count */
-            blocked_source_count: number;
+            /** Acknowledged Source Bytes */
+            acknowledged_source_bytes: number;
             /** Blocked Bytes */
             blocked_bytes: number;
+            /** Blocked Source Count */
+            blocked_source_count: number;
             /** Latest Block Kind */
             latest_block_kind?: string | null;
+            /** Pending Outbox Bytes */
+            pending_outbox_bytes: number;
+            /** Pending Outbox Count */
+            pending_outbox_count: number;
             /** Providers */
             providers?: components["schemas"]["ProviderHistoryProgress"][];
+            /** Remaining Records */
+            remaining_records: number;
+            /** Remaining Source Bytes */
+            remaining_source_bytes: number;
         };
         /** HistoryImportSnapshot */
         HistoryImportSnapshot: {
+            inventory?: components["schemas"]["SourceInventory"] | null;
+            progress?: components["schemas"]["HistoryImportProgress"] | null;
             /**
              * State
              * @enum {string}
              */
             state: "discovering" | "inventory_ready" | "importing" | "paused" | "backpressured" | "blocked_source" | "offline" | "current" | "unavailable";
-            inventory?: components["schemas"]["SourceInventory"] | null;
-            progress?: components["schemas"]["HistoryImportProgress"] | null;
         };
         /**
          * HostState
@@ -4664,12 +4664,12 @@ export interface components {
          * @description Host-side catch-up after shipping: sessions searchable now, and how many are still queued.
          */
         ImportIndexing: {
+            /** Complete */
+            complete: boolean;
             /** Indexed Sessions */
             indexed_sessions: number;
             /** Lagging Sessions */
             lagging_sessions: number;
-            /** Complete */
-            complete: boolean;
             /**
              * Paused
              * @default false
@@ -4679,49 +4679,22 @@ export interface components {
         /** ImportStatusResponse */
         ImportStatusResponse: {
             /**
-             * Generated At
-             * Format: date-time
-             */
-            generated_at: string;
-            /**
              * Active
              * @description True while any machine is still importing, waiting, paused or blocked.
              */
             active: boolean;
-            /** Machines */
-            machines: components["schemas"]["MachineImportStatus"][];
+            /**
+             * Generated At
+             * Format: date-time
+             */
+            generated_at: string;
             /** @description Null when the search index could not be read; shipping progress above stays valid. */
             indexing?: components["schemas"]["ImportIndexing"] | null;
+            /** Machines */
+            machines: components["schemas"]["MachineImportStatus"][];
         };
         /** IngestHealthResponse */
         IngestHealthResponse: {
-            /** Status */
-            status: string;
-            /** Last Session At */
-            last_session_at?: string | null;
-            /** Gap Hours */
-            gap_hours?: number | null;
-            /** Threshold Hours */
-            threshold_hours: number;
-            /** Session Count */
-            session_count: number;
-            /**
-             * Media Repair Refs
-             * @default 0
-             */
-            media_repair_refs: number;
-            /**
-             * Media Repair Bytes
-             * @default 0
-             */
-            media_repair_bytes: number;
-            /**
-             * Shape Canary
-             * @default unavailable
-             */
-            shape_canary: string;
-            /** Unrecognized Shapes */
-            unrecognized_shapes?: components["schemas"]["UnrecognizedShape"][];
             /** Fidelity Anomalies */
             fidelity_anomalies?: components["schemas"]["FidelityAnomaly"][];
             /**
@@ -4734,18 +4707,45 @@ export interface components {
              * @default 0
              */
             fidelity_canary_overflowed: number;
+            /** Gap Hours */
+            gap_hours?: number | null;
+            /** Last Session At */
+            last_session_at?: string | null;
+            /**
+             * Media Repair Bytes
+             * @default 0
+             */
+            media_repair_bytes: number;
+            /**
+             * Media Repair Refs
+             * @default 0
+             */
+            media_repair_refs: number;
+            /** Session Count */
+            session_count: number;
+            /**
+             * Shape Canary
+             * @default unavailable
+             */
+            shape_canary: string;
+            /** Status */
+            status: string;
+            /** Threshold Hours */
+            threshold_hours: number;
+            /** Unrecognized Shapes */
+            unrecognized_shapes?: components["schemas"]["UnrecognizedShape"][];
         };
         /**
          * InputAttachmentResponse
          * @description One image attached to a Longhouse send.
          */
         InputAttachmentResponse: {
+            /** Byte Size */
+            byte_size: number;
             /** Filename */
             filename: string;
             /** Mime Type */
             mime_type: string;
-            /** Byte Size */
-            byte_size: number;
             /**
              * Url
              * @description Owner-authenticated URL of the image; it expires 24 h after the send (then 404)
@@ -4753,58 +4753,10 @@ export interface components {
             url?: string | null;
         };
         /**
-         * InputCommandResponse
-         * @description The slash command a send was, as the provider answered it when the send returned.
-         */
-        InputCommandResponse: {
-            /**
-             * Name
-             * @description The command's name without the slash
-             */
-            name: string;
-            /**
-             * Ran
-             * @description True when the provider answered the command itself (it ran, and said whether a model turn began); false when the command was typed into the provider's terminal, or the provider could not tell yet
-             */
-            ran: boolean;
-            /**
-             * Turn Started
-             * @description Whether the command opened a model turn, when the provider said
-             */
-            turn_started?: boolean | null;
-        };
-        /**
          * InputOriginResponse
          * @description Semantic origin for a transcript input linked to a Longhouse receipt.
          */
         InputOriginResponse: {
-            /**
-             * Authored Via
-             * @description Where this user input was authored: longhouse|terminal
-             * @enum {string}
-             */
-            authored_via: "longhouse" | "terminal";
-            /**
-             * Origin
-             * @description Turn origin: user|wake
-             * @default user
-             */
-            origin: string;
-            /**
-             * Session Input Id
-             * @description SessionInput row when authored through Longhouse
-             */
-            session_input_id?: number | null;
-            /**
-             * Client Request Id
-             * @description Client idempotency key when supplied by the Longhouse client
-             */
-            client_request_id?: string | null;
-            /**
-             * Attachments
-             * @description Images attached to this send whose bytes are still kept, in upload order
-             */
-            attachments?: components["schemas"]["InputAttachmentResponse"][];
             /**
              * Attachment Count
              * @description How many images the send carried; can exceed len(attachments) once the bytes expired
@@ -4816,28 +4768,33 @@ export interface components {
              * @description Deprecated: the URLs of `attachments`, for iOS builds that predate it
              */
             attachment_urls?: string[];
-        };
-        /**
-         * ItemCommandResponse
-         * @description A slash command on a user row, as the provider's transcript recorded it.
-         */
-        ItemCommandResponse: {
             /**
-             * Name
-             * @description The command's name without the slash, e.g. goal
+             * Attachments
+             * @description Images attached to this send whose bytes are still kept, in upload order
              */
-            name: string;
+            attachments?: components["schemas"]["InputAttachmentResponse"][];
             /**
-             * Description
-             * @description What the command does, in the provider's own words
+             * Authored Via
+             * @description Where this user input was authored: longhouse|terminal
+             * @enum {string}
              */
-            description?: string | null;
+            authored_via: "longhouse" | "terminal";
             /**
-             * Recognized
-             * @description False when the provider's transcript proves a leading /name reached the model as plain text instead of running as a command (e.g. a typo like /gaol in Antigravity).
-             * @default true
+             * Client Request Id
+             * @description Client idempotency key when supplied by the Longhouse client
              */
-            recognized: boolean;
+            client_request_id?: string | null;
+            /**
+             * Origin
+             * @description Turn origin: user|wake
+             * @default user
+             */
+            origin: string;
+            /**
+             * Session Input Id
+             * @description SessionInput row when authored through Longhouse
+             */
+            session_input_id?: number | null;
         };
         /**
          * ItemFactsResponse
@@ -4845,10 +4802,25 @@ export interface components {
          */
         ItemFactsResponse: {
             /**
+             * End Reason
+             * @description Why the turn ended
+             */
+            end_reason?: ("completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown") | null;
+            /**
+             * Intent
+             * @description The agent's stated purpose for a tool call
+             */
+            intent?: string | null;
+            /**
              * Kind
              * @description reasoning, turn_end, tool_start (a provisional tool call its complete call row replaces), or compaction (the event's compaction object describes it); absent for ordinary rows
              */
             kind?: ("reasoning" | "turn_end" | "tool_start" | "compaction") | null;
+            /**
+             * Outcome
+             * @description How a tool call ended: failed (the provider marked its result an error) or background (it returned a handle to work that keeps running)
+             */
+            outcome?: ("failed" | "background") | null;
             /**
              * Phase
              * @description Assistant text: narration inside a turn, or its answer
@@ -4860,37 +4832,15 @@ export interface components {
              */
             phase_source?: ("native" | "derived") | null;
             /**
-             * Visibility
-             * @description How much reasoning the provider exposed
-             */
-            visibility?: ("full" | "summary" | "withheld") | null;
-            /**
-             * Intent
-             * @description The agent's stated purpose for a tool call
-             */
-            intent?: string | null;
-            /**
-             * End Reason
-             * @description Why the turn ended
-             */
-            end_reason?: ("completed" | "interrupted" | "aborted" | "error" | "length" | "hook_continued" | "unknown") | null;
-            /**
-             * Outcome
-             * @description How a tool call ended: failed (the provider marked its result an error) or background (it returned a handle to work that keeps running)
-             */
-            outcome?: ("failed" | "background") | null;
-            /**
              * Provider Time
              * @description The time the provider stamped on the row, when it is earlier than the event's timestamp, which is when the row sorts. A message the user sends mid-turn to Antigravity sorts after the steps that were still running and shows this time.
              */
             provider_time?: string | null;
-            /** @description On a user row: the slash command the provider says it ran for this text, by its own record (Antigravity lists a command it recognized beside the message). Absent when the provider recorded none. */
-            command?: components["schemas"]["ItemCommandResponse"] | null;
             /**
-             * Goal End
-             * @description On an assistant row: this reply ended the goal the provider was working toward
+             * Visibility
+             * @description How much reasoning the provider exposed
              */
-            goal_end?: ("complete" | "cancelled") | null;
+            visibility?: ("full" | "summary" | "withheld") | null;
         };
         /**
          * LastTurnResponse
@@ -4920,13 +4870,13 @@ export interface components {
              * @enum {string}
              */
             outcome: "completed" | "aborted" | "interrupted" | "error";
+            /** @description Background work the transcript shows still running when the last turn ended */
+            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
             /**
              * Pending Background Agents
              * @description Count of background agents still running when this turn ended, when reported
              */
             pending_background_agents?: number | null;
-            /** @description Background work the transcript shows still running when the last turn ended */
-            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
         };
         /**
          * Lifecycle
@@ -4936,20 +4886,10 @@ export interface components {
         /** MachineActivity */
         MachineActivity: {
             /**
-             * Sessions Started
-             * @description Sessions started on this machine inside the window (default timeline visibility).
-             */
-            sessions_started: number;
-            /**
              * Daily
              * @description Exactly `days` entries, oldest first, zero-filled.
              */
             daily: components["schemas"]["MachineActivityDay"][];
-            /**
-             * Top Projects
-             * @description Up to three projects by sessions started.
-             */
-            top_projects: components["schemas"]["MachineProjectCount"][];
             latest_session?: components["schemas"]["MachineSessionBrief"] | null;
             /**
              * Live Count
@@ -4961,16 +4901,19 @@ export interface components {
              * @description Up to five, most recent first.
              */
             live_sessions: components["schemas"]["MachineSessionBrief"][];
+            /**
+             * Sessions Started
+             * @description Sessions started on this machine inside the window (default timeline visibility).
+             */
+            sessions_started: number;
+            /**
+             * Top Projects
+             * @description Up to three projects by sessions started.
+             */
+            top_projects: components["schemas"]["MachineProjectCount"][];
         };
         /** MachineActivityDay */
         MachineActivityDay: {
-            /**
-             * Date
-             * @description Local calendar day (YYYY-MM-DD) in the requested UTC offset.
-             */
-            date: string;
-            /** Total */
-            total: number;
             /**
              * By Provider
              * @description Sessions started that day, by provider.
@@ -4978,14 +4921,51 @@ export interface components {
             by_provider: {
                 [key: string]: number;
             };
+            /**
+             * Date
+             * @description Local calendar day (YYYY-MM-DD) in the requested UTC offset.
+             */
+            date: string;
+            /** Total */
+            total: number;
         };
         /** MachineDirectoryEntry */
         MachineDirectoryEntry: {
+            /**
+             * Connected Since
+             * @description When the current control channel connected; null when offline. Paired with last_seen_at this separates a machine that has held one connection from one that keeps reconnecting.
+             */
+            connected_since?: string | null;
+            /**
+             * Control Channel Status
+             * @description Primitive live-control channel status: connected or disconnected.
+             * @enum {string}
+             */
+            control_channel_status: "connected" | "disconnected";
+            /**
+             * Control Operations By Provider
+             * @description Live Machine Agent operations by provider, derived from supports[]. Empty when offline.
+             */
+            control_operations_by_provider?: {
+                [key: string]: string[];
+            };
             /**
              * Device Id
              * @description Canonical device id used for routing
              */
             device_id: string;
+            /**
+             * Engine Build
+             * @description Engine build string from the last hello frame; null when offline.
+             */
+            engine_build?: string | null;
+            /**
+             * Last Seen At
+             * @description Most recent control-channel activity or device-token use; null if never observed.
+             */
+            last_seen_at?: string | null;
+            /** @description Canonical Console launch options and defaults for human clients. */
+            launch: components["schemas"]["MachineLaunchProjection"];
             /**
              * Machine Name
              * @description Display label; may equal device_id
@@ -4997,39 +4977,6 @@ export interface components {
              */
             online: boolean;
             /**
-             * Control Channel Status
-             * @description Primitive live-control channel status: connected or disconnected.
-             * @enum {string}
-             */
-            control_channel_status: "connected" | "disconnected";
-            /**
-             * Supports
-             * @description Capabilities announced by the Machine Agent on its last hello frame. Empty when offline.
-             */
-            supports?: string[];
-            /**
-             * Control Operations By Provider
-             * @description Live Machine Agent operations by provider, derived from supports[]. Empty when offline.
-             */
-            control_operations_by_provider?: {
-                [key: string]: string[];
-            };
-            /**
-             * Last Seen At
-             * @description Most recent control-channel activity or device-token use; null if never observed.
-             */
-            last_seen_at?: string | null;
-            /**
-             * Engine Build
-             * @description Engine build string from the last hello frame; null when offline.
-             */
-            engine_build?: string | null;
-            /**
-             * Connected Since
-             * @description When the current control channel connected; null when offline. Paired with last_seen_at this separates a machine that has held one connection from one that keeps reconnecting.
-             */
-            connected_since?: string | null;
-            /**
              * Provider Readiness
              * @description Per-provider readiness reported by the Machine Agent: state is one of ready, cli_missing, not_authenticated, unknown, or auth_failed. An auth_failed entry also carries probe_state and auth_failure_reason, preserving the CLI probe while warning that the last Console turn was rejected for authentication. Optional detail, credential_override, and remediation are safe to show. Empty means not reported -- an offline machine or an older engine -- never that providers are unready.
              */
@@ -5038,10 +4985,13 @@ export interface components {
                     [key: string]: string;
                 };
             };
-            /** @description Canonical Console launch options and defaults for human clients. */
-            launch: components["schemas"]["MachineLaunchProjection"];
             /** @description Status from directory facts alone (no activity or sync). MachineSummary.status, which also knows what is live and whether the machine ships, supersedes it. */
             status: components["schemas"]["MachineStatus"];
+            /**
+             * Supports
+             * @description Capabilities announced by the Machine Agent on its last hello frame. Empty when offline.
+             */
+            supports?: string[];
         };
         /** MachineDirectoryResponse */
         MachineDirectoryResponse: {
@@ -5050,21 +5000,89 @@ export interface components {
         };
         /** MachineHealthItemResponse */
         MachineHealthItemResponse: {
+            /** Archive Repair */
+            archive_repair?: {
+                [key: string]: unknown;
+            };
             /** Device Id */
             device_id: string;
-            /** Version */
-            version?: string | null;
+            /** Disk Free Bytes */
+            disk_free_bytes: number;
+            /** Heartbeat Age Seconds */
+            heartbeat_age_seconds: number;
+            history_import?: components["schemas"]["HistoryImportSnapshot"];
+            /** Is Offline */
+            is_offline: boolean;
+            /** Is Stale */
+            is_stale: boolean;
             /**
              * Last Heartbeat At
              * Format: date-time
              */
             last_heartbeat_at: string;
-            /** Heartbeat Age Seconds */
-            heartbeat_age_seconds: number;
+            /** Last Ship At */
+            last_ship_at?: string | null;
+            /** Last Ship Attempt At */
+            last_ship_attempt_at?: string | null;
+            /** Last Ship Error Kind */
+            last_ship_error_kind?: string | null;
+            /** Last Ship Error Message */
+            last_ship_error_message?: string | null;
+            /** Last Ship Http Status */
+            last_ship_http_status?: number | null;
+            /** Last Ship Latency Ms */
+            last_ship_latency_ms?: number | null;
+            /** Last Ship Result */
+            last_ship_result?: string | null;
+            /** Parse Errors 1H */
+            parse_errors_1h: number;
+            /** Reasons */
+            reasons: string[];
+            resource_usage?: components["schemas"]["MachineResourceUsage"] | null;
+            /** Runtime Event Outbox */
+            runtime_event_outbox?: {
+                [key: string]: unknown;
+            } | null;
+            /** Ship Attempts 10M */
+            ship_attempts_10m?: number | null;
+            /** Ship Attempts 1H */
+            ship_attempts_1h: number;
+            /** Ship Connect Errors 10M */
+            ship_connect_errors_10m?: number | null;
+            /** Ship Connect Errors 1H */
+            ship_connect_errors_1h: number;
+            /** Ship Latency P50 Ms 1H */
+            ship_latency_p50_ms_1h?: number | null;
+            /** Ship Latency P95 Ms 1H */
+            ship_latency_p95_ms_1h?: number | null;
+            /** Ship Payload Rejections 1H */
+            ship_payload_rejections_1h: number;
+            /** Ship Payload Too Large 1H */
+            ship_payload_too_large_1h: number;
+            /** Ship Rate Limited 10M */
+            ship_rate_limited_10m?: number | null;
+            /** Ship Rate Limited 1H */
+            ship_rate_limited_1h: number;
+            /** Ship Retryable Client Errors 10M */
+            ship_retryable_client_errors_10m?: number | null;
+            /** Ship Retryable Client Errors 1H */
+            ship_retryable_client_errors_1h: number;
+            /** Ship Server Errors 10M */
+            ship_server_errors_10m?: number | null;
+            /** Ship Server Errors 1H */
+            ship_server_errors_1h: number;
+            /** Ship Success Rate 1H */
+            ship_success_rate_1h?: number | null;
+            /** Ship Successes 10M */
+            ship_successes_10m?: number | null;
+            /** Ship Successes 1H */
+            ship_successes_1h: number;
+            /** Spool Dead */
+            spool_dead: number;
+            /** Spool Pending */
+            spool_pending: number;
             /** Stale After Seconds */
             stale_after_seconds: number;
-            /** Is Stale */
-            is_stale: boolean;
             /**
              * Status
              * @enum {string}
@@ -5074,78 +5092,10 @@ export interface components {
             status_reason: string;
             /** Status Summary */
             status_summary: string;
-            /** Reasons */
-            reasons: string[];
             /** Suggested Action Ids */
             suggested_action_ids?: string[];
-            /** Last Ship At */
-            last_ship_at?: string | null;
-            /** Last Ship Attempt At */
-            last_ship_attempt_at?: string | null;
-            /** Last Ship Result */
-            last_ship_result?: string | null;
-            /** Last Ship Latency Ms */
-            last_ship_latency_ms?: number | null;
-            /** Last Ship Http Status */
-            last_ship_http_status?: number | null;
-            /** Last Ship Error Kind */
-            last_ship_error_kind?: string | null;
-            /** Last Ship Error Message */
-            last_ship_error_message?: string | null;
-            /** Ship Attempts 1H */
-            ship_attempts_1h: number;
-            /** Ship Successes 1H */
-            ship_successes_1h: number;
-            /** Ship Success Rate 1H */
-            ship_success_rate_1h?: number | null;
-            /** Ship Rate Limited 1H */
-            ship_rate_limited_1h: number;
-            /** Ship Server Errors 1H */
-            ship_server_errors_1h: number;
-            /** Ship Payload Rejections 1H */
-            ship_payload_rejections_1h: number;
-            /** Ship Payload Too Large 1H */
-            ship_payload_too_large_1h: number;
-            /** Ship Retryable Client Errors 1H */
-            ship_retryable_client_errors_1h: number;
-            /** Ship Connect Errors 1H */
-            ship_connect_errors_1h: number;
-            /** Ship Latency P50 Ms 1H */
-            ship_latency_p50_ms_1h?: number | null;
-            /** Ship Latency P95 Ms 1H */
-            ship_latency_p95_ms_1h?: number | null;
-            /** Ship Attempts 10M */
-            ship_attempts_10m?: number | null;
-            /** Ship Successes 10M */
-            ship_successes_10m?: number | null;
-            /** Ship Rate Limited 10M */
-            ship_rate_limited_10m?: number | null;
-            /** Ship Server Errors 10M */
-            ship_server_errors_10m?: number | null;
-            /** Ship Retryable Client Errors 10M */
-            ship_retryable_client_errors_10m?: number | null;
-            /** Ship Connect Errors 10M */
-            ship_connect_errors_10m?: number | null;
-            /** Spool Pending */
-            spool_pending: number;
-            /** Spool Dead */
-            spool_dead: number;
-            /** Archive Repair */
-            archive_repair?: {
-                [key: string]: unknown;
-            };
-            /** Runtime Event Outbox */
-            runtime_event_outbox?: {
-                [key: string]: unknown;
-            } | null;
-            resource_usage?: components["schemas"]["MachineResourceUsage"] | null;
-            history_import?: components["schemas"]["HistoryImportSnapshot"];
-            /** Parse Errors 1H */
-            parse_errors_1h: number;
-            /** Disk Free Bytes */
-            disk_free_bytes: number;
-            /** Is Offline */
-            is_offline: boolean;
+            /** Version */
+            version?: string | null;
         };
         /** MachineHealthListResponse */
         MachineHealthListResponse: {
@@ -5156,61 +5106,33 @@ export interface components {
         };
         /** MachineHistorySync */
         MachineHistorySync: {
+            /** Acknowledged Records */
+            acknowledged_records?: number | null;
+            /** Remaining Bytes */
+            remaining_bytes?: number | null;
+            /** Remaining Records */
+            remaining_records?: number | null;
+            /** Source Count */
+            source_count?: number | null;
             /**
              * State
              * @description History import state reported by the Machine Agent (current, importing, ...).
              */
             state: string;
-            /** Source Count */
-            source_count?: number | null;
-            /** Remaining Bytes */
-            remaining_bytes?: number | null;
-            /** Remaining Records */
-            remaining_records?: number | null;
-            /** Acknowledged Records */
-            acknowledged_records?: number | null;
         };
         /**
          * MachineImportStatus
          * @description One machine's history import, in the words the web and iOS show.
          */
         MachineImportStatus: {
-            /** Device Id */
-            device_id: string;
-            /** Machine Name */
-            machine_name: string;
-            /**
-             * State
-             * @description discovering: the Machine Agent is still listing its history. running: shipping now. waiting_for_machine: the machine has stopped reporting (asleep or offline), progress resumes when it wakes. paused: archive import was paused on purpose. backpressured: the host asked it to slow down. limit_reached: the newest history is imported and the rest stays on the machine, because the tenant's import budget is spent; new sessions still sync. blocked: a source file cannot be shipped. current: everything is imported.
-             * @enum {string}
-             */
-            state: "discovering" | "running" | "waiting_for_machine" | "paused" | "backpressured" | "limit_reached" | "blocked" | "current" | "unknown";
-            /**
-             * Sessions Found
-             * @description Session files the Machine Agent found on this machine.
-             */
-            sessions_found?: number | null;
-            /**
-             * Sessions Shipped
-             * @description Of those, how many are fully on this host.
-             */
-            sessions_shipped?: number | null;
-            /** Bytes Total */
-            bytes_total?: number | null;
-            /** Bytes Shipped */
-            bytes_shipped?: number | null;
             /** Bytes Remaining */
             bytes_remaining?: number | null;
-            /**
-             * Percent
-             * @description Shipped share of bytes, 0 to 100; null until a byte total is known.
-             */
-            percent?: number | null;
-            /**
-             * Rate Bytes Per Second
-             * @description Recent shipping rate; null until two reports have been seen.
-             */
-            rate_bytes_per_second?: number | null;
+            /** Bytes Shipped */
+            bytes_shipped?: number | null;
+            /** Bytes Total */
+            bytes_total?: number | null;
+            /** Device Id */
+            device_id: string;
             /**
              * Eta Seconds
              * @description Remaining bytes at the recent rate; null when unknown or not moving.
@@ -5223,8 +5145,36 @@ export interface components {
             last_error?: string | null;
             /** Last Seen At */
             last_seen_at?: string | null;
+            /** Machine Name */
+            machine_name: string;
+            /**
+             * Percent
+             * @description Shipped share of bytes, 0 to 100; null until a byte total is known.
+             */
+            percent?: number | null;
+            /**
+             * Rate Bytes Per Second
+             * @description Recent shipping rate; null until two reports have been seen.
+             */
+            rate_bytes_per_second?: number | null;
             /** Report Age Seconds */
             report_age_seconds?: number | null;
+            /**
+             * Sessions Found
+             * @description Session files the Machine Agent found on this machine.
+             */
+            sessions_found?: number | null;
+            /**
+             * Sessions Shipped
+             * @description Of those, how many are fully on this host.
+             */
+            sessions_shipped?: number | null;
+            /**
+             * State
+             * @description discovering: the Machine Agent is still listing its history. running: shipping now. waiting_for_machine: the machine has stopped reporting (asleep or offline), progress resumes when it wakes. paused: archive import was paused on purpose. backpressured: the host asked it to slow down. limit_reached: the newest history is imported and the rest stays on the machine, because the tenant's import budget is spent; new sessions still sync. blocked: a source file cannot be shipped. current: everything is imported.
+             * @enum {string}
+             */
+            state: "discovering" | "running" | "waiting_for_machine" | "paused" | "backpressured" | "limit_reached" | "blocked" | "current" | "unknown";
         };
         /** MachineLaunchProjection */
         MachineLaunchProjection: {
@@ -5233,10 +5183,10 @@ export interface components {
              * @description Reason no Console launch option is available; null when providers is non-empty.
              */
             blocked_by?: ("control_down" | "no_launch_support" | "engine_too_old" | "auth_failed" | "runtime_unreachable" | "providers_not_ready") | null;
-            /** Providers */
-            providers: components["schemas"]["MachineLaunchProviderOption"][];
             /** Default Provider */
             default_provider?: string | null;
+            /** Providers */
+            providers: components["schemas"]["MachineLaunchProviderOption"][];
             /**
              * Unavailable Providers
              * @description Providers this machine's engine can drive whose readiness says a turn would fail now (signed out, CLI missing). Never launchable; shown so the user knows what to fix.
@@ -5273,46 +5223,15 @@ export interface components {
         /** MachineModel */
         MachineModel: {
             /**
-             * Model
-             * @description Provider model id, exactly as the provider CLI takes it.
+             * Default Effort
+             * @description Default reasoning effort level for this model when known.
              */
-            model: string;
-            /**
-             * Label
-             * @description Display name: the provider's own, else a short form of the id ('opus 5.5').
-             */
-            label: string;
-            /**
-             * Source
-             * @description machine: the provider CLI on device_id lists it. history: Longhouse saw it run.
-             * @enum {string}
-             */
-            source: "machine" | "history";
+            default_effort?: string | null;
             /**
              * Device Id
              * @description Machine that listed or last ran it; differs from the response device_id when borrowed.
              */
             device_id: string;
-            /**
-             * Last Used At
-             * @description When Longhouse last saw it run, if it has.
-             */
-            last_used_at?: string | null;
-            /**
-             * Upstream Provider
-             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter').
-             */
-            upstream_provider?: string | null;
-            /**
-             * Efforts
-             * @description Ordered reasoning effort levels supported by this model.
-             */
-            efforts?: string[];
-            /**
-             * Default Effort
-             * @description Default reasoning effort level for this model when known.
-             */
-            default_effort?: string | null;
             /**
              * Effort Variants
              * @description For harnesses with effort baked into model ids (Cursor, Antigravity), maps effort level to wire model id.
@@ -5320,29 +5239,60 @@ export interface components {
             effort_variants?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Efforts
+             * @description Ordered reasoning effort levels supported by this model.
+             */
+            efforts?: string[];
+            /**
+             * Label
+             * @description Display name: the provider's own, else a short form of the id ('opus 5.5').
+             */
+            label: string;
+            /**
+             * Last Used At
+             * @description When Longhouse last saw it run, if it has.
+             */
+            last_used_at?: string | null;
+            /**
+             * Model
+             * @description Provider model id, exactly as the provider CLI takes it.
+             */
+            model: string;
+            /**
+             * Source
+             * @description machine: the provider CLI on device_id lists it. history: Longhouse saw it run.
+             * @enum {string}
+             */
+            source: "machine" | "history";
+            /**
+             * Upstream Provider
+             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter').
+             */
+            upstream_provider?: string | null;
         };
         /** MachineModelDefault */
         MachineModelDefault: {
             /**
-             * Model
-             * @description The id the CLI's config names, when it is one the CLI accepts as --model.
+             * Effort
+             * @description Configured default reasoning effort, when the CLI names one.
              */
-            model?: string | null;
+            effort?: string | null;
             /**
              * Label
              * @description What the CLI runs when Longhouse sends no model.
              */
             label: string;
             /**
+             * Model
+             * @description The id the CLI's config names, when it is one the CLI accepts as --model.
+             */
+            model?: string | null;
+            /**
              * Upstream Provider
              * @description Upstream LLM/billing route of the configured default, when meaningful.
              */
             upstream_provider?: string | null;
-            /**
-             * Effort
-             * @description Configured default reasoning effort, when the CLI names one.
-             */
-            effort?: string | null;
         };
         /** MachineModelsResponse */
         MachineModelsResponse: {
@@ -5359,20 +5309,20 @@ export interface components {
         };
         /** MachinePresenceIn */
         MachinePresenceIn: {
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
+            /** Idle Seconds */
+            idle_seconds?: number | null;
+            /** Measured At */
+            measured_at?: string | null;
             /**
              * Source
              * @default unknown
              */
             source: string;
-            /** Idle Seconds */
-            idle_seconds?: number | null;
-            /** Measured At */
-            measured_at?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
         };
         /** MachinePresencePolicyResponse */
         MachinePresencePolicyResponse: {
@@ -5386,17 +5336,8 @@ export interface components {
         };
         /** MachinePresenceResponse */
         MachinePresenceResponse: {
-            /** Owner Id */
-            owner_id: number;
             /** Device Id */
             device_id: string;
-            /**
-             * State
-             * @enum {string}
-             */
-            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
-            /** Source */
-            source: string;
             /** Idle Seconds */
             idle_seconds: number | null;
             /**
@@ -5404,11 +5345,20 @@ export interface components {
              * Format: date-time
              */
             measured_at: string;
+            /** Owner Id */
+            owner_id: number;
             /**
              * Received At
              * Format: date-time
              */
             received_at: string;
+            /** Source */
+            source: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "idle_5m" | "idle_10m" | "locked" | "unknown";
         };
         /** MachineProjectCount */
         MachineProjectCount: {
@@ -5419,43 +5369,43 @@ export interface components {
         };
         /** MachineProviderModels */
         MachineProviderModels: {
-            /**
-             * Provider
-             * @description Provider CLI the models are for.
-             */
-            provider: string;
-            /**
-             * Multi Provider
-             * @description True for harnesses that route across multiple upstream LLM providers (omp, pi, opencode).
-             * @default false
-             */
-            multi_provider: boolean;
             /** @description What this machine's CLI runs with no model sent; null when the machine has not said. */
             default?: components["schemas"]["MachineModelDefault"] | null;
-            /**
-             * Default Efforts
-             * @description Fallback reasoning effort levels supported by this harness (used for custom/unlisted models).
-             */
-            default_efforts?: string[];
             /**
              * Default Effort
              * @description Default reasoning effort for this harness when not overridden per model.
              */
             default_effort?: string | null;
             /**
+             * Default Efforts
+             * @description Fallback reasoning effort levels supported by this harness (used for custom/unlisted models).
+             */
+            default_efforts?: string[];
+            /**
              * Models
              * @description Machine rows in provider order, then history rows newest first.
              */
             models?: components["schemas"]["MachineModel"][];
+            /**
+             * Multi Provider
+             * @description True for harnesses that route across multiple upstream LLM providers (omp, pi, opencode).
+             * @default false
+             */
+            multi_provider: boolean;
+            /**
+             * Provider
+             * @description Provider CLI the models are for.
+             */
+            provider: string;
         };
         /** MachineResourceUsage */
         MachineResourceUsage: {
-            /** Window Seconds */
-            window_seconds?: number | null;
+            desktop_app?: components["schemas"]["ProcessResourceUsage"] | null;
+            engine?: components["schemas"]["ProcessResourceUsage"] | null;
             /** Sampled At */
             sampled_at?: string | null;
-            engine?: components["schemas"]["ProcessResourceUsage"] | null;
-            desktop_app?: components["schemas"]["ProcessResourceUsage"] | null;
+            /** Window Seconds */
+            window_seconds?: number | null;
         };
         /**
          * MachineRevokeResponse
@@ -5478,62 +5428,62 @@ export interface components {
          * @description What the lexical index holds and whether its projector is caught up.
          */
         MachineSearchCoverage: {
-            /** Indexed Sessions */
-            indexed_sessions: number;
-            /** Expected Sessions */
-            expected_sessions: number;
             /** Complete */
             complete: boolean;
+            /** Expected Sessions */
+            expected_sessions: number;
+            /** Indexed Sessions */
+            indexed_sessions: number;
             /** Lagging Sessions */
             lagging_sessions: number;
-            /** Providers */
-            providers?: string[];
-            /** Oldest Session At */
-            oldest_session_at?: string | null;
             /** Newest Session At */
             newest_session_at?: string | null;
+            /** Oldest Session At */
+            oldest_session_at?: string | null;
             /**
              * Paused
              * @default false
              */
             paused: boolean;
+            /** Providers */
+            providers?: string[];
         };
         /**
          * MachineSearchLaneFailure
          * @description A search-session lane that could not contribute a complete result.
          */
         MachineSearchLaneFailure: {
+            /** Code */
+            code: string;
             /**
              * Lane
              * @enum {string}
              */
             lane: "lexical" | "dense" | "catalog";
-            /** Status Code */
-            status_code: number;
-            /** Code */
-            code: string;
             /** Message */
             message: string;
             /** Reason */
             reason?: string | null;
+            /** Status Code */
+            status_code: number;
         };
         /** MachineSessionBrief */
         MachineSessionBrief: {
-            /** Session Id */
-            session_id: string;
-            /** Title */
-            title: string;
-            /** Project */
-            project?: string | null;
-            /** Provider */
-            provider?: string | null;
-            /** Last Activity At */
-            last_activity_at?: string | null;
             /**
              * Activity State
              * @description Served activity axis: idle, thinking, executing, ...
              */
             activity_state?: string | null;
+            /** Last Activity At */
+            last_activity_at?: string | null;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Session Id */
+            session_id: string;
+            /** Title */
+            title: string;
         };
         /**
          * MachineSessionResponse
@@ -5550,112 +5500,77 @@ export interface components {
          */
         MachineSessionResponse: {
             /**
-             * Id
-             * @description Session UUID
+             * Anchor Title
+             * @description Frozen AI-generated headline when one exists
              */
-            id: string;
-            /**
-             * Provider
-             * @description AI provider
-             */
-            provider: string;
-            /**
-             * Provider Session Id
-             * @description Provider-native session id when bound; null when the Longhouse id is the native id.
-             */
-            provider_session_id?: string | null;
-            /**
-             * Origin Kind
-             * @description Canonical session origin
-             */
-            origin_kind?: string | null;
-            /**
-             * Project
-             * @description Project name
-             */
-            project?: string | null;
-            /**
-             * Device Id
-             * @description Device ID
-             */
-            device_id?: string | null;
-            /**
-             * Environment
-             * @description Environment
-             */
-            environment?: string | null;
-            /**
-             * Cwd
-             * @description Working directory
-             */
-            cwd?: string | null;
-            /**
-             * Git Repo
-             * @description Git remote URL
-             */
-            git_repo?: string | null;
-            /**
-             * Git Branch
-             * @description Git branch
-             */
-            git_branch?: string | null;
-            /**
-             * Started At
-             * Format: date-time
-             * @description Session start time
-             */
-            started_at: string;
-            /**
-             * Ended At
-             * @description Session end time
-             */
-            ended_at?: string | null;
-            /**
-             * Last Activity At
-             * @description Most recent transcript activity
-             */
-            last_activity_at?: string | null;
-            /**
-             * User Messages
-             * @description User message count
-             */
-            user_messages: number;
+            anchor_title?: string | null;
             /**
              * Assistant Messages
              * @description Assistant message count
              */
             assistant_messages: number;
             /**
-             * Tool Calls
-             * @description Tool call count
+             * Continued From Session Id
+             * @description Parent continuation session UUID
              */
-            tool_calls: number;
+            continued_from_session_id?: string | null;
             /**
-             * Title
-             * @description Resolved headline for this session
+             * Cwd
+             * @description Working directory
              */
-            title?: string | null;
+            cwd?: string | null;
             /**
-             * Anchor Title
-             * @description Frozen AI-generated headline when one exists
+             * Device Id
+             * @description Device ID
              */
-            anchor_title?: string | null;
+            device_id?: string | null;
             /**
-             * Title State
-             * @description AI-title lifecycle: awaiting_input|pending|degraded|ready
+             * Ended At
+             * @description Session end time
              */
-            title_state?: string | null;
+            ended_at?: string | null;
             /**
-             * Title Source
-             * @description Title provenance: user|ai|provider|prompt|project
+             * Environment
+             * @description Environment
              */
-            title_source?: string | null;
+            environment?: string | null;
+            /**
+             * First User Message
+             * @description First user message (truncated)
+             */
+            first_user_message?: string | null;
+            /**
+             * Git Branch
+             * @description Git branch
+             */
+            git_branch?: string | null;
+            /**
+             * Git Repo
+             * @description Git remote URL
+             */
+            git_repo?: string | null;
             /**
              * Hidden From Default Timeline
              * @description True when canonical launch provenance excludes the session from the default timeline.
              * @default false
              */
             hidden_from_default_timeline: boolean;
+            /**
+             * Id
+             * @description Session UUID
+             */
+            id: string;
+            /**
+             * Is Sidechain
+             * @description True when session is a sub-agent, not human-initiated
+             * @default false
+             */
+            is_sidechain: boolean;
+            /**
+             * Last Activity At
+             * @description Most recent transcript activity
+             */
+            last_activity_at?: string | null;
             /**
              * Launch Actor
              * @description Canonical actor that launched the session
@@ -5667,52 +5582,10 @@ export interface components {
              */
             launch_surface?: string | null;
             /**
-             * Summary
-             * @description Session summary when one exists
-             */
-            summary?: string | null;
-            /**
-             * First User Message
-             * @description First user message (truncated)
-             */
-            first_user_message?: string | null;
-            /**
-             * Is Sidechain
-             * @description True when session is a sub-agent, not human-initiated
-             * @default false
-             */
-            is_sidechain: boolean;
-            /**
-             * Searchable
-             * @description True when the archived transcript is indexed for search
-             * @default false
-             */
-            searchable: boolean;
-            /**
-             * Thread Root Session Id
-             * @description Logical thread root session UUID
-             */
-            thread_root_session_id?: string | null;
-            /**
-             * Thread Head Session Id
-             * @description Current writable head session UUID
-             */
-            thread_head_session_id?: string | null;
-            /**
-             * Continued From Session Id
-             * @description Parent continuation session UUID
-             */
-            continued_from_session_id?: string | null;
-            /**
              * Match Event Id
              * @description Matching event id when this came from a search
              */
             match_event_id?: number | string | null;
-            /**
-             * Match Snippet
-             * @description Snippet of matching content
-             */
-            match_snippet?: string | null;
             /**
              * Match Role
              * @description Role of the matching event
@@ -5723,16 +5596,93 @@ export interface components {
              * @description Match score when the result came from vector search
              */
             match_score?: number | null;
+            /**
+             * Match Snippet
+             * @description Snippet of matching content
+             */
+            match_snippet?: string | null;
+            /**
+             * Origin Kind
+             * @description Canonical session origin
+             */
+            origin_kind?: string | null;
+            /**
+             * Project
+             * @description Project name
+             */
+            project?: string | null;
+            /**
+             * Provider
+             * @description AI provider
+             */
+            provider: string;
+            /**
+             * Provider Session Id
+             * @description Provider-native session id when bound; null when the Longhouse id is the native id.
+             */
+            provider_session_id?: string | null;
+            /**
+             * Searchable
+             * @description True when the archived transcript is indexed for search
+             * @default false
+             */
+            searchable: boolean;
+            /**
+             * Started At
+             * Format: date-time
+             * @description Session start time
+             */
+            started_at: string;
+            /**
+             * Summary
+             * @description Session summary when one exists
+             */
+            summary?: string | null;
+            /**
+             * Thread Head Session Id
+             * @description Current writable head session UUID
+             */
+            thread_head_session_id?: string | null;
+            /**
+             * Thread Root Session Id
+             * @description Logical thread root session UUID
+             */
+            thread_root_session_id?: string | null;
+            /**
+             * Title
+             * @description Resolved headline for this session
+             */
+            title?: string | null;
+            /**
+             * Title Source
+             * @description Title provenance: user|ai|provider|prompt|project
+             */
+            title_source?: string | null;
+            /**
+             * Title State
+             * @description AI-title lifecycle: awaiting_input|pending|degraded|ready
+             */
+            title_state?: string | null;
+            /**
+             * Tool Calls
+             * @description Tool call count
+             */
+            tool_calls: number;
+            /**
+             * User Messages
+             * @description User message count
+             */
+            user_messages: number;
         };
         /**
          * MachineSessionsListResponse
          * @description Session list for the machine surface.
          */
         MachineSessionsListResponse: {
-            /** Sessions */
-            sessions: components["schemas"]["MachineSessionResponse"][];
-            /** Total */
-            total: number;
+            /** @description Scope and freshness of the lexical index that was searched. A false `complete` means the projector has not finished, so hits and misses are not exhaustive. */
+            coverage?: components["schemas"]["MachineSearchCoverage"] | null;
+            /** Degraded */
+            degraded?: components["schemas"]["MachineSearchLaneFailure"][];
             /**
              * Has Real Sessions
              * @description True if any non-demo sessions exist.
@@ -5741,10 +5691,10 @@ export interface components {
             has_real_sessions: boolean;
             /** Lanes */
             lanes?: ("lexical" | "dense" | "catalog")[];
-            /** Degraded */
-            degraded?: components["schemas"]["MachineSearchLaneFailure"][];
-            /** @description Scope and freshness of the lexical index that was searched. A false `complete` means the projector has not finished, so hits and misses are not exhaustive. */
-            coverage?: components["schemas"]["MachineSearchCoverage"] | null;
+            /** Sessions */
+            sessions: components["schemas"]["MachineSessionResponse"][];
+            /** Total */
+            total: number;
         };
         /** MachineSleepIn */
         MachineSleepIn: {
@@ -5772,47 +5722,54 @@ export interface components {
         /** MachineStatus */
         MachineStatus: {
             /**
-             * Tone
-             * @description Colour role: fault is reserved for something someone has to repair; ordinary offline is off.
-             * @enum {string}
+             * Hint
+             * @description One line a person can act on, or null.
              */
-            tone: "live" | "attention" | "fault" | "quiet" | "idle" | "off";
+            hint?: string | null;
             /**
              * Label
              * @description Short status words, e.g. "9 live", "Codex signed out", "Offline".
              */
             label: string;
             /**
-             * Hint
-             * @description One line a person can act on, or null.
-             */
-            hint?: string | null;
-            /**
              * Quiet
              * @description Offline and nothing started in the window: folded below the list.
              * @default false
              */
             quiet: boolean;
+            /**
+             * Tone
+             * @description Colour role: fault is reserved for something someone has to repair; ordinary offline is off.
+             * @enum {string}
+             */
+            tone: "live" | "attention" | "fault" | "quiet" | "idle" | "off";
         };
         /** MachineSummary */
         MachineSummary: {
-            machine: components["schemas"]["MachineDirectoryEntry"];
             activity: components["schemas"]["MachineActivity"];
-            /** @description Null when no shipping heartbeat is on record in the last 30 days. */
-            sync?: components["schemas"]["MachineSync"] | null;
+            machine: components["schemas"]["MachineDirectoryEntry"];
             /** @description The machine's status words and tone, from directory, activity and sync together. */
             status: components["schemas"]["MachineStatus"];
+            /** @description Null when no shipping heartbeat is on record in the last 30 days. */
+            sync?: components["schemas"]["MachineSync"] | null;
         };
         /** MachineSync */
         MachineSync: {
+            /** Engine Version */
+            engine_version?: string | null;
+            /** Failed Uploads */
+            failed_uploads?: number | null;
+            history: components["schemas"]["MachineHistorySync"];
+            /** Last Upload At */
+            last_upload_at?: string | null;
+            /** Report Age Seconds */
+            report_age_seconds: number;
             /**
              * Reported At
              * Format: date-time
              * @description When the Runtime Host received the latest shipping heartbeat.
              */
             reported_at: string;
-            /** Report Age Seconds */
-            report_age_seconds: number;
             /** Stale */
             stale: boolean;
             /**
@@ -5827,171 +5784,123 @@ export interface components {
             status_reason: string;
             /** Status Summary */
             status_summary: string;
-            /** Engine Version */
-            engine_version?: string | null;
-            /** Last Upload At */
-            last_upload_at?: string | null;
+            /** @description Null when the Machine Agent predates update checks. */
+            update?: components["schemas"]["MachineUpdate"] | null;
             /** Upload P95 Ms */
             upload_p95_ms?: number | null;
             /** Waiting Uploads */
             waiting_uploads?: number | null;
-            /** Failed Uploads */
-            failed_uploads?: number | null;
-            history: components["schemas"]["MachineHistorySync"];
-            /** @description Null when the Machine Agent predates update checks. */
-            update?: components["schemas"]["MachineUpdate"] | null;
         };
         /** MachineUpdate */
         MachineUpdate: {
+            /**
+             * Blocked Reason
+             * @description Why an available update was not applied: policy_notify, policy_off, non_release_build, macos_app_installed, restart_waiting_for_idle, ...
+             */
+            blocked_reason?: string | null;
+            /** Checked At */
+            checked_at?: string | null;
+            /** Installed Version */
+            installed_version?: string | null;
+            /** Last Error */
+            last_error?: string | null;
+            /** Latest Version */
+            latest_version?: string | null;
+            /** Pinned Version */
+            pinned_version?: string | null;
+            /**
+             * Policy
+             * @description apply (updates itself), notify (reports only) or off.
+             */
+            policy?: string | null;
+            /** Staged Version */
+            staged_version?: string | null;
             /**
              * State
              * @description available: a newer release exists. restart_pending: it is installed and waits for the engine to restart. unknown: the Machine Agent has not completed a check.
              * @enum {string}
              */
             state: "current" | "available" | "restart_pending" | "unknown";
-            /** Installed Version */
-            installed_version?: string | null;
-            /** Latest Version */
-            latest_version?: string | null;
-            /** Staged Version */
-            staged_version?: string | null;
-            /**
-             * Policy
-             * @description apply (updates itself), notify (reports only) or off.
-             */
-            policy?: string | null;
-            /** Pinned Version */
-            pinned_version?: string | null;
-            /**
-             * Blocked Reason
-             * @description Why an available update was not applied: policy_notify, policy_off, non_release_build, macos_app_installed, restart_waiting_for_idle, ...
-             */
-            blocked_reason?: string | null;
-            /** Last Error */
-            last_error?: string | null;
-            /** Checked At */
-            checked_at?: string | null;
         };
         /** MachinesSummaryResponse */
         MachinesSummaryResponse: {
+            /** Days */
+            days: number;
+            /** First Day */
+            first_day: string;
             /**
              * Generated At
              * Format: date-time
              */
             generated_at: string;
-            /** Days */
-            days: number;
-            /** Utc Offset Minutes */
-            utc_offset_minutes: number;
-            /** First Day */
-            first_day: string;
             /** Last Day */
             last_day: string;
+            /** Machines */
+            machines: components["schemas"]["MachineSummary"][];
             /**
              * Runtime Host Version
              * @description This Runtime Host's own build (as /api/health build reports it, e.g. 0.1.95 (7ac808c0) or 0.1.95-dev+7ac808c0). Clients compare it with each machine's sync.engine_version by release, never by commit. Null when unknown.
              */
             runtime_host_version?: string | null;
-            /** Machines */
-            machines: components["schemas"]["MachineSummary"][];
+            /** Utc Offset Minutes */
+            utc_offset_minutes: number;
         };
         /**
          * ManagedLocalLaunchOutcomeRequest
          * @description Provider-observed result for a registered Helm launch transaction.
          */
         ManagedLocalLaunchOutcomeRequest: {
-            /**
-             * Run Id
-             * Format: uuid
-             */
-            run_id: string;
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
             /**
              * Outcome
              * @enum {string}
              */
             outcome: "confirmed" | "aborted";
-            /** Error Code */
-            error_code?: string | null;
-            /** Error Message */
-            error_message?: string | null;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
         };
         /**
          * ManagedLocalSessionLaunchResponse
          * @description Response after successfully starting a managed local session.
          */
         ManagedLocalSessionLaunchResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Run Id */
-            run_id: string;
-            /** Provider */
-            provider: string;
-            /** Provider Session Id */
-            provider_session_id?: string | null;
-            execution_home: components["schemas"]["SessionExecutionHome"];
-            managed_transport: components["schemas"]["ManagedSessionTransport"];
-            /** Device Id */
-            device_id: string;
-            /** Managed Session Name */
-            managed_session_name: string;
             /** Attach Command */
             attach_command: string;
+            /** Coordination Token */
+            coordination_token?: string | null;
+            /** Device Id */
+            device_id: string;
+            execution_home: components["schemas"]["SessionExecutionHome"];
+            /** Hook Token */
+            hook_token?: string | null;
+            /** Managed Session Name */
+            managed_session_name: string;
+            managed_transport: components["schemas"]["ManagedSessionTransport"];
             /**
              * Permission Mode
              * @default provider_local
              */
             permission_mode: string;
-            /** Hook Token */
-            hook_token?: string | null;
-            /** Coordination Token */
-            coordination_token?: string | null;
+            /** Provider */
+            provider: string;
+            /** Provider Session Id */
+            provider_session_id?: string | null;
+            /** Run Id */
+            run_id: string;
+            /** Session Id */
+            session_id: string;
         };
         /**
          * ManagedLocalThisDeviceLaunchRequest
          * @description Request to start a managed local AI agent session on the calling device.
          */
         ManagedLocalThisDeviceLaunchRequest: {
-            /**
-             * Cwd
-             * @description Working directory on this device
-             */
-            cwd: string;
-            /**
-             * Provider
-             * @description AI provider CLI to launch (claude, codex, opencode, or antigravity)
-             * @default claude
-             */
-            provider: string;
-            /**
-             * Project
-             * @description Optional project label
-             */
-            project?: string | null;
-            /**
-             * Git Repo
-             * @description Optional git repository path
-             */
-            git_repo?: string | null;
-            /**
-             * Git Branch
-             * @description Optional git branch name
-             */
-            git_branch?: string | null;
-            /**
-             * Display Name
-             * @description Optional display name for the session
-             */
-            display_name?: string | null;
-            /**
-             * Machine Name
-             * @description Optional local Longhouse machine label override stored on the launched session
-             */
-            machine_name?: string | null;
-            /**
-             * Native Claude Channels Available
-             * @description Optional CLI capability hint for whether native Claude channels are available on this device
-             */
-            native_claude_channels_available?: boolean | null;
             /**
              * Claude Launch Env
              * @description Optional allowlisted Claude launch env overrides to apply on the launching machine
@@ -6000,18 +5909,25 @@ export interface components {
                 [key: string]: string;
             } | null;
             /**
-             * Permission Mode
-             * @description Helm permission policy: 'provider_local' (default: Longhouse adds no permission flag and the provider keeps the user's own settings), 'bypass' (caller explicitly asks for the provider's skip-permissions flag), or 'remote_approve' (answer permission prompts via Longhouse). Console ignores this field: it always runs in the provider's most permissive mode.
-             * @default provider_local
+             * Cwd
+             * @description Working directory on this device
              */
-            permission_mode: string;
+            cwd: string;
             /**
-             * Provider Config
-             * @description Provider-specific launch config stored on the thread and spread into Console turn dispatch
+             * Display Name
+             * @description Optional display name for the session
              */
-            provider_config?: {
-                [key: string]: unknown;
-            } | null;
+            display_name?: string | null;
+            /**
+             * Git Branch
+             * @description Optional git branch name
+             */
+            git_branch?: string | null;
+            /**
+             * Git Repo
+             * @description Optional git repository path
+             */
+            git_repo?: string | null;
             /**
              * Launch Actor
              * @description Positive launch actor provenance when known
@@ -6023,25 +5939,59 @@ export interface components {
              */
             launch_surface?: string | null;
             /**
-             * Session Id
-             * @description Optional client-minted session UUID for Degraded Helm. Retries and later convergence must reuse this identity instead of minting a replacement.
+             * Machine Name
+             * @description Optional local Longhouse machine label override stored on the launched session
              */
-            session_id?: string | null;
+            machine_name?: string | null;
+            /**
+             * Native Claude Channels Available
+             * @description Optional CLI capability hint for whether native Claude channels are available on this device
+             */
+            native_claude_channels_available?: boolean | null;
+            /**
+             * Permission Mode
+             * @description Helm permission policy: 'provider_local' (default: Longhouse adds no permission flag and the provider keeps the user's own settings), 'bypass' (caller explicitly asks for the provider's skip-permissions flag), or 'remote_approve' (answer permission prompts via Longhouse). Console ignores this field: it always runs in the provider's most permissive mode.
+             * @default provider_local
+             */
+            permission_mode: string;
+            /**
+             * Project
+             * @description Optional project label
+             */
+            project?: string | null;
+            /**
+             * Provider
+             * @description AI provider CLI to launch (claude, codex, opencode, or antigravity)
+             * @default claude
+             */
+            provider: string;
+            /**
+             * Provider Config
+             * @description Provider-specific launch config stored on the thread and spread into Console turn dispatch
+             */
+            provider_config?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Provider Session Id
              * @description Optional client-minted provider-native identity for degraded Helm convergence
              */
             provider_session_id?: string | null;
             /**
+             * Provider Thread Id
+             * @description Provider thread identity that the resumed run must retain
+             */
+            provider_thread_id?: string | null;
+            /**
              * Resume Attempt Id
              * @description Idempotency identity for an explicit managed-session resume
              */
             resume_attempt_id?: string | null;
             /**
-             * Provider Thread Id
-             * @description Provider thread identity that the resumed run must retain
+             * Session Id
+             * @description Optional client-minted session UUID for Degraded Helm. Retries and later convergence must reuse this identity instead of minting a replacement.
              */
-            provider_thread_id?: string | null;
+            session_id?: string | null;
         };
         /**
          * ManagedSessionTransport
@@ -6055,10 +6005,10 @@ export interface components {
         NativeHandoffRequest: {
             /** Code */
             code: string;
-            /** Tenant State */
-            tenant_state: string;
             /** Code Verifier */
             code_verifier: string;
+            /** Tenant State */
+            tenant_state: string;
         };
         /** NativeRefreshRequest */
         NativeRefreshRequest: {
@@ -6089,26 +6039,26 @@ export interface components {
         };
         /** PauseRequestResponseRequest */
         PauseRequestResponseRequest: {
-            /**
-             * Decision
-             * @description answer | reject | cancel
-             * @default answer
-             */
-            decision: string;
             /** Answers */
             answers?: {
                 [key: string]: unknown;
             } | null;
             /** Content */
             content?: unknown | null;
+            /**
+             * Decision
+             * @description answer | reject | cancel
+             * @default answer
+             */
+            decision: string;
             /** Message */
             message?: string | null;
         };
         /** PauseRequestResponseResponse */
         PauseRequestResponseResponse: {
+            pause_request: components["schemas"]["SessionPauseRequestProjectionResponse"];
             /** Status */
             status: string;
-            pause_request: components["schemas"]["SessionPauseRequestProjectionResponse"];
         };
         /**
          * PermissionDecisionOut
@@ -6127,10 +6077,10 @@ export interface components {
         };
         /** PermissionExpireIn */
         PermissionExpireIn: {
-            /** Session Id */
-            session_id: string;
             /** Reason */
             reason?: string | null;
+            /** Session Id */
+            session_id: string;
         };
         /** PermissionRequestAck */
         PermissionRequestAck: {
@@ -6146,23 +6096,23 @@ export interface components {
          * @description PreToolUse hook payload registering a held permission request.
          */
         PermissionRequestIn: {
-            /** Session Id */
-            session_id: string;
-            /** Tool Use Id */
-            tool_use_id: string;
-            /** Tool Name */
-            tool_name?: string | null;
-            /** Tool Input */
-            tool_input?: {
-                [key: string]: unknown;
-            } | null;
+            /** Occurred At */
+            occurred_at?: string | null;
             /**
              * Provider
              * @default claude
              */
             provider: string | null;
-            /** Occurred At */
-            occurred_at?: string | null;
+            /** Session Id */
+            session_id: string;
+            /** Tool Input */
+            tool_input?: {
+                [key: string]: unknown;
+            } | null;
+            /** Tool Name */
+            tool_name?: string | null;
+            /** Tool Use Id */
+            tool_use_id: string;
             /**
              * Wait Timeout Seconds
              * @default 20
@@ -6174,44 +6124,44 @@ export interface components {
          * @description Payload from a Claude Code hook.
          */
         PresenceIn: {
-            /** Session Id */
-            session_id: string;
-            /** State */
-            state?: string | null;
-            /** Tool Name */
-            tool_name?: string | null;
             /** Cwd */
             cwd?: string | null;
+            /** Dedupe Key */
+            dedupe_key?: string | null;
+            delegation?: components["schemas"]["DelegationSnapshotIn"] | null;
+            delegation_update?: components["schemas"]["DelegationUpdateIn"] | null;
+            /** Git Branch */
+            git_branch?: string | null;
+            /** Hook Event Name */
+            hook_event_name?: string | null;
+            /** Occurred At */
+            occurred_at?: string | null;
+            /** Permission Mode */
+            permission_mode?: string | null;
             /**
              * Provider
              * @default claude
              */
             provider: string | null;
-            /** Occurred At */
-            occurred_at?: string | null;
-            /** Dedupe Key */
-            dedupe_key?: string | null;
-            delegation?: components["schemas"]["DelegationSnapshotIn"] | null;
-            delegation_update?: components["schemas"]["DelegationUpdateIn"] | null;
-            /** Run Id */
-            run_id?: string | null;
+            provider_failure?: components["schemas"]["ProviderFailureIn"] | null;
             /** Provider Session Id */
             provider_session_id?: string | null;
-            /** Hook Event Name */
-            hook_event_name?: string | null;
-            /** Session Usage */
-            session_usage?: {
-                [key: string]: unknown;
-            } | null;
+            /** Run Id */
+            run_id?: string | null;
             /** Session Crons */
             session_crons?: {
                 [key: string]: unknown;
             }[] | null;
-            /** Permission Mode */
-            permission_mode?: string | null;
-            /** Git Branch */
-            git_branch?: string | null;
-            provider_failure?: components["schemas"]["ProviderFailureIn"] | null;
+            /** Session Id */
+            session_id: string;
+            /** Session Usage */
+            session_usage?: {
+                [key: string]: unknown;
+            } | null;
+            /** State */
+            state?: string | null;
+            /** Tool Name */
+            tool_name?: string | null;
         };
         /**
          * PresenceState
@@ -6220,33 +6170,26 @@ export interface components {
         PresenceState: "thinking" | "running" | "idle" | "needs_user" | "blocked" | "stalled";
         /** ProcessResourceUsage */
         ProcessResourceUsage: {
-            /** Pid */
-            pid?: number | null;
             /** Cpu Percent */
             cpu_percent?: number | null;
             /** Disk Write Bytes Per Sec */
             disk_write_bytes_per_sec?: number | null;
-            /** Wakeups Per Sec */
-            wakeups_per_sec?: number | null;
             /** Phys Footprint Bytes */
             phys_footprint_bytes?: number | null;
+            /** Pid */
+            pid?: number | null;
+            /** Wakeups Per Sec */
+            wakeups_per_sec?: number | null;
         };
         /** ProductHealthCheckSummaryResponse */
         ProductHealthCheckSummaryResponse: {
             /** Check */
             check: string;
             /**
-             * Verdict
-             * @enum {string}
-             */
-            verdict: "ok" | "degraded" | "failing" | "unknown";
-            /**
              * Coverage
              * @enum {string}
              */
             coverage: "full" | "partial" | "none";
-            /** Window */
-            window: string;
             /**
              * Generated At
              * Format: date-time
@@ -6258,6 +6201,13 @@ export interface components {
             signals?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Verdict
+             * @enum {string}
+             */
+            verdict: "ok" | "degraded" | "failing" | "unknown";
+            /** Window */
+            window: string;
         };
         /** ProviderActionCoverageItemResponse */
         ProviderActionCoverageItemResponse: {
@@ -6265,26 +6215,26 @@ export interface components {
             id: string;
             /** Product Label */
             product_label: string;
+            /** Proof Refs */
+            proof_refs: components["schemas"]["ProviderActionProofRefResponse"][];
+            /** Reason */
+            reason: string;
+            /** Reason Code */
+            reason_code: string;
             /**
              * State
              * @enum {string}
              */
             state: "supported" | "read_only" | "unknown" | "unsupported" | "absent";
-            /** Reason Code */
-            reason_code: string;
-            /** Reason */
-            reason: string;
-            /** Proof Refs */
-            proof_refs: components["schemas"]["ProviderActionProofRefResponse"][];
         };
         /** ProviderActionCoverageProviderResponse */
         ProviderActionCoverageProviderResponse: {
-            /** Provider */
-            provider: string;
             /** Actions */
             actions: {
                 [key: string]: components["schemas"]["ProviderActionCoverageItemResponse"];
             };
+            /** Provider */
+            provider: string;
             /** Summary */
             summary: {
                 [key: string]: number;
@@ -6292,70 +6242,70 @@ export interface components {
         };
         /** ProviderActionCoverageResponse */
         ProviderActionCoverageResponse: {
+            /** Providers */
+            providers: {
+                [key: string]: components["schemas"]["ProviderActionCoverageProviderResponse"];
+            };
             /** Schema Version */
             schema_version: number;
             /** Source */
             source: string;
             /** States */
             states: ("supported" | "read_only" | "unknown" | "unsupported" | "absent")[];
-            /** Providers */
-            providers: {
-                [key: string]: components["schemas"]["ProviderActionCoverageProviderResponse"];
-            };
         };
         /** ProviderActionProofRefResponse */
         ProviderActionProofRefResponse: {
-            /** Scenario */
-            scenario: string;
             /** Assertion */
             assertion: string;
+            /** Scenario */
+            scenario: string;
         };
         /**
          * ProviderFailureIn
          * @description What the provider said when it failed a turn.
          */
         ProviderFailureIn: {
-            /** Error */
-            error: string;
             /** Details */
             details?: string | null;
+            /** Error */
+            error: string;
             /** Error Type */
             error_type?: string | null;
         };
         /** ProviderHistoryProgress */
         ProviderHistoryProgress: {
+            /** Acknowledged Units */
+            acknowledged_units: number;
+            /** Complete Source Count */
+            complete_source_count: number;
+            /** Exact Total */
+            exact_total: boolean;
+            /** Inventory Coverage Complete */
+            inventory_coverage_complete: boolean;
+            /** Inventory Source Bytes */
+            inventory_source_bytes: number;
+            /** Inventory Source Count */
+            inventory_source_count: number;
+            /** Observed Units */
+            observed_units: number;
             /** Provider */
             provider: string;
+            /** Remaining Units */
+            remaining_units: number;
+            /** Tracked Source Count */
+            tracked_source_count: number;
             /**
              * Unit
              * @enum {string}
              */
             unit: "bytes" | "records" | "unknown";
-            /** Inventory Source Count */
-            inventory_source_count: number;
-            /** Inventory Source Bytes */
-            inventory_source_bytes: number;
-            /** Tracked Source Count */
-            tracked_source_count: number;
-            /** Complete Source Count */
-            complete_source_count: number;
-            /** Observed Units */
-            observed_units: number;
-            /** Acknowledged Units */
-            acknowledged_units: number;
-            /** Remaining Units */
-            remaining_units: number;
-            /** Exact Total */
-            exact_total: boolean;
-            /** Inventory Coverage Complete */
-            inventory_coverage_complete: boolean;
         };
         /** ProviderSignInAckResponse */
         ProviderSignInAckResponse: {
-            /** Attempt Id */
-            attempt_id: string;
             /** Accepted */
             accepted?: boolean | null;
+            /** Attempt Id */
+            attempt_id: string;
             /** Cancelled */
             cancelled?: boolean | null;
         };
@@ -6371,80 +6321,64 @@ export interface components {
         ProviderSignInStartResponse: {
             /** Attempt Id */
             attempt_id: string;
-            /** Provider */
-            provider: string;
+            /** Expires In Secs */
+            expires_in_secs: number;
             /**
              * Flow
              * @enum {string}
              */
             flow: "device_code" | "paste_code";
             /**
-             * Verification Url
-             * @description Open this to sign in with the provider.
+             * Prerequisite
+             * @description Provider account setting required before the flow works.
              */
-            verification_url: string;
+            prerequisite?: string | null;
+            /** Provider */
+            provider: string;
             /**
              * User Code
              * @description Device code to enter on the verification page (device_code flow).
              */
             user_code?: string | null;
             /**
-             * Prerequisite
-             * @description Provider account setting required before the flow works.
+             * Verification Url
+             * @description Open this to sign in with the provider.
              */
-            prerequisite?: string | null;
-            /** Expires In Secs */
-            expires_in_secs: number;
+            verification_url: string;
         };
         /** ProviderSourceInventory */
         ProviderSourceInventory: {
-            /** Provider */
-            provider: string;
-            /** Source Count */
-            source_count: number;
-            /** Source Bytes */
-            source_bytes: number;
-            /** Wal Bytes */
-            wal_bytes: number;
             /** Footprint Bytes */
             footprint_bytes: number;
-            /** Oldest Modified At Ms */
-            oldest_modified_at_ms?: number | null;
             /** Newest Modified At Ms */
             newest_modified_at_ms?: number | null;
+            /** Oldest Modified At Ms */
+            oldest_modified_at_ms?: number | null;
+            /** Provider */
+            provider: string;
+            /** Source Bytes */
+            source_bytes: number;
+            /** Source Count */
+            source_count: number;
+            /** Wal Bytes */
+            wal_bytes: number;
         };
         /**
          * QueuedInputSummary
          * @description A server-owned input receipt with separate delivery and Console turn state.
          */
         QueuedInputSummary: {
-            /** Id */
-            id?: number | null;
-            /** Live Input Id */
-            live_input_id?: string | null;
+            /** Attachments */
+            attachments?: components["schemas"]["SessionInputAttachmentSummary"][];
             /** Client Request Id */
             client_request_id?: string | null;
-            /** Durable Event Id */
-            durable_event_id?: string | null;
-            /** Event At */
-            event_at?: string | null;
-            /** Text */
-            text: string;
+            /** Created At */
+            created_at?: string | null;
             /**
-             * Origin
-             * @default user
+             * Delivery Status
+             * @description Delivery lifecycle; this does not change operation disposition.
              */
-            origin: string;
-            /**
-             * Intent
-             * @enum {string}
-             */
-            intent: "auto" | "follow_up" | "steer";
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "queued" | "delivering" | "delivered" | "cancelled" | "failed";
+            delivery_status?: ("queued" | "delivering" | "delivered" | "cancelled" | "failed") | null;
             /**
              * Disposition
              * @description Operation ownership. A returned receipt row is accepted even if delivery later fails or is cancelled.
@@ -6452,11 +6386,17 @@ export interface components {
              * @enum {string}
              */
             disposition: "accepted" | "rejected" | "unknown";
+            /** Durable Event Id */
+            durable_event_id?: string | null;
+            /** Event At */
+            event_at?: string | null;
+            /** Id */
+            id?: number | null;
             /**
-             * Delivery Status
-             * @description Delivery lifecycle; this does not change operation disposition.
+             * Intent
+             * @enum {string}
              */
-            delivery_status?: ("queued" | "delivering" | "delivered" | "cancelled" | "failed") | null;
+            intent: "auto" | "follow_up" | "steer";
             /**
              * Last Error
              * @description The stored failure, `<code>: <detail>`. For logic and debugging; show `last_error_message` to people.
@@ -6468,20 +6408,30 @@ export interface components {
              */
             last_error_code?: string | null;
             /**
+             * Last Error Message
+             * @description One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.
+             */
+            last_error_message?: string | null;
+            /**
              * Last Error Retryable
              * @description True when the failure happened before the provider read the message, so sending it again as a new message cannot duplicate it. Clients offer Retry from this.
              * @default false
              */
             last_error_retryable: boolean;
+            /** Live Input Id */
+            live_input_id?: string | null;
             /**
-             * Last Error Message
-             * @description One plain sentence for a person: what happened to this message and what to do. Clients render it verbatim.
+             * Origin
+             * @default user
              */
-            last_error_message?: string | null;
-            /** Created At */
-            created_at?: string | null;
-            /** Attachments */
-            attachments?: components["schemas"]["SessionInputAttachmentSummary"][];
+            origin: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "delivering" | "delivered" | "cancelled" | "failed";
+            /** Text */
+            text: string;
             turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
         };
         /**
@@ -6489,27 +6439,27 @@ export interface components {
          * @description A bounded one-result expansion; full-session reads remain a separate action.
          */
         RecallContextResponse: {
-            /** Ref */
-            ref: string;
-            /** Session Id */
-            session_id: string;
-            /** Turns */
-            turns: components["schemas"]["RecallExpandedTurn"][];
-            /** Total Events */
-            total_events: number;
             /** Content Byte Budget */
             content_byte_budget: number;
             /** Content Bytes Returned */
             content_bytes_returned: number;
-            /** Max Content Bytes Applied */
-            max_content_bytes_applied: number;
+            /** Evidence Reason */
+            evidence_reason?: string | null;
             /**
              * Evidence Status
              * @enum {string}
              */
             evidence_status: "complete" | "partial" | "unavailable";
-            /** Evidence Reason */
-            evidence_reason?: string | null;
+            /** Max Content Bytes Applied */
+            max_content_bytes_applied: number;
+            /** Ref */
+            ref: string;
+            /** Session Id */
+            session_id: string;
+            /** Total Events */
+            total_events: number;
+            /** Turns */
+            turns: components["schemas"]["RecallExpandedTurn"][];
         };
         /**
          * RecallCoverageSummary
@@ -6518,112 +6468,112 @@ export interface components {
         RecallCoverageSummary: {
             /** Complete */
             complete: boolean;
-            /** Lagging Sessions */
-            lagging_sessions: number;
-            /** Indexed Sessions */
-            indexed_sessions?: number | null;
             /** Expected Sessions */
             expected_sessions?: number | null;
-            /** Unpublished Sessions */
-            unpublished_sessions: number;
+            /** Indexed Sessions */
+            indexed_sessions?: number | null;
+            /** Lagging Sessions */
+            lagging_sessions: number;
             /** Oldest Lag Seconds */
             oldest_lag_seconds?: number | null;
+            /** Unpublished Sessions */
+            unpublished_sessions: number;
         };
         /**
          * RecallExpandedTurn
          * @description One content-bearing turn returned after an agent opens a recall card.
          */
         RecallExpandedTurn: {
+            /** Content Text */
+            content_text: string;
+            /** Content Text Full Bytes */
+            content_text_full_bytes?: number | null;
+            /** Content Text Truncated */
+            content_text_truncated?: true | null;
+            /** Is Match */
+            is_match: boolean;
             /**
              * Role
              * @enum {string}
              */
             role: "user" | "assistant";
-            /** Content Text */
-            content_text: string;
-            /** Is Match */
-            is_match: boolean;
             /** Tool Name */
             tool_name?: string | null;
-            /** Content Text Truncated */
-            content_text_truncated?: true | null;
-            /** Content Text Full Bytes */
-            content_text_full_bytes?: number | null;
         };
         /**
          * RecallLaneFailure
          * @description A lane that was requested, could not run, and cost only its own results.
          */
         RecallLaneFailure: {
+            /** Code */
+            code: string;
             /**
              * Lane
              * @enum {string}
              */
             lane: "lexical" | "dense";
-            /** Status Code */
-            status_code: number;
-            /** Code */
-            code: string;
             /** Message */
             message: string;
             /** Reason */
             reason?: string | null;
+            /** Status Code */
+            status_code: number;
         };
         /**
          * RecallResponse
          * @description Lean search cards; callers expand one card through recall/context.
          */
         RecallResponse: {
-            /** Results */
-            results: components["schemas"]["RecallSearchResult"][];
-            /** Total */
-            total: number;
-            /**
-             * Lanes
-             * @description Retrieval lanes that actually ran for this request. A dead lane went unnoticed for days because a response could not say which lanes produced it; this makes that visible to the caller.
-             */
-            lanes?: ("lexical" | "dense")[];
+            coverage?: components["schemas"]["RecallCoverageSummary"] | null;
+            /** Coverage Unavailable Reason */
+            coverage_unavailable_reason?: string | null;
             /**
              * Degraded
              * @description Lanes that were requested but could not run. Present so a partial answer is never mistaken for a complete one: `lanes` says what produced these results, `degraded` says what is missing and why.
              */
             degraded?: components["schemas"]["RecallLaneFailure"][];
             /**
+             * Lanes
+             * @description Retrieval lanes that actually ran for this request. A dead lane went unnoticed for days because a response could not say which lanes produced it; this makes that visible to the caller.
+             */
+            lanes?: ("lexical" | "dense")[];
+            /**
              * Partial
              * @description Lanes that served results but did not reach every match, such as a keyword walk cut short at its deadline (code `search_cut_short`). These results are the best of what the lane reached, so an empty or short answer is not proof of absence; retrying may find more.
              */
             partial?: components["schemas"]["RecallLaneFailure"][];
-            coverage?: components["schemas"]["RecallCoverageSummary"] | null;
-            /** Coverage Unavailable Reason */
-            coverage_unavailable_reason?: string | null;
+            /** Results */
+            results: components["schemas"]["RecallSearchResult"][];
+            /** Total */
+            total: number;
         };
         /**
          * RecallSearchResult
          * @description One Google-like recall card: source, stable click target, and raw snippet.
          */
         RecallSearchResult: {
-            /** Ref */
-            ref: string;
-            /** Session Id */
-            session_id: string;
-            /** Project */
-            project?: string | null;
-            /** Provider */
-            provider?: string | null;
-            /** Started At */
-            started_at?: string | null;
-            /** Total Events */
-            total_events: number;
+            /** Matched By */
+            matched_by: ("lexical" | "dense")[];
             /** Matched Role */
             matched_role?: ("user" | "assistant") | null;
             /** Matched Tool Name */
             matched_tool_name?: string | null;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider?: string | null;
+            /** Ref */
+            ref: string;
+            /** Session Id */
+            session_id: string;
             /** Snippet */
             snippet?: string | null;
             /** Snippet Unavailable Reason */
             snippet_unavailable_reason?: string | null;
-            /** Matched By */
-            matched_by: ("lexical" | "dense")[];
+            /** Started At */
+            started_at?: string | null;
+            /** Total Events */
+            total_events: number;
         };
         /** RefreshOut */
         RefreshOut: {
@@ -6657,80 +6607,82 @@ export interface components {
             accepted: number;
             /** Duplicates */
             duplicates: number;
-            /** Updated Runtime Keys */
-            updated_runtime_keys: string[];
             /**
              * Ignored
              * @default 0
              */
             ignored: number;
+            /** Updated Runtime Keys */
+            updated_runtime_keys: string[];
         };
         /** RuntimeEventIngest */
         RuntimeEventIngest: {
-            /** Runtime Key */
-            runtime_key: string;
-            /** Session Id */
-            session_id?: string | null;
-            /** Thread Id */
-            thread_id?: string | null;
-            /** Run Id */
-            run_id?: string | null;
-            /** Provider */
-            provider: string;
+            /** Dedupe Key */
+            dedupe_key: string;
             /** Device Id */
             device_id?: string | null;
-            /** Source */
-            source: string;
+            /** Freshness Ms */
+            freshness_ms?: number | null;
             /** Kind */
             kind: string;
-            /** Phase */
-            phase?: string | null;
-            /** Tool Name */
-            tool_name?: string | null;
             /**
              * Occurred At
              * Format: date-time
              */
             occurred_at: string;
-            /** Freshness Ms */
-            freshness_ms?: number | null;
-            /** Dedupe Key */
-            dedupe_key: string;
             /** Payload */
             payload?: {
                 [key: string]: unknown;
             };
+            /** Phase */
+            phase?: string | null;
+            /** Provider */
+            provider: string;
+            /** Run Id */
+            run_id?: string | null;
+            /** Runtime Key */
+            runtime_key: string;
+            /** Session Id */
+            session_id?: string | null;
+            /** Source */
+            source: string;
+            /** Thread Id */
+            thread_id?: string | null;
+            /** Tool Name */
+            tool_name?: string | null;
         };
         /** SessionActionAvailability */
         SessionActionAvailability: {
+            /** Reason */
+            reason?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "available" | "unavailable" | "unknown";
-            /** Reason */
-            reason?: string | null;
         };
         /** SessionActivityFacts */
         SessionActivityFacts: {
+            /** Observed At */
+            observed_at?: string | null;
+            /** Raw Kind */
+            raw_kind?: string | null;
+            /** Source */
+            source?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "thinking" | "executing" | "quiescent" | "blocked" | "stalled" | "unknown";
-            /** Raw Kind */
-            raw_kind?: string | null;
             /** Tool */
             tool?: string | null;
-            /** Source */
-            source?: string | null;
-            /** Observed At */
-            observed_at?: string | null;
             /** Valid Until */
             valid_until?: string | null;
         };
         /** SessionArchiveBundleResponse */
         SessionArchiveBundleResponse: {
+            /** @description Encoded raw archive payload */
+            archive: components["schemas"]["SessionArchivePayloadResponse"];
             /**
              * Bundle Version
              * @description Archive bundle schema version
@@ -6744,8 +6696,6 @@ export interface components {
             exported_at: string;
             /** @description Session metadata */
             session: components["schemas"]["SessionArchiveSessionResponse"];
-            /** @description Encoded raw archive payload */
-            archive: components["schemas"]["SessionArchivePayloadResponse"];
         };
         /** SessionArchiveManifestItemResponse */
         SessionArchiveManifestItemResponse: {
@@ -6755,37 +6705,37 @@ export interface components {
              */
             id: string;
             /**
-             * Started At
-             * Format: date-time
-             * @description Session start time
+             * Is Sidechain
+             * @description True when session is a task/sub-agent session
+             * @default false
              */
-            started_at: string;
+            is_sidechain: boolean;
             /**
              * Last Activity At
              * @description Latest transcript activity timestamp
              */
             last_activity_at?: string | null;
             /**
-             * Transcript Revision
-             * @description Current transcript revision
+             * Project
+             * @description Project name
              */
-            transcript_revision: number;
+            project?: string | null;
             /**
              * Provider
              * @description Session provider
              */
             provider: string;
             /**
-             * Project
-             * @description Project name
+             * Started At
+             * Format: date-time
+             * @description Session start time
              */
-            project?: string | null;
+            started_at: string;
             /**
-             * Is Sidechain
-             * @description True when session is a task/sub-agent session
-             * @default false
+             * Transcript Revision
+             * @description Current transcript revision
              */
-            is_sidechain: boolean;
+            transcript_revision: number;
         };
         /** SessionArchiveManifestResponse */
         SessionArchiveManifestResponse: {
@@ -6803,53 +6753,48 @@ export interface components {
         /** SessionArchivePayloadResponse */
         SessionArchivePayloadResponse: {
             /**
-             * Format
-             * @description Raw archive payload format
-             */
-            format: string;
-            /**
              * Branch Mode
              * @description Branch projection mode used to build the archive
              */
             branch_mode: string;
-            /**
-             * Sha256
-             * @description SHA-256 of the raw JSONL payload
-             */
-            sha256: string;
             /**
              * Bytes
              * @description Raw JSONL payload size in bytes
              */
             bytes: number;
             /**
+             * Format
+             * @description Raw archive payload format
+             */
+            format: string;
+            /**
              * Jsonl B64 Gzip
              * @description Gzip-compressed raw JSONL payload, base64-encoded
              */
             jsonl_b64_gzip: string;
+            /**
+             * Sha256
+             * @description SHA-256 of the raw JSONL payload
+             */
+            sha256: string;
         };
         /** SessionArchiveSessionResponse */
         SessionArchiveSessionResponse: {
             /**
-             * Id
-             * @description Session UUID
+             * Continuation Kind
+             * @description Kernel branch kind for non-root threads; null for root threads
              */
-            id: string;
+            continuation_kind?: string | null;
             /**
-             * Provider
-             * @description Session provider
+             * Continued From Session Id
+             * @description Parent continuation session UUID
              */
-            provider: string;
+            continued_from_session_id?: string | null;
             /**
-             * Provider Session Id
-             * @description Provider-native session identifier
+             * Cwd
+             * @description Working directory
              */
-            provider_session_id?: string | null;
-            /**
-             * Project
-             * @description Project name
-             */
-            project?: string | null;
+            cwd?: string | null;
             /**
              * Device Id
              * @description Machine identifier
@@ -6861,20 +6806,71 @@ export interface components {
              */
             device_name?: string | null;
             /**
-             * Cwd
-             * @description Working directory
+             * Embedding Revision
+             * @description Current embedding revision
              */
-            cwd?: string | null;
+            embedding_revision: number;
+            /**
+             * Ended At
+             * @description Session end time
+             */
+            ended_at?: string | null;
+            /**
+             * Execution Home
+             * @description Execution home classification
+             */
+            execution_home?: string | null;
+            /**
+             * Git Branch
+             * @description Git branch
+             */
+            git_branch?: string | null;
             /**
              * Git Repo
              * @description Git remote URL
              */
             git_repo?: string | null;
             /**
-             * Git Branch
-             * @description Git branch
+             * Id
+             * @description Session UUID
              */
-            git_branch?: string | null;
+            id: string;
+            /**
+             * Is Sidechain
+             * @description True when session is a task/sub-agent session
+             * @default false
+             */
+            is_sidechain: boolean;
+            /**
+             * Last Activity At
+             * @description Latest transcript activity timestamp
+             */
+            last_activity_at?: string | null;
+            /**
+             * Managed Transport
+             * @description Managed transport identifier
+             */
+            managed_transport?: string | null;
+            /**
+             * Origin Label
+             * @description User-facing execution origin label
+             */
+            origin_label?: string | null;
+            /**
+             * Project
+             * @description Project name
+             */
+            project?: string | null;
+            /**
+             * Provider
+             * @description Session provider
+             */
+            provider: string;
+            /**
+             * Provider Session Id
+             * @description Provider-native session identifier
+             */
+            provider_session_id?: string | null;
             /**
              * Started At
              * Format: date-time
@@ -6882,81 +6878,33 @@ export interface components {
              */
             started_at: string;
             /**
-             * Ended At
-             * @description Session end time
-             */
-            ended_at?: string | null;
-            /**
-             * Last Activity At
-             * @description Latest transcript activity timestamp
-             */
-            last_activity_at?: string | null;
-            /**
-             * Thread Root Session Id
-             * @description Logical thread root session UUID
-             */
-            thread_root_session_id: string;
-            /**
-             * Continued From Session Id
-             * @description Parent continuation session UUID
-             */
-            continued_from_session_id?: string | null;
-            /**
-             * Continuation Kind
-             * @description Kernel branch kind for non-root threads; null for root threads
-             */
-            continuation_kind?: string | null;
-            /**
-             * Origin Label
-             * @description User-facing execution origin label
-             */
-            origin_label?: string | null;
-            /**
-             * Execution Home
-             * @description Execution home classification
-             */
-            execution_home?: string | null;
-            /**
-             * Managed Transport
-             * @description Managed transport identifier
-             */
-            managed_transport?: string | null;
-            /**
-             * Summary Title
-             * @description Short session title
-             */
-            summary_title?: string | null;
-            /**
              * Summary
              * @description Session summary
              */
             summary?: string | null;
-            /**
-             * Transcript Revision
-             * @description Current transcript revision
-             */
-            transcript_revision: number;
             /**
              * Summary Revision
              * @description Current summary revision
              */
             summary_revision: number;
             /**
-             * Embedding Revision
-             * @description Current embedding revision
+             * Summary Title
+             * @description Short session title
              */
-            embedding_revision: number;
+            summary_title?: string | null;
             /**
-             * Is Sidechain
-             * @description True when session is a task/sub-agent session
-             * @default false
+             * Thread Root Session Id
+             * @description Logical thread root session UUID
              */
-            is_sidechain: boolean;
+            thread_root_session_id: string;
+            /**
+             * Transcript Revision
+             * @description Current transcript revision
+             */
+            transcript_revision: number;
         };
         /** SessionBranchCreateRequest */
         SessionBranchCreateRequest: {
-            /** Message */
-            message: string;
             /** Client Request Id */
             client_request_id: string;
             /** Display Name */
@@ -6966,42 +6914,32 @@ export interface components {
              * @default web
              */
             launch_surface: string;
+            /** Message */
+            message: string;
         };
         /** SessionBranchCreateResponse */
         SessionBranchCreateResponse: {
+            /** Created */
+            created: boolean;
+            /** Run Id */
+            run_id: string | null;
             /** Session Id */
             session_id: string;
+            /** State */
+            state: string;
             /** Thread Id */
             thread_id: string;
             /** Turn Id */
             turn_id: string;
-            /** Run Id */
-            run_id: string | null;
-            /** State */
-            state: string;
-            /** Created */
-            created: boolean;
         };
         /** SessionCapabilitiesResponse */
         SessionCapabilitiesResponse: {
             /**
-             * Live Control Available
-             * @description True when Longhouse can inject into the live session now
+             * Attach Images
+             * @description True when this session's provider and mode accept image attachments on input
              * @default false
              */
-            live_control_available: boolean;
-            /**
-             * Host Reattach Available
-             * @description True when this session can be resumed from its host terminal
-             * @default false
-             */
-            host_reattach_available: boolean;
-            /**
-             * Reply To Live Session Available
-             * @description True when operator flows may send a direct reply into the live session
-             * @default false
-             */
-            reply_to_live_session_available: boolean;
+            attach_images: boolean;
             /**
              * Can Follow Up
              * @description True when the user can send a follow-up that waits for the running turn to end
@@ -7009,43 +6947,58 @@ export interface components {
              */
             can_follow_up: boolean;
             /**
+             * Can Interrupt
+             * @description Kernel: connection grants interrupt capability and is currently live
+             * @default false
+             */
+            can_interrupt: boolean;
+            /**
+             * Can Interrupt Active Turn
+             * @description True when the active Console turn can be interrupted
+             * @default false
+             */
+            can_interrupt_active_turn: boolean;
+            /**
+             * Can Resume
+             * @description Kernel: connection can be resumed (live or reattach)
+             * @default false
+             */
+            can_resume: boolean;
+            /**
+             * Can Send Input
+             * @description Kernel: connection grants send-input capability and is currently live
+             * @default false
+             */
+            can_send_input: boolean;
+            /**
+             * Can Start Turn
+             * @description True when Console can accept a normal message now
+             * @default false
+             */
+            can_start_turn: boolean;
+            /**
              * Can Steer Active Turn
              * @description True when mid-turn steer is likely to land; the active turn may still end before the call arrives
              * @default false
              */
             can_steer_active_turn: boolean;
             /**
-             * Display Label
-             * @description User-facing capability label
-             * @default Read only
+             * Can Tail Output
+             * @description Kernel: connection grants output tailing capability
+             * @default false
              */
-            display_label: string;
+            can_tail_output: boolean;
             /**
-             * Display Detail
-             * @description User-facing capability explanation
-             * @default This imported session is searchable, but Longhouse cannot steer it.
+             * Can Terminate
+             * @description Kernel: connection grants terminate capability and is currently live
+             * @default false
              */
-            display_detail: string;
+            can_terminate: boolean;
             /**
-             * Display Tone
-             * @description Stable capability tone for clients
-             * @default neutral
+             * Composer Disabled Reason
+             * @description User-facing reason the composer is disabled
              */
-            display_tone: string;
-            /**
-             * Input Mode
-             * @description Canonical input/composer availability state for clients
-             * @default read_only
-             * @enum {string}
-             */
-            input_mode: "live" | "console" | "offline" | "read_only";
-            /**
-             * Default Input Intent
-             * @description What the primary Send does right now: steer the running turn, wait for it to end (follow_up, only when the provider cannot steer), or start a turn (auto). Clients still post auto; the server decides on arrival.
-             * @default none
-             * @enum {string}
-             */
-            default_input_intent: "auto" | "steer" | "follow_up" | "none";
+            composer_disabled_reason?: string | null;
             /**
              * Composer Enabled
              * @description True when clients should render an enabled composer
@@ -7059,6 +7012,94 @@ export interface components {
              */
             composer_placeholder: string;
             /**
+             * Continuation Escalates Approval
+             * @description True when continuing from the app moves an ended terminal run into headless auto-approve with broader permissions.
+             * @default false
+             */
+            continuation_escalates_approval: boolean;
+            /**
+             * Control Label
+             * @description Kernel-projected control bucket for this session
+             */
+            control_label?: ("live" | "console" | "reattach" | "search-only" | "imported") | null;
+            /**
+             * Default Input Intent
+             * @description What the primary Send does right now: steer the running turn, wait for it to end (follow_up, only when the provider cannot steer), or start a turn (auto). Clients still post auto; the server decides on arrival.
+             * @default none
+             * @enum {string}
+             */
+            default_input_intent: "auto" | "steer" | "follow_up" | "none";
+            /**
+             * Display Detail
+             * @description User-facing capability explanation
+             * @default This imported session is searchable, but Longhouse cannot steer it.
+             */
+            display_detail: string;
+            /**
+             * Display Label
+             * @description User-facing capability label
+             * @default Read only
+             */
+            display_label: string;
+            /**
+             * Display Tone
+             * @description Stable capability tone for clients
+             * @default neutral
+             */
+            display_tone: string;
+            /**
+             * Host Reattach Available
+             * @description True when this session can be resumed from its host terminal
+             * @default false
+             */
+            host_reattach_available: boolean;
+            /**
+             * Input Mode
+             * @description Canonical input/composer availability state for clients
+             * @default read_only
+             * @enum {string}
+             */
+            input_mode: "live" | "console" | "offline" | "read_only";
+            /**
+             * Live Control Available
+             * @description True when Longhouse can inject into the live session now
+             * @default false
+             */
+            live_control_available: boolean;
+            /**
+             * Observe Only
+             * @description True when Longhouse can read transcript output but cannot steer this session
+             * @default false
+             */
+            observe_only: boolean;
+            /**
+             * Reply To Live Session Available
+             * @description True when operator flows may send a direct reply into the live session
+             * @default false
+             */
+            reply_to_live_session_available: boolean;
+            /**
+             * Search Only
+             * @description True when this session is an imported transcript with no active control plane
+             * @default false
+             */
+            search_only: boolean;
+            /**
+             * Send Disabled Reason
+             * @description Stable reason code when the primary send action is disabled
+             */
+            send_disabled_reason?: ("session_closed" | "control_offline" | "input_not_supported" | "read_only") | null;
+            /**
+             * Staleness Reason
+             * @description When live_control_available is False, why: e.g. no_run, connection_released, process_ended, imported_only
+             */
+            staleness_reason?: string | null;
+            /**
+             * Start Turn Blocked By
+             * @description Stable reason Console cannot accept a normal message
+             */
+            start_turn_blocked_by?: ("session_closed" | "machine_offline" | "adapter_unavailable" | "execution_target_missing") | null;
+            /**
              * Target Machine Name
              * @description Friendly name of the machine that executes turns for this session.
              */
@@ -7069,111 +7110,18 @@ export interface components {
              */
             target_machine_online?: boolean | null;
             /**
-             * Continuation Escalates Approval
-             * @description True when continuing from the app moves an ended terminal run into headless auto-approve with broader permissions.
-             * @default false
-             */
-            continuation_escalates_approval: boolean;
-            /**
-             * Composer Disabled Reason
-             * @description User-facing reason the composer is disabled
-             */
-            composer_disabled_reason?: string | null;
-            /**
-             * Send Disabled Reason
-             * @description Stable reason code when the primary send action is disabled
-             */
-            send_disabled_reason?: ("session_closed" | "control_offline" | "input_not_supported" | "read_only") | null;
-            /**
-             * Control Label
-             * @description Kernel-projected control bucket for this session
-             */
-            control_label?: ("live" | "console" | "reattach" | "search-only" | "imported") | null;
-            /**
-             * Observe Only
-             * @description True when Longhouse can read transcript output but cannot steer this session
-             * @default false
-             */
-            observe_only: boolean;
-            /**
-             * Search Only
-             * @description True when this session is an imported transcript with no active control plane
-             * @default false
-             */
-            search_only: boolean;
-            /**
-             * Staleness Reason
-             * @description When live_control_available is False, why: e.g. no_run, connection_released, process_ended, imported_only
-             */
-            staleness_reason?: string | null;
-            /**
-             * Can Send Input
-             * @description Kernel: connection grants send-input capability and is currently live
-             * @default false
-             */
-            can_send_input: boolean;
-            /**
-             * Can Interrupt
-             * @description Kernel: connection grants interrupt capability and is currently live
-             * @default false
-             */
-            can_interrupt: boolean;
-            /**
-             * Can Terminate
-             * @description Kernel: connection grants terminate capability and is currently live
-             * @default false
-             */
-            can_terminate: boolean;
-            /**
-             * Can Tail Output
-             * @description Kernel: connection grants output tailing capability
-             * @default false
-             */
-            can_tail_output: boolean;
-            /**
-             * Can Resume
-             * @description Kernel: connection can be resumed (live or reattach)
-             * @default false
-             */
-            can_resume: boolean;
-            /**
              * Turn State
              * @description Durable Console turn state; independent of provider process identity
              * @default idle
              * @enum {string}
              */
             turn_state: "idle" | "queued" | "starting" | "active" | "draining";
-            /**
-             * Can Start Turn
-             * @description True when Console can accept a normal message now
-             * @default false
-             */
-            can_start_turn: boolean;
-            /**
-             * Start Turn Blocked By
-             * @description Stable reason Console cannot accept a normal message
-             */
-            start_turn_blocked_by?: ("session_closed" | "machine_offline" | "adapter_unavailable" | "execution_target_missing") | null;
-            /**
-             * Can Interrupt Active Turn
-             * @description True when the active Console turn can be interrupted
-             * @default false
-             */
-            can_interrupt_active_turn: boolean;
-            /**
-             * Attach Images
-             * @description True when this session's provider and mode accept image attachments on input
-             * @default false
-             */
-            attach_images: boolean;
         };
         /**
          * SessionChecklistCountsResponse
          * @description Compact progress counts for a session checklist.
          */
         SessionChecklistCountsResponse: {
-            /** Total */
-            total: number;
             /** Done */
             done: number;
             /**
@@ -7181,27 +7129,14 @@ export interface components {
              * @default 0
              */
             in_progress: number;
+            /** Total */
+            total: number;
         };
         /**
          * SessionChecklistItemResponse
          * @description One item in an agent-maintained work checklist.
          */
         SessionChecklistItemResponse: {
-            /**
-             * Id
-             * @description Provider-local item id when supplied
-             */
-            id?: string | null;
-            /**
-             * Title
-             * @description Short step title
-             */
-            title: string;
-            /**
-             * Status
-             * @description Canonical item status: pending|in_progress|completed|skipped|failed
-             */
-            status: string;
             /**
              * Active Title
              * @description Present-continuous label shown while this item is in progress
@@ -7212,14 +7147,27 @@ export interface components {
              * @description Optional phase or group heading
              */
             group?: string | null;
+            /**
+             * Id
+             * @description Provider-local item id when supplied
+             */
+            id?: string | null;
+            /**
+             * Status
+             * @description Canonical item status: pending|in_progress|completed|skipped|failed
+             */
+            status: string;
+            /**
+             * Title
+             * @description Short step title
+             */
+            title: string;
         };
         /**
          * SessionChecklistResponse
          * @description Current agent-maintained task checklist projected from session.checklist provider facts.
          */
         SessionChecklistResponse: {
-            /** Items */
-            items?: components["schemas"]["SessionChecklistItemResponse"][];
             counts: components["schemas"]["SessionChecklistCountsResponse"];
             /**
              * Current Title
@@ -7227,21 +7175,23 @@ export interface components {
              */
             current_title?: string | null;
             /**
-             * Updated At
-             * Format: date-time
-             * @description When the latest checklist update was recorded
+             * Explanation
+             * @description Optional short plan summary (e.g. Codex update_plan)
              */
-            updated_at: string;
+            explanation?: string | null;
+            /** Items */
+            items?: components["schemas"]["SessionChecklistItemResponse"][];
             /**
              * Provider Tool
              * @description Provider tool that authored the latest update
              */
             provider_tool?: string | null;
             /**
-             * Explanation
-             * @description Optional short plan summary (e.g. Codex update_plan)
+             * State
+             * @description Lifecycle state: active|complete|stale
+             * @default active
              */
-            explanation?: string | null;
+            state: string;
             /**
              * Truncated
              * @description True when the source checklist exceeded the bounded fact cap
@@ -7249,96 +7199,86 @@ export interface components {
              */
             truncated: boolean;
             /**
-             * State
-             * @description Lifecycle state: active|complete|stale
-             * @default active
+             * Updated At
+             * Format: date-time
+             * @description When the latest checklist update was recorded
              */
-            state: string;
+            updated_at: string;
         };
         /**
          * SessionChildReferenceResponse
          * @description One source-authored child relationship, resolved or historical.
          */
         SessionChildReferenceResponse: {
-            /** Session Id */
-            session_id?: string | null;
-            /** Provider Session Id */
-            provider_session_id: string;
-            /** Parent Tool Call Id */
-            parent_tool_call_id?: string | null;
+            /** At */
+            at: string;
+            /** Kind */
+            kind: string;
             /** Metadata */
             metadata?: {
                 [key: string]: unknown;
             };
-            /** Kind */
-            kind: string;
+            /** Parent Tool Call Id */
+            parent_tool_call_id?: string | null;
+            /** Provider Session Id */
+            provider_session_id: string;
+            /** Session Id */
+            session_id?: string | null;
             /** Source Epoch */
             source_epoch: string;
             /** Source Position */
             source_position: number;
-            /** At */
-            at: string;
         };
         /** SessionConfigResponse */
         SessionConfigResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Selected Model */
-            selected_model?: string | null;
             /** Selected Effort */
             selected_effort?: string | null;
+            /** Selected Model */
+            selected_model?: string | null;
+            /** Session Id */
+            session_id: string;
         };
         /** SessionConfigUpdateRequest */
         SessionConfigUpdateRequest: {
-            /**
-             * Model
-             * @description Selected model id for future Console turns, or null to return to the provider CLI default.
-             */
-            model?: string | null;
             /**
              * Effort
              * @description Selected reasoning effort for future Console turns, or null to return to the provider CLI default.
              */
             effort?: string | null;
+            /**
+             * Model
+             * @description Selected model id for future Console turns, or null to return to the provider CLI default.
+             */
+            model?: string | null;
         };
         /** SessionContinuationCreateRequest */
         SessionContinuationCreateRequest: {
-            /** Target Provider */
-            target_provider?: string | null;
-            /** Handoff Digest */
-            handoff_digest?: string | null;
-            /** Target Device Id */
-            target_device_id: string;
-            /** Target Cwd */
-            target_cwd?: string | null;
-            /** Message */
-            message: string;
             /** Client Request Id */
             client_request_id: string;
-            /** Model */
-            model?: string | null;
-            /** Effort */
-            effort?: string | null;
             /** Display Name */
             display_name?: string | null;
+            /** Effort */
+            effort?: string | null;
+            /** Handoff Digest */
+            handoff_digest?: string | null;
             /**
              * Launch Surface
              * @default web
              */
             launch_surface: string;
+            /** Message */
+            message: string;
+            /** Model */
+            model?: string | null;
+            /** Target Cwd */
+            target_cwd?: string | null;
+            /** Target Device Id */
+            target_device_id: string;
+            /** Target Provider */
+            target_provider?: string | null;
         };
         /** SessionContinuationCreateResponse */
         SessionContinuationCreateResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Thread Id */
-            thread_id: string;
-            /** Turn Id */
-            turn_id: string;
-            /** Run Id */
-            run_id: string | null;
-            /** State */
-            state: string;
             /** Created */
             created: boolean;
             /**
@@ -7346,67 +7286,73 @@ export interface components {
              * @enum {string}
              */
             mechanism: "native_fork" | "handoff_brief";
+            /** Run Id */
+            run_id: string | null;
+            /** Session Id */
+            session_id: string;
+            /** State */
+            state: string;
+            /** Target Cwd */
+            target_cwd: string;
             /** Target Device Id */
             target_device_id: string;
             /** Target Machine Name */
             target_machine_name: string;
-            /** Target Cwd */
-            target_cwd: string;
+            /** Thread Id */
+            thread_id: string;
+            /** Turn Id */
+            turn_id: string;
         };
         /** SessionContinuationTargetItem */
         SessionContinuationTargetItem: {
+            /** Default Cwd */
+            default_cwd: string;
             /** Device Id */
             device_id: string;
-            /** Machine Name */
-            machine_name: string;
-            /** Online */
-            online: boolean;
             /** Is Origin */
             is_origin: boolean;
+            /** Machine Name */
+            machine_name: string;
             /**
              * Mechanism
              * @enum {string}
              */
             mechanism: "in_place" | "native_fork" | "handoff_brief";
-            /** Default Cwd */
-            default_cwd: string;
-            /** Workspaces */
-            workspaces?: string[];
-            /** Provider Available */
-            provider_available: boolean;
+            /** Online */
+            online: boolean;
             /** Other Providers */
             other_providers?: string[];
+            /** Provider Available */
+            provider_available: boolean;
             /** Unavailable Reason */
             unavailable_reason?: string | null;
+            /** Workspaces */
+            workspaces?: string[];
         };
         /** SessionContinuationTargetsResponse */
         SessionContinuationTargetsResponse: {
-            /** Provider */
-            provider: string;
             /** Origin Device Id */
             origin_device_id?: string | null;
             /** Origin Machine Name */
             origin_machine_name?: string | null;
+            /** Provider */
+            provider: string;
             /** Targets */
             targets?: components["schemas"]["SessionContinuationTargetItem"][];
         };
         /** SessionControlActions */
         SessionControlActions: {
-            start_turn?: components["schemas"]["SessionActionAvailability"];
-            send_input: components["schemas"]["SessionActionAvailability"];
+            branch?: components["schemas"]["SessionActionAvailability"];
             interrupt: components["schemas"]["SessionActionAvailability"];
-            terminate: components["schemas"]["SessionActionAvailability"];
             reattach: components["schemas"]["SessionActionAvailability"];
             resume: components["schemas"]["SessionActionAvailability"];
-            branch?: components["schemas"]["SessionActionAvailability"];
+            send_input: components["schemas"]["SessionActionAvailability"];
+            start_turn?: components["schemas"]["SessionActionAvailability"];
+            terminate: components["schemas"]["SessionActionAvailability"];
         };
         /** SessionControlFacts */
         SessionControlFacts: {
-            /**
-             * Ownership
-             * @enum {string}
-             */
-            ownership: "owned" | "unowned";
+            actions: components["schemas"]["SessionControlActions"];
             /**
              * Connection
              * @enum {string}
@@ -7414,30 +7360,34 @@ export interface components {
             connection: "connected" | "degraded" | "disconnected" | "unknown" | "not_applicable";
             /** Connection Id */
             connection_id?: number | string | null;
-            /** Lease Generation */
-            lease_generation?: string | null;
             /** Control Plane */
             control_plane?: string | null;
-            /** Terminal Attached */
-            terminal_attached?: boolean | null;
+            /** Lease Generation */
+            lease_generation?: string | null;
             /** Observed At */
             observed_at?: string | null;
+            /**
+             * Ownership
+             * @enum {string}
+             */
+            ownership: "owned" | "unowned";
+            /** Terminal Attached */
+            terminal_attached?: boolean | null;
             /** Valid Until */
             valid_until?: string | null;
-            actions: components["schemas"]["SessionControlActions"];
         };
         /** SessionControlResponse */
         SessionControlResponse: {
-            /**
-             * Device Id
-             * @description Machine that holds the session's live control connection
-             */
-            device_id?: string | null;
             /**
              * Attach Command
              * @description Local reattach command for managed-local sessions
              */
             attach_command?: string | null;
+            /**
+             * Device Id
+             * @description Machine that holds the session's live control connection
+             */
+            device_id?: string | null;
         };
         /**
          * SessionCronResponse
@@ -7450,10 +7400,10 @@ export interface components {
              */
             id: string;
             /**
-             * Schedule
-             * @description Cron expression or interval
+             * Prompt
+             * @description Scheduled prompt preview
              */
-            schedule: string;
+            prompt?: string | null;
             /**
              * Recurring
              * @description Whether the schedule recurs
@@ -7461,10 +7411,10 @@ export interface components {
              */
             recurring: boolean;
             /**
-             * Prompt
-             * @description Scheduled prompt preview
+             * Schedule
+             * @description Cron expression or interval
              */
-            prompt?: string | null;
+            schedule: string;
         };
         /**
          * SessionDelegationFacts
@@ -7482,124 +7432,136 @@ export interface components {
          */
         SessionDelegationFacts: {
             /**
-             * State
-             * @default unknown
-             * @enum {string}
+             * Blocks Parent
+             * @default false
              */
-            state: "pending" | "none" | "unknown";
+            blocks_parent: boolean;
             /**
              * Count
              * @default 0
              */
             count: number;
+            /** Items */
+            items?: components["schemas"]["SessionDelegationTaskResponse"][] | null;
             /** Kinds */
             kinds?: {
                 [key: string]: number;
             };
-            /** Items */
-            items?: components["schemas"]["SessionDelegationTaskResponse"][] | null;
-            /** Recent Items */
-            recent_items?: components["schemas"]["SessionDelegationTaskResponse"][] | null;
-            /**
-             * Blocks Parent
-             * @default false
-             */
-            blocks_parent: boolean;
-            /** Source */
-            source?: string | null;
             /** Observed At */
             observed_at?: string | null;
-            /** Valid Until */
-            valid_until?: string | null;
+            /** Recent Items */
+            recent_items?: components["schemas"]["SessionDelegationTaskResponse"][] | null;
+            /** Source */
+            source?: string | null;
+            /**
+             * State
+             * @default unknown
+             * @enum {string}
+             */
+            state: "pending" | "none" | "unknown";
             /** Summary */
             summary?: string | null;
+            /** Valid Until */
+            valid_until?: string | null;
         };
         /**
          * SessionDelegationProgress
          * @description Provider-reported task progress, distinct from archive counters and rates.
          */
         SessionDelegationProgress: {
-            /** Observed At */
-            observed_at?: string | null;
-            /** Status */
-            status?: string | null;
-            /** Current Tool */
-            current_tool?: string | null;
-            /** Last Intent */
-            last_intent?: string | null;
-            /** Tool Count */
-            tool_count?: number | null;
-            /** Requests */
-            requests?: number | null;
-            /** Tokens */
-            tokens?: number | null;
             /** Context Tokens */
             context_tokens?: number | null;
             /** Context Window */
             context_window?: number | null;
+            /** Current Tool */
+            current_tool?: string | null;
             /** Duration Ms */
             duration_ms?: number | null;
+            /** Last Intent */
+            last_intent?: string | null;
+            /** Observed At */
+            observed_at?: string | null;
+            /** Requests */
+            requests?: number | null;
+            /** Status */
+            status?: string | null;
             /** Step Label */
             step_label?: string | null;
+            /** Tokens */
+            tokens?: number | null;
+            /** Tool Count */
+            tool_count?: number | null;
         };
         /**
          * SessionDelegationTaskResponse
          * @description A provider task, with archive enrichment only through exact lineage.
          */
         SessionDelegationTaskResponse: {
-            /** Id */
-            id: string;
-            /** Kind */
-            kind: string;
-            /** Status */
-            status: string;
-            /** Description */
-            description?: string | null;
             /** Agent Type */
             agent_type?: string | null;
-            /** Model */
-            model?: string | null;
-            /** Is Fork */
-            is_fork?: boolean | null;
-            /** Parent Agent Id */
-            parent_agent_id?: string | null;
-            /** Spawn Depth */
-            spawn_depth?: number | null;
-            /** First Observed At */
-            first_observed_at?: string | null;
-            /** Started At */
-            started_at?: string | null;
-            /** Last Activity At */
-            last_activity_at?: string | null;
-            /** Session Id */
-            session_id?: string | null;
-            /** User Messages */
-            user_messages?: number | null;
             /** Assistant Messages */
             assistant_messages?: number | null;
-            /** Tool Calls */
-            tool_calls?: number | null;
-            /** Registered At */
-            registered_at?: string | null;
-            /** Last Live Observed At */
-            last_live_observed_at?: string | null;
-            /** Internal */
-            internal?: boolean | null;
-            native_progress?: components["schemas"]["SessionDelegationProgress"] | null;
+            /** Description */
+            description?: string | null;
             /** Ended At */
             ended_at?: string | null;
+            /** First Observed At */
+            first_observed_at?: string | null;
+            /** Id */
+            id: string;
+            /** Internal */
+            internal?: boolean | null;
+            /** Is Fork */
+            is_fork?: boolean | null;
+            /** Kind */
+            kind: string;
+            /** Last Activity At */
+            last_activity_at?: string | null;
+            /** Last Live Observed At */
+            last_live_observed_at?: string | null;
+            /** Model */
+            model?: string | null;
+            native_progress?: components["schemas"]["SessionDelegationProgress"] | null;
+            /** Parent Agent Id */
+            parent_agent_id?: string | null;
+            /** Registered At */
+            registered_at?: string | null;
+            /** Session Id */
+            session_id?: string | null;
+            /** Spawn Depth */
+            spawn_depth?: number | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Status */
+            status: string;
+            /** Tool Calls */
+            tool_calls?: number | null;
+            /** User Messages */
+            user_messages?: number | null;
         };
         /** SessionDeletionResponse */
         SessionDeletionResponse: {
-            /** Session Id */
-            session_id: string;
             /** Already Deleted */
             already_deleted: boolean;
+            /** Archive Files Removed */
+            archive_files_removed: number;
+            /** Archive Rows Deleted */
+            archive_rows_deleted: number;
             /**
              * Complete
              * @description True only when nothing was left behind. When false, `partial` names every store that still holds data.
              */
             complete: boolean;
+            /** Live Rows Removed */
+            live_rows_removed: number;
+            /** Manifest Rows Retired */
+            manifest_rows_retired: number;
+            /** Media Objects Deleted */
+            media_objects_deleted: number;
+            /** Media Objects Retained Shared */
+            media_objects_retained_shared: number;
+            /** Object Bytes Deleted */
+            object_bytes_deleted: number;
             /**
              * Partial
              * @description Human-readable statements of what was NOT deleted. Empty only when `complete` is true.
@@ -7609,36 +7571,24 @@ export interface components {
             raw_objects_deleted: number;
             /** Render Objects Deleted */
             render_objects_deleted: number;
-            /** Media Objects Deleted */
-            media_objects_deleted: number;
-            /** Media Objects Retained Shared */
-            media_objects_retained_shared: number;
-            /** Object Bytes Deleted */
-            object_bytes_deleted: number;
-            /** Manifest Rows Retired */
-            manifest_rows_retired: number;
-            /** Live Rows Removed */
-            live_rows_removed: number;
             /** Search Index Removed */
             search_index_removed: boolean;
-            /** Archive Rows Deleted */
-            archive_rows_deleted: number;
-            /** Archive Files Removed */
-            archive_files_removed: number;
+            /** Session Id */
+            session_id: string;
             /** Tiers */
             tiers: components["schemas"]["TierStatusResponse"][];
         };
         /** SessionDispositionFacts */
         SessionDispositionFacts: {
+            /** Close Reason */
+            close_reason?: string | null;
+            /** Closed At */
+            closed_at?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "open" | "closed";
-            /** Closed At */
-            closed_at?: string | null;
-            /** Close Reason */
-            close_reason?: string | null;
         };
         /**
          * SessionEventBodiesResponse
@@ -7658,22 +7608,22 @@ export interface components {
          * @description One event's full tool body, for a row a lite transcript page sent as a preview.
          */
         SessionEventBody: {
-            /**
-             * Id
-             * @description Event id
-             */
-            id: string;
+            /** Content Text */
+            content_text?: string | null;
             /**
              * Cursor
              * @description The event's transcript cursor, as requested
              */
             cursor: string;
-            /** Content Text */
-            content_text?: string | null;
-            /** Tool Name */
-            tool_name?: string | null;
+            /**
+             * Id
+             * @description Event id
+             */
+            id: string;
             /** Tool Input Json */
             tool_input_json?: unknown;
+            /** Tool Name */
+            tool_name?: string | null;
             /** Tool Output Text */
             tool_output_text?: string | null;
             /** Tool Presentation */
@@ -7689,11 +7639,15 @@ export interface components {
         SessionExecutionHome: "unmanaged_local" | "managed_local" | "cloud_takeover";
         /**
          * SessionGoalResponse
-         * @description The goal the provider is working toward (Codex, OMP or Antigravity `/goal`), as it last recorded it.
-         *
-         *     Absent once the provider records the goal complete, cancelled or cleared.
+         * @description The goal the provider is working toward (OMP `/goal` mode), as it last recorded it.
          */
         SessionGoalResponse: {
+            /**
+             * At
+             * Format: date-time
+             * @description When the provider last recorded the goal
+             */
+            at: string;
             /**
              * Objective
              * @description The goal as the user set it
@@ -7705,45 +7659,39 @@ export interface components {
              */
             status: string;
             /**
-             * At
-             * Format: date-time
-             * @description When the provider last recorded the goal
+             * Time Used Seconds
+             * @description Seconds the provider has spent on the goal so far
              */
-            at: string;
-            /**
-             * Tokens Used
-             * @description Tokens the provider has spent on the goal so far
-             */
-            tokens_used?: number | null;
+            time_used_seconds?: number | null;
             /**
              * Token Budget
              * @description Token budget the user set for the goal, when one was set
              */
             token_budget?: number | null;
             /**
-             * Time Used Seconds
-             * @description Seconds the provider has spent on the goal so far
+             * Tokens Used
+             * @description Tokens the provider has spent on the goal so far
              */
-            time_used_seconds?: number | null;
+            tokens_used?: number | null;
         };
         /** SessionHostFacts */
         SessionHostFacts: {
+            /** Observed At */
+            observed_at?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "online" | "stale" | "offline" | "unknown";
-            /** Observed At */
-            observed_at?: string | null;
         };
         /** SessionInputAttachmentSummary */
         SessionInputAttachmentSummary: {
+            /** Byte Size */
+            byte_size: number;
             /** Filename */
             filename: string;
             /** Mime Type */
             mime_type: string;
-            /** Byte Size */
-            byte_size: number;
             /**
              * Url
              * @description Owner-authenticated URL of the image; it expires 24 h after the send (then 404)
@@ -7764,10 +7712,31 @@ export interface components {
              */
             client_request_id?: string | null;
             /**
+             * Created At
+             * @description When the send was accepted
+             */
+            created_at?: string | null;
+            /**
+             * Event At
+             * @description When that event happened (provider clock), once ingest has seen it; compare with the loaded page
+             */
+            event_at?: string | null;
+            /**
+             * Event Id
+             * @description Durable transcript event this send became, once linked
+             */
+            event_id?: string | null;
+            /**
              * Intent
              * @description auto|steer|follow_up
              */
             intent: string;
+            /**
+             * Origin
+             * @description Turn origin: user|wake
+             * @default user
+             */
+            origin: string;
             /**
              * Status
              * @description queued|delivering|delivered|cancelled|failed
@@ -7779,27 +7748,6 @@ export interface components {
              */
             text?: string | null;
             /**
-             * Origin
-             * @description Turn origin: user|wake
-             * @default user
-             */
-            origin: string;
-            /**
-             * Created At
-             * @description When the send was accepted
-             */
-            created_at?: string | null;
-            /**
-             * Event Id
-             * @description Durable transcript event this send became, once linked
-             */
-            event_id?: string | null;
-            /**
-             * Event At
-             * @description When that event happened (provider clock), once ingest has seen it; compare with the loaded page
-             */
-            event_at?: string | null;
-            /**
              * Turn State
              * @description State of the Console turn this send started, if any: queued|starting|active|draining|completed|failed|cancelled
              */
@@ -7810,8 +7758,19 @@ export interface components {
          * @description User input targeted at a managed session.
          */
         SessionInputRequest: {
-            /** Text */
-            text: string;
+            /**
+             * Async Accept
+             * @description Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.
+             * @default false
+             */
+            async_accept: boolean;
+            /**
+             * Client Request Id
+             * @description Caller-owned idempotency key. If delivery is unknown, retry the exact payload with this same identity.
+             */
+            client_request_id: string;
+            /** Effort */
+            effort?: string | null;
             /**
              * Intent
              * @description auto | steer | follow_up
@@ -7819,38 +7778,23 @@ export interface components {
              * @enum {string}
              */
             intent: "auto" | "follow_up" | "steer";
-            /**
-             * Client Request Id
-             * @description Caller-owned idempotency key. If delivery is unknown, retry the exact payload with this same identity.
-             */
-            client_request_id: string;
+            /** Model */
+            model?: string | null;
             /**
              * Report Id
              * @description Optional immutable bug report to stage before a Console turn
              */
             report_id?: string | null;
-            /** Model */
-            model?: string | null;
-            /** Effort */
-            effort?: string | null;
-            /**
-             * Async Accept
-             * @description Opt-in fast return for Console turns: return outcome=queued as soon as the durable turn row is committed and dispatch over the control channel asynchronously.
-             * @default false
-             */
-            async_accept: boolean;
+            /** Text */
+            text: string;
         };
         /**
          * SessionInputResponse
          * @description Shape returned from POST /api/sessions/{id}/input.
          */
         SessionInputResponse: {
-            /**
-             * Outcome
-             * @description sent | queued | unknown
-             * @enum {string}
-             */
-            outcome: "sent" | "queued" | "unknown";
+            /** Client Request Id */
+            client_request_id?: string | null;
             /**
              * Disposition
              * @description Operation ownership, separate from delivery outcome and Console turn state.
@@ -7860,74 +7804,76 @@ export interface components {
             disposition: "accepted" | "rejected" | "unknown";
             /** Input Id */
             input_id?: number | null;
-            /** Live Input Id */
-            live_input_id?: string | null;
-            /** Client Request Id */
-            client_request_id?: string | null;
-            turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
             /**
              * Intent
              * @enum {string}
              */
             intent: "auto" | "follow_up" | "steer";
+            /** Live Input Id */
+            live_input_id?: string | null;
+            /**
+             * Outcome
+             * @description sent | queued | unknown
+             * @enum {string}
+             */
+            outcome: "sent" | "queued" | "unknown";
             /** Queued */
             queued?: components["schemas"]["QueuedInputSummary"][];
-            /** @description Set when the send was a slash command delivered before the response returned: what the provider answered */
-            command?: components["schemas"]["InputCommandResponse"] | null;
+            turn?: components["schemas"]["ConsoleTurnReceiptResponse"] | null;
         };
         /** SessionInterruptResponse */
         SessionInterruptResponse: {
-            /** Interrupt Dispatched */
-            interrupt_dispatched: boolean;
+            /** Cleanup */
+            cleanup?: ("complete" | "survivors" | "unverified") | null;
+            /** Close Note */
+            close_note?: string | null;
             /**
              * Confirmed Stopped
              * @default false
              */
             confirmed_stopped: boolean;
-            /** Session Id */
-            session_id: string;
-            /** Exit Code */
-            exit_code?: number | null;
             /** Error */
             error?: string | null;
+            /** Exit Code */
+            exit_code?: number | null;
+            /** Interrupt Dispatched */
+            interrupt_dispatched: boolean;
             /**
              * Released Lock
              * @default false
              */
             released_lock: boolean;
-            /** Cleanup */
-            cleanup?: ("complete" | "survivors" | "unverified") | null;
-            /** Close Note */
-            close_note?: string | null;
+            /** Session Id */
+            session_id: string;
         };
         /** SessionLaunchFacts */
         SessionLaunchFacts: {
+            /** Error Code */
+            error_code?: string | null;
+            /** Error Message */
+            error_message?: string | null;
             /**
              * State
              * @enum {string}
              */
             state: "pending" | "dispatched" | "failed" | "adopted" | "abandoned";
-            /** Error Code */
-            error_code?: string | null;
-            /** Error Message */
-            error_message?: string | null;
         };
         /**
          * SessionLockInfo
          * @description Information about a session lock.
          */
         SessionLockInfo: {
-            /** Locked */
-            locked: boolean;
-            /** Holder */
-            holder?: string | null;
-            /** Time Remaining Seconds */
-            time_remaining_seconds?: number | null;
             /**
              * Fork Available
              * @default false
              */
             fork_available: boolean;
+            /** Holder */
+            holder?: string | null;
+            /** Locked */
+            locked: boolean;
+            /** Time Remaining Seconds */
+            time_remaining_seconds?: number | null;
         };
         /**
          * SessionMessageRequest
@@ -7945,10 +7891,15 @@ export interface components {
          * @description Small bootstrap payload for mobile session reads.
          */
         SessionMobileTailResponse: {
-            /** @description Focused session metadata */
-            session: components["schemas"]["SessionResponse"];
+            /**
+             * Page Anchor
+             * @description The anchor this page was read with: tail, or start for a delta after the request cursor
+             */
+            page_anchor?: string | null;
             /** @description Tail page of the stitched lineage projection */
             projection: components["schemas"]["SessionProjectionResponse"];
+            /** @description Focused session metadata */
+            session: components["schemas"]["SessionResponse"];
             /**
              * Snapshot Event Id
              * @description Durable event id anchoring older-page fetches: legacy integer or storage-v2 string
@@ -7956,24 +7907,19 @@ export interface components {
             snapshot_event_id?: number | string | null;
             /** @description Durable viewport freshness revision */
             workspace_revision: components["schemas"]["SessionWorkspaceRevisionResponse"];
-            /**
-             * Page Anchor
-             * @description The anchor this page was read with: tail, or start for a delta after the request cursor
-             */
-            page_anchor?: string | null;
         };
         /** SessionPauseQuestionOptionResponse */
         SessionPauseQuestionOptionResponse: {
-            /**
-             * Label
-             * @description User-facing option label
-             */
-            label: string;
             /**
              * Description
              * @description Optional explanatory text for the option
              */
             description?: string | null;
+            /**
+             * Label
+             * @description User-facing option label
+             */
+            label: string;
             /**
              * Value
              * @description Provider-native option value when distinct from label
@@ -7983,20 +7929,15 @@ export interface components {
         /** SessionPauseQuestionResponse */
         SessionPauseQuestionResponse: {
             /**
-             * Id
-             * @description Stable question identifier
-             */
-            id: string;
-            /**
              * Header
              * @description Short question header
              */
             header?: string | null;
             /**
-             * Question
-             * @description Question text
+             * Id
+             * @description Stable question identifier
              */
-            question: string;
+            id: string;
             /**
              * Multi Select
              * @description True when multiple options may be selected
@@ -8008,24 +7949,29 @@ export interface components {
              * @description Provider-native answer options
              */
             options?: components["schemas"]["SessionPauseQuestionOptionResponse"][];
+            /**
+             * Question
+             * @description Question text
+             */
+            question: string;
         };
         /** SessionPauseRequestProjectionResponse */
         SessionPauseRequestProjectionResponse: {
+            /**
+             * Can Respond
+             * @description True when Longhouse can answer through a provider-native path
+             */
+            can_respond: boolean;
+            /**
+             * Expires At
+             * @description Optional provider/request expiry
+             */
+            expires_at?: string | null;
             /**
              * Id
              * @description Pause request UUID
              */
             id: string;
-            /**
-             * Session Id
-             * @description Session UUID
-             */
-            session_id: string;
-            /**
-             * Runtime Key
-             * @description Runtime key that emitted this request
-             */
-            runtime_key: string;
             /**
              * Kind
              * @description Pause request kind
@@ -8033,64 +7979,69 @@ export interface components {
              */
             kind: "structured_question" | "permission_prompt" | "plan_approval";
             /**
-             * Status
-             * @description Pause lifecycle status
-             * @enum {string}
+             * Last Seen At
+             * @description When Longhouse last observed the request
              */
-            status: "pending" | "resolved" | "rejected" | "failed" | "expired";
-            /**
-             * Provider
-             * @description Provider that emitted the request
-             */
-            provider: string;
-            /**
-             * Can Respond
-             * @description True when Longhouse can answer through a provider-native path
-             */
-            can_respond: boolean;
-            /**
-             * Title
-             * @description Short title for the request
-             */
-            title?: string | null;
-            /**
-             * Summary
-             * @description Short user-facing detail for the request
-             */
-            summary?: string | null;
-            /**
-             * Tool Name
-             * @description Provider tool/dialog name when known
-             */
-            tool_name?: string | null;
-            /**
-             * Questions
-             * @description Structured questions to render
-             */
-            questions?: components["schemas"]["SessionPauseQuestionResponse"][];
+            last_seen_at?: string | null;
             /**
              * Occurred At
              * @description When the provider emitted the request
              */
             occurred_at?: string | null;
             /**
-             * Last Seen At
-             * @description When Longhouse last observed the request
+             * Provider
+             * @description Provider that emitted the request
              */
-            last_seen_at?: string | null;
+            provider: string;
+            /**
+             * Questions
+             * @description Structured questions to render
+             */
+            questions?: components["schemas"]["SessionPauseQuestionResponse"][];
             /**
              * Resolved At
              * @description When the request resolved
              */
             resolved_at?: string | null;
             /**
-             * Expires At
-             * @description Optional provider/request expiry
+             * Runtime Key
+             * @description Runtime key that emitted this request
              */
-            expires_at?: string | null;
+            runtime_key: string;
+            /**
+             * Session Id
+             * @description Session UUID
+             */
+            session_id: string;
+            /**
+             * Status
+             * @description Pause lifecycle status
+             * @enum {string}
+             */
+            status: "pending" | "resolved" | "rejected" | "failed" | "expired";
+            /**
+             * Summary
+             * @description Short user-facing detail for the request
+             */
+            summary?: string | null;
+            /**
+             * Title
+             * @description Short title for the request
+             */
+            title?: string | null;
+            /**
+             * Tool Name
+             * @description Provider tool/dialog name when known
+             */
+            tool_name?: string | null;
         };
         /** SessionPendingInteractionFacts */
         SessionPendingInteractionFacts: {
+            /**
+             * Can Respond
+             * @default false
+             */
+            can_respond: boolean;
             /** Id */
             id: string;
             /**
@@ -8100,34 +8051,29 @@ export interface components {
             kind: "question" | "permission" | "approval";
             /** Opened At */
             opened_at?: string | null;
-            /** Resolved At */
-            resolved_at?: string | null;
             /** Provider Request Id */
             provider_request_id?: string | null;
-            /**
-             * Can Respond
-             * @default false
-             */
-            can_respond: boolean;
+            /** Resolved At */
+            resolved_at?: string | null;
         };
         /** SessionPreferencesResponse */
         SessionPreferencesResponse: {
-            /** Session Id */
-            session_id: string;
             /** Done At */
             done_at?: string | null;
-            /** Last Read At */
-            last_read_at?: string | null;
             /**
              * Hidden
              * @default false
              */
             hidden: boolean;
+            /** Last Read At */
+            last_read_at?: string | null;
             /**
              * Notification Muted
              * @default false
              */
             notification_muted: boolean;
+            /** Session Id */
+            session_id: string;
         };
         /** SessionPreferencesUpdateRequest */
         SessionPreferencesUpdateRequest: {
@@ -8142,11 +8088,6 @@ export interface components {
              */
             done_through?: string | null;
             /**
-             * Read Through
-             * @description Result timestamp the client observed; max-writes last_read_at.
-             */
-            read_through?: string | null;
-            /**
              * Hidden
              * @description Hide or restore the session in default timeline and search.
              */
@@ -8156,12 +8097,17 @@ export interface components {
              * @description When true, suppress Tier 1/2 pushes for this session.
              */
             notification_muted?: boolean | null;
+            /**
+             * Read Through
+             * @description Result timestamp the client observed; max-writes last_read_at.
+             */
+            read_through?: string | null;
         };
         /** SessionPresentation */
         SessionPresentation: {
+            access?: components["schemas"]["SessionPresentationLabel"] | null;
             primary?: components["schemas"]["SessionPresentationLabel"] | null;
             signal?: components["schemas"]["SessionPresentationSignal"];
-            access?: components["schemas"]["SessionPresentationLabel"] | null;
             transcript?: components["schemas"]["SessionPresentationLabel"] | null;
         };
         /** SessionPresentationLabel */
@@ -8170,12 +8116,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
-            /** Tone */
-            tone: string;
-            /** Observed At */
-            observed_at?: string | null;
             /** Main Label */
             main_label?: string | null;
+            /** Observed At */
+            observed_at?: string | null;
+            /** Tone */
+            tone: string;
         };
         /**
          * SessionPresentationSignal
@@ -8201,15 +8147,15 @@ export interface components {
          */
         SessionPreviewMessage: {
             /**
-             * Role
-             * @description Message role
-             */
-            role: string;
-            /**
              * Content
              * @description Message content
              */
             content: string;
+            /**
+             * Role
+             * @description Message role
+             */
+            role: string;
             /**
              * Timestamp
              * Format: date-time
@@ -8243,11 +8189,45 @@ export interface components {
          * @description One stitched item in a selected session's projected lineage path.
          */
         SessionProjectionItemResponse: {
+            /** @description Present when kind=action */
+            action?: components["schemas"]["TranscriptActionResponse"] | null;
+            /**
+             * Branched From Event Id
+             * @description Event id where the child continuation branched
+             */
+            branched_from_event_id?: number | null;
+            /**
+             * Continuation Kind
+             * @description Kernel branch kind for seam items
+             */
+            continuation_kind?: string | null;
+            /**
+             * Continued From Session Id
+             * @description Parent continuation session UUID for seams
+             */
+            continued_from_session_id?: string | null;
+            /** @description Present when kind=event */
+            event?: components["schemas"]["EventResponse"] | null;
             /**
              * Kind
              * @description Projection item kind: event|seam|action
              */
             kind: string;
+            /**
+             * Origin Label
+             * @description Origin label for seam items
+             */
+            origin_label?: string | null;
+            /**
+             * Parent Continuation Kind
+             * @description Kernel branch kind for the parent segment
+             */
+            parent_continuation_kind?: string | null;
+            /**
+             * Parent Origin Label
+             * @description Origin label for the parent segment
+             */
+            parent_origin_label?: string | null;
             /**
              * Session Id
              * @description Concrete session UUID for this item
@@ -8259,70 +8239,12 @@ export interface components {
              * @description Timestamp used for item ordering and display
              */
             timestamp: string;
-            /** @description Present when kind=event */
-            event?: components["schemas"]["EventResponse"] | null;
-            /** @description Present when kind=action */
-            action?: components["schemas"]["TranscriptActionResponse"] | null;
-            /**
-             * Continued From Session Id
-             * @description Parent continuation session UUID for seams
-             */
-            continued_from_session_id?: string | null;
-            /**
-             * Continuation Kind
-             * @description Kernel branch kind for seam items
-             */
-            continuation_kind?: string | null;
-            /**
-             * Origin Label
-             * @description Origin label for seam items
-             */
-            origin_label?: string | null;
-            /**
-             * Parent Origin Label
-             * @description Origin label for the parent segment
-             */
-            parent_origin_label?: string | null;
-            /**
-             * Parent Continuation Kind
-             * @description Kernel branch kind for the parent segment
-             */
-            parent_continuation_kind?: string | null;
-            /**
-             * Branched From Event Id
-             * @description Event id where the child continuation branched
-             */
-            branched_from_event_id?: number | null;
         };
         /**
          * SessionProjectionResponse
          * @description Response for a stitched lineage-path projection.
          */
         SessionProjectionResponse: {
-            /** Root Session Id */
-            root_session_id: string;
-            /** Focus Session Id */
-            focus_session_id: string;
-            /** Head Session Id */
-            head_session_id: string;
-            /** Path Session Ids */
-            path_session_ids: string[];
-            /** Items */
-            items: components["schemas"]["SessionProjectionItemResponse"][];
-            /** Total */
-            total: number;
-            /**
-             * Page Offset
-             * @description Offset of the first item in this page within the full projection
-             * @default 0
-             */
-            page_offset: number;
-            /**
-             * Branch Mode
-             * @description Branch projection mode: head|all
-             * @default head
-             */
-            branch_mode: string;
             /**
              * Abandoned Events
              * @description Events excluded from head projection due to rewind branches
@@ -8330,21 +8252,45 @@ export interface components {
              */
             abandoned_events: number;
             /**
+             * Branch Mode
+             * @description Branch projection mode: head|all
+             * @default head
+             */
+            branch_mode: string;
+            /** Focus Session Id */
+            focus_session_id: string;
+            /**
              * Generation Id
              * @description Storage-v2 render generation for cursor validation
              */
             generation_id?: string | null;
-            /**
-             * Next Cursor
-             * @description Exclusive cursor for the next storage-v2 page
-             */
-            next_cursor?: string | null;
             /**
              * Has More
              * @description Whether another storage-v2 page is available
              * @default false
              */
             has_more: boolean;
+            /** Head Session Id */
+            head_session_id: string;
+            /** Items */
+            items: components["schemas"]["SessionProjectionItemResponse"][];
+            /**
+             * Next Cursor
+             * @description Exclusive cursor for the next storage-v2 page
+             */
+            next_cursor?: string | null;
+            /**
+             * Page Offset
+             * @description Offset of the first item in this page within the full projection
+             * @default 0
+             */
+            page_offset: number;
+            /** Path Session Ids */
+            path_session_ids: string[];
+            /** Root Session Id */
+            root_session_id: string;
+            /** Total */
+            total: number;
         };
         /**
          * SessionRateLimitResponse
@@ -8373,16 +8319,16 @@ export interface components {
          */
         SessionRecapResponse: {
             /**
-             * Text
-             * @description Recap text as the provider wrote it, terminal chrome removed
-             */
-            text: string;
-            /**
              * At
              * Format: date-time
              * @description When the provider wrote the recap
              */
             at: string;
+            /**
+             * Text
+             * @description Recap text as the provider wrote it, terminal chrome removed
+             */
+            text: string;
         };
         /**
          * SessionResponse
@@ -8390,126 +8336,199 @@ export interface components {
          */
         SessionResponse: {
             /**
-             * Id
-             * @description Session UUID
+             * Active Tool
+             * @description Active tool label for runtime display
              */
-            id: string;
+            active_tool?: string | null;
             /**
-             * Origin Kind
-             * @description Canonical session origin: console or imported provider transcript.
+             * Anchor Title
+             * @description Frozen, write-once headline; stable across the session's life
              */
-            origin_kind?: string | null;
-            /**
-             * Provider
-             * @description AI provider
-             */
-            provider: string;
-            /**
-             * Provider Session Id
-             * @description Provider-native session id when bound (e.g. the Claude transcript UUID from `claude --resume`). Null for Shadow sessions whose Longhouse id is the native id.
-             */
-            provider_session_id?: string | null;
-            /**
-             * Project
-             * @description Project name
-             */
-            project?: string | null;
-            /**
-             * Device Id
-             * @description Device ID
-             */
-            device_id?: string | null;
-            /**
-             * Environment
-             * @description Environment (production, development, test, e2e, automation)
-             */
-            environment?: string | null;
-            /**
-             * Cwd
-             * @description Working directory
-             */
-            cwd?: string | null;
-            /**
-             * Git Repo
-             * @description Git remote URL
-             */
-            git_repo?: string | null;
-            /**
-             * Git Branch
-             * @description Git branch
-             */
-            git_branch?: string | null;
-            /**
-             * Started At
-             * Format: date-time
-             * @description Session start time
-             */
-            started_at: string;
-            /**
-             * Ended At
-             * @description Session end time
-             */
-            ended_at?: string | null;
-            /**
-             * User Messages
-             * @description User message count
-             */
-            user_messages: number;
+            anchor_title?: string | null;
             /**
              * Assistant Messages
              * @description Assistant message count
              */
             assistant_messages: number;
             /**
-             * Tool Calls
-             * @description Tool call count
+             * Branched From Event Id
+             * @description Event id where this continuation branched
              */
-            tool_calls: number;
+            branched_from_event_id?: number | null;
+            /** @description Canonical session capability flags */
+            capabilities: components["schemas"]["SessionCapabilitiesResponse"];
+            /** @description Current agent-maintained task checklist (steps/todos/plan) projected from transcript facts. */
+            checklist?: components["schemas"]["SessionChecklistResponse"] | null;
+            /**
+             * Confidence
+             * @description Runtime confidence: live|stale
+             */
+            confidence?: string | null;
+            /**
+             * Continuation Kind
+             * @description Kernel branch kind for non-root threads; null for root threads
+             */
+            continuation_kind?: string | null;
+            /**
+             * Continued From Session Id
+             * @description Parent continuation session UUID
+             */
+            continued_from_session_id?: string | null;
+            /** @description Host-control and managed-launch debugging detail */
+            control?: components["schemas"]["SessionControlResponse"] | null;
+            /**
+             * Cwd
+             * @description Working directory
+             */
+            cwd?: string | null;
+            /**
+             * Device Id
+             * @description Device ID
+             */
+            device_id?: string | null;
+            /**
+             * Display Phase
+             * @description User-facing runtime phase label
+             */
+            display_phase?: string | null;
+            /**
+             * Ended At
+             * @description Session end time
+             */
+            ended_at?: string | null;
+            /**
+             * Environment
+             * @description Environment (production, development, test, e2e, automation)
+             */
+            environment?: string | null;
+            /**
+             * Execution Lifetime
+             * @description Remote launch execution lifetime: one_shot|live_control; null when there is no launch attempt
+             */
+            execution_lifetime?: ("one_shot" | "live_control") | null;
+            /**
+             * First User Message
+             * @description First user message (truncated)
+             */
+            first_user_message?: string | null;
+            /**
+             * Git Branch
+             * @description Git branch
+             */
+            git_branch?: string | null;
+            /**
+             * Git Repo
+             * @description Git remote URL
+             */
+            git_repo?: string | null;
+            /** @description The goal the provider is working toward in goal mode, absent when no goal is running. */
+            goal?: components["schemas"]["SessionGoalResponse"] | null;
+            /**
+             * Hidden From Default Timeline
+             * @description True when canonical launch provenance excludes the session from the default timeline.
+             * @default false
+             */
+            hidden_from_default_timeline: boolean;
+            /**
+             * Home Label
+             * @description User-facing home label, e.g. On this Mac|Hosted|Moved to cloud
+             */
+            home_label?: string | null;
+            /**
+             * Id
+             * @description Session UUID
+             */
+            id: string;
+            /**
+             * Input Receipts
+             * @description Recent sends Longhouse accepted for this session, with the durable event each became once linked.
+             */
+            input_receipts?: components["schemas"]["SessionInputReceiptResponse"][];
+            /**
+             * Is Sidechain
+             * @description True when session is a Task sub-agent (not human-initiated)
+             * @default false
+             */
+            is_sidechain: boolean;
+            /**
+             * Is Writable Head
+             * @description True when this session is the current writable head
+             * @default false
+             */
+            is_writable_head: boolean;
             /**
              * Last Activity At
              * @description Most recent transcript activity timestamp
              */
             last_activity_at?: string | null;
             /**
-             * Timeline Anchor At
-             * @description Recency anchor used for timeline ordering
+             * Last Live At
+             * @description Most recent live-signal timestamp
              */
-            timeline_anchor_at?: string | null;
-            /**
-             * Runtime Phase
-             * @description Canonical runtime phase
-             */
-            runtime_phase?: string | null;
-            /**
-             * Phase Started At
-             * @description When the current runtime phase began
-             */
-            phase_started_at?: string | null;
+            last_live_at?: string | null;
             /**
              * Last Progress At
              * @description Most recent progress signal timestamp
              */
             last_progress_at?: string | null;
+            /** @description The most recent turn the provider reported as finished, from its own transcript accounting. */
+            last_turn?: components["schemas"]["LastTurnResponse"] | null;
             /**
-             * Runtime Source
-             * @description Materialized runtime source: semantic|progress|fallback
+             * Launch Actor
+             * @description Canonical actor that launched the session
              */
-            runtime_source?: string | null;
+            launch_actor?: string | null;
             /**
-             * Terminal State
-             * @description Terminal runtime state when known
+             * Launch Surface
+             * @description Canonical surface that launched the session
              */
-            terminal_state?: string | null;
+            launch_surface?: string | null;
             /**
-             * Runtime Version
-             * @description Monotonic runtime version for patch ordering
+             * Match Event Id
+             * @description Matching event id for search queries
              */
-            runtime_version?: number | null;
+            match_event_id?: number | string | null;
             /**
-             * Status
-             * @description Derived runtime status (working, active, idle, completed)
+             * Match Role
+             * @description Role for matching event
              */
-            status?: string | null;
+            match_role?: string | null;
+            /**
+             * Match Score
+             * @description Semantic similarity score (0-1) when result is from vector search
+             */
+            match_score?: number | null;
+            /**
+             * Match Snippet
+             * @description Snippet of matching content
+             */
+            match_snippet?: string | null;
+            /**
+             * Origin Kind
+             * @description Canonical session origin: console or imported provider transcript.
+             */
+            origin_kind?: string | null;
+            /**
+             * Origin Label
+             * @description User-facing execution origin label
+             */
+            origin_label?: string | null;
+            /**
+             * Pending Background Agent Count
+             * @description Number of pending or waiting background agents reported for this session.
+             * @default 0
+             */
+            pending_background_agent_count: number;
+            /**
+             * Permission Mode
+             * @description Current provider permission mode reported by hooks or transcript.
+             */
+            permission_mode?: string | null;
+            /**
+             * Phase Started At
+             * @description When the current runtime phase began
+             */
+            phase_started_at?: string | null;
             /**
              * Presence State
              * @description Fresh presence signal when available
@@ -8526,220 +8545,145 @@ export interface components {
              */
             presence_updated_at?: string | null;
             /**
-             * Last Live At
-             * @description Most recent live-signal timestamp
+             * Project
+             * @description Project name
              */
-            last_live_at?: string | null;
+            project?: string | null;
             /**
-             * Display Phase
-             * @description User-facing runtime phase label
+             * Provider
+             * @description AI provider
              */
-            display_phase?: string | null;
+            provider: string;
             /**
-             * Active Tool
-             * @description Active tool label for runtime display
+             * Provider Session Id
+             * @description Provider-native session id when bound (e.g. the Claude transcript UUID from `claude --resume`). Null for Shadow sessions whose Longhouse id is the native id.
              */
-            active_tool?: string | null;
-            /**
-             * Confidence
-             * @description Runtime confidence: live|stale
-             */
-            confidence?: string | null;
-            /**
-             * Summary
-             * @description Session summary
-             */
-            summary?: string | null;
-            /**
-             * Summary Title
-             * @description Short session title (drifts as transcript grows)
-             */
-            summary_title?: string | null;
-            /**
-             * Anchor Title
-             * @description Frozen, write-once headline; stable across the session's life
-             */
-            anchor_title?: string | null;
-            /**
-             * Timeline Title
-             * @description Resolved headline a client should render: trusted frozen anchor_title, else sanitized first message, else an explicit empty-session/structured fallback. Always non-empty. Clients render this verbatim — no client-side fallback ladder.
-             */
-            timeline_title?: string | null;
-            /**
-             * Title State
-             * @description AI-title lifecycle: awaiting_input|pending|degraded|ready.
-             */
-            title_state?: string | null;
-            /**
-             * Title Source
-             * @description Title provenance: ai|prompt|project. Non-ai sources are fallback context.
-             */
-            title_source?: string | null;
-            /**
-             * Hidden From Default Timeline
-             * @description True when canonical launch provenance excludes the session from the default timeline.
-             * @default false
-             */
-            hidden_from_default_timeline: boolean;
-            /**
-             * Launch Actor
-             * @description Canonical actor that launched the session
-             */
-            launch_actor?: string | null;
-            /**
-             * Launch Surface
-             * @description Canonical surface that launched the session
-             */
-            launch_surface?: string | null;
-            /**
-             * Summary Status
-             * @description Honest summarization state: ready (summary present), pending (task queued/running), failed (terminal — won't auto-retry), unavailable (no task / too little content). Tiebreaker: ready > pending > failed > unavailable.
-             */
-            summary_status?: string | null;
-            /**
-             * First User Message
-             * @description First user message (truncated)
-             */
-            first_user_message?: string | null;
-            /**
-             * Match Event Id
-             * @description Matching event id for search queries
-             */
-            match_event_id?: number | string | null;
-            /**
-             * Match Snippet
-             * @description Snippet of matching content
-             */
-            match_snippet?: string | null;
-            /**
-             * Match Role
-             * @description Role for matching event
-             */
-            match_role?: string | null;
-            /**
-             * Match Score
-             * @description Semantic similarity score (0-1) when result is from vector search
-             */
-            match_score?: number | null;
-            /**
-             * Thread Root Session Id
-             * @description Logical thread root session UUID
-             */
-            thread_root_session_id: string;
-            /**
-             * Thread Head Session Id
-             * @description Current writable head session UUID
-             */
-            thread_head_session_id: string;
-            /**
-             * Thread Continuation Count
-             * @description Number of concrete continuations in this logical thread
-             */
-            thread_continuation_count: number;
-            /**
-             * Continued From Session Id
-             * @description Parent continuation session UUID
-             */
-            continued_from_session_id?: string | null;
-            /**
-             * Continuation Kind
-             * @description Kernel branch kind for non-root threads; null for root threads
-             */
-            continuation_kind?: string | null;
-            /**
-             * Origin Label
-             * @description User-facing execution origin label
-             */
-            origin_label?: string | null;
+            provider_session_id?: string | null;
             /**
              * Provider Sign In Notice
              * @description Warning to show above the composer when the session's machine reports its provider signed out. Advice from the machine's last readiness report; sending stays allowed.
              */
             provider_sign_in_notice?: string | null;
             /**
-             * Home Label
-             * @description User-facing home label, e.g. On this Mac|Hosted|Moved to cloud
+             * Provider Title
+             * @description Latest provider-emitted auto title.
              */
-            home_label?: string | null;
-            /**
-             * Branched From Event Id
-             * @description Event id where this continuation branched
-             */
-            branched_from_event_id?: number | null;
-            /**
-             * Is Writable Head
-             * @description True when this session is the current writable head
-             * @default false
-             */
-            is_writable_head: boolean;
-            /**
-             * Is Sidechain
-             * @description True when session is a Task sub-agent (not human-initiated)
-             * @default false
-             */
-            is_sidechain: boolean;
-            /** @description Host-control and managed-launch debugging detail */
-            control?: components["schemas"]["SessionControlResponse"] | null;
-            /** @description Canonical session capability flags */
-            capabilities: components["schemas"]["SessionCapabilitiesResponse"];
-            /** @description Versioned orthogonal session facts and presentation */
-            session_state: components["schemas"]["SessionStateFacts"];
-            /** @description Server-derived display state for clients */
-            runtime_display: components["schemas"]["SessionRuntimeDisplayResponse"];
-            /** @description Latest renderable transcript preview sourced from the event ledger. */
-            transcript_preview?: components["schemas"]["SessionTranscriptPreviewResponse"] | null;
-            /**
-             * Input Receipts
-             * @description Recent sends Longhouse accepted for this session, with the durable event each became once linked.
-             */
-            input_receipts?: components["schemas"]["SessionInputReceiptResponse"][];
-            /** @description The most recent turn the provider reported as finished, from its own transcript accounting. */
-            last_turn?: components["schemas"]["LastTurnResponse"] | null;
+            provider_title?: string | null;
             /** @description The provider's latest away recap for this session, when it wrote one. */
             recap?: components["schemas"]["SessionRecapResponse"] | null;
-            /** @description The goal the provider is working toward in goal mode, absent when no goal is running. */
-            goal?: components["schemas"]["SessionGoalResponse"] | null;
-            /** @description Present when this session's host machine has broken or stalled transcript shipping, so output may lag behind live activity. */
-            sync_warning?: components["schemas"]["SessionSyncWarningResponse"] | null;
-            /** @description Current agent-maintained task checklist (steps/todos/plan) projected from transcript facts. */
-            checklist?: components["schemas"]["SessionChecklistResponse"] | null;
+            /** @description Server-derived display state for clients */
+            runtime_display: components["schemas"]["SessionRuntimeDisplayResponse"];
+            /**
+             * Runtime Phase
+             * @description Canonical runtime phase
+             */
+            runtime_phase?: string | null;
+            /**
+             * Runtime Source
+             * @description Materialized runtime source: semantic|progress|fallback
+             */
+            runtime_source?: string | null;
+            /**
+             * Runtime Version
+             * @description Monotonic runtime version for patch ordering
+             */
+            runtime_version?: number | null;
+            /**
+             * Selected Effort
+             * @description Reasoning effort Longhouse launches this Console session's provider with. Distinct from usage_latest.effort, which the provider recorded on its last reply.
+             */
+            selected_effort?: string | null;
             /**
              * Selected Model
              * @description Model selected for future Console turns from the session's provider configuration. Distinct from usage_latest.model, which is the model the provider observed on the last completed turn.
              */
             selected_model?: string | null;
             /**
-             * Selected Effort
-             * @description Reasoning effort Longhouse launches this Console session's provider with. Distinct from usage_latest.effort, which the provider recorded on its last reply.
-             */
-            selected_effort?: string | null;
-            /** @description Model, effort and context size from the provider's last model response. */
-            usage_latest?: components["schemas"]["UsageLatestResponse"] | null;
-            /**
-             * Permission Mode
-             * @description Current provider permission mode reported by hooks or transcript.
-             */
-            permission_mode?: string | null;
-            /**
-             * Provider Title
-             * @description Latest provider-emitted auto title.
-             */
-            provider_title?: string | null;
-            /** @description Active or last provider worktree metadata. */
-            worktree?: components["schemas"]["SessionWorktreeResponse"] | null;
-            /**
              * Session Crons
              * @description Scheduled crons currently active in this provider session.
              */
             session_crons?: components["schemas"]["SessionCronResponse"][];
+            /** @description Versioned orthogonal session facts and presentation */
+            session_state: components["schemas"]["SessionStateFacts"];
             /**
-             * Pending Background Agent Count
-             * @description Number of pending or waiting background agents reported for this session.
-             * @default 0
+             * Started At
+             * Format: date-time
+             * @description Session start time
              */
-            pending_background_agent_count: number;
+            started_at: string;
+            /**
+             * Status
+             * @description Derived runtime status (working, active, idle, completed)
+             */
+            status?: string | null;
+            /**
+             * Summary
+             * @description Session summary
+             */
+            summary?: string | null;
+            /**
+             * Summary Status
+             * @description Honest summarization state: ready (summary present), pending (task queued/running), failed (terminal — won't auto-retry), unavailable (no task / too little content). Tiebreaker: ready > pending > failed > unavailable.
+             */
+            summary_status?: string | null;
+            /**
+             * Summary Title
+             * @description Short session title (drifts as transcript grows)
+             */
+            summary_title?: string | null;
+            /** @description Present when this session's host machine has broken or stalled transcript shipping, so output may lag behind live activity. */
+            sync_warning?: components["schemas"]["SessionSyncWarningResponse"] | null;
+            /**
+             * Terminal State
+             * @description Terminal runtime state when known
+             */
+            terminal_state?: string | null;
+            /**
+             * Thread Continuation Count
+             * @description Number of concrete continuations in this logical thread
+             */
+            thread_continuation_count: number;
+            /**
+             * Thread Head Session Id
+             * @description Current writable head session UUID
+             */
+            thread_head_session_id: string;
+            /**
+             * Thread Root Session Id
+             * @description Logical thread root session UUID
+             */
+            thread_root_session_id: string;
+            /**
+             * Timeline Anchor At
+             * @description Recency anchor used for timeline ordering
+             */
+            timeline_anchor_at?: string | null;
             /** @description Server-derived timeline-card presentation */
             timeline_card: components["schemas"]["TimelineCardPresentationResponse"];
+            /**
+             * Timeline Title
+             * @description Resolved headline a client should render: trusted frozen anchor_title, else sanitized first message, else an explicit empty-session/structured fallback. Always non-empty. Clients render this verbatim — no client-side fallback ladder.
+             */
+            timeline_title?: string | null;
+            /**
+             * Title Source
+             * @description Title provenance: ai|prompt|project. Non-ai sources are fallback context.
+             */
+            title_source?: string | null;
+            /**
+             * Title State
+             * @description AI-title lifecycle: awaiting_input|pending|degraded|ready.
+             */
+            title_state?: string | null;
+            /**
+             * Tool Calls
+             * @description Tool call count
+             */
+            tool_calls: number;
+            /** @description Latest renderable transcript preview sourced from the event ledger. */
+            transcript_preview?: components["schemas"]["SessionTranscriptPreviewResponse"] | null;
+            /** @description Model, effort and context size from the provider's last model response. */
+            usage_latest?: components["schemas"]["UsageLatestResponse"] | null;
             /**
              * User Hidden From Timeline
              * @description User has hidden this session from default timeline and search views
@@ -8747,40 +8691,46 @@ export interface components {
              */
             user_hidden_from_timeline: boolean;
             /**
-             * Execution Lifetime
-             * @description Remote launch execution lifetime: one_shot|live_control; null when there is no launch attempt
+             * User Messages
+             * @description User message count
              */
-            execution_lifetime?: ("one_shot" | "live_control") | null;
+            user_messages: number;
+            /** @description Active or last provider worktree metadata. */
+            worktree?: components["schemas"]["SessionWorktreeResponse"] | null;
         };
         /** SessionResumeIntentResponse */
         SessionResumeIntentResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Provider */
-            provider: string;
-            /** Machine Id */
-            machine_id?: string | null;
-            /** Machine Label */
-            machine_label?: string | null;
-            /** Cwd */
-            cwd?: string | null;
-            /** Available */
-            available: boolean;
-            /** Reason */
-            reason?: string | null;
             /** Argv */
             argv?: string[];
+            /** Available */
+            available: boolean;
             /** Command */
             command?: string | null;
+            /** Cwd */
+            cwd?: string | null;
             /**
              * Handoff
              * @default terminal_command
              * @constant
              */
             handoff: "terminal_command";
+            /** Machine Id */
+            machine_id?: string | null;
+            /** Machine Label */
+            machine_label?: string | null;
+            /** Provider */
+            provider: string;
+            /** Reason */
+            reason?: string | null;
+            /** Session Id */
+            session_id: string;
         };
         /** SessionRunFacts */
         SessionRunFacts: {
+            /** End Reason */
+            end_reason?: string | null;
+            /** Ended At */
+            ended_at?: string | null;
             /** Id */
             id?: string | null;
             /**
@@ -8790,125 +8740,100 @@ export interface components {
             lifecycle: "starting" | "running" | "ended" | "unknown";
             /** Started At */
             started_at?: string | null;
-            /** Ended At */
-            ended_at?: string | null;
-            /** End Reason */
-            end_reason?: string | null;
         };
         /** SessionRuntimeDisplayResponse */
         SessionRuntimeDisplayResponse: {
-            /** @description Runtime truth tier */
-            truth_tier: components["schemas"]["TruthTier"];
-            /** @description Strongest source signal tier */
-            signal_tier: components["schemas"]["SignalTier"];
-            /** @description Canonical presence state, or null when unknown */
-            state: components["schemas"]["PresenceState"] | null;
-            /** @description Stable visual tone for clients */
-            tone: components["schemas"]["Tone"];
+            /** @description How recently we heard from this session */
+            activity_recency: components["schemas"]["ActivityRecency"];
             /**
-             * Headline
-             * @description Primary user-facing runtime label
+             * Compact Tool Label
+             * @description Normalized tool label for display, or null
              */
-            headline: string;
+            compact_tool_label: string | null;
+            /** @description Does Longhouse own a control path? */
+            control_path: components["schemas"]["ControlPath"];
             /**
              * Detail
              * @description Secondary user-facing runtime label, or null
              */
             detail: string | null;
             /**
-             * Phase Label
-             * @description Compact phase label for cards and strips
+             * Has Signal
+             * @description True when clients should render runtime state
              */
-            phase_label: string;
+            has_signal: boolean;
             /**
-             * Compact Tool Label
-             * @description Normalized tool label for display, or null
+             * Headline
+             * @description Primary user-facing runtime label
              */
-            compact_tool_label: string | null;
-            /**
-             * Is Live
-             * @description True when the session is actively executing
-             */
-            is_live: boolean;
+            headline: string;
+            /** @description Host/machine verifiability */
+            host_state: components["schemas"]["HostState"];
             /**
              * Is Executing
              * @description True when the agent is thinking or running a tool
              */
             is_executing: boolean;
             /**
-             * Needs Attention
-             * @description True when the user should respond or approve
-             */
-            needs_attention: boolean;
-            /**
              * Is Idle
              * @description True when the runtime is waiting for another turn
              */
             is_idle: boolean;
             /**
-             * Is Stalled
-             * @description True when a provider explicitly reports stalled state
+             * Is Live
+             * @description True when the session is actively executing
              */
-            is_stalled: boolean;
+            is_live: boolean;
             /**
              * Is Managed Local Truth
              * @description True when runtime truth is from a managed-local control path
              */
             is_managed_local_truth: boolean;
             /**
-             * Has Signal
-             * @description True when clients should render runtime state
+             * Is Stalled
+             * @description True when a provider explicitly reports stalled state
              */
-            has_signal: boolean;
-            /** @description Does Longhouse own a control path? */
-            control_path: components["schemas"]["ControlPath"];
-            /** @description How recently we heard from this session */
-            activity_recency: components["schemas"]["ActivityRecency"];
+            is_stalled: boolean;
             /** @description Session lifecycle. Closed only with ground truth. */
             lifecycle: components["schemas"]["Lifecycle"];
-            /** @description Host/machine verifiability */
-            host_state: components["schemas"]["HostState"];
-            /** @description Why the session is closed (when lifecycle=='closed'), else null */
-            terminal_reason: components["schemas"]["TerminalReason"] | null;
+            /**
+             * Needs Attention
+             * @description True when the user should respond or approve
+             */
+            needs_attention: boolean;
             /** @description Active structured provider question, when the runtime is waiting for an answer. */
             pause_request?: components["schemas"]["SessionPauseRequestProjectionResponse"] | null;
+            /**
+             * Phase Label
+             * @description Compact phase label for cards and strips
+             */
+            phase_label: string;
+            /** @description Strongest source signal tier */
+            signal_tier: components["schemas"]["SignalTier"];
+            /** @description Canonical presence state, or null when unknown */
+            state: components["schemas"]["PresenceState"] | null;
+            /** @description Why the session is closed (when lifecycle=='closed'), else null */
+            terminal_reason: components["schemas"]["TerminalReason"] | null;
+            /** @description Stable visual tone for clients */
+            tone: components["schemas"]["Tone"];
+            /** @description Runtime truth tier */
+            truth_tier: components["schemas"]["TruthTier"];
         };
         /** SessionStateContractHealthResponse */
         SessionStateContractHealthResponse: {
-            /** State Contract Version */
-            state_contract_version: number;
-            /** Presentation Policy Version */
-            presentation_policy_version: number;
+            /** Fingerprint */
+            fingerprint: string;
             /** Presentation Keys */
             presentation_keys: {
                 [key: string]: string[];
             };
-            /** Fingerprint */
-            fingerprint: string;
+            /** Presentation Policy Version */
+            presentation_policy_version: number;
+            /** State Contract Version */
+            state_contract_version: number;
         };
         /** SessionStateDiagnosticsResponse */
         SessionStateDiagnosticsResponse: {
-            /**
-             * Session Id
-             * Format: uuid
-             */
-            session_id: string;
-            /** Provider */
-            provider: string | null;
-            /** Catalog Commit Seq */
-            catalog_commit_seq: number;
-            /**
-             * Observed At
-             * Format: date-time
-             */
-            observed_at: string;
-            /** Head Count */
-            head_count: number;
-            /**
-             * Served Path
-             * @constant
-             */
-            served_path?: "canonical_session_detail";
             /**
              * Authorization Path
              * @constant
@@ -8916,103 +8841,119 @@ export interface components {
             authorization_path?: "provider_scoped_canonical_control";
             /** Canonical Authorization Providers */
             canonical_authorization_providers?: string[];
-            shadow: components["schemas"]["ShadowSessionStateProjection"];
+            /** Catalog Commit Seq */
+            catalog_commit_seq: number;
             explain: components["schemas"]["SessionStateExplainResponse"];
+            /** Head Count */
+            head_count: number;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Provider */
+            provider: string | null;
+            /**
+             * Served Path
+             * @constant
+             */
+            served_path?: "canonical_session_detail";
+            /**
+             * Session Id
+             * Format: uuid
+             */
+            session_id: string;
+            shadow: components["schemas"]["ShadowSessionStateProjection"];
         };
         /** SessionStateExplainResponse */
         SessionStateExplainResponse: {
+            /** Actions */
+            actions: {
+                [key: string]: components["schemas"]["SessionActionAvailability"];
+            };
             /** Commit Seq */
             commit_seq: number;
-            /** State Contract Version */
-            state_contract_version: number;
-            /** Presentation Policy Version */
-            presentation_policy_version: number;
-            /** Presentation Keys */
-            presentation_keys: {
-                [key: string]: string | null;
+            /** Fact Sources */
+            fact_sources: {
+                [key: string]: components["schemas"]["FactHeadDiagnostic"];
             };
-            /**
-             * Working Set
-             * @enum {string}
-             */
-            working_set: "open" | "recent" | "history";
+            /** Hidden From Default Timeline */
+            hidden_from_default_timeline: boolean;
             /** Launch Actor */
             launch_actor?: string | null;
             /** Launch Surface */
             launch_surface?: string | null;
             /** Origin Kind */
             origin_kind?: string | null;
-            /** Hidden From Default Timeline */
-            hidden_from_default_timeline: boolean;
+            /** Presentation Keys */
+            presentation_keys: {
+                [key: string]: string | null;
+            };
+            /** Presentation Policy Version */
+            presentation_policy_version: number;
+            projection_parity?: components["schemas"]["SessionStateProjectionParity"] | null;
+            /** State Contract Version */
+            state_contract_version: number;
             /** User Hidden From Timeline */
             user_hidden_from_timeline: boolean;
-            /** Fact Sources */
-            fact_sources: {
-                [key: string]: components["schemas"]["FactHeadDiagnostic"];
-            };
-            /** Actions */
-            actions: {
-                [key: string]: components["schemas"]["SessionActionAvailability"];
-            };
-            projection_parity?: components["schemas"]["SessionStateProjectionParity"] | null;
+            /**
+             * Working Set
+             * @enum {string}
+             */
+            working_set: "open" | "recent" | "history";
         };
         /** SessionStateFacts */
         SessionStateFacts: {
-            /**
-             * State Contract Version
-             * @default 4
-             */
-            state_contract_version: number;
-            /**
-             * Presentation Policy Version
-             * @default 9
-             */
-            presentation_policy_version: number;
+            activity: components["schemas"]["SessionActivityFacts"];
+            /** Commit Seq */
+            commit_seq?: number | null;
+            control: components["schemas"]["SessionControlFacts"];
+            delegation?: components["schemas"]["SessionDelegationFacts"];
+            disposition: components["schemas"]["SessionDispositionFacts"];
+            /** Done At */
+            done_at?: string | null;
+            host: components["schemas"]["SessionHostFacts"];
+            /** Last Result At */
+            last_result_at?: string | null;
+            /** Last Result Outcome */
+            last_result_outcome?: string | null;
+            /** Last User Input At */
+            last_user_input_at?: string | null;
+            launch?: components["schemas"]["SessionLaunchFacts"] | null;
             /**
              * Mode
              * @enum {string}
              */
             mode: "shadow" | "helm" | "console" | "unknown";
-            disposition: components["schemas"]["SessionDispositionFacts"];
-            launch?: components["schemas"]["SessionLaunchFacts"] | null;
-            run?: components["schemas"]["SessionRunFacts"] | null;
-            activity: components["schemas"]["SessionActivityFacts"];
-            delegation?: components["schemas"]["SessionDelegationFacts"];
-            turn?: components["schemas"]["SessionTurnFacts"];
-            control: components["schemas"]["SessionControlFacts"];
             pending_interaction?: components["schemas"]["SessionPendingInteractionFacts"] | null;
+            presentation: components["schemas"]["SessionPresentation"];
+            /**
+             * Presentation Policy Version
+             * @default 9
+             */
+            presentation_policy_version: number;
+            run?: components["schemas"]["SessionRunFacts"] | null;
+            /**
+             * State Contract Version
+             * @default 4
+             */
+            state_contract_version: number;
             transcript: components["schemas"]["SessionTranscriptFacts"];
-            host: components["schemas"]["SessionHostFacts"];
+            turn?: components["schemas"]["SessionTurnFacts"];
+            /**
+             * Unread
+             * @default false
+             */
+            unread: boolean;
             /**
              * Working Set
              * @default history
              * @enum {string}
              */
             working_set: "open" | "history";
-            /**
-             * Unread
-             * @default false
-             */
-            unread: boolean;
-            /** Last Result At */
-            last_result_at?: string | null;
-            /** Last Result Outcome */
-            last_result_outcome?: string | null;
-            /** Done At */
-            done_at?: string | null;
-            /** Last User Input At */
-            last_user_input_at?: string | null;
-            presentation: components["schemas"]["SessionPresentation"];
-            /** Commit Seq */
-            commit_seq?: number | null;
         };
         /** SessionStateProjectionParity */
         SessionStateProjectionParity: {
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "matched" | "diverged" | "not_comparable";
             canonical_facts: components["schemas"]["SessionStateProjectionSignature"];
             compact_projection: components["schemas"]["SessionStateProjectionSignature"];
             /**
@@ -9020,84 +8961,68 @@ export interface components {
              * @default []
              */
             mismatched_fields: string[];
-        };
-        /** SessionStateProjectionSignature */
-        SessionStateProjectionSignature: {
-            /** Commit Seq */
-            commit_seq: number | null;
-            /** State Contract Version */
-            state_contract_version: number;
-            /** Presentation Policy Version */
-            presentation_policy_version: number;
-            /** Primary Key */
-            primary_key: string | null;
-            /** Access Key */
-            access_key: string | null;
-        };
-        /** SessionStateReducerBatchResponse */
-        SessionStateReducerBatchResponse: {
-            /** Sample Size */
-            sample_size: number;
-            /** Sample Limit */
-            sample_limit: number;
-            /** Window Seconds */
-            window_seconds: number;
-            /** Truncated */
-            truncated: boolean;
-            /** Newest Received At */
-            newest_received_at: string | null;
-            /** Oldest Received At */
-            oldest_received_at: string | null;
-            /** Malformed Results */
-            malformed_results: number;
-            /** Reducer Status Counts */
-            reducer_status_counts: {
-                [key: string]: number;
-            };
-            /** Parity Status Counts */
-            parity_status_counts: {
-                [key: string]: number;
-            };
-            /** Identity Binding */
-            identity_binding?: {
-                [key: string]: number;
-            };
-            /** Changed Heads */
-            changed_heads: number;
-            /** Duplicates */
-            duplicates: number;
-            /** Stale */
-            stale: number;
-            /** Conflicts */
-            conflicts: number;
-            /** Parity Deltas */
-            parity_deltas: number;
-            /** Parity Missing Heads */
-            parity_missing_heads: number;
-        };
-        /** SessionStateReducerHealthResponse */
-        SessionStateReducerHealthResponse: {
             /**
              * Status
              * @enum {string}
              */
-            status: "disabled" | "no_samples" | "not_reducing" | "not_comparable" | "observing" | "degraded";
-            /** Catalog Commit Seq */
-            catalog_commit_seq: number;
-            /**
-             * Observed At
-             * Format: date-time
-             */
-            observed_at: string;
-            /** Ingest Enabled */
-            ingest_enabled: boolean;
-            /** Parity Enabled */
-            parity_enabled: boolean;
-            /**
-             * Served Path
-             * @constant
-             */
-            served_path?: "canonical_session_detail";
+            status: "matched" | "diverged" | "not_comparable";
+        };
+        /** SessionStateProjectionSignature */
+        SessionStateProjectionSignature: {
+            /** Access Key */
+            access_key: string | null;
+            /** Commit Seq */
+            commit_seq: number | null;
+            /** Presentation Policy Version */
+            presentation_policy_version: number;
+            /** Primary Key */
+            primary_key: string | null;
+            /** State Contract Version */
+            state_contract_version: number;
+        };
+        /** SessionStateReducerBatchResponse */
+        SessionStateReducerBatchResponse: {
+            /** Changed Heads */
+            changed_heads: number;
+            /** Conflicts */
+            conflicts: number;
+            /** Duplicates */
+            duplicates: number;
+            /** Identity Binding */
+            identity_binding?: {
+                [key: string]: number;
+            };
+            /** Malformed Results */
+            malformed_results: number;
+            /** Newest Received At */
+            newest_received_at: string | null;
+            /** Oldest Received At */
+            oldest_received_at: string | null;
+            /** Parity Deltas */
+            parity_deltas: number;
+            /** Parity Missing Heads */
+            parity_missing_heads: number;
+            /** Parity Status Counts */
+            parity_status_counts: {
+                [key: string]: number;
+            };
+            /** Reducer Status Counts */
+            reducer_status_counts: {
+                [key: string]: number;
+            };
+            /** Sample Limit */
+            sample_limit: number;
+            /** Sample Size */
+            sample_size: number;
+            /** Stale */
+            stale: number;
+            /** Truncated */
+            truncated: boolean;
+            /** Window Seconds */
+            window_seconds: number;
+        };
+        /** SessionStateReducerHealthResponse */
+        SessionStateReducerHealthResponse: {
             /**
              * Authorization Path
              * @constant
@@ -9105,7 +9030,18 @@ export interface components {
             authorization_path?: "provider_scoped_canonical_control";
             /** Canonical Authorization Providers */
             canonical_authorization_providers?: string[];
+            /** Catalog Commit Seq */
+            catalog_commit_seq: number;
             contract?: components["schemas"]["SessionStateContractHealthResponse"];
+            /** Ingest Enabled */
+            ingest_enabled: boolean;
+            /**
+             * Observed At
+             * Format: date-time
+             */
+            observed_at: string;
+            /** Parity Enabled */
+            parity_enabled: boolean;
             /**
              * Projected Families
              * @default [
@@ -9119,6 +9055,18 @@ export interface components {
              *     ]
              */
             projected_families: string[];
+            recent_batches: components["schemas"]["SessionStateReducerBatchResponse"];
+            /**
+             * Served Path
+             * @constant
+             */
+            served_path?: "canonical_session_detail";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "disabled" | "no_samples" | "not_reducing" | "not_comparable" | "observing" | "degraded";
+            storage: components["schemas"]["SessionStateReducerStorageResponse"];
             /**
              * Unsupported Families
              * @default [
@@ -9129,112 +9077,110 @@ export interface components {
              *     ]
              */
             unsupported_families: string[];
-            storage: components["schemas"]["SessionStateReducerStorageResponse"];
-            recent_batches: components["schemas"]["SessionStateReducerBatchResponse"];
         };
         /** SessionStateReducerStorageResponse */
         SessionStateReducerStorageResponse: {
+            /** Conflict Count */
+            conflict_count: number;
+            /** Head Capacity Per Family */
+            head_capacity_per_family: number;
             /** Head Counts */
             head_counts: {
                 [key: string]: number;
             };
-            /** Head Capacity Per Family */
-            head_capacity_per_family: number;
-            /** Receipt Count */
-            receipt_count: number;
-            /** Conflict Count */
-            conflict_count: number;
             /** Parity Delta Count */
             parity_delta_count: number;
+            /** Receipt Count */
+            receipt_count: number;
         };
         /**
          * SessionSubagentResponse
          * @description One worker or fork transcript a session's tool call spawned.
          */
         SessionSubagentResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Provider */
-            provider: string;
-            /** Provider Session Id */
-            provider_session_id?: string | null;
-            /** Parent Session Id */
-            parent_session_id?: string | null;
-            /** Parent Tool Call Id */
-            parent_tool_call_id?: string | null;
-            /** Parent Agent Id */
-            parent_agent_id?: string | null;
-            /** Run Id */
-            run_id?: string | null;
             /** Agent Type */
             agent_type?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Model */
-            model?: string | null;
-            /** Is Fork */
-            is_fork?: boolean | null;
-            /** Spawn Depth */
-            spawn_depth?: number | null;
-            /** Finished */
-            finished?: boolean | null;
-            /** Live Status */
-            live_status?: string | null;
-            /** Duration Ms */
-            duration_ms?: number | null;
-            /** Input Tokens */
-            input_tokens?: number | null;
-            /** Output Tokens */
-            output_tokens?: number | null;
-            /** Total Tokens */
-            total_tokens?: number | null;
-            /** Context Tokens */
-            context_tokens?: number | null;
-            /** Context Window */
-            context_window?: number | null;
-            /** Started At */
-            started_at?: string | null;
-            /** Last Activity At */
-            last_activity_at?: string | null;
-            /** Ended At */
-            ended_at?: string | null;
-            /**
-             * User Messages
-             * @default 0
-             */
-            user_messages: number;
             /**
              * Assistant Messages
              * @default 0
              */
             assistant_messages: number;
+            /** Context Tokens */
+            context_tokens?: number | null;
+            /** Context Window */
+            context_window?: number | null;
+            /** Description */
+            description?: string | null;
+            /** Duration Ms */
+            duration_ms?: number | null;
+            /** Ended At */
+            ended_at?: string | null;
+            /** Finished */
+            finished?: boolean | null;
+            /** First User Message Preview */
+            first_user_message_preview?: string | null;
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Is Fork */
+            is_fork?: boolean | null;
+            /** Last Activity At */
+            last_activity_at?: string | null;
+            /** Last Visible Text Preview */
+            last_visible_text_preview?: string | null;
+            /** Live Status */
+            live_status?: string | null;
+            /** Metadata */
+            metadata?: {
+                [key: string]: unknown;
+            };
+            /** Model */
+            model?: string | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+            /** Parent Agent Id */
+            parent_agent_id?: string | null;
+            /** Parent Session Id */
+            parent_session_id?: string | null;
+            /** Parent Tool Call Id */
+            parent_tool_call_id?: string | null;
+            /** Provider */
+            provider: string;
+            /** Provider Session Id */
+            provider_session_id?: string | null;
+            /** Run Id */
+            run_id?: string | null;
+            /** Session Id */
+            session_id: string;
+            /** Spawn Depth */
+            spawn_depth?: number | null;
+            /** Started At */
+            started_at?: string | null;
+            /** Title */
+            title?: string | null;
             /**
              * Tool Calls
              * @default 0
              */
             tool_calls: number;
-            /** Title */
-            title?: string | null;
-            /** First User Message Preview */
-            first_user_message_preview?: string | null;
-            /** Last Visible Text Preview */
-            last_visible_text_preview?: string | null;
-            /** Metadata */
-            metadata?: {
-                [key: string]: unknown;
-            };
+            /** Total Tokens */
+            total_tokens?: number | null;
+            /**
+             * User Messages
+             * @default 0
+             */
+            user_messages: number;
         };
         /**
          * SessionSubagentsResponse
          * @description Children and bounded source references of one session.
          */
         SessionSubagentsResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Children */
-            children: components["schemas"]["SessionSubagentResponse"][];
             /** Child References */
             child_references?: components["schemas"]["SessionChildReferenceResponse"][];
+            /** Children */
+            children: components["schemas"]["SessionSubagentResponse"][];
+            /** Session Id */
+            session_id: string;
         };
         /**
          * SessionSummaryResponse
@@ -9242,10 +9188,40 @@ export interface components {
          */
         SessionSummaryResponse: {
             /**
+             * Cwd
+             * @description Working directory
+             */
+            cwd?: string | null;
+            /**
+             * Duration Minutes
+             * @description Duration in minutes
+             */
+            duration_minutes?: number | null;
+            /**
+             * Ended At
+             * @description Session end time
+             */
+            ended_at?: string | null;
+            /**
+             * Git Branch
+             * @description Git branch
+             */
+            git_branch?: string | null;
+            /**
              * Id
              * @description Session UUID
              */
             id: string;
+            /**
+             * Last Ai Message
+             * @description Last assistant message (truncated)
+             */
+            last_ai_message?: string | null;
+            /**
+             * Last User Message
+             * @description Last user message (truncated)
+             */
+            last_user_message?: string | null;
             /**
              * Project
              * @description Project name
@@ -9257,46 +9233,16 @@ export interface components {
              */
             provider: string;
             /**
-             * Cwd
-             * @description Working directory
-             */
-            cwd?: string | null;
-            /**
-             * Git Branch
-             * @description Git branch
-             */
-            git_branch?: string | null;
-            /**
              * Started At
              * Format: date-time
              * @description Session start time
              */
             started_at: string;
             /**
-             * Ended At
-             * @description Session end time
-             */
-            ended_at?: string | null;
-            /**
-             * Duration Minutes
-             * @description Duration in minutes
-             */
-            duration_minutes?: number | null;
-            /**
              * Turn Count
              * @description Number of user messages (exchanges)
              */
             turn_count: number;
-            /**
-             * Last User Message
-             * @description Last user message (truncated)
-             */
-            last_user_message?: string | null;
-            /**
-             * Last Ai Message
-             * @description Last assistant message (truncated)
-             */
-            last_ai_message?: string | null;
         };
         /**
          * SessionSyncWarningResponse
@@ -9304,10 +9250,10 @@ export interface components {
          */
         SessionSyncWarningResponse: {
             /**
-             * Status
-             * @description Machine sync status: broken|degraded
+             * Detail
+             * @description Concrete sync fault summary from machine heartbeat
              */
-            status: string;
+            detail?: string | null;
             /**
              * Device Id
              * @description Host machine device id
@@ -9319,36 +9265,36 @@ export interface components {
              */
             headline: string;
             /**
-             * Detail
-             * @description Concrete sync fault summary from machine heartbeat
+             * Status
+             * @description Machine sync status: broken|degraded
              */
-            detail?: string | null;
+            status: string;
         };
         /** SessionTerminateResponse */
         SessionTerminateResponse: {
-            /** Terminate Dispatched */
-            terminate_dispatched: boolean;
-            /** Session Id */
-            session_id: string;
-            /** Exit Code */
-            exit_code?: number | null;
             /** Error */
             error?: string | null;
+            /** Exit Code */
+            exit_code?: number | null;
             /**
              * Released Lock
              * @default false
              */
             released_lock: boolean;
+            /** Session Id */
+            session_id: string;
+            /** Terminate Dispatched */
+            terminate_dispatched: boolean;
         };
         /**
          * SessionThreadResponse
          * @description Response for a logical thread and its concrete continuations.
          */
         SessionThreadResponse: {
-            /** Root Session Id */
-            root_session_id: string;
             /** Head Session Id */
             head_session_id: string;
+            /** Root Session Id */
+            root_session_id: string;
             /** Sessions */
             sessions: components["schemas"]["SessionResponse"][];
         };
@@ -9357,16 +9303,16 @@ export interface components {
          * @description One tool call running in the current turn.
          */
         SessionToolCall: {
-            /** Tool Call Id */
-            tool_call_id: string;
-            /** Tool */
-            tool: string;
-            /** Status */
-            status: string;
             /** Headline */
             headline?: string | null;
             /** Started At */
             started_at?: string | null;
+            /** Status */
+            status: string;
+            /** Tool */
+            tool: string;
+            /** Tool Call Id */
+            tool_call_id: string;
         };
         /** SessionTranscriptFacts */
         SessionTranscriptFacts: {
@@ -9375,58 +9321,96 @@ export interface components {
              * @enum {string}
              */
             convergence: "current" | "lagging" | "unknown";
-            /** Source Revision */
-            source_revision?: number | null;
             /** Durable Revision */
             durable_revision?: number | null;
-            /** Render Revision */
-            render_revision?: number | null;
-            /**
-             * Transcript Revision
-             * @default 0
-             */
-            transcript_revision: number;
             /** Last Append At */
             last_append_at?: string | null;
-            /**
-             * Searchable
-             * @default false
-             */
-            searchable: boolean;
             /**
              * Live Observation
              * @default false
              */
             live_observation: boolean;
+            /** Render Revision */
+            render_revision?: number | null;
+            /**
+             * Searchable
+             * @default false
+             */
+            searchable: boolean;
+            /** Source Revision */
+            source_revision?: number | null;
+            /**
+             * Transcript Revision
+             * @default 0
+             */
+            transcript_revision: number;
         };
         /** SessionTranscriptPreviewResponse */
         SessionTranscriptPreviewResponse: {
+            /**
+             * Content Cursor
+             * @description Monotonic live snapshot cursor for provisional previews
+             */
+            content_cursor?: string | null;
             /**
              * Event Id
              * @description AgentEvent id for this preview row
              */
             event_id: number;
             /**
-             * Text
-             * @description Transcript preview text from the event ledger
+             * Event Origin
+             * @description Event origin: durable|live_provisional
              */
-            text: string;
+            event_origin: string;
+            /**
+             * Is Complete
+             * @description True when the provider bridge reported this provisional turn complete
+             * @default false
+             */
+            is_complete: boolean;
+            /**
+             * Is Provisional
+             * @description True when the preview is from an active provisional event
+             */
+            is_provisional: boolean;
+            /**
+             * Is Stale
+             * @description True when the provisional preview is too old to render as live output
+             * @default false
+             */
+            is_stale: boolean;
+            /**
+             * Kind
+             * @description What the preview is. Absent: a reply when there is no tool_name, else a tool. thinking is sent only on the live stream, to a connection that asked for it with preview_kinds=thinking.
+             */
+            kind?: ("reply" | "thinking" | "tool" | "subagent") | null;
             /**
              * Role
              * @description Transcript role for the provisional item
              * @default assistant
              */
             role: string;
-            /** Tool Name */
-            tool_name?: string | null;
-            /** Tool Input Json */
-            tool_input_json?: unknown;
-            /** Tool Output Text */
-            tool_output_text?: string | null;
+            /**
+             * Stale Reason
+             * @description Why a provisional preview is stale, when known.
+             */
+            stale_reason?: ("freshness_window_expired" | "missing_preview_timestamp" | "superseded_by_durable") | null;
+            /**
+             * Text
+             * @description Transcript preview text from the event ledger
+             */
+            text: string;
+            /**
+             * Timestamp
+             * @description Event timestamp used for transcript ordering
+             */
+            timestamp?: string | null;
             /** Tool Call Id */
             tool_call_id?: string | null;
             /** Tool Call State */
             tool_call_state?: ("running" | "completed" | "dropped") | null;
+            /** Tool Input Json */
+            tool_input_json?: unknown;
             /**
              * Tool Intent
              * @description Same as the event field: the call's one-line text
@@ -9437,53 +9421,15 @@ export interface components {
              * @description Same as the event field
              */
             tool_intent_source?: ("authored" | "derived") | null;
+            /** Tool Name */
+            tool_name?: string | null;
+            /** Tool Output Text */
+            tool_output_text?: string | null;
             /**
              * Tool Target
              * @description Same as the event field: the call's literal target
              */
             tool_target?: string | null;
-            /**
-             * Kind
-             * @description What the preview is. Absent: a reply when there is no tool_name, else a tool. thinking is sent only on the live stream, to a connection that asked for it with preview_kinds=thinking.
-             */
-            kind?: ("reply" | "thinking" | "tool" | "subagent") | null;
-            /**
-             * Event Origin
-             * @description Event origin: durable|live_provisional
-             */
-            event_origin: string;
-            /**
-             * Timestamp
-             * @description Event timestamp used for transcript ordering
-             */
-            timestamp?: string | null;
-            /**
-             * Is Provisional
-             * @description True when the preview is from an active provisional event
-             */
-            is_provisional: boolean;
-            /**
-             * Is Complete
-             * @description True when the provider bridge reported this provisional turn complete
-             * @default false
-             */
-            is_complete: boolean;
-            /**
-             * Content Cursor
-             * @description Monotonic live snapshot cursor for provisional previews
-             */
-            content_cursor?: string | null;
-            /**
-             * Is Stale
-             * @description True when the provisional preview is too old to render as live output
-             * @default false
-             */
-            is_stale: boolean;
-            /**
-             * Stale Reason
-             * @description Why a provisional preview is stale, when known.
-             */
-            stale_reason?: ("freshness_window_expired" | "missing_preview_timestamp" | "superseded_by_durable") | null;
         };
         /**
          * SessionTurn
@@ -9496,15 +9442,15 @@ export interface components {
              */
             event_id: string;
             /**
-             * Timestamp
-             * Format: date-time
-             */
-            timestamp: string;
-            /**
              * Preview
              * @description Start of the message text (up to 500 characters, raw)
              */
             preview?: string | null;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
         };
         /**
          * SessionTurnFacts
@@ -9521,23 +9467,33 @@ export interface components {
          *     activity axis says the session is working.
          */
         SessionTurnFacts: {
-            /** Started At */
-            started_at?: string | null;
             /** Active Call Count */
             active_call_count?: number | null;
             lead_call?: components["schemas"]["SessionToolCall"] | null;
+            /** Started At */
+            started_at?: string | null;
         };
         /**
          * SessionTurnIndexResponse
          * @description Every user turn of a session, oldest first, read without loading the transcript.
          */
         SessionTurnIndexResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Generation Id */
-            generation_id?: string | null;
             /** Branch Mode */
             branch_mode: string;
+            /** Generation Id */
+            generation_id?: string | null;
+            /**
+             * Objects Decoded
+             * @description Render objects decoded because they are pending repair or predate the index
+             */
+            objects_decoded: number;
+            /**
+             * Objects Indexed
+             * @description Render objects whose turns came from the catalog
+             */
+            objects_indexed: number;
+            /** Session Id */
+            session_id: string;
             /**
              * Total Turns
              * @description Turns in the session; `turns` holds the newest `limit` of them
@@ -9545,36 +9501,26 @@ export interface components {
             total_turns: number;
             /** Turns */
             turns?: components["schemas"]["SessionTurn"][];
-            /**
-             * Objects Indexed
-             * @description Render objects whose turns came from the catalog
-             */
-            objects_indexed: number;
-            /**
-             * Objects Decoded
-             * @description Render objects decoded because they are pending repair or predate the index
-             */
-            objects_decoded: number;
         };
         /**
          * SessionWorkspaceResponse
          * @description Response for the primary session workspace bootstrap payload.
          */
         SessionWorkspaceResponse: {
-            /** @description Focused session metadata */
-            session: components["schemas"]["SessionResponse"];
-            /** @description Logical thread continuations for the focused session */
-            thread: components["schemas"]["SessionThreadResponse"];
-            /** @description First page of the stitched lineage projection */
-            projection: components["schemas"]["SessionProjectionResponse"];
-            /** @description Durable viewport freshness revision */
-            workspace_revision: components["schemas"]["SessionWorkspaceRevisionResponse"];
             /**
              * Control Only
              * @description True when the session has a live managed control path but no transcript source yet.
              * @default false
              */
             control_only: boolean;
+            /** @description First page of the stitched lineage projection */
+            projection: components["schemas"]["SessionProjectionResponse"];
+            /** @description Focused session metadata */
+            session: components["schemas"]["SessionResponse"];
+            /** @description Logical thread continuations for the focused session */
+            thread: components["schemas"]["SessionThreadResponse"];
+            /** @description Durable viewport freshness revision */
+            workspace_revision: components["schemas"]["SessionWorkspaceRevisionResponse"];
         };
         /**
          * SessionWorkspaceRevisionResponse
@@ -9582,38 +9528,31 @@ export interface components {
          */
         SessionWorkspaceRevisionResponse: {
             /**
+             * Fingerprint
+             * @description Hash of the complete durable viewport signature
+             */
+            fingerprint: string;
+            /**
              * Latest Event Id
              * @description Latest durable event id in the viewport signature: legacy integer or storage-v2 string
              * @default 0
              */
             latest_event_id: number | string | null;
             /**
-             * Latest Session Updated At
-             * @description Latest session row update in the viewport path
-             */
-            latest_session_updated_at?: string | null;
-            /**
              * Latest Runtime Signal At
              * @description Latest runtime-state update in the viewport path
              */
             latest_runtime_signal_at?: string | null;
             /**
-             * Runtime Version Sum
-             * @description Sum of runtime versions in the viewport path
-             * @default 0
+             * Latest Session Updated At
+             * @description Latest session row update in the viewport path
              */
-            runtime_version_sum: number;
+            latest_session_updated_at?: string | null;
             /**
-             * Pause Request Count
-             * @description Active pause requests included in the viewport signature
-             * @default 0
+             * Live Preview Updated At
+             * @description Latest live preview update in the viewport path
              */
-            pause_request_count: number;
-            /**
-             * Pause Request Fingerprint
-             * @description Hash of active pause-request viewport state
-             */
-            pause_request_fingerprint?: string | null;
+            live_preview_updated_at?: string | null;
             /**
              * Managed Control Count
              * @description Managed control connections included in the viewport signature
@@ -9626,21 +9565,28 @@ export interface components {
              */
             managed_control_fingerprint?: string | null;
             /**
-             * Live Preview Updated At
-             * @description Latest live preview update in the viewport path
+             * Pause Request Count
+             * @description Active pause requests included in the viewport signature
+             * @default 0
              */
-            live_preview_updated_at?: string | null;
+            pause_request_count: number;
+            /**
+             * Pause Request Fingerprint
+             * @description Hash of active pause-request viewport state
+             */
+            pause_request_fingerprint?: string | null;
+            /**
+             * Runtime Version Sum
+             * @description Sum of runtime versions in the viewport path
+             * @default 0
+             */
+            runtime_version_sum: number;
             /**
              * Thread Session Count
              * @description Number of sessions in the viewport path
              * @default 0
              */
             thread_session_count: number;
-            /**
-             * Fingerprint
-             * @description Hash of the complete durable viewport signature
-             */
-            fingerprint: string;
         };
         /**
          * SessionWorktreeResponse
@@ -9648,30 +9594,30 @@ export interface components {
          */
         SessionWorktreeResponse: {
             /**
-             * Name
-             * @description Worktree name
-             */
-            name?: string | null;
-            /**
              * Branch
              * @description Worktree git branch
              */
             branch?: string | null;
             /**
-             * Path
-             * @description Worktree filesystem path
+             * Name
+             * @description Worktree name
              */
-            path?: string | null;
+            name?: string | null;
+            /**
+             * Original Branch
+             * @description Original git branch before entering worktree
+             */
+            original_branch?: string | null;
             /**
              * Original Cwd
              * @description Original working directory before entering worktree
              */
             original_cwd?: string | null;
             /**
-             * Original Branch
-             * @description Original git branch before entering worktree
+             * Path
+             * @description Worktree filesystem path
              */
-            original_branch?: string | null;
+            path?: string | null;
         };
         /**
          * SessionsSummaryResponse
@@ -9688,50 +9634,50 @@ export interface components {
          * @description Non-served projection with unsupported axes named explicitly.
          */
         ShadowSessionStateProjection: {
-            /**
-             * State Contract Version
-             * @default 4
-             */
-            state_contract_version: number;
+            activity: components["schemas"]["SessionActivityFacts"];
             /** Commit Seq */
             commit_seq: number;
+            control: components["schemas"]["SessionControlFacts"] | null;
+            /** Control Run Id */
+            control_run_id?: string | null;
+            delegation?: components["schemas"]["SessionDelegationFacts"];
+            disposition: components["schemas"]["SessionDispositionFacts"];
+            /** Fact Sources */
+            fact_sources?: {
+                [key: string]: components["schemas"]["FactHeadDiagnostic"];
+            };
+            launch?: components["schemas"]["SessionLaunchFacts"] | null;
             /**
              * Mode
              * @enum {string}
              */
             mode: "shadow" | "helm" | "console" | "unknown";
-            disposition: components["schemas"]["SessionDispositionFacts"];
-            launch?: components["schemas"]["SessionLaunchFacts"] | null;
-            run?: components["schemas"]["SessionRunFacts"] | null;
-            activity: components["schemas"]["SessionActivityFacts"];
-            delegation?: components["schemas"]["SessionDelegationFacts"];
-            control: components["schemas"]["SessionControlFacts"] | null;
-            /** Control Run Id */
-            control_run_id?: string | null;
-            /** Fact Sources */
-            fact_sources?: {
-                [key: string]: components["schemas"]["FactHeadDiagnostic"];
-            };
-            /**
-             * Rejected Heads
-             * @default 0
-             */
-            rejected_heads: number;
             /**
              * Rejected Activity Heads
              * @default 0
              */
             rejected_activity_heads: number;
             /**
+             * Rejected Control Heads
+             * @default 0
+             */
+            rejected_control_heads: number;
+            /**
              * Rejected Delegation Heads
              * @default 0
              */
             rejected_delegation_heads: number;
             /**
-             * Rejected Control Heads
+             * Rejected Heads
              * @default 0
              */
-            rejected_control_heads: number;
+            rejected_heads: number;
+            run?: components["schemas"]["SessionRunFacts"] | null;
+            /**
+             * State Contract Version
+             * @default 4
+             */
+            state_contract_version: number;
             /**
              * Unsupported Families
              * @default [
@@ -9748,55 +9694,55 @@ export interface components {
          * @description Disposable syntactic shell summary; never evidence of process execution.
          */
         ShellCommandSummaryResponse: {
-            /** Version */
-            version: number;
-            /**
-             * Confidence
-             * @enum {string}
-             */
-            confidence: "syntactic" | "partial" | "opaque";
-            /** Operations */
-            operations?: components["schemas"]["ShellSummaryOperationResponse"][];
             /**
              * Candidate Count
              * @default 0
              */
             candidate_count: number;
             /**
-             * Truncated
-             * @default false
+             * Confidence
+             * @enum {string}
              */
-            truncated: boolean;
+            confidence: "syntactic" | "partial" | "opaque";
             /**
              * Dynamic
              * @default false
              */
             dynamic: boolean;
+            /** Operations */
+            operations?: components["schemas"]["ShellSummaryOperationResponse"][];
             /** Parse Error */
             parse_error?: string | null;
             /** Parser Id */
             parser_id: string;
             /** Shape Registry Version */
             shape_registry_version: number;
+            /**
+             * Truncated
+             * @default false
+             */
+            truncated: boolean;
+            /** Version */
+            version: number;
         };
         /**
          * ShellSummaryOperationResponse
          * @description One privacy-bounded executable shape parsed from literal shell source.
          */
         ShellSummaryOperationResponse: {
-            /** Key */
-            key: string;
-            /** Label */
-            label: string;
-            /** Executable */
-            executable: string;
-            /** Subcommands */
-            subcommands?: string[];
             /**
              * Count
              * @default 1
              */
             count: number;
+            /** Executable */
+            executable: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /** Subcommands */
+            subcommands?: string[];
         };
         /**
          * SignalTier
@@ -9805,34 +9751,34 @@ export interface components {
         SignalTier: "none" | "phase_signal" | "process_binding" | "transcript_progress";
         /** SourceInventory */
         SourceInventory: {
-            /**
-             * Schema Version
-             * @constant
-             */
-            schema_version: 1;
-            /** Generation */
-            generation: number;
             /** Content Sha256 */
             content_sha256: string;
+            /** Footprint Bytes */
+            footprint_bytes: number;
+            /** Generation */
+            generation: number;
             /**
              * Observed At
              * Format: date-time
              */
             observed_at: string;
+            /** Providers */
+            providers?: components["schemas"]["ProviderSourceInventory"][];
             /** Scan Duration Ms */
             scan_duration_ms: number;
             /** Scan Error Count */
             scan_error_count: number;
-            /** Source Count */
-            source_count: number;
+            /**
+             * Schema Version
+             * @constant
+             */
+            schema_version: 1;
             /** Source Bytes */
             source_bytes: number;
+            /** Source Count */
+            source_count: number;
             /** Wal Bytes */
             wal_bytes: number;
-            /** Footprint Bytes */
-            footprint_bytes: number;
-            /** Providers */
-            providers?: components["schemas"]["ProviderSourceInventory"][];
         };
         /** SourceResumeRequest */
         SourceResumeRequest: {
@@ -9841,10 +9787,10 @@ export interface components {
         };
         /** SourceResumeSource */
         SourceResumeSource: {
-            /** Provider */
-            provider: string;
             /** Opaque Source Id */
             opaque_source_id: string;
+            /** Provider */
+            provider: string;
             /**
              * Range Kind
              * @enum {string}
@@ -9871,76 +9817,76 @@ export interface components {
             method: string;
             /** N */
             n: number;
-            /** Rate Per Min */
-            rate_per_min: number;
             /** P50 Ms */
             p50_ms?: number | null;
             /** P95 Ms */
             p95_ms?: number | null;
             /** P99 Ms */
             p99_ms?: number | null;
+            /** Rate Per Min */
+            rate_per_min: number;
             /**
-             * Total S
-             * @description Time server callers waited on this method in the window
+             * Read Path
+             * @description The timeline read behind the rail and timeline pushes
              */
-            total_s: number;
+            read_path: boolean;
             /**
              * Share Pct
              * @description Share of all catalog RPC time
              */
             share_pct: number;
             /**
-             * Read Path
-             * @description The timeline read behind the rail and timeline pushes
+             * Total S
+             * @description Time server callers waited on this method in the window
              */
-            read_path: boolean;
+            total_s: number;
         };
         /** SpeedCatalogRpcs */
         SpeedCatalogRpcs: {
-            /** N */
-            n: number;
-            /** Total S */
-            total_s: number;
-            /**
-             * Seconds Per Min
-             * @description Catalog RPC wait time per measured minute, all methods
-             */
-            seconds_per_min: number;
             /**
              * Methods
              * @description Most total time first
              */
             methods: components["schemas"]["SpeedCatalogRpc"][];
+            /** N */
+            n: number;
+            /**
+             * Seconds Per Min
+             * @description Catalog RPC wait time per measured minute, all methods
+             */
+            seconds_per_min: number;
+            /** Total S */
+            total_s: number;
         };
         /** SpeedCatalogWriter */
         SpeedCatalogWriter: {
+            /** Accepting */
+            accepting?: boolean | null;
+            /** Active Age Ms */
+            active_age_ms?: number | null;
+            /** Active Label */
+            active_label?: string | null;
             /** Available */
             available: boolean;
             /** Depth */
             depth?: number | null;
-            /** Max Depth */
-            max_depth?: number | null;
-            /** Peak Depth */
-            peak_depth?: number | null;
-            /** Active Label */
-            active_label?: string | null;
-            /** Active Age Ms */
-            active_age_ms?: number | null;
-            /** Rejected Busy */
-            rejected_busy?: number | null;
-            /** Expired Before Execution */
-            expired_before_execution?: number | null;
-            /** Accepting */
-            accepting?: boolean | null;
-            /** @description Over the window, from speed.db */
-            queue_wait: components["schemas"]["SpeedPercentiles"];
             /** @description Over the window, from speed.db */
             exec: components["schemas"]["SpeedPercentiles"];
+            /** Expired Before Execution */
+            expired_before_execution?: number | null;
             /**
              * Labels
              * @description Over the window, from speed.db; most writer time first
              */
             labels: components["schemas"]["SpeedWriterLabel"][];
+            /** Max Depth */
+            max_depth?: number | null;
+            /** Peak Depth */
+            peak_depth?: number | null;
+            /** @description Over the window, from speed.db */
+            queue_wait: components["schemas"]["SpeedPercentiles"];
+            /** Rejected Busy */
+            rejected_busy?: number | null;
         };
         /** SpeedEventLoop */
         SpeedEventLoop: {
@@ -9952,44 +9898,47 @@ export interface components {
             p95_ms?: number | null;
             /** P99 Ms */
             p99_ms?: number | null;
+            /** Stall Ms */
+            stall_ms: number;
             /**
              * Stalls
              * @description Timer wakes at least stall_ms late: the loop was blocked
              */
             stalls: number;
-            /** Stall Ms */
-            stall_ms: number;
         };
         /** SpeedExemplar */
         SpeedExemplar: {
-            /** Metric */
-            metric: string;
             /** Labels */
             labels: {
                 [key: string]: string;
             };
-            /** Value Ms */
-            value_ms: number;
-            /** Ref Kind */
-            ref_kind: string;
-            /** Ref Id */
-            ref_id: string;
+            /** Metric */
+            metric: string;
             /** Minute */
             minute: number;
+            /** Ref Id */
+            ref_id: string;
+            /** Ref Kind */
+            ref_kind: string;
+            /** Value Ms */
+            value_ms: number;
         };
         /** SpeedHop */
         SpeedHop: {
+            /**
+             * Diagnostic
+             * @default false
+             */
+            diagnostic: boolean;
             /** Hop */
             hop: string;
-            /** Title */
-            title: string;
-            /**
-             * Source
-             * @description Where the number comes from
-             */
-            source: string;
             /** N */
             n?: number | null;
+            /**
+             * Note
+             * @description What the hop covers, in a phrase
+             */
+            note?: string | null;
             /**
              * P50 Ms
              * @description Empty under 2 samples
@@ -10006,15 +9955,12 @@ export interface components {
              */
             p99_ms?: number | null;
             /**
-             * Diagnostic
-             * @default false
+             * Source
+             * @description Where the number comes from
              */
-            diagnostic: boolean;
-            /**
-             * Note
-             * @description What the hop covers, in a phrase
-             */
-            note?: string | null;
+            source: string;
+            /** Title */
+            title: string;
         };
         /** SpeedLedgerInfo */
         SpeedLedgerInfo: {
@@ -10024,25 +9970,25 @@ export interface components {
              */
             available: boolean;
             /**
-             * Start Id
-             * @description Process start id stamped on rows this process wrote
+             * Minutes
+             * @description Minutes the ledger has data for (an hour rollup counts its own minutes)
              */
-            start_id?: string | null;
-            /**
-             * Oldest Minute
-             * @description Unix seconds of the oldest stored minute
-             */
-            oldest_minute?: number | null;
+            minutes: number;
             /**
              * Newest Minute
              * @description Unix seconds of the newest stored minute
              */
             newest_minute?: number | null;
             /**
-             * Minutes
-             * @description Minutes the ledger has data for (an hour rollup counts its own minutes)
+             * Oldest Minute
+             * @description Unix seconds of the oldest stored minute
              */
-            minutes: number;
+            oldest_minute?: number | null;
+            /**
+             * Start Id
+             * @description Process start id stamped on rows this process wrote
+             */
+            start_id?: string | null;
             /**
              * Window Minutes
              * @description Minutes with data inside the requested window; rates divide by this
@@ -10063,6 +10009,31 @@ export interface components {
         };
         /** SpeedResponse */
         SpeedResponse: {
+            canary: components["schemas"]["SpeedCanary"];
+            catalog_rpcs: components["schemas"]["SpeedCatalogRpcs"];
+            catalog_writer: components["schemas"]["SpeedCatalogWriter"];
+            event_loop: components["schemas"]["SpeedEventLoop"];
+            /** Exemplars */
+            exemplars: components["schemas"]["SpeedExemplar"][];
+            /** Generated At Ms */
+            generated_at_ms: number;
+            ledger: components["schemas"]["SpeedLedgerInfo"];
+            /**
+             * Read Path
+             * @description Catalog to browser paint
+             */
+            read_path: components["schemas"]["SpeedHop"][];
+            /** Route Groups */
+            route_groups: components["schemas"]["SpeedRouteGroup"][];
+            /** Slos */
+            slos: components["schemas"]["SpeedSloResult"][];
+            /**
+             * Transcript Path
+             * @description A live transcript row from the provider's write to browser paint, one hop per clock (zerg/speed/transcript_latency.py)
+             */
+            transcript_path?: components["schemas"]["SpeedHop"][];
+            /** Web Vitals */
+            web_vitals: components["schemas"]["SpeedWebVital"][];
             /**
              * Window
              * @enum {string}
@@ -10070,55 +10041,30 @@ export interface components {
             window: "1h" | "24h" | "7d";
             /** Window Seconds */
             window_seconds: number;
-            /** Generated At Ms */
-            generated_at_ms: number;
-            ledger: components["schemas"]["SpeedLedgerInfo"];
-            /** Slos */
-            slos: components["schemas"]["SpeedSloResult"][];
             /**
              * Write Path
              * @description Machine to catalog commit
              */
             write_path: components["schemas"]["SpeedHop"][];
-            /**
-             * Read Path
-             * @description Catalog to browser paint
-             */
-            read_path: components["schemas"]["SpeedHop"][];
-            /**
-             * Transcript Path
-             * @description A live transcript row from the provider's write to browser paint, one hop per clock (zerg/speed/transcript_latency.py)
-             */
-            transcript_path?: components["schemas"]["SpeedHop"][];
-            /** Route Groups */
-            route_groups: components["schemas"]["SpeedRouteGroup"][];
-            catalog_rpcs: components["schemas"]["SpeedCatalogRpcs"];
-            event_loop: components["schemas"]["SpeedEventLoop"];
-            /** Exemplars */
-            exemplars: components["schemas"]["SpeedExemplar"][];
-            /** Web Vitals */
-            web_vitals: components["schemas"]["SpeedWebVital"][];
-            catalog_writer: components["schemas"]["SpeedCatalogWriter"];
-            canary: components["schemas"]["SpeedCanary"];
         };
         /** SpeedRoute */
         SpeedRoute: {
-            /** Route */
-            route: string;
+            /** Error Pct */
+            error_pct: number;
             /** Method */
             method: string;
             /** N */
             n: number;
-            /** Rate Per Min */
-            rate_per_min: number;
-            /** Error Pct */
-            error_pct: number;
             /** P50 Ms */
             p50_ms?: number | null;
             /** P95 Ms */
             p95_ms?: number | null;
             /** P99 Ms */
             p99_ms?: number | null;
+            /** Rate Per Min */
+            rate_per_min: number;
+            /** Route */
+            route: string;
             /**
              * Total S
              * @description Server time spent on this route in the window
@@ -10127,51 +10073,40 @@ export interface components {
         };
         /** SpeedRouteGroup */
         SpeedRouteGroup: {
-            /** Id */
-            id: string;
-            /** Title */
-            title: string;
             /** Description */
             description: string;
+            /** Id */
+            id: string;
             /** N */
             n: number;
             /** Rate Per Min */
             rate_per_min: number;
-            /** Total S */
-            total_s: number;
             /**
              * Routes
              * @description Busiest first, at most 25
              */
             routes: components["schemas"]["SpeedRoute"][];
+            /** Title */
+            title: string;
+            /** Total S */
+            total_s: number;
         };
         /** SpeedSloResult */
         SpeedSloResult: {
-            /** Id */
-            id: string;
-            /** Title */
-            title: string;
             /** Description */
             description: string;
-            /** Metric */
-            metric: string;
+            /** Diagnostic */
+            diagnostic: boolean;
+            /** Id */
+            id: string;
             /** Labels */
             labels: {
                 [key: string]: string;
             };
-            /**
-             * Route Group
-             * @description Route group (config/speed-slos.toml) the SLO counts, if any
-             */
-            route_group?: string | null;
-            /** Percentile */
-            percentile: number;
-            /** Target Ms */
-            target_ms: number;
+            /** Metric */
+            metric: string;
             /** Min Samples */
             min_samples: number;
-            /** Diagnostic */
-            diagnostic: boolean;
             /** N */
             n: number;
             /** P50 Ms */
@@ -10180,37 +10115,48 @@ export interface components {
             p95_ms?: number | null;
             /** P99 Ms */
             p99_ms?: number | null;
+            /** Percentile */
+            percentile: number;
             /**
-             * Value Ms
-             * @description The SLO's own percentile
+             * Route Group
+             * @description Route group (config/speed-slos.toml) the SLO counts, if any
              */
-            value_ms?: number | null;
+            route_group?: string | null;
             /**
              * Status
              * @enum {string}
              */
             status: "pass" | "fail" | "no_data";
+            /** Target Ms */
+            target_ms: number;
+            /** Title */
+            title: string;
+            /**
+             * Value Ms
+             * @description The SLO's own percentile
+             */
+            value_ms?: number | null;
         };
         /** SpeedWebVital */
         SpeedWebVital: {
+            /** N */
+            n: number;
             /**
              * Name
              * @enum {string}
              */
             name: "LCP" | "INP" | "TTFB" | "CLS";
-            /**
-             * Unit
-             * @enum {string}
-             */
-            unit: "ms" | "score";
-            /** N */
-            n: number;
             /** P50 */
             p50?: number | null;
             /** P75 */
             p75?: number | null;
             /** P95 */
             p95?: number | null;
+            /**
+             * Unit
+             * @enum {string}
+             */
+            unit: "ms" | "score";
         };
         /** SpeedWriterLabel */
         SpeedWriterLabel: {
@@ -10218,20 +10164,20 @@ export interface components {
             label: string;
             /** N */
             n: number;
-            /**
-             * Total S
-             * @description Time this write held the catalogd writer in the window
-             */
-            total_s: number;
+            /** P50 Ms */
+            p50_ms?: number | null;
+            /** P99 Ms */
+            p99_ms?: number | null;
             /**
              * Share Of Window Pct
              * @description total_s as a share of the measured window
              */
             share_of_window_pct: number;
-            /** P50 Ms */
-            p50_ms?: number | null;
-            /** P99 Ms */
-            p99_ms?: number | null;
+            /**
+             * Total S
+             * @description Time this write held the catalogd writer in the window
+             */
+            total_s: number;
         };
         /**
          * StartupContextItemResponse
@@ -10239,20 +10185,20 @@ export interface components {
          */
         StartupContextItemResponse: {
             /**
-             * Session Id
-             * @description Session UUID
+             * Age
+             * @description Human-readable recency label
              */
-            session_id: string;
-            /**
-             * Thread Root Session Id
-             * @description Logical thread root UUID
-             */
-            thread_root_session_id: string;
+            age: string;
             /**
              * Provider
              * @description Session provider
              */
             provider: string;
+            /**
+             * Session Id
+             * @description Session UUID
+             */
+            session_id: string;
             /**
              * Started At
              * Format: date-time
@@ -10260,26 +10206,31 @@ export interface components {
              */
             started_at: string;
             /**
-             * Age
-             * @description Human-readable recency label
+             * Summary
+             * @description Sanitized summary text
              */
-            age: string;
+            summary: string;
             /**
              * Summary Title
              * @description Short session title
              */
             summary_title: string;
             /**
-             * Summary
-             * @description Sanitized summary text
+             * Thread Root Session Id
+             * @description Logical thread root UUID
              */
-            summary: string;
+            thread_root_session_id: string;
         };
         /**
          * StartupContextResponse
          * @description Response envelope for startup continuity context.
          */
         StartupContextResponse: {
+            /**
+             * Items
+             * @description Recent project sessions used for continuity
+             */
+            items: components["schemas"]["StartupContextItemResponse"][];
             /**
              * Project
              * @description Project label used for lookup
@@ -10290,11 +10241,6 @@ export interface components {
              * @description Number of sessions included in the context
              */
             session_count: number;
-            /**
-             * Items
-             * @description Recent project sessions used for continuity
-             */
-            items: components["schemas"]["StartupContextItemResponse"][];
             /**
              * Startup Context
              * @description Rendered context block for provider hook injection
@@ -10317,6 +10263,11 @@ export interface components {
         /** TierStatusResponse */
         TierStatusResponse: {
             /**
+             * Detail
+             * @default
+             */
+            detail: string;
+            /**
              * Name
              * @description live_catalog, search_index, object_store, media_objects, archive_database, archive_files or backups
              */
@@ -10326,11 +10277,6 @@ export interface components {
              * @description deleted, nothing_there, incomplete, or ages_out (backups only)
              */
             state: string;
-            /**
-             * Detail
-             * @default
-             */
-            detail: string;
         };
         /** TimelineBadgePresentationResponse */
         TimelineBadgePresentationResponse: {
@@ -10347,19 +10293,35 @@ export interface components {
         };
         /** TimelineCardPresentationResponse */
         TimelineCardPresentationResponse: {
-            /** @description Managed/unmanaged badge */
-            ownership: components["schemas"]["TimelineBadgePresentationResponse"];
-            /** @description Primary timeline status badge */
-            status: components["schemas"]["TimelineStatusPresentationResponse"];
             /**
              * Border Tone
              * @description Stable tone token for the card edge/outline
              * @default inactive
              */
             border_tone: string;
+            /** @description Managed/unmanaged badge */
+            ownership: components["schemas"]["TimelineBadgePresentationResponse"];
+            /** @description Primary timeline status badge */
+            status: components["schemas"]["TimelineStatusPresentationResponse"];
         };
         /** TimelineSessionCardResponse */
         TimelineSessionCardResponse: {
+            /**
+             * Continuation Count
+             * @description Concrete continuation count in this logical thread
+             */
+            continuation_count: number;
+            head: components["schemas"]["SessionResponse"];
+            /**
+             * Head Origin Label
+             * @description Origin label for the current writable head
+             */
+            head_origin_label?: string | null;
+            /**
+             * Started Origin Label
+             * @description Origin label for where the thread started
+             */
+            started_origin_label?: string | null;
             /**
              * Thread Id
              * @description Logical thread/task root UUID
@@ -10370,29 +10332,12 @@ export interface components {
              * @description Anchor used for timeline ordering and grouping
              */
             timeline_anchor_at?: string | null;
-            head: components["schemas"]["SessionResponse"];
-            /**
-             * Continuation Count
-             * @description Concrete continuation count in this logical thread
-             */
-            continuation_count: number;
-            /**
-             * Started Origin Label
-             * @description Origin label for where the thread started
-             */
-            started_origin_label?: string | null;
-            /**
-             * Head Origin Label
-             * @description Origin label for the current writable head
-             */
-            head_origin_label?: string | null;
         };
         /** TimelineSessionsListResponse */
         TimelineSessionsListResponse: {
-            /** Sessions */
-            sessions: components["schemas"]["TimelineSessionCardResponse"][];
-            /** Total */
-            total: number;
+            coverage?: components["schemas"]["MachineSearchCoverage"] | null;
+            /** Degraded */
+            degraded?: components["schemas"]["MachineSearchLaneFailure"][];
             /**
              * Has Real Sessions
              * @default true
@@ -10400,9 +10345,10 @@ export interface components {
             has_real_sessions: boolean;
             /** Lanes */
             lanes?: ("lexical" | "dense")[];
-            /** Degraded */
-            degraded?: components["schemas"]["MachineSearchLaneFailure"][];
-            coverage?: components["schemas"]["MachineSearchCoverage"] | null;
+            /** Sessions */
+            sessions: components["schemas"]["TimelineSessionCardResponse"][];
+            /** Total */
+            total: number;
         };
         /** TimelineStatusPresentationResponse */
         TimelineStatusPresentationResponse: {
@@ -10411,11 +10357,6 @@ export interface components {
              * @description Stable user-facing badge label
              */
             label: string;
-            /**
-             * Tone
-             * @description Stable visual tone token for clients
-             */
-            tone: string;
             /**
              * Seen At
              * @description Signal timestamp for stale status copy
@@ -10426,6 +10367,11 @@ export interface components {
              * @description Server-owned word that qualifies the status timestamp
              */
             seen_at_prefix: string;
+            /**
+             * Tone
+             * @description Stable visual tone token for clients
+             */
+            tone: string;
         };
         /**
          * TokenListResponse
@@ -10441,13 +10387,13 @@ export interface components {
         TokenOut: {
             /** Access Token */
             access_token: string;
+            /** Expires In */
+            expires_in: number;
             /**
              * Token Type
              * @default bearer
              */
             token_type: string;
-            /** Expires In */
-            expires_in: number;
         };
         /**
          * TokenResponse
@@ -10455,21 +10401,26 @@ export interface components {
          */
         TokenResponse: {
             /**
-             * Id
-             * @description Token UUID
+             * Created At
+             * Format: date-time
+             * @description When the token was created
              */
-            id: string;
+            created_at: string;
             /**
              * Device Id
              * @description Device identifier
              */
             device_id: string;
             /**
-             * Created At
-             * Format: date-time
-             * @description When the token was created
+             * Id
+             * @description Token UUID
              */
-            created_at: string;
+            id: string;
+            /**
+             * Is Valid
+             * @description Whether the token is currently valid
+             */
+            is_valid: boolean;
             /**
              * Last Used At
              * @description When the token was last used
@@ -10480,11 +10431,6 @@ export interface components {
              * @description When the token was revoked (if revoked)
              */
             revoked_at?: string | null;
-            /**
-             * Is Valid
-             * @description Whether the token is currently valid
-             */
-            is_valid: boolean;
         };
         /**
          * Tone
@@ -10513,100 +10459,105 @@ export interface components {
          * @description One structurally recovered operation inside a provider wrapper.
          */
         ToolPresentationChildResponse: {
-            /** Version */
-            version: number;
+            /** Aggregate */
+            aggregate?: ("search" | "read" | "list" | "wait") | null;
             /** Child Id */
             child_id: string;
+            /** Color */
+            color: string;
             /**
              * Disposition
              * @enum {string}
              */
             disposition: "exact" | "parsed" | "generic" | "unknown" | "invalid";
-            /** Tool Name */
-            tool_name: string;
-            /** Label */
-            label: string;
             /** Icon */
             icon: string;
-            /** Color */
-            color: string;
-            /**
-             * Tier
-             * @enum {string}
-             */
-            tier: "noise" | "context" | "action";
-            /** Aggregate */
-            aggregate?: ("search" | "read" | "list" | "wait") | null;
-            /** Mcp Namespace */
-            mcp_namespace?: string | null;
-            /** Tool Input Json */
-            tool_input_json?: unknown;
-            /** Rule Id */
-            rule_id: string;
-            /** Source Span */
-            source_span?: number[];
             /**
              * Input Complete
              * @default false
              */
             input_complete: boolean;
+            /** Label */
+            label: string;
+            /** Mcp Namespace */
+            mcp_namespace?: string | null;
             /**
              * Result Forwarded
              * @default false
              */
             result_forwarded: boolean;
+            /** Rule Id */
+            rule_id: string;
+            /** Source Span */
+            source_span?: number[];
+            /**
+             * Tier
+             * @enum {string}
+             */
+            tier: "noise" | "context" | "action";
+            /** Tool Input Json */
+            tool_input_json?: unknown;
+            /** Tool Name */
+            tool_name: string;
+            /** Version */
+            version: number;
         };
         /**
          * ToolPresentationResponse
          * @description Disposable read-time lens over an immutable provider tool event.
          */
         ToolPresentationResponse: {
-            /** Version */
-            version: number;
+            /** Aggregate */
+            aggregate?: ("search" | "read" | "list" | "wait") | null;
+            /** Children */
+            children?: components["schemas"]["ToolPresentationChildResponse"][];
+            /** Color */
+            color: string;
             /**
              * Disposition
              * @enum {string}
              */
             disposition: "exact" | "parsed" | "generic" | "unknown" | "invalid";
-            /** Tool Name */
-            tool_name: string;
-            /** Source Tool Name */
-            source_tool_name: string;
             /** Execution Method */
             execution_method?: string | null;
-            /** Label */
-            label: string;
             /** Icon */
             icon: string;
-            /** Color */
-            color: string;
+            /** Label */
+            label: string;
+            /** Mcp Namespace */
+            mcp_namespace?: string | null;
+            /** Rule Id */
+            rule_id: string;
+            shell_summary?: components["schemas"]["ShellCommandSummaryResponse"] | null;
+            /** Source Tool Name */
+            source_tool_name: string;
             /**
              * Tier
              * @enum {string}
              */
             tier: "noise" | "context" | "action";
-            /** Aggregate */
-            aggregate?: ("search" | "read" | "list" | "wait") | null;
-            /** Mcp Namespace */
-            mcp_namespace?: string | null;
             /** Tool Input Json */
             tool_input_json?: unknown;
-            /** Rule Id */
-            rule_id: string;
+            /** Tool Name */
+            tool_name: string;
+            /** Version */
+            version: number;
             /**
              * Wrapper Recedes
              * @default false
              */
             wrapper_recedes: boolean;
-            /** Children */
-            children?: components["schemas"]["ToolPresentationChildResponse"][];
-            shell_summary?: components["schemas"]["ShellCommandSummaryResponse"] | null;
         };
         /**
          * TranscriptActionResponse
          * @description Provider-neutral lifecycle/control action projected into a transcript.
          */
         TranscriptActionResponse: {
+            /**
+             * Event Id
+             * @description Backing event id when the action projects from an event row
+             */
+            event_id?: number | null;
             /**
              * Id
              * @description Stable action id within the projection
@@ -10623,21 +10574,16 @@ export interface components {
              */
             provider?: string | null;
             /**
-             * Source
-             * @description Action source: user|remote_control|provider|system|unknown
-             * @default unknown
-             */
-            source: string;
-            /**
              * Provider Reason
              * @description Provider-specific reason or compatibility marker
              */
             provider_reason?: string | null;
             /**
-             * Event Id
-             * @description Backing event id when the action projects from an event row
+             * Source
+             * @description Action source: user|remote_control|provider|system|unknown
+             * @default unknown
              */
-            event_id?: number | null;
+            source: string;
         };
         /**
          * TruthTier
@@ -10650,15 +10596,15 @@ export interface components {
          */
         TurnEndPendingBackgroundResponse: {
             /**
-             * Details
-             * @description Task outcomes recorded after this turn, or the last known task identity
-             */
-            details?: string[] | null;
-            /**
              * Count
              * @description How many pieces of background work were still running
              */
             count: number;
+            /**
+             * Details
+             * @description Task outcomes recorded after this turn, or the last known task identity
+             */
+            details?: string[] | null;
             /**
              * Kinds
              * @description The same work counted by delegation kind (shell, subagent, ...)
@@ -10700,6 +10646,18 @@ export interface components {
              * @enum {string}
              */
             outcome: "completed" | "aborted" | "interrupted" | "error";
+            /** @description Background work the transcript shows still running when the turn ended, when the provider reports no count of its own */
+            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
+            /**
+             * Pending Background Agents
+             * @description Count of background agents still running when this turn ended, when reported by the provider
+             */
+            pending_background_agents?: number | null;
+            /**
+             * Source
+             * @description Signal source that closed the turn (e.g. turn_duration, stop_hook_summary)
+             */
+            source?: string | null;
             /**
              * Stop Hook Continued
              * @description Whether a stop hook prevented stopping and continued
@@ -10710,30 +10668,14 @@ export interface components {
              * @description Optional stop hook summary reported at turn end
              */
             stop_hook_summary?: string | null;
-            /**
-             * Source
-             * @description Signal source that closed the turn (e.g. turn_duration, stop_hook_summary)
-             */
-            source?: string | null;
-            /**
-             * Pending Background Agents
-             * @description Count of background agents still running when this turn ended, when reported by the provider
-             */
-            pending_background_agents?: number | null;
-            /** @description Background work the transcript shows still running when the turn ended, when the provider reports no count of its own */
-            pending_background?: components["schemas"]["TurnEndPendingBackgroundResponse"] | null;
         };
         /**
          * UnrecognizedShape
          * @description A transcript record shape the catalog does not classify. Names only, never content.
          */
         UnrecognizedShape: {
-            /** Provider */
-            provider: string;
             /** Cli Version */
             cli_version: string;
-            /** Shape */
-            shape: string;
             /** Count */
             count: number;
             /**
@@ -10746,6 +10688,10 @@ export interface components {
              * Format: date-time
              */
             last_seen_at: string;
+            /** Provider */
+            provider: string;
+            /** Shape */
+            shape: string;
         };
         /**
          * UsageLatestResponse
@@ -10753,25 +10699,16 @@ export interface components {
          */
         UsageLatestResponse: {
             /**
-             * Model
-             * @description Model id the provider reported
+             * At
+             * Format: date-time
+             * @description When that response was written
              */
-            model?: string | null;
+            at: string;
             /**
-             * Model Label
-             * @description Clean formatted model display name (without route or effort)
+             * Compaction Threshold
+             * @description Provider auto-compaction token threshold when natively reported, distinct from model context_window
              */
-            model_label?: string | null;
-            /**
-             * Upstream Provider
-             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter')
-             */
-            upstream_provider?: string | null;
-            /**
-             * Effort
-             * @description Reasoning effort the provider reported
-             */
-            effort?: string | null;
+            compaction_threshold?: number | null;
             /**
              * Context Tokens
              * @description The provider's own context size after the last model response
@@ -10788,26 +10725,6 @@ export interface components {
              */
             context_window_source?: ("native" | "derived") | null;
             /**
-             * Compaction Threshold
-             * @description Provider auto-compaction token threshold when natively reported, distinct from model context_window
-             */
-            compaction_threshold?: number | null;
-            /**
-             * Output Tokens
-             * @description Output tokens on that response
-             */
-            output_tokens: number;
-            /**
-             * Thinking Tokens
-             * @description Thinking tokens on that response, when reported
-             */
-            thinking_tokens?: number | null;
-            /**
-             * Used Percent
-             * @description Context window used percentage (0-100), when reported
-             */
-            used_percent?: number | null;
-            /**
              * Cost Usd
              * @description Cumulative session cost in USD, when reported
              */
@@ -10818,21 +10735,50 @@ export interface components {
              */
             cumulative_duration_ms?: number | null;
             /**
-             * Rate Limits
-             * @description Latest provider rate-limit snapshots
+             * Effort
+             * @description Reasoning effort the provider reported
              */
-            rate_limits?: components["schemas"]["SessionRateLimitResponse"][] | null;
-            /**
-             * At
-             * Format: date-time
-             * @description When that response was written
-             */
-            at: string;
+            effort?: string | null;
             /**
              * Label
              * @description The model/context line every client renders verbatim, e.g. 'opus 5 · high · 501k ctx'
              */
             label: string;
+            /**
+             * Model
+             * @description Model id the provider reported
+             */
+            model?: string | null;
+            /**
+             * Model Label
+             * @description Clean formatted model display name (without route or effort)
+             */
+            model_label?: string | null;
+            /**
+             * Output Tokens
+             * @description Output tokens on that response
+             */
+            output_tokens: number;
+            /**
+             * Rate Limits
+             * @description Latest provider rate-limit snapshots
+             */
+            rate_limits?: components["schemas"]["SessionRateLimitResponse"][] | null;
+            /**
+             * Thinking Tokens
+             * @description Thinking tokens on that response, when reported
+             */
+            thinking_tokens?: number | null;
+            /**
+             * Upstream Provider
+             * @description Upstream LLM/billing route when disambiguating (e.g. 'bedrock', 'cursor', 'openrouter')
+             */
+            upstream_provider?: string | null;
+            /**
+             * Used Percent
+             * @description Context window used percentage (0-100), when reported
+             */
+            used_percent?: number | null;
         };
         /** UserClientPresenceHeartbeat */
         UserClientPresenceHeartbeat: {
@@ -10844,12 +10790,12 @@ export interface components {
              * @constant
              */
             client_type: "web";
-            /** Visible */
-            visible: boolean;
             /** Route */
             route?: string | null;
             /** Session Id */
             session_id?: string | null;
+            /** Visible */
+            visible: boolean;
         };
         /** UserClientPresenceResponse */
         UserClientPresenceResponse: {
@@ -10860,17 +10806,17 @@ export interface components {
              * @constant
              */
             client_type: "web";
-            /** Visible */
-            visible: boolean;
-            /** Route */
-            route: string | null;
-            /** Session Id */
-            session_id: string | null;
             /**
              * Last Seen At
              * Format: date-time
              */
             last_seen_at: string;
+            /** Route */
+            route: string | null;
+            /** Session Id */
+            session_id: string | null;
+            /** Visible */
+            visible: boolean;
         };
         /** UserNotificationSettingsResponse */
         UserNotificationSettingsResponse: {
@@ -10881,15 +10827,15 @@ export interface components {
              * @default false
              */
             notify_only_when_away: boolean;
+            /** Quiet Hours End */
+            quiet_hours_end?: string | null;
+            /** Quiet Hours Start */
+            quiet_hours_start?: string | null;
             /**
              * Time Sensitive Blocked
              * @default false
              */
             time_sensitive_blocked: boolean;
-            /** Quiet Hours Start */
-            quiet_hours_start?: string | null;
-            /** Quiet Hours End */
-            quiet_hours_end?: string | null;
         };
         /** UserNotificationSettingsUpdate */
         UserNotificationSettingsUpdate: {
@@ -10897,21 +10843,17 @@ export interface components {
             apns_enabled?: boolean | null;
             /** Notify Only When Away */
             notify_only_when_away?: boolean | null;
-            /** Time Sensitive Blocked */
-            time_sensitive_blocked?: boolean | null;
-            /** Quiet Hours Start */
-            quiet_hours_start?: string | null;
             /** Quiet Hours End */
             quiet_hours_end?: string | null;
+            /** Quiet Hours Start */
+            quiet_hours_start?: string | null;
+            /** Time Sensitive Blocked */
+            time_sensitive_blocked?: boolean | null;
         };
         /** UserOut */
         UserOut: {
-            /** Id */
-            id: number;
-            /** Email */
-            email: string;
-            /** Is Active */
-            is_active: boolean;
+            /** Avatar Url */
+            avatar_url?: string | null;
             /**
              * Created At
              * Format: date-time
@@ -10919,14 +10861,18 @@ export interface components {
             created_at: string;
             /** Display Name */
             display_name?: string | null;
-            /** Avatar Url */
-            avatar_url?: string | null;
+            /** Email */
+            email: string;
+            /** Id */
+            id: number;
+            /** Is Active */
+            is_active: boolean;
+            /** Last Login */
+            last_login?: string | null;
             /** Prefs */
             prefs?: {
                 [key: string]: unknown;
             } | null;
-            /** Last Login */
-            last_login?: string | null;
             /**
              * Role
              * @default USER
@@ -10935,10 +10881,10 @@ export interface components {
         };
         /** UserUpdate */
         UserUpdate: {
-            /** Display Name */
-            display_name?: string | null;
             /** Avatar Url */
             avatar_url?: string | null;
+            /** Display Name */
+            display_name?: string | null;
             /** Prefs */
             prefs?: {
                 [key: string]: unknown;
@@ -10946,16 +10892,16 @@ export interface components {
         };
         /** ValidationError */
         ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
             /** Location */
             loc: (string | number)[];
             /** Message */
             msg: string;
             /** Error Type */
             type: string;
-            /** Input */
-            input?: unknown;
-            /** Context */
-            ctx?: Record<string, never>;
         };
         /**
          * WallResponse
@@ -10973,56 +10919,43 @@ export interface components {
          *     no status bucketing. The consuming agent or UI decides relevance.
          */
         WallSessionResponse: {
-            /** Session Id */
-            session_id: string;
-            /** Device Name */
-            device_name?: string | null;
-            /** Device Id */
-            device_id?: string | null;
+            /**
+             * Assistant Messages
+             * @default 0
+             */
+            assistant_messages: number;
             /** Cwd */
             cwd?: string | null;
-            /** Git Repo */
-            git_repo?: string | null;
+            /** Device Id */
+            device_id?: string | null;
+            /** Device Name */
+            device_name?: string | null;
             /** Git Branch */
             git_branch?: string | null;
-            /** Project */
-            project?: string | null;
-            /** Provider */
-            provider: string;
-            /** Summary Title */
-            summary_title?: string | null;
-            /** Started At */
-            started_at?: string | null;
-            /** Last Event At */
-            last_event_at?: string | null;
-            /** Last User Message At */
-            last_user_message_at?: string | null;
-            /** Last Tool Call At */
-            last_tool_call_at?: string | null;
+            /** Git Repo */
+            git_repo?: string | null;
             /**
              * Has Live Presence
              * @default false
              */
             has_live_presence: boolean;
-            /** Presence State */
-            presence_state?: string | null;
             /**
              * Kernel Control Label
              * @description Raw kernel-projected control bucket. Not runtime/offline clamped.
              */
             kernel_control_label?: ("live" | "reattach" | "search-only" | "imported") | null;
             /**
-             * Kernel Live Control Available
-             * @description Raw kernel live-control bit before runtime/offline clamping.
-             * @default false
-             */
-            kernel_live_control_available: boolean;
-            /**
              * Kernel Host Reattach Available
              * @description Raw kernel host-reattach bit before lifecycle clamping.
              * @default false
              */
             kernel_host_reattach_available: boolean;
+            /**
+             * Kernel Live Control Available
+             * @description Raw kernel live-control bit before runtime/offline clamping.
+             * @default false
+             */
+            kernel_live_control_available: boolean;
             /**
              * Kernel Observe Only
              * @description Raw kernel bit: Longhouse can observe output but not steer.
@@ -11040,30 +10973,43 @@ export interface components {
              * @description Raw kernel reason live control is unavailable, when known.
              */
             kernel_staleness_reason?: string | null;
-            /**
-             * User Messages
-             * @default 0
-             */
-            user_messages: number;
-            /**
-             * Assistant Messages
-             * @default 0
-             */
-            assistant_messages: number;
+            /** Last Event At */
+            last_event_at?: string | null;
+            /** Last Tool Call At */
+            last_tool_call_at?: string | null;
+            /** Last User Message At */
+            last_user_message_at?: string | null;
+            /** Presence State */
+            presence_state?: string | null;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider: string;
+            /** Session Id */
+            session_id: string;
+            /** Started At */
+            started_at?: string | null;
+            /** Summary Title */
+            summary_title?: string | null;
             /**
              * Tool Calls
              * @default 0
              */
             tool_calls: number;
+            /**
+             * User Messages
+             * @default 0
+             */
+            user_messages: number;
         };
         /** WorklogDayEvent */
         WorklogDayEvent: {
-            /** Session Id */
-            session_id: string;
-            /** Role */
-            role: string;
             /** Content Text */
             content_text: string;
+            /** Role */
+            role: string;
+            /** Session Id */
+            session_id: string;
             /**
              * Timestamp
              * Format: date-time
@@ -11074,125 +11020,125 @@ export interface components {
         WorklogDayExportResponse: {
             /** Date */
             date: string;
-            /** Timezone */
-            timezone: string;
-            /** Window Start */
-            window_start: string;
-            /** Window End */
-            window_end: string;
-            /** Source */
-            source: string;
-            /** Sessions */
-            sessions: components["schemas"]["WorklogDaySession"][];
+            /** Desired Through */
+            desired_through?: string | null;
             /** Events */
             events: components["schemas"]["WorklogDayEvent"][];
-            stats: components["schemas"]["WorklogDayStats"];
+            /** Indexed Through */
+            indexed_through?: string | null;
             /**
              * Projection Lag
              * @default false
              */
             projection_lag: boolean;
-            /** Indexed Through */
-            indexed_through?: string | null;
-            /** Desired Through */
-            desired_through?: string | null;
+            /** Sessions */
+            sessions: components["schemas"]["WorklogDaySession"][];
+            /** Source */
+            source: string;
+            stats: components["schemas"]["WorklogDayStats"];
+            /** Timezone */
+            timezone: string;
+            /** Window End */
+            window_end: string;
+            /** Window Start */
+            window_start: string;
         };
         /** WorklogDaySession */
         WorklogDaySession: {
-            /** Id */
-            id: string;
-            /** Project */
-            project?: string | null;
-            /** Provider */
-            provider: string;
-            /** Git Repo */
-            git_repo?: string | null;
-            /** Cwd */
-            cwd?: string | null;
-            /**
-             * Started At
-             * Format: date-time
-             */
-            started_at: string;
-            /** User Messages */
-            user_messages: number;
             /** Assistant Messages */
             assistant_messages: number;
-            /** Tool Calls */
-            tool_calls: number;
-            /**
-             * Is Sidechain
-             * @default false
-             */
-            is_sidechain: boolean;
-            /** First Event At */
-            first_event_at?: string | null;
-            /** Last Event At */
-            last_event_at?: string | null;
-            /** First Message At */
-            first_message_at?: string | null;
-            /**
-             * Message Count
-             * @default 0
-             */
-            message_count: number;
+            /** Cwd */
+            cwd?: string | null;
             /**
              * Event Count
              * @default 0
              */
             event_count: number;
+            /** First Event At */
+            first_event_at?: string | null;
+            /** First Message At */
+            first_message_at?: string | null;
+            /** Git Repo */
+            git_repo?: string | null;
+            /** Id */
+            id: string;
+            /**
+             * Is Sidechain
+             * @default false
+             */
+            is_sidechain: boolean;
+            /** Last Event At */
+            last_event_at?: string | null;
+            /**
+             * Message Count
+             * @default 0
+             */
+            message_count: number;
+            /** Project */
+            project?: string | null;
+            /** Provider */
+            provider: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Tool Calls */
+            tool_calls: number;
+            /** User Messages */
+            user_messages: number;
         };
         /** WorklogDayStats */
         WorklogDayStats: {
-            /** Session Count */
-            session_count: number;
-            /** Message Count */
-            message_count: number;
             /** Event Count */
             event_count: number;
+            /** Message Count */
+            message_count: number;
+            /** Session Count */
+            session_count: number;
         };
         /** WorkspaceSuggestion */
         WorkspaceSuggestion: {
             /**
-             * Path
-             * @description Absolute or home-relative working directory on the target machine.
+             * Device Id
+             * @description Machine that supplied this workspace suggestion; differs from response device_id when borrowed from another machine.
              */
-            path: string;
-            /**
-             * Label
-             * @description Display label: the home-relative directory path. Git context is in git_repo and git_branch.
-             */
-            label: string;
-            /**
-             * Git Repo
-             * @description Git remote URL of the most-recent session in this cwd.
-             */
-            git_repo?: string | null;
+            device_id?: string | null;
             /**
              * Git Branch
              * @description Git branch of the most-recent session in this cwd.
              */
             git_branch?: string | null;
             /**
-             * Score
-             * @description Frecency score (frequency weighted by recency); higher ranks first.
+             * Git Repo
+             * @description Git remote URL of the most-recent session in this cwd.
              */
-            score: number;
+            git_repo?: string | null;
+            /**
+             * Label
+             * @description Display label: the home-relative directory path. Git context is in git_repo and git_branch.
+             */
+            label: string;
             /**
              * Last Used At
              * @description Most recent activity in this cwd on this machine.
              */
             last_used_at?: string | null;
             /**
+             * Path
+             * @description Absolute or home-relative working directory on the target machine.
+             */
+            path: string;
+            /**
+             * Score
+             * @description Frecency score (frequency weighted by recency); higher ranks first.
+             */
+            score: number;
+            /**
              * Session Count
              * @description Sessions launched in this cwd within the lookback window.
              */
             session_count: number;
-            /**
-             * Device Id
-             * @description Machine that supplied this workspace suggestion; differs from response device_id when borrowed from another machine.
-             */
-            device_id?: string | null;
         };
         /** WorkspaceSuggestionsResponse */
         WorkspaceSuggestionsResponse: {
@@ -11206,6 +11152,8 @@ export interface components {
         };
         /** ConsoleSessionCreateResponse */
         zerg__routers__agents_sessions__ConsoleSessionCreateResponse: {
+            /** Created */
+            created: boolean;
             /**
              * Session Id
              * Format: uuid
@@ -11216,17 +11164,15 @@ export interface components {
              * Format: uuid
              */
             thread_id: string;
-            /** Created */
-            created: boolean;
         };
         /** ConsoleSessionCreateResponse */
         zerg__routers__session_chat__ConsoleSessionCreateResponse: {
+            /** Created */
+            created: boolean;
             /** Session Id */
             session_id: string;
             /** Thread Id */
             thread_id: string;
-            /** Created */
-            created: boolean;
         };
     };
     responses: never;
@@ -11237,7 +11183,7 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    get_models_models__get: {
+    reset_database_admin_reset_database_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -11277,26 +11223,6 @@ export interface operations {
             };
         };
     };
-    reset_database_admin_reset_database_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
     configure_test_session_runtime_admin_test_sessions__session_id__runtime_post: {
         parameters: {
             query?: never;
@@ -11319,6 +11245,3036 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_own_device_token_agents_device_token_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_directed_inputs_agents_directed_inputs_get: {
+        parameters: {
+            query?: {
+                /** @description Direction: inbound|outbound|all */
+                direction?: string;
+                /** @description Return inputs after this stable id cursor */
+                after_id?: number;
+                /** @description Max results */
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_directed_input_agents_directed_inputs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectedInputCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reply_to_directed_input_agents_directed_inputs__directed_input_id__reply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                directed_input_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectedInputReply"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ingest_heartbeat_agents_heartbeat_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Send gzip when compressing the heartbeat request body. */
+                "Content-Encoding"?: "identity" | "gzip";
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Adaptive Backlog Limiter */
+                    adaptive_backlog_limiter?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /** Archive Backlog */
+                    archive_backlog?: {
+                        [key: string]: unknown;
+                    };
+                    /** Bytes Per Sec Ewma 10S */
+                    bytes_per_sec_ewma_10s?: number | null;
+                    /** Daemon Pid */
+                    daemon_pid?: number | null;
+                    /**
+                     * Disk Free Bytes
+                     * @default 0
+                     */
+                    disk_free_bytes?: number;
+                    /** Events Per Sec Ewma 10S */
+                    events_per_sec_ewma_10s?: number | null;
+                    history_import?: {
+                        inventory?: {
+                            /** Content Sha256 */
+                            content_sha256: string;
+                            /** Footprint Bytes */
+                            footprint_bytes: number;
+                            /** Generation */
+                            generation: number;
+                            /**
+                             * Observed At
+                             * Format: date-time
+                             */
+                            observed_at: string;
+                            /** Providers */
+                            providers?: {
+                                /** Footprint Bytes */
+                                footprint_bytes: number;
+                                /** Newest Modified At Ms */
+                                newest_modified_at_ms?: number | null;
+                                /** Oldest Modified At Ms */
+                                oldest_modified_at_ms?: number | null;
+                                /** Provider */
+                                provider: string;
+                                /** Source Bytes */
+                                source_bytes: number;
+                                /** Source Count */
+                                source_count: number;
+                                /** Wal Bytes */
+                                wal_bytes: number;
+                            }[];
+                            /** Scan Duration Ms */
+                            scan_duration_ms: number;
+                            /** Scan Error Count */
+                            scan_error_count: number;
+                            /**
+                             * Schema Version
+                             * @constant
+                             */
+                            schema_version: 1;
+                            /** Source Bytes */
+                            source_bytes: number;
+                            /** Source Count */
+                            source_count: number;
+                            /** Wal Bytes */
+                            wal_bytes: number;
+                        } | null;
+                        progress?: {
+                            /** Acknowledged Records */
+                            acknowledged_records: number;
+                            /** Acknowledged Source Bytes */
+                            acknowledged_source_bytes: number;
+                            /** Blocked Bytes */
+                            blocked_bytes: number;
+                            /** Blocked Source Count */
+                            blocked_source_count: number;
+                            /** Latest Block Kind */
+                            latest_block_kind?: string | null;
+                            /** Pending Outbox Bytes */
+                            pending_outbox_bytes: number;
+                            /** Pending Outbox Count */
+                            pending_outbox_count: number;
+                            /** Providers */
+                            providers?: {
+                                /** Acknowledged Units */
+                                acknowledged_units: number;
+                                /** Complete Source Count */
+                                complete_source_count: number;
+                                /** Exact Total */
+                                exact_total: boolean;
+                                /** Inventory Coverage Complete */
+                                inventory_coverage_complete: boolean;
+                                /** Inventory Source Bytes */
+                                inventory_source_bytes: number;
+                                /** Inventory Source Count */
+                                inventory_source_count: number;
+                                /** Observed Units */
+                                observed_units: number;
+                                /** Provider */
+                                provider: string;
+                                /** Remaining Units */
+                                remaining_units: number;
+                                /** Tracked Source Count */
+                                tracked_source_count: number;
+                                /**
+                                 * Unit
+                                 * @enum {string}
+                                 */
+                                unit: "bytes" | "records" | "unknown";
+                            }[];
+                            /** Remaining Records */
+                            remaining_records: number;
+                            /** Remaining Source Bytes */
+                            remaining_source_bytes: number;
+                        } | null;
+                        /**
+                         * State
+                         * @enum {string}
+                         */
+                        state: "discovering" | "inventory_ready" | "importing" | "paused" | "backpressured" | "blocked_source" | "offline" | "current" | "unavailable";
+                    } | null;
+                    /**
+                     * Is Offline
+                     * @default false
+                     */
+                    is_offline?: boolean;
+                    /** Last Ship At */
+                    last_ship_at?: string | null;
+                    /** Last Ship Attempt At */
+                    last_ship_attempt_at?: string | null;
+                    /** Last Ship Error Kind */
+                    last_ship_error_kind?: string | null;
+                    /** Last Ship Error Message */
+                    last_ship_error_message?: string | null;
+                    /** Last Ship Http Status */
+                    last_ship_http_status?: number | null;
+                    /** Last Ship Latency Ms */
+                    last_ship_latency_ms?: number | null;
+                    /** Last Ship Result */
+                    last_ship_result?: string | null;
+                    /** Machine Evidence */
+                    machine_evidence?: unknown;
+                    /** Managed Launch Recovery */
+                    managed_launch_recovery?: {
+                        [key: string]: unknown;
+                    };
+                    /** Managed Sessions */
+                    managed_sessions?: {
+                        /** Bridge Status */
+                        bridge_status?: string | null;
+                        /**
+                         * Lease Ttl Ms
+                         * @default 900000
+                         */
+                        lease_ttl_ms?: number;
+                        /** Machine Id */
+                        machine_id?: string | null;
+                        /** Observed At */
+                        observed_at?: string | null;
+                        /** Provider */
+                        provider: string;
+                        /** Sequence */
+                        sequence: number;
+                        /**
+                         * Session Id
+                         * Format: uuid
+                         */
+                        session_id: string;
+                        /** State */
+                        state: string;
+                        /** Thread Subscription Status */
+                        thread_subscription_status?: string | null;
+                    }[];
+                    /**
+                     * Parse Error Count 1H
+                     * @default 0
+                     */
+                    parse_error_count_1h?: number;
+                    /** Resource Usage */
+                    resource_usage?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /** Runtime Event Outbox */
+                    runtime_event_outbox?: {
+                        [key: string]: unknown;
+                    };
+                    /** Sessions */
+                    sessions?: {
+                        /** ResolvedBridgeIn */
+                        bridge?: {
+                            /** App Server Pid */
+                            app_server_pid?: number | null;
+                            /** Bridge Pid */
+                            bridge_pid?: number | null;
+                            /** Heartbeat At */
+                            heartbeat_at?: string | null;
+                            /** Launch Mode */
+                            launch_mode?: string | null;
+                            /** Status */
+                            status?: string | null;
+                            /** Thread Subscription Status */
+                            thread_subscription_status?: string | null;
+                            /** Ui Attached */
+                            ui_attached?: boolean | null;
+                            /** Ui Presence */
+                            ui_presence?: string | null;
+                            /** Ws Url */
+                            ws_url?: string | null;
+                        };
+                        /** Control Path */
+                        control_path: string;
+                        /** ResolvedEvidenceIn */
+                        evidence?: {
+                            /** Bridge State */
+                            bridge_state?: string | null;
+                            /** Hook Seen At */
+                            hook_seen_at?: string | null;
+                            /** Join Keys */
+                            join_keys?: string[];
+                            /**
+                             * Process Observed
+                             * @default false
+                             */
+                            process_observed?: boolean;
+                            /**
+                             * Transcript Observed
+                             * @default false
+                             */
+                            transcript_observed?: boolean;
+                        };
+                        /** Last Activity At */
+                        last_activity_at?: string | null;
+                        /** Phase */
+                        phase?: string | null;
+                        /** Phase Observed At */
+                        phase_observed_at?: string | null;
+                        /** ResolvedProcessIn */
+                        process?: {
+                            /** Boot Id */
+                            boot_id?: string | null;
+                            /** Pid */
+                            pid?: number | null;
+                            /** Process Start Time */
+                            process_start_time?: string | null;
+                            /** Started At */
+                            started_at?: string | null;
+                        };
+                        /** Provider */
+                        provider: string;
+                        /** Provider Session Id */
+                        provider_session_id?: string | null;
+                        /** Reason Codes */
+                        reason_codes?: string[];
+                        /** Session Id */
+                        session_id?: string | null;
+                        /** State */
+                        state: string;
+                        /** Tool Name */
+                        tool_name?: string | null;
+                        /** ResolvedWorkspaceIn */
+                        workspace?: {
+                            /** Branch */
+                            branch?: string | null;
+                            /** Cwd */
+                            cwd?: string | null;
+                            /** Label */
+                            label?: string | null;
+                        };
+                    }[];
+                    /** Sessions Digest */
+                    sessions_digest?: string | null;
+                    /** Sessions Sequence */
+                    sessions_sequence?: number | null;
+                    /**
+                     * Ship Attempts 10M
+                     * @default 0
+                     */
+                    ship_attempts_10m?: number;
+                    /**
+                     * Ship Attempts 1H
+                     * @default 0
+                     */
+                    ship_attempts_1h?: number;
+                    /**
+                     * Ship Connect Errors 10M
+                     * @default 0
+                     */
+                    ship_connect_errors_10m?: number;
+                    /**
+                     * Ship Connect Errors 1H
+                     * @default 0
+                     */
+                    ship_connect_errors_1h?: number;
+                    /** Ship Lanes */
+                    ship_lanes?: {
+                        [key: string]: unknown;
+                    };
+                    /** Ship Latency P50 Ms 1H */
+                    ship_latency_p50_ms_1h?: number | null;
+                    /** Ship Latency P95 Ms 1H */
+                    ship_latency_p95_ms_1h?: number | null;
+                    /**
+                     * Ship Payload Rejections 1H
+                     * @default 0
+                     */
+                    ship_payload_rejections_1h?: number;
+                    /**
+                     * Ship Payload Too Large 1H
+                     * @default 0
+                     */
+                    ship_payload_too_large_1h?: number;
+                    /**
+                     * Ship Rate Limited 10M
+                     * @default 0
+                     */
+                    ship_rate_limited_10m?: number;
+                    /**
+                     * Ship Rate Limited 1H
+                     * @default 0
+                     */
+                    ship_rate_limited_1h?: number;
+                    /**
+                     * Ship Retryable Client Errors 10M
+                     * @default 0
+                     */
+                    ship_retryable_client_errors_10m?: number;
+                    /**
+                     * Ship Retryable Client Errors 1H
+                     * @default 0
+                     */
+                    ship_retryable_client_errors_1h?: number;
+                    /** Ship Scheduler */
+                    ship_scheduler?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /**
+                     * Ship Server Errors 10M
+                     * @default 0
+                     */
+                    ship_server_errors_10m?: number;
+                    /**
+                     * Ship Server Errors 1H
+                     * @default 0
+                     */
+                    ship_server_errors_1h?: number;
+                    /**
+                     * Ship Successes 10M
+                     * @default 0
+                     */
+                    ship_successes_10m?: number;
+                    /**
+                     * Ship Successes 1H
+                     * @default 0
+                     */
+                    ship_successes_1h?: number;
+                    shipping_progress?: {
+                        /** Observed At */
+                        observed_at: string;
+                        /** Pending Work */
+                        pending_work: boolean;
+                        /** Seconds Without Progress */
+                        seconds_without_progress: number;
+                        /** Stalled */
+                        stalled: boolean;
+                    } | null;
+                    /**
+                     * Spool Dead Count
+                     * @default 0
+                     */
+                    spool_dead_count?: number;
+                    /**
+                     * Spool Pending Count
+                     * @default 0
+                     */
+                    spool_pending_count?: number;
+                    /** Storage V2 Outbox */
+                    storage_v2_outbox?: {
+                        [key: string]: unknown;
+                    };
+                    /** Unmanaged Session Bindings */
+                    unmanaged_session_bindings?: {
+                        /** Cwd */
+                        cwd?: string | null;
+                        /** Machine Id */
+                        machine_id: string;
+                        /**
+                         * Observed At
+                         * Format: date-time
+                         */
+                        observed_at: string;
+                        /** Pid */
+                        pid?: number | null;
+                        /** Process Start Time */
+                        process_start_time?: string | null;
+                        /** Provider */
+                        provider: string;
+                        /** Provider Session Id */
+                        provider_session_id: string;
+                        /** Source Device */
+                        source_device?: number | null;
+                        /** Source Inode */
+                        source_inode?: number | null;
+                        /** Source Mtime */
+                        source_mtime?: string | null;
+                        /** Source Offset */
+                        source_offset?: number | null;
+                        /** Source Path */
+                        source_path?: string | null;
+                    }[];
+                    /** Update */
+                    update?: {
+                        [key: string]: unknown;
+                    } | null;
+                    /** Version */
+                    version?: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_ingest_health_agents_ingest_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestHealthResponse"];
+                };
+            };
+        };
+    };
+    update_machine_presence_agents_machine_presence_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachinePresenceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinePresenceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_machine_presence_policy_agents_machine_presence_policy_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinePresencePolicyResponse"];
+                };
+            };
+        };
+    };
+    record_machine_sleeps_agents_machine_sleeps_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MachineSleepsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineSleepsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_machines_agents_machines_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineDirectoryResponse"];
+                };
+            };
+        };
+    };
+    list_machine_health_agents_machines_health_get: {
+        parameters: {
+            query?: {
+                /** @description Filter to one device */
+                device_id?: string | null;
+                /** @description Filter by derived machine transport state */
+                status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
+                /** @description Max machine rows to return */
+                limit?: number;
+                /** @description Treat heartbeats older than this as offline */
+                stale_after_seconds?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineHealthListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_import_status_agents_machines_import_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportStatusResponse"];
+                };
+            };
+        };
+    };
+    list_machine_summaries_agents_machines_summary_get: {
+        parameters: {
+            query?: {
+                /** @description Activity window in local calendar days, today included */
+                days?: number;
+                /** @description Caller's local offset east of UTC, for day buckets */
+                utc_offset_minutes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinesSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_machine_archive_backlog_agents_machines__device_id__archive_backlog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveBacklogResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    control_machine_archive_backlog_agents_machines__device_id__archive_backlog_control_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveBacklogControlRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveBacklogControlResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_machine_workspaces_agents_machines__device_id__workspaces_get: {
+        parameters: {
+            query?: {
+                /** @description Max ranked workspaces to return */
+                limit?: number;
+                /** @description Lookback window for recent sessions */
+                days_back?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceSuggestionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_agent_session_title_health_check_agents_observability_checks_session_titles_get: {
+        parameters: {
+            query?: {
+                /** @description Recent observation window such as 15m, 1h, or 7d */
+                window?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProductHealthCheckSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_permission_decision_agents_permission_decision_get: {
+        parameters: {
+            query: {
+                session_id: string;
+                tool_use_id: string;
+                pause_request_id?: string | null;
+                provider?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_permission_request_agents_permission_requests_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermissionRequestIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionRequestAck"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    expire_permission_request_agents_permission_requests__pause_request_id__expire_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                pause_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PermissionExpireIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PermissionDecisionOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_presence_agents_presence_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresenceIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_provider_action_coverage_agents_providers_action_coverage_get: {
+        parameters: {
+            query?: {
+                /** @description Filter to one managed provider */
+                provider?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderActionCoverageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recall_sessions_agents_recall_get: {
+        parameters: {
+            query: {
+                /** @description What to search for */
+                query: string;
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Include test/e2e sessions */
+                include_test?: boolean;
+                /** @description Days to look back. Omit to search all indexed history. */
+                since_days?: number | null;
+                /** @description Max search-result cards */
+                max_results?: number;
+                /** @description Include Hatch automation sessions in recall results */
+                include_automation?: boolean;
+                mode?: "auto" | "lexical" | "semantic";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recall_context_agents_recall_context_get: {
+        parameters: {
+            query: {
+                /** @description Opaque result reference returned by recall */
+                ref: string;
+                /** @description Conversation turns before the match */
+                before?: number;
+                /** @description Conversation turns after the match */
+                after?: number;
+                max_content_bytes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecallContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_bug_report_file_agents_reports__report_id__files__filename__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+                filename: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_bug_report_manifest_agents_reports__report_id__manifest_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                report_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ingest_runtime_observation_batch_agents_runtime_events_batch_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuntimeEventBatchIngest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeEventBatchResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_state_reducer_health_agents_session_state_health_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionStateReducerHealthResponse"];
+                };
+            };
+        };
+    };
+    list_sessions_agents_sessions_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Filter by environment (production, development, test, e2e) */
+                environment?: string | null;
+                /** @description Include test/e2e sessions (default: False) */
+                include_test?: boolean;
+                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
+                hide_autonomous?: boolean;
+                /** @description Include Hatch automation sessions in otherwise default-hidden lists */
+                include_automation?: boolean;
+                /** @description Filter by device ID */
+                device_id?: string | null;
+                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
+                days_back?: number | null;
+                /** @description Content search query. Omit or blank to list recent sessions ordered by last activity. */
+                query?: string | null;
+                /** @description Max results */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
+                sort?: string | null;
+                /** @description Context projection mode: forensic|active_context */
+                context_mode?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineSessionsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_console_session_agents_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleSessionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zerg__routers__agents_sessions__ConsoleSessionCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_archive_manifest_agents_sessions_archive_manifest_get: {
+        parameters: {
+            query?: {
+                /** @description Include test/e2e sessions in archive enumeration */
+                include_test?: boolean;
+                /** @description Hide autonomous sessions from archive enumeration */
+                hide_autonomous?: boolean;
+                /** @description Include Hatch automation sessions in archive enumeration when hiding automation */
+                include_automation?: boolean;
+                /** @description Days to look back */
+                days_back?: number;
+                /** @description Max results */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionArchiveManifestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_startup_context_agents_sessions_startup_context_get: {
+        parameters: {
+            query: {
+                /** @description Project name to get startup continuity for */
+                project: string;
+                /** @description Max recent sessions to include */
+                limit?: number;
+                /** @description Days to look back for recent project activity */
+                days_back?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartupContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_agent_sessions_agents_sessions_stream_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by device ID */
+                device_id?: string | null;
+                days_back?: number;
+                limit?: number;
+                skip_initial_replay?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    wall_query_agents_sessions_wall_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by git_repo (substring match) */
+                repo?: string | null;
+                /** @description Filter by project name */
+                project?: string | null;
+                /** @description Days to look back */
+                days?: number;
+                /** @description Max results */
+                limit?: number;
+                /** @description Include Hatch automation sessions in wall results */
+                include_automation?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_agents_sessions__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineSessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_session_archive_bundle_agents_sessions__session_id__archive_bundle_get: {
+        parameters: {
+            query?: {
+                /** @description Archive bundle branch projection mode. v1 supports head only. */
+                branch_mode?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionArchiveBundleResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_session_config_agents_sessions__session_id__config_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    issue_session_coordination_token_agents_sessions__session_id__coordination_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_event_bodies_agents_sessions__session_id__event_bodies_get: {
+        parameters: {
+            query: {
+                /** @description Transcript cursors of the events to return in full (repeatable, at most 20) */
+                cursor: string[];
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEventBodiesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_events_agents_sessions__session_id__events_get: {
+        parameters: {
+            query?: {
+                /** @description Thread lane to inspect; defaults to the primary session thread */
+                thread_id?: string | null;
+                /** @description Comma-separated roles to filter */
+                roles?: string | null;
+                /** @description Exact tool name filter, e.g. Bash */
+                tool_name?: string | null;
+                /** @description Content search within session events */
+                query?: string | null;
+                /** @description Context projection mode: forensic|active_context */
+                context_mode?: string;
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Page anchor: start|tail */
+                anchor?: string;
+                /** @description Max results */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Exclusive storage-v2 cursor for the next page */
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_session_agents_sessions__session_id__export_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode for export: head|all */
+                branch_mode?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_input_agents_endpoint_agents_sessions__session_id__input_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionInputRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInputResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_attachment_blob_agents_sessions__session_id__inputs__input_id__attachments__attachment_id__blob_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                input_id: string;
+                attachment_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_live_session_agents_agents_sessions__session_id__interrupt_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInterruptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    record_managed_local_launch_outcome_agents_sessions__session_id__launch_outcome_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagedLocalLaunchOutcomeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string | boolean | null;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_session_object_manifest_agents_sessions__session_id__objects_manifest_get: {
+        parameters: {
+            query?: {
+                /** @description Objects per page */
+                limit?: number;
+                /** @description Exclusive cursor from a previous page's next_cursor */
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_session_object_agents_sessions__session_id__objects__envelope_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                envelope_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pause_requests_agents_agents_sessions__session_id__pause_requests_get: {
+        parameters: {
+            query?: {
+                status_filter?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PauseRequestListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_to_pause_request_agents_agents_sessions__session_id__pause_requests__pause_request_id__response_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                pause_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseRequestResponseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PauseRequestResponseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_session_preferences_agents_sessions__session_id__preferences_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPreferencesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_projection_agents_sessions__session_id__projection_get: {
+        parameters: {
+            query?: {
+                /** @description Thread lane to project; defaults to the primary session thread */
+                thread_id?: string | null;
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Page anchor: start|tail */
+                anchor?: string;
+                /** @description Max projected items */
+                limit?: number;
+                /** @description Offset within the stitched projection */
+                offset?: number;
+                /** @description Exclusive storage-v2 cursor for the next page */
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionProjectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_resume_intent_agents_sessions__session_id__resume_intent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResumeIntentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_to_live_session_agents_agents_sessions__session_id__send_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_state_diagnostics_agents_sessions__session_id__state_diagnostics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionStateDiagnosticsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_session_subagents_agents_sessions__session_id__subagents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionSubagentsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    session_tail_agents_sessions__session_id__tail_get: {
+        parameters: {
+            query?: {
+                /** @description Number of recent events to return */
+                limit?: number;
+                /** @description Comma-separated roles to include: user, assistant, system, tool. Defaults to user, assistant, and tool. */
+                roles?: string | null;
+                /** @description Per-event content budget. Longer content is cut and annotated with _content_truncated and _content_full_chars so the caller can re-request it. */
+                max_content_chars?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    terminate_live_session_agents_agents_sessions__session_id__terminate_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTerminateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_thread_agents_sessions__session_id__thread_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionThreadResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agents_session_turn_index_agents_sessions__session_id__turn_index_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Newest turns to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTurnIndexResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_console_turn_agents_sessions__session_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleTurnCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleTurnCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_current_console_turn_agents_agents_sessions__session_id__turns_current_interrupt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInterruptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_workspace_agents_sessions__session_id__workspace_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Max projected items */
+                limit?: number;
+                /** @description Exclusive storage-v2 cursor for the next older page */
+                cursor?: string | null;
+                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionWorkspaceResponse"] | {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    storage_v2_capabilities_agents_storage_v2_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    commit_storage_v2_envelope_agents_storage_v2_envelopes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    claim_storage_v2_media_agents_storage_v2_media_claims_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    put_storage_v2_media_agents_storage_v2_media__media_hash__put: {
+        parameters: {
+            query?: {
+                thumb_sha256?: string | null;
+                derived_from?: string | null;
+                width?: number | null;
+                height?: number | null;
+            };
+            header?: never;
+            path: {
+                media_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    head_storage_v2_media_agents_storage_v2_media__media_hash__head: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                media_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_storage_v2_media_agents_storage_v2_media__media_hash__blob_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                media_hash: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_storage_v2_sessions_agents_storage_v2_sessions_get: {
+        parameters: {
+            query?: {
+                before_last_activity_at?: string | null;
+                before_session_id?: string | null;
+                project?: string | null;
+                provider?: string | null;
+                include_test?: boolean;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_storage_v2_session_events_agents_storage_v2_sessions__session_id__events_get: {
+        parameters: {
+            query?: {
+                /** @description Exclusive generation-qualified render cursor */
+                cursor?: string | null;
+                /** @description Page from the beginning or latest tail: start|tail */
+                anchor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get: {
+        parameters: {
+            query?: {
+                /** @description Provider whose cached native state to download */
+                provider?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_storage_v2_session_raw_agents_storage_v2_sessions__session_id__raw_get: {
+        parameters: {
+            query?: {
+                /** @description Exclusive source-ordered raw-object cursor */
+                cursor?: string | null;
+                /** @description Maximum raw objects to batch per export page */
+                max_objects?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    storage_v2_source_epoch_manifest_agents_storage_v2_source_epochs__source_epoch__manifest_get: {
+        parameters: {
+            query?: {
+                after_position?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                source_epoch: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    storage_v2_source_resume_agents_storage_v2_sources_resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SourceResumeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_worklog_day_agents_worklog_day_get: {
+        parameters: {
+            query: {
+                /** @description Digest day in the supplied timezone, YYYY-MM-DD */
+                date: string;
+                /** @description IANA timezone for day boundaries */
+                timezone?: string;
+                /** @description Include test/e2e sessions */
+                include_test?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorklogDayExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    accept_native_handoff_auth_accept_native_handoff_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NativeHandoffRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cli_login_auth_cli_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CLILoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */
@@ -11387,44 +14343,6 @@ export interface operations {
             };
         };
     };
-    verify_session_auth_verify_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    auth_status_auth_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
     logout_auth_logout_post: {
         parameters: {
             query?: {
@@ -11450,26 +14368,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    refresh_session_auth_refresh_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RefreshOut"];
                 };
             };
         };
@@ -11527,47 +14425,9 @@ export interface operations {
             };
         };
     };
-    cli_login_auth_cli_login_post: {
+    refresh_session_auth_refresh_post: {
         parameters: {
             query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CLILoginRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_handoff_auth_start_handoff_get: {
-        parameters: {
-            query?: {
-                tenant?: string | null;
-                return_to?: string | null;
-            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11580,49 +14440,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    accept_native_handoff_auth_accept_native_handoff_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NativeHandoffRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["RefreshOut"];
                 };
             };
         };
@@ -11693,7 +14511,39 @@ export interface operations {
             };
         };
     };
-    read_current_user_users_me_get: {
+    start_handoff_auth_start_handoff_get: {
+        parameters: {
+            query?: {
+                tenant?: string | null;
+                return_to?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    auth_status_auth_status_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -11708,12 +14558,30 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserOut"];
+                    "application/json": unknown;
                 };
             };
         };
     };
-    update_current_user_users_me_put: {
+    verify_session_auth_verify_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    end_apns_live_activity_devices_apns_live_activity_end_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -11722,7 +14590,38 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UserUpdate"];
+                "application/json": components["schemas"]["APNSLiveActivityEndRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_apns_live_activity_devices_apns_live_activity_register_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APNSLiveActivityRegisterRequest"];
             };
         };
         responses: {
@@ -11732,7 +14631,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserOut"];
+                    "application/json": components["schemas"]["APNSLiveActivityRegisterResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11746,7 +14645,201 @@ export interface operations {
             };
         };
     };
-    read_current_user_notification_settings_users_me_notifications_get: {
+    register_apns_device_devices_apns_register_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APNSRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APNSRegisterResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_connect_code_devices_connect_codes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConnectCodeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    redeem_connect_code_devices_connect_codes_redeem_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectCodeRedeemRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateTokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_machine_devices_machines__device_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineRevokeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_device_tokens_devices_tokens_get: {
+        parameters: {
+            query?: {
+                include_revoked?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TokenListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_device_token_devices_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateTokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_all_device_tokens_devices_tokens_revoke_all_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -11761,23 +14854,21 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
+                    "application/json": components["schemas"]["RevokeAllResponse"];
                 };
             };
         };
     };
-    update_current_user_notification_settings_users_me_notifications_patch: {
+    get_device_token_devices_tokens__token_id__get: {
         parameters: {
             query?: never;
             header?: never;
-            path?: never;
+            path: {
+                token_id: string;
+            };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserNotificationSettingsUpdate"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -11785,7 +14876,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
+                    "application/json": components["schemas"]["TokenResponse"];
                 };
             };
             /** @description Validation Error */
@@ -11799,18 +14890,43 @@ export interface operations {
             };
         };
     };
-    update_current_user_client_presence_users_me_client_presence_post: {
+    revoke_device_token_devices_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    health_check_get: {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UserClientPresenceHeartbeat"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -11818,7 +14934,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserClientPresenceResponse"];
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    health_db_check: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    livez_check_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    head_browser_media_blob_media__sha256__head: {
+        parameters: {
+            query?: {
+                /** @description Owner-scoped media URL token minted into served media URLs. */
+                mt?: string | null;
+            };
+            header?: never;
+            path: {
+                sha256: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -11832,18 +15013,19 @@ export interface operations {
             };
         };
     };
-    upload_current_user_avatar_users_me_avatar_post: {
+    get_browser_media_blob_media__sha256__blob_get: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Owner-scoped media URL token minted into served media URLs. */
+                mt?: string | null;
+            };
             header?: never;
-            path?: never;
+            path: {
+                sha256: string;
+            };
             cookie?: never;
         };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_upload_current_user_avatar_users_me_avatar_post"];
-            };
-        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -11851,7 +15033,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["UserOut"];
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -11865,7 +15047,241 @@ export interface operations {
             };
         };
     };
-    delete_user_session_user_data_sessions__session_id__delete: {
+    get_models_models__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_machine_health_observability_machines_health_get: {
+        parameters: {
+            query?: {
+                /** @description Filter to one device */
+                device_id?: string | null;
+                /** @description Filter by derived machine transport state */
+                status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
+                /** @description Max machine rows to return */
+                limit?: number;
+                /** @description Treat heartbeats older than this as offline */
+                stale_after_seconds?: number;
+                /** @description Only include machines with a heartbeat in this recent window */
+                recent_within_hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineHealthListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_frontend_errors_ops_errors_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    readyz_check_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    upload_bug_report_reports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_bug_report_reports_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BugReportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_console_session_endpoint_sessions_console_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConsoleSessionCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zerg__routers__session_chat__ConsoleSessionCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    launch_managed_local_this_device_sessions_managed_local_this_device_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ManagedLocalThisDeviceLaunchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedLocalSessionLaunchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_branch_endpoint_sessions__session_id__branches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionBranchCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionBranchCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_agent_handoff_sessions__session_id__continuation_brief_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -11882,7 +15298,1831 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionDeletionResponse"];
+                    "application/json": components["schemas"]["AgentHandoffPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionContinuationTargetsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_continuation_endpoint_sessions__session_id__continuations_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionContinuationCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionContinuationCreateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_input_endpoint_sessions__session_id__input_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionInputRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInputResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    fetch_input_attachment_preview_sessions__session_id__input_attachments__client_request_id___index__get: {
+        parameters: {
+            query?: {
+                /** @description Signed read credential minted into the thumbnail URL. */
+                mt?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+                client_request_id: string;
+                index: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_session_inputs_endpoint_sessions__session_id__inputs_get: {
+        parameters: {
+            query?: {
+                /** @description Return only the receipt for this client request identity. */
+                client_request_id?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_session_input_with_attachments_sessions__session_id__inputs_multipart_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "user-agent"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_create_session_input_with_attachments_sessions__session_id__inputs_multipart_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInputResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_live_session_input_endpoint_sessions__session_id__inputs_live__live_input_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                live_input_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                input_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_live_session_sessions__session_id__interrupt_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInterruptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_session_lock_status_sessions__session_id__lock_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionLockInfo"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    force_release_lock_sessions__session_id__lock_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_pause_requests_endpoint_sessions__session_id__pause_requests_get: {
+        parameters: {
+            query?: {
+                status_filter?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PauseRequestListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_to_pause_request_endpoint_sessions__session_id__pause_requests__pause_request_id__response_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                pause_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PauseRequestResponseRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PauseRequestResponseResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_to_live_session_sessions__session_id__send_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionMessageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    terminate_live_session_sessions__session_id__terminate_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTerminateResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    interrupt_current_console_turn_sessions__session_id__turns_current_interrupt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionInterruptResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_speed_speed_get: {
+        parameters: {
+            query?: {
+                /** @description Rollup window */
+                window?: "1h" | "24h" | "7d";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    system_capabilities_system_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    system_info_system_info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    reset_sessions_system_reset_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    seed_demo_sessions_system_seed_demo_sessions_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    file_sandbox_timeline_file_sandbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_timeline_filters_timeline_filters_get: {
+        parameters: {
+            query?: {
+                /** @description Days to look back for distinct values. Omit for the listing's default window (all history on a demo corpus). */
+                days_back?: number | null;
+                /** @description Include hidden and automation sessions in filter values */
+                include_hidden?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FiltersResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_browser_machines_timeline_machines_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineDirectoryResponse"];
+                };
+            };
+        };
+    };
+    get_browser_import_status_timeline_machines_import_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportStatusResponse"];
+                };
+            };
+        };
+    };
+    stream_browser_machines_timeline_machines_stream_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_browser_machine_summaries_timeline_machines_summary_get: {
+        parameters: {
+            query?: {
+                /** @description Activity window in local calendar days, today included */
+                days?: number;
+                /** @description Caller's local offset east of UTC, for day buckets */
+                utc_offset_minutes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachinesSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_browser_machine_models_timeline_machines__device_id__models_get: {
+        parameters: {
+            query?: {
+                /** @description Max history rows per provider */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineModelsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_sign_in_timeline_machines__device_id__providers__provider__sign_in_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                provider: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderSignInStartResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_sign_in_timeline_machines__device_id__sign_in__attempt_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderSignInAckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_sign_in_code_timeline_machines__device_id__sign_in__attempt_id__code_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                device_id: string;
+                attempt_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderSignInCodeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProviderSignInAckResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_browser_machine_workspaces_timeline_machines__device_id__workspaces_get: {
+        parameters: {
+            query?: {
+                /** @description Max ranked workspaces to return */
+                limit?: number;
+                /** @description Lookback window for recent sessions */
+                days_back?: number;
+            };
+            header?: never;
+            path: {
+                device_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceSuggestionsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recall_timeline_sessions_timeline_recall_get: {
+        parameters: {
+            query: {
+                /** @description What to search for */
+                query: string;
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Include test/e2e sessions */
+                include_test?: boolean;
+                /** @description Include automation sessions in otherwise default-hidden results */
+                include_automation?: boolean;
+                /** @description Days to look back. Omit to search all indexed history. */
+                since_days?: number | null;
+                /** @description Max search-result cards */
+                max_results?: number;
+                /** @description Recall lane: auto fuses lexical and semantic; lexical and semantic run one lane only. */
+                mode?: "auto" | "lexical" | "semantic";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecallResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recall_timeline_context_timeline_recall_context_get: {
+        parameters: {
+            query: {
+                ref: string;
+                before?: number;
+                after?: number;
+                max_content_bytes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecallContextResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_timeline_sessions_timeline_sessions_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Filter by environment (production, development, test, e2e) */
+                environment?: string | null;
+                /** @description Include test/e2e sessions (default: False) */
+                include_test?: boolean;
+                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
+                hide_autonomous?: boolean;
+                /** @description Include Hatch automation sessions in otherwise default-hidden lists */
+                include_automation?: boolean;
+                /** @description Include user-hidden and automation-hidden sessions (View All mode) */
+                include_hidden?: boolean;
+                /** @description Filter by device ID */
+                device_id?: string | null;
+                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
+                days_back?: number | null;
+                /** @description Search query for content */
+                query?: string | null;
+                /** @description Max results (server clamps to 100) */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
+                sort?: string | null;
+                /** @description Context projection mode: forensic|active_context */
+                context_mode?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimelineSessionsListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_timeline_sessions_timeline_sessions_stream_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Filter by environment (production, development, test, e2e) */
+                environment?: string | null;
+                /** @description Include test/e2e sessions (default: False) */
+                include_test?: boolean;
+                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
+                hide_autonomous?: boolean;
+                /** @description Include Hatch automation sessions in otherwise default-hidden streams */
+                include_automation?: boolean;
+                /** @description Filter by device ID */
+                device_id?: string | null;
+                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
+                days_back?: number | null;
+                /** @description Search query for content */
+                query?: string | null;
+                /** @description Include user-hidden and automation-hidden sessions (View All mode) */
+                include_hidden?: boolean;
+                /** @description Max results (server clamps to 100) */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
+                sort?: string | null;
+                /** @description Context projection mode: forensic|active_context */
+                context_mode?: string;
+                /** @description When true, subscribe without immediately replaying the already-fresh default timeline snapshot. */
+                skip_initial_replay?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_timeline_session_summaries_timeline_sessions_summary_get: {
+        parameters: {
+            query?: {
+                /** @description Filter by project */
+                project?: string | null;
+                /** @description Filter by provider */
+                provider?: string | null;
+                /** @description Filter by environment (production, development, test, e2e) */
+                environment?: string | null;
+                /** @description Include test/e2e sessions (default: False) */
+                include_test?: boolean;
+                /** @description Filter by device ID */
+                device_id?: string | null;
+                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
+                days_back?: number | null;
+                /** @description Search query for content */
+                query?: string | null;
+                /** @description Max results (server clamps to 100) */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
+                hide_autonomous?: boolean;
+                /** @description Include Hatch automation sessions in otherwise default-hidden summaries */
+                include_automation?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionsSummaryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_timeline_sessions__session_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_timeline_session_config_timeline_sessions__session_id__config_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionConfigResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_event_bodies_timeline_sessions__session_id__event_bodies_get: {
+        parameters: {
+            query: {
+                /** @description Transcript cursors of the events to return in full (repeatable, at most 20) */
+                cursor: string[];
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEventBodiesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_events_timeline_sessions__session_id__events_get: {
+        parameters: {
+            query?: {
+                /** @description Thread lane to inspect; defaults to the primary session thread */
+                thread_id?: string | null;
+                /** @description Comma-separated roles to filter */
+                roles?: string | null;
+                /** @description Exact tool name filter, e.g. Bash */
+                tool_name?: string | null;
+                /** @description Content search within session events */
+                query?: string | null;
+                /** @description Context projection mode: forensic|active_context */
+                context_mode?: string;
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Page anchor: start|tail */
+                anchor?: string;
+                /** @description Max results */
+                limit?: number;
+                /** @description Offset for pagination */
+                offset?: number;
+                /** @description Exclusive storage-v2 cursor for the next older page */
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_timeline_session_timeline_sessions__session_id__export_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode for export: head|all */
+                branch_mode?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Max projected tail items */
+                limit?: number;
+                /** @description Items before the latest tail window */
+                offset?: number;
+                /** @description Previous snapshot marker for older-page drift detection */
+                snapshot_event_id?: string | null;
+                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
+                cursor?: string | null;
+                /** @description Page anchor: tail (the latest window, or older with cursor) or start (a delta after cursor) */
+                anchor?: string;
+                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionMobileTailResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPreferencesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_timeline_session_timeline_sessions__session_id__preview_get: {
+        parameters: {
+            query?: {
+                /** @description Number of messages to return */
+                last_n?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    preview_session_file_timeline_sessions__session_id__preview_file_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Body_preview_session_file_timeline_sessions__session_id__preview_file_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_projection_timeline_sessions__session_id__projection_get: {
+        parameters: {
+            query?: {
+                /** @description Thread lane to project; defaults to the primary session thread */
+                thread_id?: string | null;
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Page anchor: start|tail */
+                anchor?: string;
+                /** @description Max projected items */
+                limit?: number;
+                /** @description Offset within the stitched projection */
+                offset?: number;
+                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
+                cursor?: string | null;
+                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
+                detail?: string;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_timeline_session_resume_intent_timeline_sessions__session_id__resume_intent_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionResumeIntentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_subagents_timeline_sessions__session_id__subagents_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_thread_timeline_sessions__session_id__thread_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionThreadResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_turn_index_timeline_sessions__session_id__turn_index_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Newest turns to return */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTurnIndexResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_timeline_session_workspace_timeline_sessions__session_id__workspace_get: {
+        parameters: {
+            query?: {
+                /** @description Branch projection mode: head|all */
+                branch_mode?: string;
+                /** @description Max projected items */
+                limit?: number;
+                /** @description Exclusive storage-v2 cursor for the next older page */
+                cursor?: string | null;
+                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
+                detail?: string;
+                /** @description false skips the transcript page: the projection comes back empty and the top-level transcript_revision says whether the caller's held transcript is current. For a page that already holds its transcript. */
+                include_projection?: boolean;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_session_workspace_timeline_sessions__session_id__workspace_stream_get: {
+        parameters: {
+            query?: {
+                /** @description When true, wait for first change before emitting workspace_changed. */
+                skip_initial?: boolean;
+                /** @description Fingerprint from the client's rendered workspace snapshot; when stale, skip_initial is ignored. */
+                known_workspace_fingerprint?: string | null;
+                /** @description Process epoch paired with Last-Event-ID; mismatches force durable snapshot reconciliation. */
+                stream_epoch?: string | null;
+                /** @description Comma-separated preview kinds the client can render beyond reply, tool and subagent. `thinking` sends reasoning text on transcript_preview frames; without it a thinking preview is never sent to this connection. */
+                preview_kinds?: string | null;
+                /** @description When true, an ingest wake is marked `projection_delta: follows` and the newest head rows (lite detail) arrive in a following `projection_delta` frame, so the client need not read them back over HTTP. */
+                projection_delta?: boolean;
+                /** @description When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates. */
+                include_state?: boolean;
+                /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
+                wake_rows?: boolean;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -12060,7 +17300,38 @@ export interface operations {
             };
         };
     };
-    system_info_system_info_get: {
+    delete_user_session_user_data_sessions__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionDeletionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_current_user_users_me_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -12075,100 +17346,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
         };
     };
-    system_capabilities_system_capabilities_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    reset_sessions_system_reset_sessions_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    seed_demo_sessions_system_seed_demo_sessions_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    get_frontend_errors_ops_errors_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
-    upload_bug_report_reports_post: {
+    update_current_user_users_me_put: {
         parameters: {
             query?: never;
             header?: never;
@@ -12177,7 +17360,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "multipart/form-data": components["schemas"]["Body_upload_bug_report_reports_post"];
+                "application/json": components["schemas"]["UserUpdate"];
             };
         };
         responses: {
@@ -12187,7 +17370,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["BugReportResponse"];
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
             /** @description Validation Error */
@@ -12201,441 +17384,7 @@ export interface operations {
             };
         };
     };
-    get_bug_report_manifest_agents_reports__report_id__manifest_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                report_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_bug_report_file_agents_reports__report_id__files__filename__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                report_id: string;
-                filename: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_machine_health_observability_machines_health_get: {
-        parameters: {
-            query?: {
-                /** @description Filter to one device */
-                device_id?: string | null;
-                /** @description Filter by derived machine transport state */
-                status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
-                /** @description Max machine rows to return */
-                limit?: number;
-                /** @description Treat heartbeats older than this as offline */
-                stale_after_seconds?: number;
-                /** @description Only include machines with a heartbeat in this recent window */
-                recent_within_hours?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineHealthListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_agent_session_title_health_check_agents_observability_checks_session_titles_get: {
-        parameters: {
-            query?: {
-                /** @description Recent observation window such as 15m, 1h, or 7d */
-                window?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProductHealthCheckSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_speed_speed_get: {
-        parameters: {
-            query?: {
-                /** @description Rollup window */
-                window?: "1h" | "24h" | "7d";
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SpeedResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_browser_media_blob_media__sha256__blob_get: {
-        parameters: {
-            query?: {
-                /** @description Owner-scoped media URL token minted into served media URLs. */
-                mt?: string | null;
-            };
-            header?: never;
-            path: {
-                sha256: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    head_browser_media_blob_media__sha256__head: {
-        parameters: {
-            query?: {
-                /** @description Owner-scoped media URL token minted into served media URLs. */
-                mt?: string | null;
-            };
-            header?: never;
-            path: {
-                sha256: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    send_to_live_session_sessions__session_id__send_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionMessageRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    interrupt_live_session_sessions__session_id__interrupt_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInterruptResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    interrupt_current_console_turn_sessions__session_id__turns_current_interrupt_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInterruptResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    terminate_live_session_sessions__session_id__terminate_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTerminateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_pause_requests_endpoint_sessions__session_id__pause_requests_get: {
-        parameters: {
-            query?: {
-                status_filter?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PauseRequestListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    respond_to_pause_request_endpoint_sessions__session_id__pause_requests__pause_request_id__response_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                pause_request_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PauseRequestResponseRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PauseRequestResponseResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    launch_managed_local_this_device_sessions_managed_local_this_device_post: {
+    upload_current_user_avatar_users_me_avatar_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12644,7 +17393,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ManagedLocalThisDeviceLaunchRequest"];
+                "multipart/form-data": components["schemas"]["Body_upload_current_user_avatar_users_me_avatar_post"];
             };
         };
         responses: {
@@ -12654,7 +17403,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ManagedLocalSessionLaunchResponse"];
+                    "application/json": components["schemas"]["UserOut"];
                 };
             };
             /** @description Validation Error */
@@ -12668,7 +17417,7 @@ export interface operations {
             };
         };
     };
-    create_console_session_endpoint_sessions_console_post: {
+    update_current_user_client_presence_users_me_client_presence_post: {
         parameters: {
             query?: never;
             header?: never;
@@ -12677,238 +17426,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ConsoleSessionCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["zerg__routers__session_chat__ConsoleSessionCreateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_branch_endpoint_sessions__session_id__branches_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionBranchCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionBranchCreateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_session_continuation_targets_endpoint_sessions__session_id__continuation_targets_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionContinuationTargetsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    preview_agent_handoff_sessions__session_id__continuation_brief_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AgentHandoffPreview"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_continuation_endpoint_sessions__session_id__continuations_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionContinuationCreateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionContinuationCreateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_lock_status_sessions__session_id__lock_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionLockInfo"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    force_release_lock_sessions__session_id__lock_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_input_endpoint_sessions__session_id__input_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionInputRequest"];
+                "application/json": components["schemas"]["UserClientPresenceHeartbeat"];
             };
         };
         responses: {
@@ -12918,7 +17436,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionInputResponse"];
+                    "application/json": components["schemas"]["UserClientPresenceResponse"];
                 };
             };
             /** @description Validation Error */
@@ -12932,447 +17450,7 @@ export interface operations {
             };
         };
     };
-    list_session_inputs_endpoint_sessions__session_id__inputs_get: {
-        parameters: {
-            query?: {
-                /** @description Return only the receipt for this client request identity. */
-                client_request_id?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cancel_live_session_input_endpoint_sessions__session_id__inputs_live__live_input_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                live_input_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cancel_session_input_endpoint_sessions__session_id__inputs__input_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                input_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    send_to_live_session_agents_agents_sessions__session_id__send_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionMessageRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    interrupt_live_session_agents_agents_sessions__session_id__interrupt_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInterruptResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    interrupt_current_console_turn_agents_agents_sessions__session_id__turns_current_interrupt_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInterruptResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    terminate_live_session_agents_agents_sessions__session_id__terminate_live_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTerminateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_pause_requests_agents_agents_sessions__session_id__pause_requests_get: {
-        parameters: {
-            query?: {
-                status_filter?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PauseRequestListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    respond_to_pause_request_agents_agents_sessions__session_id__pause_requests__pause_request_id__response_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                pause_request_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PauseRequestResponseRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PauseRequestResponseResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_input_agents_endpoint_agents_sessions__session_id__input_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionInputRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInputResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_input_with_attachments_sessions__session_id__inputs_multipart_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "user-agent"?: string | null;
-            };
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_create_session_input_with_attachments_sessions__session_id__inputs_multipart_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionInputResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    fetch_input_attachment_preview_sessions__session_id__input_attachments__client_request_id___index__get: {
-        parameters: {
-            query?: {
-                /** @description Signed read credential minted into the thumbnail URL. */
-                mt?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-                client_request_id: string;
-                index: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    fetch_attachment_blob_agents_sessions__session_id__inputs__input_id__attachments__attachment_id__blob_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                input_id: string;
-                attachment_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stream_browser_machines_timeline_machines_stream_get: {
+    read_current_user_notification_settings_users_me_notifications_get: {
         parameters: {
             query?: never;
             header?: never;
@@ -13387,1179 +17465,12 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
                 };
             };
         };
     };
-    stream_timeline_sessions_timeline_sessions_stream_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions (default: False) */
-                include_test?: boolean;
-                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
-                hide_autonomous?: boolean;
-                /** @description Include Hatch automation sessions in otherwise default-hidden streams */
-                include_automation?: boolean;
-                /** @description Filter by device ID */
-                device_id?: string | null;
-                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
-                days_back?: number | null;
-                /** @description Search query for content */
-                query?: string | null;
-                /** @description Include user-hidden and automation-hidden sessions (View All mode) */
-                include_hidden?: boolean;
-                /** @description Max results (server clamps to 100) */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
-                sort?: string | null;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-                /** @description When true, subscribe without immediately replaying the already-fresh default timeline snapshot. */
-                skip_initial_replay?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stream_session_workspace_timeline_sessions__session_id__workspace_stream_get: {
-        parameters: {
-            query?: {
-                /** @description When true, wait for first change before emitting workspace_changed. */
-                skip_initial?: boolean;
-                /** @description Fingerprint from the client's rendered workspace snapshot; when stale, skip_initial is ignored. */
-                known_workspace_fingerprint?: string | null;
-                /** @description Process epoch paired with Last-Event-ID; mismatches force durable snapshot reconciliation. */
-                stream_epoch?: string | null;
-                /** @description Comma-separated preview kinds the client can render beyond reply, tool and subagent. `thinking` sends reasoning text on transcript_preview frames; without it a thinking preview is never sent to this connection. */
-                preview_kinds?: string | null;
-                /** @description When true, an ingest wake is marked `projection_delta: follows` and the newest head rows (lite detail) arrive in a following `projection_delta` frame, so the client need not read them back over HTTP. */
-                projection_delta?: boolean;
-                /** @description When true, non-preview wakes are marked `state_delta: follows` and the updated session header/state arrives in a following `state_delta` frame, avoiding an HTTP workspace refetch on runtime updates. */
-                include_state?: boolean;
-                /** @description When true, an ingest wake whose commit only appended rows carries them as `rows` (lite detail, with `base_revision`, the revision they follow, and `tool_states` for held calls they finish); any other ingest wake says why in `rows_skipped`. Such a wake sends no `projection_delta`. */
-                wake_rows?: boolean;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_browser_machines_timeline_machines_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineDirectoryResponse"];
-                };
-            };
-        };
-    };
-    list_browser_machine_summaries_timeline_machines_summary_get: {
-        parameters: {
-            query?: {
-                /** @description Activity window in local calendar days, today included */
-                days?: number;
-                /** @description Caller's local offset east of UTC, for day buckets */
-                utc_offset_minutes?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachinesSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_browser_import_status_timeline_machines_import_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ImportStatusResponse"];
-                };
-            };
-        };
-    };
-    list_browser_machine_workspaces_timeline_machines__device_id__workspaces_get: {
-        parameters: {
-            query?: {
-                /** @description Max ranked workspaces to return */
-                limit?: number;
-                /** @description Lookback window for recent sessions */
-                days_back?: number;
-            };
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkspaceSuggestionsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_browser_machine_models_timeline_machines__device_id__models_get: {
-        parameters: {
-            query?: {
-                /** @description Max history rows per provider */
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineModelsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recall_timeline_context_timeline_recall_context_get: {
-        parameters: {
-            query: {
-                ref: string;
-                before?: number;
-                after?: number;
-                max_content_bytes?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecallContextResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recall_timeline_sessions_timeline_recall_get: {
-        parameters: {
-            query: {
-                /** @description What to search for */
-                query: string;
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Include test/e2e sessions */
-                include_test?: boolean;
-                /** @description Include automation sessions in otherwise default-hidden results */
-                include_automation?: boolean;
-                /** @description Days to look back. Omit to search all indexed history. */
-                since_days?: number | null;
-                /** @description Max search-result cards */
-                max_results?: number;
-                /** @description Recall lane: auto fuses lexical and semantic; lexical and semantic run one lane only. */
-                mode?: "auto" | "lexical" | "semantic";
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecallResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_timeline_sessions_timeline_sessions_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions (default: False) */
-                include_test?: boolean;
-                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
-                hide_autonomous?: boolean;
-                /** @description Include Hatch automation sessions in otherwise default-hidden lists */
-                include_automation?: boolean;
-                /** @description Include user-hidden and automation-hidden sessions (View All mode) */
-                include_hidden?: boolean;
-                /** @description Filter by device ID */
-                device_id?: string | null;
-                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
-                days_back?: number | null;
-                /** @description Search query for content */
-                query?: string | null;
-                /** @description Max results (server clamps to 100) */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
-                sort?: string | null;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TimelineSessionsListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_timeline_session_summaries_timeline_sessions_summary_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions (default: False) */
-                include_test?: boolean;
-                /** @description Filter by device ID */
-                device_id?: string | null;
-                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
-                days_back?: number | null;
-                /** @description Search query for content */
-                query?: string | null;
-                /** @description Max results (server clamps to 100) */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
-                hide_autonomous?: boolean;
-                /** @description Include Hatch automation sessions in otherwise default-hidden summaries */
-                include_automation?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionsSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    preview_timeline_session_timeline_sessions__session_id__preview_get: {
-        parameters: {
-            query?: {
-                /** @description Number of messages to return */
-                last_n?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionPreviewResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_filters_timeline_filters_get: {
-        parameters: {
-            query?: {
-                /** @description Days to look back for distinct values. Omit for the listing's default window (all history on a demo corpus). */
-                days_back?: number | null;
-                /** @description Include hidden and automation sessions in filter values */
-                include_hidden?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FiltersResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_timeline_session_preferences_timeline_sessions__session_id__preferences_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionPreferencesResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_timeline_session_config_timeline_sessions__session_id__config_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionConfigResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_timeline_sessions__session_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    file_sandbox_timeline_file_sandbox_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    preview_session_file_timeline_sessions__session_id__preview_file_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["Body_preview_session_file_timeline_sessions__session_id__preview_file_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/octet-stream": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_timeline_session_resume_intent_timeline_sessions__session_id__resume_intent_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionResumeIntentResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_thread_timeline_sessions__session_id__thread_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionThreadResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_subagents_timeline_sessions__session_id__subagents_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_events_timeline_sessions__session_id__events_get: {
-        parameters: {
-            query?: {
-                /** @description Thread lane to inspect; defaults to the primary session thread */
-                thread_id?: string | null;
-                /** @description Comma-separated roles to filter */
-                roles?: string | null;
-                /** @description Exact tool name filter, e.g. Bash */
-                tool_name?: string | null;
-                /** @description Content search within session events */
-                query?: string | null;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Page anchor: start|tail */
-                anchor?: string;
-                /** @description Max results */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Exclusive storage-v2 cursor for the next older page */
-                cursor?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_projection_timeline_sessions__session_id__projection_get: {
-        parameters: {
-            query?: {
-                /** @description Thread lane to project; defaults to the primary session thread */
-                thread_id?: string | null;
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Page anchor: start|tail */
-                anchor?: string;
-                /** @description Max projected items */
-                limit?: number;
-                /** @description Offset within the stitched projection */
-                offset?: number;
-                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
-                cursor?: string | null;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_workspace_timeline_sessions__session_id__workspace_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Max projected items */
-                limit?: number;
-                /** @description Exclusive storage-v2 cursor for the next older page */
-                cursor?: string | null;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-                /** @description false skips the transcript page: the projection comes back empty and the top-level transcript_revision says whether the caller's held transcript is current. For a page that already holds its transcript. */
-                include_projection?: boolean;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_turn_index_timeline_sessions__session_id__turn_index_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Newest turns to return */
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTurnIndexResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_event_bodies_timeline_sessions__session_id__event_bodies_get: {
-        parameters: {
-            query: {
-                /** @description Transcript cursors of the events to return in full (repeatable, at most 20) */
-                cursor: string[];
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionEventBodiesResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_timeline_session_mobile_tail_timeline_sessions__session_id__mobile_tail_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Max projected tail items */
-                limit?: number;
-                /** @description Items before the latest tail window */
-                offset?: number;
-                /** @description Previous snapshot marker for older-page drift detection */
-                snapshot_event_id?: string | null;
-                /** @description Exclusive storage-v2 cursor: older events with anchor=tail, newer events (a delta) with anchor=start */
-                cursor?: string | null;
-                /** @description Page anchor: tail (the latest window, or older with cursor) or start (a delta after cursor) */
-                anchor?: string;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionMobileTailResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_timeline_session_timeline_sessions__session_id__export_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode for export: head|all */
-                branch_mode?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    start_sign_in_timeline_machines__device_id__providers__provider__sign_in_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-                provider: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderSignInStartResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    submit_sign_in_code_timeline_machines__device_id__sign_in__attempt_id__code_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-                attempt_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProviderSignInCodeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderSignInAckResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    cancel_sign_in_timeline_machines__device_id__sign_in__attempt_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-                attempt_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderSignInAckResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_machine_presence_policy_agents_machine_presence_policy_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachinePresencePolicyResponse"];
-                };
-            };
-        };
-    };
-    update_machine_presence_agents_machine_presence_post: {
+    update_current_user_notification_settings_users_me_notifications_patch: {
         parameters: {
             query?: never;
             header?: never;
@@ -14568,7 +17479,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["MachinePresenceIn"];
+                "application/json": components["schemas"]["UserNotificationSettingsUpdate"];
             };
         };
         responses: {
@@ -14578,7 +17489,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["MachinePresenceResponse"];
+                    "application/json": components["schemas"]["UserNotificationSettingsResponse"];
                 };
             };
             /** @description Validation Error */
@@ -14588,2971 +17499,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    record_machine_sleeps_agents_machine_sleeps_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["MachineSleepsIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineSleepsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_machines_agents_machines_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineDirectoryResponse"];
-                };
-            };
-        };
-    };
-    list_machine_summaries_agents_machines_summary_get: {
-        parameters: {
-            query?: {
-                /** @description Activity window in local calendar days, today included */
-                days?: number;
-                /** @description Caller's local offset east of UTC, for day buckets */
-                utc_offset_minutes?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachinesSummaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_import_status_agents_machines_import_status_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ImportStatusResponse"];
-                };
-            };
-        };
-    };
-    list_machine_health_agents_machines_health_get: {
-        parameters: {
-            query?: {
-                /** @description Filter to one device */
-                device_id?: string | null;
-                /** @description Filter by derived machine transport state */
-                status?: ("healthy" | "degraded" | "offline" | "broken" | "unknown") | null;
-                /** @description Max machine rows to return */
-                limit?: number;
-                /** @description Treat heartbeats older than this as offline */
-                stale_after_seconds?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineHealthListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_machine_workspaces_agents_machines__device_id__workspaces_get: {
-        parameters: {
-            query?: {
-                /** @description Max ranked workspaces to return */
-                limit?: number;
-                /** @description Lookback window for recent sessions */
-                days_back?: number;
-            };
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkspaceSuggestionsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_machine_archive_backlog_agents_machines__device_id__archive_backlog_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArchiveBacklogResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    control_machine_archive_backlog_agents_machines__device_id__archive_backlog_control_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ArchiveBacklogControlRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArchiveBacklogControlResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_provider_action_coverage_agents_providers_action_coverage_get: {
-        parameters: {
-            query?: {
-                /** @description Filter to one managed provider */
-                provider?: string | null;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderActionCoverageResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recall_context_agents_recall_context_get: {
-        parameters: {
-            query: {
-                /** @description Opaque result reference returned by recall */
-                ref: string;
-                /** @description Conversation turns before the match */
-                before?: number;
-                /** @description Conversation turns after the match */
-                after?: number;
-                max_content_bytes?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecallContextResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    recall_sessions_agents_recall_get: {
-        parameters: {
-            query: {
-                /** @description What to search for */
-                query: string;
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Include test/e2e sessions */
-                include_test?: boolean;
-                /** @description Days to look back. Omit to search all indexed history. */
-                since_days?: number | null;
-                /** @description Max search-result cards */
-                max_results?: number;
-                /** @description Include Hatch automation sessions in recall results */
-                include_automation?: boolean;
-                mode?: "auto" | "lexical" | "semantic";
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RecallResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stream_agent_sessions_agents_sessions_stream_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by device ID */
-                device_id?: string | null;
-                days_back?: number;
-                limit?: number;
-                skip_initial_replay?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_worklog_day_agents_worklog_day_get: {
-        parameters: {
-            query: {
-                /** @description Digest day in the supplied timezone, YYYY-MM-DD */
-                date: string;
-                /** @description IANA timezone for day boundaries */
-                timezone?: string;
-                /** @description Include test/e2e sessions */
-                include_test?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorklogDayExportResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_sessions_agents_sessions_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by project */
-                project?: string | null;
-                /** @description Filter by provider */
-                provider?: string | null;
-                /** @description Filter by environment (production, development, test, e2e) */
-                environment?: string | null;
-                /** @description Include test/e2e sessions (default: False) */
-                include_test?: boolean;
-                /** @description Hide autonomous sessions (Task sub-agents and sessions with no user messages) */
-                hide_autonomous?: boolean;
-                /** @description Include Hatch automation sessions in otherwise default-hidden lists */
-                include_automation?: boolean;
-                /** @description Filter by device ID */
-                device_id?: string | null;
-                /** @description Days to look back. Omit with a query to search all indexed history; omit without a query for the default recent window. */
-                days_back?: number | null;
-                /** @description Content search query. Omit or blank to list recent sessions ordered by last activity. */
-                query?: string | null;
-                /** @description Max results */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Sort order: relevance|recency|balanced. Default: recency if no query, relevance if query present. */
-                sort?: string | null;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineSessionsListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_console_session_agents_sessions_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConsoleSessionCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["zerg__routers__agents_sessions__ConsoleSessionCreateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_archive_manifest_agents_sessions_archive_manifest_get: {
-        parameters: {
-            query?: {
-                /** @description Include test/e2e sessions in archive enumeration */
-                include_test?: boolean;
-                /** @description Hide autonomous sessions from archive enumeration */
-                hide_autonomous?: boolean;
-                /** @description Include Hatch automation sessions in archive enumeration when hiding automation */
-                include_automation?: boolean;
-                /** @description Days to look back */
-                days_back?: number;
-                /** @description Max results */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionArchiveManifestResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_startup_context_agents_sessions_startup_context_get: {
-        parameters: {
-            query: {
-                /** @description Project name to get startup continuity for */
-                project: string;
-                /** @description Max recent sessions to include */
-                limit?: number;
-                /** @description Days to look back for recent project activity */
-                days_back?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["StartupContextResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    wall_query_agents_sessions_wall_get: {
-        parameters: {
-            query?: {
-                /** @description Filter by git_repo (substring match) */
-                repo?: string | null;
-                /** @description Filter by project name */
-                project?: string | null;
-                /** @description Days to look back */
-                days?: number;
-                /** @description Max results */
-                limit?: number;
-                /** @description Include Hatch automation sessions in wall results */
-                include_automation?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WallResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    session_tail_agents_sessions__session_id__tail_get: {
-        parameters: {
-            query?: {
-                /** @description Number of recent events to return */
-                limit?: number;
-                /** @description Comma-separated roles to include: user, assistant, system, tool. Defaults to user, assistant, and tool. */
-                roles?: string | null;
-                /** @description Per-event content budget. Longer content is cut and annotated with _content_truncated and _content_full_chars so the caller can re-request it. */
-                max_content_chars?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_console_turn_agents_sessions__session_id__turns_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConsoleTurnCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            202: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConsoleTurnCreateResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_session_preferences_agents_sessions__session_id__preferences_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionPreferencesUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionPreferencesResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    patch_session_config_agents_sessions__session_id__config_patch: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SessionConfigUpdateRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionConfigResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_agents_sessions__session_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineSessionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_session_subagents_agents_sessions__session_id__subagents_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionSubagentsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_session_resume_intent_agents_sessions__session_id__resume_intent_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionResumeIntentResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_thread_agents_sessions__session_id__thread_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionThreadResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_events_agents_sessions__session_id__events_get: {
-        parameters: {
-            query?: {
-                /** @description Thread lane to inspect; defaults to the primary session thread */
-                thread_id?: string | null;
-                /** @description Comma-separated roles to filter */
-                roles?: string | null;
-                /** @description Exact tool name filter, e.g. Bash */
-                tool_name?: string | null;
-                /** @description Content search within session events */
-                query?: string | null;
-                /** @description Context projection mode: forensic|active_context */
-                context_mode?: string;
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Page anchor: start|tail */
-                anchor?: string;
-                /** @description Max results */
-                limit?: number;
-                /** @description Offset for pagination */
-                offset?: number;
-                /** @description Exclusive storage-v2 cursor for the next page */
-                cursor?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EventsListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_projection_agents_sessions__session_id__projection_get: {
-        parameters: {
-            query?: {
-                /** @description Thread lane to project; defaults to the primary session thread */
-                thread_id?: string | null;
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Page anchor: start|tail */
-                anchor?: string;
-                /** @description Max projected items */
-                limit?: number;
-                /** @description Offset within the stitched projection */
-                offset?: number;
-                /** @description Exclusive storage-v2 cursor for the next page */
-                cursor?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionProjectionResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_workspace_agents_sessions__session_id__workspace_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Max projected items */
-                limit?: number;
-                /** @description Exclusive storage-v2 cursor for the next older page */
-                cursor?: string | null;
-                /** @description full sends every tool body; lite sends each as its collapsed preview (fetch full bodies from /event-bodies) */
-                detail?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionWorkspaceResponse"] | {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_agents_session_turn_index_agents_sessions__session_id__turn_index_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode: head|all */
-                branch_mode?: string;
-                /** @description Newest turns to return */
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionTurnIndexResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_event_bodies_agents_sessions__session_id__event_bodies_get: {
-        parameters: {
-            query: {
-                /** @description Transcript cursors of the events to return in full (repeatable, at most 20) */
-                cursor: string[];
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionEventBodiesResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_session_agents_sessions__session_id__export_get: {
-        parameters: {
-            query?: {
-                /** @description Branch projection mode for export: head|all */
-                branch_mode?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_session_object_manifest_agents_sessions__session_id__objects_manifest_get: {
-        parameters: {
-            query?: {
-                /** @description Objects per page */
-                limit?: number;
-                /** @description Exclusive cursor from a previous page's next_cursor */
-                cursor?: string | null;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    fetch_session_object_agents_sessions__session_id__objects__envelope_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-                envelope_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    export_session_archive_bundle_agents_sessions__session_id__archive_bundle_get: {
-        parameters: {
-            query?: {
-                /** @description Archive bundle branch projection mode. v1 supports head only. */
-                branch_mode?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionArchiveBundleResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    record_managed_local_launch_outcome_agents_sessions__session_id__launch_outcome_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ManagedLocalLaunchOutcomeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string | boolean | null;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    issue_session_coordination_token_agents_sessions__session_id__coordination_token_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_directed_inputs_agents_directed_inputs_get: {
-        parameters: {
-            query?: {
-                /** @description Direction: inbound|outbound|all */
-                direction?: string;
-                /** @description Return inputs after this stable id cursor */
-                after_id?: number;
-                /** @description Max results */
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_directed_input_agents_directed_inputs_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectedInputCreate"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reply_to_directed_input_agents_directed_inputs__directed_input_id__reply_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                directed_input_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DirectedInputReply"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_session_state_reducer_health_agents_session_state_health_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionStateReducerHealthResponse"];
-                };
-            };
-        };
-    };
-    get_session_state_diagnostics_agents_sessions__session_id__state_diagnostics_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SessionStateDiagnosticsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    claim_storage_v2_media_agents_storage_v2_media_claims_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    put_storage_v2_media_agents_storage_v2_media__media_hash__put: {
-        parameters: {
-            query?: {
-                thumb_sha256?: string | null;
-                derived_from?: string | null;
-                width?: number | null;
-                height?: number | null;
-            };
-            header?: never;
-            path: {
-                media_hash: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    head_storage_v2_media_agents_storage_v2_media__media_hash__head: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                media_hash: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_storage_v2_media_agents_storage_v2_media__media_hash__blob_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                media_hash: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    storage_v2_capabilities_agents_storage_v2_capabilities_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    storage_v2_source_resume_agents_storage_v2_sources_resume_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SourceResumeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    storage_v2_source_epoch_manifest_agents_storage_v2_source_epochs__source_epoch__manifest_get: {
-        parameters: {
-            query?: {
-                after_position?: number | null;
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                source_epoch: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_storage_v2_sessions_agents_storage_v2_sessions_get: {
-        parameters: {
-            query?: {
-                before_last_activity_at?: string | null;
-                before_session_id?: string | null;
-                project?: string | null;
-                provider?: string | null;
-                include_test?: boolean;
-                limit?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_storage_v2_session_raw_agents_storage_v2_sessions__session_id__raw_get: {
-        parameters: {
-            query?: {
-                /** @description Exclusive source-ordered raw-object cursor */
-                cursor?: string | null;
-                /** @description Maximum raw objects to batch per export page */
-                max_objects?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_get: {
-        parameters: {
-            query?: {
-                /** @description Provider whose cached native state to download */
-                provider?: string;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_storage_v2_session_native_state_agents_storage_v2_sessions__session_id__native_state_put: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    read_storage_v2_session_events_agents_storage_v2_sessions__session_id__events_get: {
-        parameters: {
-            query?: {
-                /** @description Exclusive generation-qualified render cursor */
-                cursor?: string | null;
-                /** @description Page from the beginning or latest tail: start|tail */
-                anchor?: string;
-                limit?: number;
-            };
-            header?: never;
-            path: {
-                session_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    commit_storage_v2_envelope_agents_storage_v2_envelopes_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: unknown;
-                    };
-                };
-            };
-        };
-    };
-    get_ingest_health_agents_ingest_health_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IngestHealthResponse"];
-                };
-            };
-        };
-    };
-    ingest_heartbeat_agents_heartbeat_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                /** @description Send gzip when compressing the heartbeat request body. */
-                "Content-Encoding"?: "identity" | "gzip";
-            };
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    /** Version */
-                    version?: string | null;
-                    /** Daemon Pid */
-                    daemon_pid?: number | null;
-                    /** Last Ship At */
-                    last_ship_at?: string | null;
-                    /** Last Ship Attempt At */
-                    last_ship_attempt_at?: string | null;
-                    /** Last Ship Result */
-                    last_ship_result?: string | null;
-                    /** Last Ship Latency Ms */
-                    last_ship_latency_ms?: number | null;
-                    /** Last Ship Http Status */
-                    last_ship_http_status?: number | null;
-                    /** Last Ship Error Kind */
-                    last_ship_error_kind?: string | null;
-                    /** Last Ship Error Message */
-                    last_ship_error_message?: string | null;
-                    /**
-                     * Spool Pending Count
-                     * @default 0
-                     */
-                    spool_pending_count?: number;
-                    shipping_progress?: {
-                        /** Pending Work */
-                        pending_work: boolean;
-                        /** Stalled */
-                        stalled: boolean;
-                        /** Seconds Without Progress */
-                        seconds_without_progress: number;
-                        /** Observed At */
-                        observed_at: string;
-                    } | null;
-                    /**
-                     * Spool Dead Count
-                     * @default 0
-                     */
-                    spool_dead_count?: number;
-                    /** Archive Backlog */
-                    archive_backlog?: {
-                        [key: string]: unknown;
-                    };
-                    /** Storage V2 Outbox */
-                    storage_v2_outbox?: {
-                        [key: string]: unknown;
-                    };
-                    /** Runtime Event Outbox */
-                    runtime_event_outbox?: {
-                        [key: string]: unknown;
-                    };
-                    /** Managed Launch Recovery */
-                    managed_launch_recovery?: {
-                        [key: string]: unknown;
-                    };
-                    /** Adaptive Backlog Limiter */
-                    adaptive_backlog_limiter?: {
-                        [key: string]: unknown;
-                    } | null;
-                    /** Ship Scheduler */
-                    ship_scheduler?: {
-                        [key: string]: unknown;
-                    } | null;
-                    /** Update */
-                    update?: {
-                        [key: string]: unknown;
-                    } | null;
-                    /** Resource Usage */
-                    resource_usage?: {
-                        [key: string]: unknown;
-                    } | null;
-                    history_import?: {
-                        /**
-                         * State
-                         * @enum {string}
-                         */
-                        state: "discovering" | "inventory_ready" | "importing" | "paused" | "backpressured" | "blocked_source" | "offline" | "current" | "unavailable";
-                        inventory?: {
-                            /**
-                             * Schema Version
-                             * @constant
-                             */
-                            schema_version: 1;
-                            /** Generation */
-                            generation: number;
-                            /** Content Sha256 */
-                            content_sha256: string;
-                            /**
-                             * Observed At
-                             * Format: date-time
-                             */
-                            observed_at: string;
-                            /** Scan Duration Ms */
-                            scan_duration_ms: number;
-                            /** Scan Error Count */
-                            scan_error_count: number;
-                            /** Source Count */
-                            source_count: number;
-                            /** Source Bytes */
-                            source_bytes: number;
-                            /** Wal Bytes */
-                            wal_bytes: number;
-                            /** Footprint Bytes */
-                            footprint_bytes: number;
-                            /** Providers */
-                            providers?: {
-                                /** Provider */
-                                provider: string;
-                                /** Source Count */
-                                source_count: number;
-                                /** Source Bytes */
-                                source_bytes: number;
-                                /** Wal Bytes */
-                                wal_bytes: number;
-                                /** Footprint Bytes */
-                                footprint_bytes: number;
-                                /** Oldest Modified At Ms */
-                                oldest_modified_at_ms?: number | null;
-                                /** Newest Modified At Ms */
-                                newest_modified_at_ms?: number | null;
-                            }[];
-                        } | null;
-                        progress?: {
-                            /** Acknowledged Source Bytes */
-                            acknowledged_source_bytes: number;
-                            /** Remaining Source Bytes */
-                            remaining_source_bytes: number;
-                            /** Acknowledged Records */
-                            acknowledged_records: number;
-                            /** Remaining Records */
-                            remaining_records: number;
-                            /** Pending Outbox Count */
-                            pending_outbox_count: number;
-                            /** Pending Outbox Bytes */
-                            pending_outbox_bytes: number;
-                            /** Blocked Source Count */
-                            blocked_source_count: number;
-                            /** Blocked Bytes */
-                            blocked_bytes: number;
-                            /** Latest Block Kind */
-                            latest_block_kind?: string | null;
-                            /** Providers */
-                            providers?: {
-                                /** Provider */
-                                provider: string;
-                                /**
-                                 * Unit
-                                 * @enum {string}
-                                 */
-                                unit: "bytes" | "records" | "unknown";
-                                /** Inventory Source Count */
-                                inventory_source_count: number;
-                                /** Inventory Source Bytes */
-                                inventory_source_bytes: number;
-                                /** Tracked Source Count */
-                                tracked_source_count: number;
-                                /** Complete Source Count */
-                                complete_source_count: number;
-                                /** Observed Units */
-                                observed_units: number;
-                                /** Acknowledged Units */
-                                acknowledged_units: number;
-                                /** Remaining Units */
-                                remaining_units: number;
-                                /** Exact Total */
-                                exact_total: boolean;
-                                /** Inventory Coverage Complete */
-                                inventory_coverage_complete: boolean;
-                            }[];
-                        } | null;
-                    } | null;
-                    /**
-                     * Parse Error Count 1H
-                     * @default 0
-                     */
-                    parse_error_count_1h?: number;
-                    /**
-                     * Ship Attempts 1H
-                     * @default 0
-                     */
-                    ship_attempts_1h?: number;
-                    /**
-                     * Ship Successes 1H
-                     * @default 0
-                     */
-                    ship_successes_1h?: number;
-                    /**
-                     * Ship Rate Limited 1H
-                     * @default 0
-                     */
-                    ship_rate_limited_1h?: number;
-                    /**
-                     * Ship Server Errors 1H
-                     * @default 0
-                     */
-                    ship_server_errors_1h?: number;
-                    /**
-                     * Ship Payload Rejections 1H
-                     * @default 0
-                     */
-                    ship_payload_rejections_1h?: number;
-                    /**
-                     * Ship Payload Too Large 1H
-                     * @default 0
-                     */
-                    ship_payload_too_large_1h?: number;
-                    /**
-                     * Ship Retryable Client Errors 1H
-                     * @default 0
-                     */
-                    ship_retryable_client_errors_1h?: number;
-                    /**
-                     * Ship Connect Errors 1H
-                     * @default 0
-                     */
-                    ship_connect_errors_1h?: number;
-                    /** Ship Latency P50 Ms 1H */
-                    ship_latency_p50_ms_1h?: number | null;
-                    /** Ship Latency P95 Ms 1H */
-                    ship_latency_p95_ms_1h?: number | null;
-                    /**
-                     * Ship Attempts 10M
-                     * @default 0
-                     */
-                    ship_attempts_10m?: number;
-                    /**
-                     * Ship Successes 10M
-                     * @default 0
-                     */
-                    ship_successes_10m?: number;
-                    /**
-                     * Ship Rate Limited 10M
-                     * @default 0
-                     */
-                    ship_rate_limited_10m?: number;
-                    /**
-                     * Ship Server Errors 10M
-                     * @default 0
-                     */
-                    ship_server_errors_10m?: number;
-                    /**
-                     * Ship Retryable Client Errors 10M
-                     * @default 0
-                     */
-                    ship_retryable_client_errors_10m?: number;
-                    /**
-                     * Ship Connect Errors 10M
-                     * @default 0
-                     */
-                    ship_connect_errors_10m?: number;
-                    /** Ship Lanes */
-                    ship_lanes?: {
-                        [key: string]: unknown;
-                    };
-                    /** Events Per Sec Ewma 10S */
-                    events_per_sec_ewma_10s?: number | null;
-                    /** Bytes Per Sec Ewma 10S */
-                    bytes_per_sec_ewma_10s?: number | null;
-                    /**
-                     * Disk Free Bytes
-                     * @default 0
-                     */
-                    disk_free_bytes?: number;
-                    /**
-                     * Is Offline
-                     * @default false
-                     */
-                    is_offline?: boolean;
-                    /** Managed Sessions */
-                    managed_sessions?: {
-                        /**
-                         * Session Id
-                         * Format: uuid
-                         */
-                        session_id: string;
-                        /** Provider */
-                        provider: string;
-                        /** Machine Id */
-                        machine_id?: string | null;
-                        /** Sequence */
-                        sequence: number;
-                        /** State */
-                        state: string;
-                        /** Bridge Status */
-                        bridge_status?: string | null;
-                        /** Thread Subscription Status */
-                        thread_subscription_status?: string | null;
-                        /** Observed At */
-                        observed_at?: string | null;
-                        /**
-                         * Lease Ttl Ms
-                         * @default 900000
-                         */
-                        lease_ttl_ms?: number;
-                    }[];
-                    /** Unmanaged Session Bindings */
-                    unmanaged_session_bindings?: {
-                        /** Machine Id */
-                        machine_id: string;
-                        /** Provider */
-                        provider: string;
-                        /** Provider Session Id */
-                        provider_session_id: string;
-                        /** Source Path */
-                        source_path?: string | null;
-                        /** Source Inode */
-                        source_inode?: number | null;
-                        /** Source Device */
-                        source_device?: number | null;
-                        /** Pid */
-                        pid?: number | null;
-                        /** Process Start Time */
-                        process_start_time?: string | null;
-                        /** Cwd */
-                        cwd?: string | null;
-                        /** Source Offset */
-                        source_offset?: number | null;
-                        /** Source Mtime */
-                        source_mtime?: string | null;
-                        /**
-                         * Observed At
-                         * Format: date-time
-                         */
-                        observed_at: string;
-                    }[];
-                    /** Machine Evidence */
-                    machine_evidence?: unknown;
-                    /** Sessions */
-                    sessions?: {
-                        /** Session Id */
-                        session_id?: string | null;
-                        /** Provider */
-                        provider: string;
-                        /** Provider Session Id */
-                        provider_session_id?: string | null;
-                        /** Control Path */
-                        control_path: string;
-                        /** State */
-                        state: string;
-                        /** Phase */
-                        phase?: string | null;
-                        /** Tool Name */
-                        tool_name?: string | null;
-                        /** Phase Observed At */
-                        phase_observed_at?: string | null;
-                        /** Last Activity At */
-                        last_activity_at?: string | null;
-                        /** ResolvedWorkspaceIn */
-                        workspace?: {
-                            /** Cwd */
-                            cwd?: string | null;
-                            /** Label */
-                            label?: string | null;
-                            /** Branch */
-                            branch?: string | null;
-                        };
-                        /** ResolvedProcessIn */
-                        process?: {
-                            /** Pid */
-                            pid?: number | null;
-                            /** Process Start Time */
-                            process_start_time?: string | null;
-                            /** Boot Id */
-                            boot_id?: string | null;
-                            /** Started At */
-                            started_at?: string | null;
-                        };
-                        /** ResolvedBridgeIn */
-                        bridge?: {
-                            /** Bridge Pid */
-                            bridge_pid?: number | null;
-                            /** App Server Pid */
-                            app_server_pid?: number | null;
-                            /** Ws Url */
-                            ws_url?: string | null;
-                            /** Heartbeat At */
-                            heartbeat_at?: string | null;
-                            /** Status */
-                            status?: string | null;
-                            /** Thread Subscription Status */
-                            thread_subscription_status?: string | null;
-                            /** Launch Mode */
-                            launch_mode?: string | null;
-                            /** Ui Attached */
-                            ui_attached?: boolean | null;
-                            /** Ui Presence */
-                            ui_presence?: string | null;
-                        };
-                        /** ResolvedEvidenceIn */
-                        evidence?: {
-                            /**
-                             * Process Observed
-                             * @default false
-                             */
-                            process_observed?: boolean;
-                            /**
-                             * Transcript Observed
-                             * @default false
-                             */
-                            transcript_observed?: boolean;
-                            /** Bridge State */
-                            bridge_state?: string | null;
-                            /** Hook Seen At */
-                            hook_seen_at?: string | null;
-                            /** Join Keys */
-                            join_keys?: string[];
-                        };
-                        /** Reason Codes */
-                        reason_codes?: string[];
-                    }[];
-                    /** Sessions Digest */
-                    sessions_digest?: string | null;
-                    /** Sessions Sequence */
-                    sessions_sequence?: number | null;
-                };
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    upsert_presence_agents_presence_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PresenceIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_permission_request_agents_permission_requests_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PermissionRequestIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PermissionRequestAck"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_permission_decision_agents_permission_decision_get: {
-        parameters: {
-            query: {
-                session_id: string;
-                tool_use_id: string;
-                pause_request_id?: string | null;
-                provider?: string;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PermissionDecisionOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    expire_permission_request_agents_permission_requests__pause_request_id__expire_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                pause_request_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["PermissionExpireIn"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PermissionDecisionOut"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    ingest_runtime_observation_batch_agents_runtime_events_batch_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["RuntimeEventBatchIngest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RuntimeEventBatchResult"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_device_tokens_devices_tokens_get: {
-        parameters: {
-            query?: {
-                include_revoked?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TokenListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_device_token_devices_tokens_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateTokenRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CreateTokenResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    create_connect_code_devices_connect_codes_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConnectCodeRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ConnectCodeResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    redeem_connect_code_devices_connect_codes_redeem_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ConnectCodeRedeemRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CreateTokenResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_apns_device_devices_apns_register_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["APNSRegisterRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APNSRegisterResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_apns_live_activity_devices_apns_live_activity_register_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["APNSLiveActivityRegisterRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["APNSLiveActivityRegisterResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    end_apns_live_activity_devices_apns_live_activity_end_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["APNSLiveActivityEndRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_device_token_devices_tokens__token_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                token_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TokenResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    revoke_device_token_devices_tokens__token_id__delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                token_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    revoke_all_device_tokens_devices_tokens_revoke_all_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RevokeAllResponse"];
-                };
-            };
-        };
-    };
-    revoke_machine_devices_machines__device_id__revoke_post: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                device_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineRevokeResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    revoke_own_device_token_agents_device_token_delete: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    health_db_check: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
-    livez_check_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
-    readyz_check_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-        };
-    };
-    health_check_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
                 };
             };
         };

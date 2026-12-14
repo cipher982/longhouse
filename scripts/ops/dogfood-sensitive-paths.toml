@@ -3,32 +3,21 @@
 # follows the canary smoke alone.
 paths = [
   # Migrations and persistent schema.
-  "server/zerg/db_migrations.py",
-  "server/zerg/database.py",
-  "server/zerg/bootstrap_sqlite.py",
-  "server/zerg/models/**",
-  "server/zerg/catalogd/schema.py",
-  "server/zerg/catalogd/models.py",
-  "server/zerg/storage_v2/**",
-  "server/zerg/cli/storage_migrate.py",
+  "runtime-host/crates/longhouse-catalog-core/**",
+  "runtime-host/crates/longhouse-catalogd/**",
+  "runtime-host/crates/longhouse-search-core/**",
+  "runtime-host/crates/longhouse-searchd/**",
   "scripts/ops/runtime-schema.py",
   "schemas/storage-v2-contract-vectors.json",
   "schemas/machine-evidence-hash-v1.json",
   "engine/src/storage_v2_contract.rs",
 
   # Authentication and security boundaries.
-  "server/zerg/auth/**",
-  "server/zerg/dependencies/*auth*.py",
-  "server/zerg/dependencies/form_post_origin.py",
-  "server/zerg/routers/auth*.py",
-  "server/zerg/routers/device_tokens.py",
-  "server/zerg/routers/machine_sign_in.py",
-  "server/zerg/routers/admin.py",
-  "server/zerg/middleware/security_headers.py",
-  "server/zerg/middleware/demo_guard.py",
   "engine/src/sign_in.rs",
   "runtime-host/crates/longhouse-runtime/src/auth.rs",
   "runtime-host/crates/longhouse-runtime/src/agent_auth.rs",
+  "runtime-host/crates/longhouse-runtime/src/routes_auth.rs",
+  "runtime-host/crates/longhouse-runtime/src/cp_jwks.rs",
   "runtime-host/crates/longhouse-runtime/src/main.rs",
   "runtime-host/crates/longhouse-runtime/src/proxy.rs",
 
@@ -44,8 +33,6 @@ paths = [
   "scripts/ops/oci_registry.py",
   "scripts/ops/image-build-identity.py",
   "docker/runtime.dockerfile",
-  # Host render shadow: reads every stored epoch in the background.
-  "server/zerg/services/render_shadow.py",
   "docker/entrypoint.sh",
 
   # CI, workflow, secrets, and the fast-lane classifier itself.
@@ -75,17 +62,9 @@ paths = [
   "engine/src/watcher.rs",
   "engine/src/cursor_store.rs",
   "engine/src/commands/cmd_ship.rs",
-  "server/zerg/services/shipper/**",
-  "server/zerg/services/storage_v2_*.py",
-  # The object worker lanes and envelope route the hosted shipper bench drives:
-  # b1edc927d changed their cold-start deadlines and no QA ran on it.
-  "server/zerg/services/raw_object_workers.py",
-  "server/zerg/services/render_object_workers.py",
-  "server/zerg/routers/agents_storage_v2.py",
-  "server/zerg/services/write_serializer.py",
-  "server/zerg/services/write_backpressure.py",
-  "server/zerg/catalogd/**",
-  "runtime-host/crates/longhouse-catalogd/**",
+  "runtime-host/crates/longhouse-runtime/src/routes_ingest.rs",
+  "runtime-host/crates/longhouse-runtime/src/object_store.rs",
+  "runtime-host/crates/longhouse-runtime/src/projectors.rs",
 
   # Binding, liveness, and control authority.
   "engine/src/*binding*.rs",
@@ -102,34 +81,21 @@ paths = [
   "engine/src/codex_bridge_ownership.rs",
   "engine/src/permission_gate.rs",
   "engine/src/claude_permission_gate.rs",
-  "server/zerg/services/*control*.py",
-  "server/zerg/services/*liveness*.py",
-  "server/zerg/services/session_state_*.py",
-  "server/zerg/services/session_runtime*.py",
-  "server/zerg/services/session_current_control.py",
-  "server/zerg/services/live_*.py",
-  "server/zerg/services/machine_state.py",
-  "server/zerg/services/runtime_admission.py",
-  "server/zerg/routers/agents_control.py",
-  "server/zerg/routers/heartbeat.py",
-  "server/zerg/routers/presence.py",
-  "server/zerg/routers/agents_machine_presence.py",
-  "server/zerg/routers/permission_gate.py",
+  "runtime-host/crates/longhouse-core/src/state_contract.rs",
+  "runtime-host/crates/longhouse-core/src/state_projector.rs",
+  "runtime-host/crates/longhouse-runtime/src/control_channel.rs",
+  "runtime-host/crates/longhouse-runtime/src/control_dispatch.rs",
+  "runtime-host/crates/longhouse-runtime/src/routes_session_chat.rs",
 ]
 
 # Schema paths: a range that touches one of these, or adds or removes a `*_GENERATION` marker under
-# server/zerg/catalogd/ (a one-shot catalog pass gated on catalog_meta), changes what dogfood's database holds.
+# runtime-host/crates/longhouse-catalogd/ (a one-shot catalog pass gated on catalog_meta), changes what dogfood's database holds.
 # Swapping the image back does not undo that, so such a range waits for green CI and the canary before dogfood,
 # and the control plane takes a recovery point first (release_plan.py `gated`). Every other runtime change
 # deploys to dogfood at once and is qualified after (CI, canary, Hosted Live QA and Terminal Truth run beside it).
 schema_paths = [
-  "server/zerg/catalogd/schema.py",
-  "server/zerg/catalogd/models.py",
-  "server/zerg/models/**",
-  "server/zerg/db_migrations.py",
-  "server/zerg/database.py",
-  "server/zerg/bootstrap_sqlite.py",
-  "server/zerg/cli/storage_migrate.py",
+  "runtime-host/crates/longhouse-catalogd/src/schema.rs",
+  "runtime-host/crates/longhouse-catalog-core/src/lib.rs",
   "scripts/ops/runtime-schema.py",
   "schemas/storage-v2-contract-vectors.json",
   "engine/src/storage_v2_contract.rs",

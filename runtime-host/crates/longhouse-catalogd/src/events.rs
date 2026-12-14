@@ -358,6 +358,7 @@ fn extract_commit_seq(result: &Value) -> Option<i64> {
 const NESTED_CONTAINERS: &[&str] = &[
     "session",
     "turn",
+    "config",
     "interaction",
     "receipt",
     "machine",
@@ -432,7 +433,9 @@ fn extract_uniform_array_field(array_val: Option<&Value>, keys: &[&str]) -> Opti
         let Some(sub) = item.as_object() else {
             continue;
         };
-        let value = keys.iter().find_map(|k| sub.get(*k).and_then(parse_nonempty_str));
+        let value = keys
+            .iter()
+            .find_map(|k| sub.get(*k).and_then(parse_nonempty_str));
         if let Some(v) = value {
             match &found {
                 None => found = Some(v),
@@ -474,10 +477,22 @@ mod tests {
         assert_eq!(bus.publish(ev1.clone()), 2);
         assert_eq!(bus.publish(ev2.clone()), 2);
 
-        assert_eq!(sub_a.recv().await, Some(CatalogStreamItem::Event(ev1.clone())));
-        assert_eq!(sub_a.recv().await, Some(CatalogStreamItem::Event(ev2.clone())));
-        assert_eq!(sub_b.try_recv(), CatalogTryRecv::Item(CatalogStreamItem::Event(ev1)));
-        assert_eq!(sub_b.try_recv(), CatalogTryRecv::Item(CatalogStreamItem::Event(ev2)));
+        assert_eq!(
+            sub_a.recv().await,
+            Some(CatalogStreamItem::Event(ev1.clone()))
+        );
+        assert_eq!(
+            sub_a.recv().await,
+            Some(CatalogStreamItem::Event(ev2.clone()))
+        );
+        assert_eq!(
+            sub_b.try_recv(),
+            CatalogTryRecv::Item(CatalogStreamItem::Event(ev1))
+        );
+        assert_eq!(
+            sub_b.try_recv(),
+            CatalogTryRecv::Item(CatalogStreamItem::Event(ev2))
+        );
         assert_eq!(sub_b.try_recv(), CatalogTryRecv::Empty);
 
         drop(bus);
@@ -585,8 +600,7 @@ mod tests {
                 { "session_id": "s2", "device_id": "cube" }
             ]
         });
-        let ev_multi =
-            classify_mutation("session.runtime.apply.v2", &multi_params, &res).unwrap();
+        let ev_multi = classify_mutation("session.runtime.apply.v2", &multi_params, &res).unwrap();
         assert_eq!(ev_multi.session_id, None);
         assert_eq!(ev_multi.device_id.as_deref(), Some("cube"));
     }
@@ -650,7 +664,11 @@ mod tests {
 
         // Filtered read methods
         assert_eq!(
-            classify_mutation("session.timeline.list.v2", &json!({}), &json!({"commit_seq": "95"})),
+            classify_mutation(
+                "session.timeline.list.v2",
+                &json!({}),
+                &json!({"commit_seq": "95"})
+            ),
             None
         );
         assert_eq!(
@@ -658,7 +676,11 @@ mod tests {
             None
         );
         assert_eq!(
-            classify_mutation("interaction.list.v2", &json!({}), &json!({"commit_seq": "95"})),
+            classify_mutation(
+                "interaction.list.v2",
+                &json!({}),
+                &json!({"commit_seq": "95"})
+            ),
             None
         );
 
@@ -691,5 +713,15 @@ mod tests {
             classify_mutation("storage.media.commit.v2", &json!({}), &json!({"ok": true})),
             None
         );
+
+        let cfg_ev = classify_mutation(
+            "session.console.config.update.v2",
+            &json!({"config": {"session_id": "sid-cfg", "owner_id": 7, "model": "gemini-4-neon-medium"}}),
+            &json!({"found": true, "commit_seq": "96"}),
+        )
+        .expect("config update should emit event");
+        assert_eq!(cfg_ev.kind, CatalogEventKind::ConsoleTurnUpdated);
+        assert_eq!(cfg_ev.session_id.as_deref(), Some("sid-cfg"));
+        assert_eq!(cfg_ev.owner_id, Some(7));
     }
 }

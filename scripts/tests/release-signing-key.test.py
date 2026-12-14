@@ -33,9 +33,6 @@ class ReleaseSigningKeyTest(unittest.TestCase):
         copies = {
             "scripts/install.sh": pinned("scripts/install.sh", "RELEASE_SIGNING_PUBLIC_KEY='"),
             "engine/src/update.rs": pinned("engine/src/update.rs", 'const RELEASE_SIGNING_PUBLIC_KEY_PEM: &str = "'),
-            "server/zerg/services/runtime_artifacts.py": pinned(
-                "server/zerg/services/runtime_artifacts.py", 'RELEASE_SIGNING_PUBLIC_KEY_PEM = b"""'
-            ),
         }
         for path, copy in copies.items():
             self.assertEqual(copy, canonical, path)

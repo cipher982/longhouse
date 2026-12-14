@@ -119,10 +119,7 @@ impl AuthRuntimeState {
         Self::with_shared_verifiers(data_dir, Arc::new(GoogleJwksVerifier::default()))
     }
 
-    pub fn with_shared_verifiers(
-        data_dir: PathBuf,
-        google_jwks: Arc<GoogleJwksVerifier>,
-    ) -> Self {
+    pub fn with_shared_verifiers(data_dir: PathBuf, google_jwks: Arc<GoogleJwksVerifier>) -> Self {
         Self {
             cp_jwks: Arc::new(CpJwksVerifier::new(data_dir)),
             google_jwks,
@@ -339,7 +336,10 @@ impl HandoffRateLimiter {
                     format!("web-ip:{tenant}:{}", rate_limit_digest(ip_key)),
                     WEB_HANDOFF_IP_MAX_ATTEMPTS,
                 ));
-                checks.push((format!("web-tenant:{tenant}"), WEB_HANDOFF_TENANT_MAX_ATTEMPTS));
+                checks.push((
+                    format!("web-tenant:{tenant}"),
+                    WEB_HANDOFF_TENANT_MAX_ATTEMPTS,
+                ));
             }
             "native" => {
                 checks.push((
@@ -578,8 +578,7 @@ pub fn verify_session_jwt_full(
     let header_bytes = URL_SAFE_NO_PAD
         .decode(header_b64.trim_end_matches('='))
         .map_err(|_| "invalid_header_b64")?;
-    let header: Value =
-        serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
+    let header: Value = serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
     if header.get("alg").and_then(Value::as_str) != Some("HS256") {
         return Err("unsupported_alg");
     }
@@ -659,6 +658,32 @@ pub fn derive_rotation_token(jwt_secret: &str, raw_token: &str) -> String {
     format!("lhr_{}", URL_SAFE_NO_PAD.encode(tag.as_ref()))
 }
 
+/// Default PBKDF2-HMAC-SHA256 iteration count (matches `server/zerg/cli/server_service.py`).
+pub(crate) const DEFAULT_PBKDF2_ITERATIONS: u32 = 600_000;
+
+/// Hash a plaintext password using PBKDF2-HMAC-SHA256 in the canonical
+/// `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>` format compatible with
+/// [`verify_pbkdf2_sha256`] and Python's `hashlib.pbkdf2_hmac("sha256", ...)`.
+pub(crate) fn hash_pbkdf2_sha256(password: &str, iterations: u32) -> Result<String, &'static str> {
+    let iters_nz = NonZeroU32::new(iterations).ok_or("invalid_pbkdf2_iterations")?;
+    let rng = SystemRandom::new();
+    let mut salt = [0u8; 16];
+    rng.fill(&mut salt).map_err(|_| "csprng_unavailable")?;
+    let mut derived = [0u8; 32];
+    pbkdf2::derive(
+        pbkdf2::PBKDF2_HMAC_SHA256,
+        iters_nz,
+        &salt,
+        password.as_bytes(),
+        &mut derived,
+    );
+    Ok(format!(
+        "pbkdf2_sha256${iterations}${}${}",
+        STANDARD.encode(salt),
+        STANDARD.encode(derived),
+    ))
+}
+
 /// Verify a `pbkdf2_sha256$<iterations>$<salt_b64>$<hash_b64>` password hash using `ring::pbkdf2`.
 /// Byte-for-byte compatible with Python's `hashlib.pbkdf2_hmac("sha256", ...)`.
 pub fn verify_pbkdf2_sha256(password: &str, stored: &str) -> Result<bool, &'static str> {
@@ -684,9 +709,9 @@ pub fn verify_pbkdf2_sha256(password: &str, stored: &str) -> Result<bool, &'stat
 }
 
 fn decode_b64_standard_flexible(s: &str) -> Result<Vec<u8>, base64::DecodeError> {
-    STANDARD
-        .decode(s)
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(s.trim_end_matches('=')))
+    STANDARD.decode(s).or_else(|_| {
+        base64::engine::general_purpose::STANDARD_NO_PAD.decode(s.trim_end_matches('='))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -791,9 +816,7 @@ fn is_loopback_host(host: &str) -> bool {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(&normalized);
-    stripped
-        .parse::<IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    stripped.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn parse_url_scheme_and_host(raw_url: &str) -> Option<(String, String, Option<u16>)> {
@@ -921,9 +944,8 @@ fn request_host_only(headers: &HeaderMap) -> Option<String> {
 
 fn effective_request_scheme(headers: &HeaderMap, peer: Option<SocketAddr>) -> &'static str {
     // Mirror uvicorn's FORWARDED_ALLOW_IPS default (loopback) or explicit TRUSTED_PROXY_HOPS.
-    let trust_forwarded = trusted_proxy_hops() > 0
-        || peer.is_some_and(|p| p.ip().is_loopback())
-        || peer.is_none();
+    let trust_forwarded =
+        trusted_proxy_hops() > 0 || peer.is_some_and(|p| p.ip().is_loopback()) || peer.is_none();
     if trust_forwarded {
         if let Some(proto) = headers
             .get("x-forwarded-proto")
@@ -1069,9 +1091,19 @@ pub fn require_browser_auth_header(
     auth: &AuthConfig,
 ) -> Result<(), Response> {
     reject_cross_origin_form_post(headers, peer, auth)?;
-    let is_browser = ["origin", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest"]
-        .iter()
-        .any(|h| headers.get(*h).and_then(|v| v.to_str().ok()).is_some_and(|s| !s.is_empty()));
+    let is_browser = [
+        "origin",
+        "sec-fetch-site",
+        "sec-fetch-mode",
+        "sec-fetch-dest",
+    ]
+    .iter()
+    .any(|h| {
+        headers
+            .get(*h)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| !s.is_empty())
+    });
     if is_browser {
         let marker = headers
             .get("x-longhouse-auth")
@@ -1243,7 +1275,14 @@ fn append_clear_legacy_cookies(headers: &mut HeaderMap, secure: bool) {
 pub fn append_set_session_cookie(headers: &mut HeaderMap, token: &str, max_age: i64, secure: bool) {
     append_cookie_header(
         headers,
-        format_set_cookie(session_cookie_name(secure), token, max_age, "/", true, secure),
+        format_set_cookie(
+            session_cookie_name(secure),
+            token,
+            max_age,
+            "/",
+            true,
+            secure,
+        ),
     );
     append_clear_legacy_cookies(headers, secure);
 }
@@ -1301,7 +1340,9 @@ fn is_valid_attempt_id(s: &str) -> bool {
     b.len() == ATTEMPT_ID_LENGTH
         && b[13] == b'_'
         && b[..13].iter().all(u8::is_ascii_digit)
-        && b[14..].iter().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+        && b[14..]
+            .iter()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn is_valid_state_secret(s: &str) -> bool {
@@ -1333,7 +1374,11 @@ fn split_tenant_login_state(state: &str) -> Option<(&str, &str)> {
 
 fn tenant_login_cookie_name(state: &str, secure: bool) -> Option<String> {
     let (attempt_id, _) = split_tenant_login_state(state)?;
-    Some(format!("{}{}", tenant_login_cookie_prefix(secure), attempt_id))
+    Some(format!(
+        "{}{}",
+        tenant_login_cookie_prefix(secure),
+        attempt_id
+    ))
 }
 
 fn tenant_login_state_has_expired(state: &str) -> bool {
@@ -1425,7 +1470,10 @@ pub struct AuthenticatedCaller {
 }
 
 /// Reject a device token for actions that require the owner signed in (`device_scope.py`).
-pub fn refuse_device_credential(caller: &AuthenticatedCaller, action: &str) -> Result<(), Response> {
+pub fn refuse_device_credential(
+    caller: &AuthenticatedCaller,
+    action: &str,
+) -> Result<(), Response> {
     if caller.device_credential.is_none() {
         return Ok(());
     }
@@ -1614,7 +1662,10 @@ async fn resolve_cp_claims_user(
         "avatar_url": claims.avatar_url,
     });
     // Fast-path read check (`auth.user.get_cp.v2`).
-    let fast = state.catalog.call("auth.user.get_cp.v2", params.clone()).await;
+    let fast = state
+        .catalog
+        .call("auth.user.get_cp.v2", params.clone())
+        .await;
     if let Ok(ref res) = fast {
         if res.get("found").and_then(Value::as_bool) == Some(true)
             && res.get("sync_due").and_then(Value::as_bool) != Some(true)
@@ -1915,7 +1966,8 @@ async fn issue_local_session(
         .get("email")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let display_name = display_name_override.or_else(|| user.get("display_name").and_then(Value::as_str));
+    let display_name =
+        display_name_override.or_else(|| user.get("display_name").and_then(Value::as_str));
     let avatar_url = avatar_url_override.or_else(|| user.get("avatar_url").and_then(Value::as_str));
 
     let access_token = issue_access_token(
@@ -1971,8 +2023,18 @@ async fn issue_local_session(
         })),
     )
         .into_response();
-    append_set_session_cookie(resp.headers_mut(), &access_token, ACCESS_TOKEN_LIFETIME_SECS, secure);
-    append_set_refresh_cookie(resp.headers_mut(), &raw_rt, LOCAL_REFRESH_COOKIE_MAX_AGE, secure);
+    append_set_session_cookie(
+        resp.headers_mut(),
+        &access_token,
+        ACCESS_TOKEN_LIFETIME_SECS,
+        secure,
+    );
+    append_set_refresh_cookie(
+        resp.headers_mut(),
+        &raw_rt,
+        LOCAL_REFRESH_COOKIE_MAX_AGE,
+        secure,
+    );
     set_no_store_headers(resp.headers_mut(), true);
     Ok(resp)
 }
@@ -1993,15 +2055,16 @@ async fn verify_password_attempt(
         ));
     }
     if password_hash.starts_with("pbkdf2_sha256$") {
-        let res = tokio::task::spawn_blocking(move || verify_pbkdf2_sha256(&password, &password_hash))
-            .await
-            .map_err(|_| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"detail": "Password verification worker failed"})),
-                )
-                    .into_response()
-            })?;
+        let res =
+            tokio::task::spawn_blocking(move || verify_pbkdf2_sha256(&password, &password_hash))
+                .await
+                .map_err(|_| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"detail": "Password verification worker failed"})),
+                    )
+                        .into_response()
+                })?;
         return res.map_err(|_| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -2169,8 +2232,9 @@ fn hosted_refresh_cookie_max_age(payload: &Value) -> Result<i64, CpCallError> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| CpCallError::contract("Control plane returned no refresh expiry."))?;
-    let expires_at = parse_rfc3339_utc(raw_expiry)
-        .ok_or_else(|| CpCallError::contract("Control plane returned an invalid refresh expiry."))?;
+    let expires_at = parse_rfc3339_utc(raw_expiry).ok_or_else(|| {
+        CpCallError::contract("Control plane returned an invalid refresh expiry.")
+    })?;
     let remaining = (expires_at - Utc::now()).num_seconds();
     if remaining <= 0 {
         return Err(CpCallError::contract(
@@ -2213,8 +2277,9 @@ fn normalize_runtime_payload(data: &Value) -> Result<Value, CpCallError> {
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 128)
         .ok_or_else(|| CpCallError::contract("Control plane response missing refresh expiry"))?;
-    let parsed_refresh = parse_rfc3339_utc(refresh_expires_at)
-        .ok_or_else(|| CpCallError::contract("Control plane response has an invalid refresh expiry"))?;
+    let parsed_refresh = parse_rfc3339_utc(refresh_expires_at).ok_or_else(|| {
+        CpCallError::contract("Control plane response has an invalid refresh expiry")
+    })?;
     if parsed_refresh <= Utc::now() {
         return Err(CpCallError::contract(
             "Control plane response has an elapsed refresh expiry",
@@ -2278,7 +2343,10 @@ async fn validate_runtime_payload(
         }
     }
     let remaining = claims.expires_at - now_epoch_i64();
-    let payload_exp = payload.get("expires_in").and_then(Value::as_i64).unwrap_or(0);
+    let payload_exp = payload
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     if remaining <= 0 || payload_exp <= 0 {
         return Err(CpCallError::contract(
             "Control plane returned an expired runtime token.",
@@ -2288,7 +2356,9 @@ async fn validate_runtime_payload(
     payload["device_session_id"] = json!(claims.device_session_id);
 
     if let Some(rt) = payload.get("refresh_token").and_then(Value::as_str) {
-        let rt_exp = payload.get("refresh_token_expires_at").and_then(Value::as_str);
+        let rt_exp = payload
+            .get("refresh_token_expires_at")
+            .and_then(Value::as_str);
         state.auth_runtime.cp_jwks.continuation.remember(
             rt,
             &runtime_token,
@@ -2371,7 +2441,10 @@ async fn exchange_handoff_code(
             retry_after: None,
         });
     };
-    let url = format!("{}/api/identity/exchange-handoff", cp_url.trim_end_matches('/'));
+    let url = format!(
+        "{}/api/identity/exchange-handoff",
+        cp_url.trim_end_matches('/')
+    );
     let mut req = state
         .http
         .post(&url)
@@ -2443,7 +2516,9 @@ async fn refresh_through_control_plane(
         cp_url.trim_end_matches('/')
     );
     let Some(secret) = internal_api_secret(state) else {
-        return Err(CpCallError::unavailable("INTERNAL_API_SECRET is not configured"));
+        return Err(CpCallError::unavailable(
+            "INTERNAL_API_SECRET is not configured",
+        ));
     };
     let resp = state
         .http
@@ -2454,9 +2529,7 @@ async fn refresh_through_control_plane(
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|_| {
-            CpCallError::unavailable("Control plane native session refresh failed.")
-        })?;
+        .map_err(|_| CpCallError::unavailable("Control plane native session refresh failed."))?;
     if resp.status().as_u16() >= 400 {
         return Err(map_cp_error_response(resp, "Control plane rejected native refresh").await);
     }
@@ -2911,7 +2984,11 @@ pub async fn password_login_handler(
     }
 
     let client_ip = get_client_ip(&headers, peer);
-    if let Some(retry_after) = state.auth_runtime.password_limiter.check_and_reserve(&client_ip) {
+    if let Some(retry_after) = state
+        .auth_runtime
+        .password_limiter
+        .check_and_reserve(&client_ip)
+    {
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({"detail": "Too many password attempts. Try again later."})),
@@ -2926,20 +3003,32 @@ pub async fn password_login_handler(
     let password_ok = match verify_password_attempt(body.password, plain, hash).await {
         Ok(ok) => ok,
         Err(resp) => {
-            state.auth_runtime.password_limiter.release_attempt(&client_ip);
+            state
+                .auth_runtime
+                .password_limiter
+                .release_attempt(&client_ip);
             return resp;
         }
     };
     if !password_ok {
-        state.auth_runtime.password_limiter.record_failure(&client_ip);
+        state
+            .auth_runtime
+            .password_limiter
+            .record_failure(&client_ip);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"detail": "Invalid password"})),
         )
             .into_response();
     }
-    state.auth_runtime.password_limiter.release_attempt(&client_ip);
-    state.auth_runtime.password_limiter.clear_failures(&client_ip);
+    state
+        .auth_runtime
+        .password_limiter
+        .release_attempt(&client_ip);
+    state
+        .auth_runtime
+        .password_limiter
+        .clear_failures(&client_ip);
 
     let user = match resolve_password_user(&state).await {
         Ok(u) => u,
@@ -2982,7 +3071,11 @@ pub async fn cli_login_handler(
     }
 
     let client_ip = get_client_ip(&headers, peer);
-    if let Some(retry_after) = state.auth_runtime.password_limiter.check_and_reserve(&client_ip) {
+    if let Some(retry_after) = state
+        .auth_runtime
+        .password_limiter
+        .check_and_reserve(&client_ip)
+    {
         let mut resp = (
             StatusCode::TOO_MANY_REQUESTS,
             Json(json!({"detail": "Too many password attempts. Try again later."})),
@@ -2997,20 +3090,32 @@ pub async fn cli_login_handler(
     let password_ok = match verify_password_attempt(body.password, plain, hash).await {
         Ok(ok) => ok,
         Err(resp) => {
-            state.auth_runtime.password_limiter.release_attempt(&client_ip);
+            state
+                .auth_runtime
+                .password_limiter
+                .release_attempt(&client_ip);
             return resp;
         }
     };
     if !password_ok {
-        state.auth_runtime.password_limiter.record_failure(&client_ip);
+        state
+            .auth_runtime
+            .password_limiter
+            .record_failure(&client_ip);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"detail": "Invalid password"})),
         )
             .into_response();
     }
-    state.auth_runtime.password_limiter.release_attempt(&client_ip);
-    state.auth_runtime.password_limiter.clear_failures(&client_ip);
+    state
+        .auth_runtime
+        .password_limiter
+        .release_attempt(&client_ip);
+    state
+        .auth_runtime
+        .password_limiter
+        .clear_failures(&client_ip);
 
     let user = match resolve_password_user(&state).await {
         Ok(u) => u,
@@ -3024,7 +3129,10 @@ pub async fn cli_login_handler(
             .into_response();
     };
     let user_id = user.get("id").and_then(Value::as_i64).unwrap_or(0);
-    let email = user.get("email").and_then(Value::as_str).unwrap_or_default();
+    let email = user
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let token = issue_access_token(
         secret,
         user_id,
@@ -3317,10 +3425,11 @@ pub async fn refresh_session_handler(
         .or_else(|| extract_cookie(&headers, LEGACY_REFRESH_COOKIE_NAME))
         .map(|v| format!("auth-refresh:cookie:{}", &sha256_hex(&v)[..24]))
         .unwrap_or_else(|| "auth-refresh:cookie:none".to_string());
-    if let Some(ra) = state
-        .auth_runtime
-        .route_limiter
-        .check(&cookie_key, 120, 60, state.auth.auth_disabled)
+    if let Some(ra) =
+        state
+            .auth_runtime
+            .route_limiter
+            .check(&cookie_key, 120, 60, state.auth.auth_disabled)
     {
         return rate_limited_response(ra);
     }
@@ -3359,8 +3468,10 @@ pub async fn refresh_session_handler(
                     )
                         .into_response();
                 }
-                if matches!(err.code(), Some("cp_unavailable" | "tenant_internal_auth_failed"))
-                    || err.status.as_u16() >= 500
+                if matches!(
+                    err.code(),
+                    Some("cp_unavailable" | "tenant_internal_auth_failed")
+                ) || err.status.as_u16() >= 500
                 {
                     return (
                         StatusCode::SERVICE_UNAVAILABLE,
@@ -3496,7 +3607,10 @@ pub async fn refresh_session_handler(
         return catalog_auth_unavailable();
     };
     let user_id = user.get("id").and_then(Value::as_i64).unwrap_or(0);
-    let email = user.get("email").and_then(Value::as_str).unwrap_or_default();
+    let email = user
+        .get("email")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let display_name = user.get("display_name").and_then(Value::as_str);
     let avatar_url = user.get("avatar_url").and_then(Value::as_str);
 
@@ -3514,8 +3628,18 @@ pub async fn refresh_session_handler(
         Json(json!({"expires_in": ACCESS_TOKEN_LIFETIME_SECS, "token_type": "bearer"})),
     )
         .into_response();
-    append_set_session_cookie(resp.headers_mut(), &access_token, ACCESS_TOKEN_LIFETIME_SECS, secure);
-    append_set_refresh_cookie(resp.headers_mut(), &next_raw, LOCAL_REFRESH_COOKIE_MAX_AGE, secure);
+    append_set_session_cookie(
+        resp.headers_mut(),
+        &access_token,
+        ACCESS_TOKEN_LIFETIME_SECS,
+        secure,
+    );
+    append_set_refresh_cookie(
+        resp.headers_mut(),
+        &next_raw,
+        LOCAL_REFRESH_COOKIE_MAX_AGE,
+        secure,
+    );
     set_no_store_headers(resp.headers_mut(), true);
     resp
 }
@@ -3704,12 +3828,12 @@ pub async fn start_handoff_handler(
     }
 
     let client_ip = get_client_ip(&headers, peer);
-    if let Err(retry_after) = state.auth_runtime.handoff_limiter.enforce(
-        &canonical_tenant,
-        "web",
-        None,
-        Some(&client_ip),
-    ) {
+    if let Err(retry_after) =
+        state
+            .auth_runtime
+            .handoff_limiter
+            .enforce(&canonical_tenant, "web", None, Some(&client_ip))
+    {
         let loc = format!(
             "/login?return_to={}&auth_error=rate_limited",
             percent_encode(&safe_return)
@@ -3861,11 +3985,17 @@ pub async fn accept_handoff_handler(
     let login_cookie_name = tenant_login_cookie_name(tenant_state, cookie_secure);
     let expected_secret =
         match tenant_login_cookie_secret(internal_api_secret(&state), tenant_state) {
-        Ok(s) => s,
-        Err(_) => {
-            return handoff_failure_redirect(return_to, "auth_misconfigured", false, None, None);
-        }
-    };
+            Ok(s) => s,
+            Err(_) => {
+                return handoff_failure_redirect(
+                    return_to,
+                    "auth_misconfigured",
+                    false,
+                    None,
+                    None,
+                );
+            }
+        };
     let (Some(login_cookie_name), Some(expected_secret)) = (login_cookie_name, expected_secret)
     else {
         return handoff_failure_redirect(return_to, "login_state_malformed", false, None, None);
@@ -3873,7 +4003,8 @@ pub async fn accept_handoff_handler(
 
     let actual_secret = extract_cookie(&headers, &login_cookie_name);
     if actual_secret.is_none() && tenant_login_state_has_expired(tenant_state) {
-        let safe_return = normalize_local_return_to(return_to).unwrap_or_else(|| "/timeline".into());
+        let safe_return =
+            normalize_local_return_to(return_to).unwrap_or_else(|| "/timeline".into());
         let loc = format!(
             "/api/auth/start-handoff?return_to={}",
             percent_encode(&safe_return)
@@ -4175,15 +4306,8 @@ pub async fn accept_native_handoff_handler(
 
     if let Err(err_resp) = authenticate_token_value(runtime_token, &state, false).await {
         if err_resp.status().as_u16() < 500 {
-            best_effort_revoke_handoff(
-                &state,
-                &cp_url,
-                &tenant,
-                Some(refresh_token),
-                false,
-                None,
-            )
-            .await;
+            best_effort_revoke_handoff(&state, &cp_url, &tenant, Some(refresh_token), false, None)
+                .await;
         }
         return err_resp;
     }
@@ -4403,8 +4527,10 @@ mod tests {
         assert!(unverified_token_expiry(&login_tok).is_some_and(|e| e >= now + 590));
 
         // Refresh tokens do NOT carry auth_time.
-        let refresh_tok = issue_access_token(secret, 7, "alice@example.com", None, None, 600, false);
-        let r_claims = verify_session_jwt_full(&refresh_tok, secret, now).expect("valid refresh JWT");
+        let refresh_tok =
+            issue_access_token(secret, 7, "alice@example.com", None, None, 600, false);
+        let r_claims =
+            verify_session_jwt_full(&refresh_tok, secret, now).expect("valid refresh JWT");
         assert_eq!(r_claims.owner_id, 7);
         assert_eq!(r_claims.auth_time, None);
 
@@ -4482,7 +4608,10 @@ mod tests {
 
     #[test]
     fn redirects_and_recent_login_fail_closed() {
-        assert_eq!(normalize_local_return_to(Some("/timeline")), Some("/timeline".into()));
+        assert_eq!(
+            normalize_local_return_to(Some("/timeline")),
+            Some("/timeline".into())
+        );
         assert_eq!(normalize_local_return_to(Some("//evil.com")), None);
         assert_eq!(normalize_local_return_to(Some("https://evil.com")), None);
         assert_eq!(normalize_local_return_to(Some("/\\evil.com")), None);

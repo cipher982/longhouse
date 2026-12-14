@@ -123,11 +123,31 @@ else
   SERVER_LOG="${TMPDIR_VT}/server.log"
   mkdir -p "$(dirname "$DEMO_DB")"
 
+  LONGHOUSE_SERVER_BIN="${LONGHOUSE_SERVER_BIN:-}"
+  if [ -z "$LONGHOUSE_SERVER_BIN" ] || [ ! -x "$LONGHOUSE_SERVER_BIN" ]; then
+    for candidate in \
+      "${ROOT_DIR}/runtime-host/target/release/longhouse-server" \
+      "${ROOT_DIR}/runtime-host/target/debug/longhouse-server" \
+      "${ROOT_DIR}/runtime-host/target/ci-test/longhouse-server"; do
+      if [ -x "$candidate" ]; then
+        LONGHOUSE_SERVER_BIN="$candidate"
+        break
+      fi
+    done
+  fi
+  if [ -z "$LONGHOUSE_SERVER_BIN" ] || [ ! -x "$LONGHOUSE_SERVER_BIN" ]; then
+    LONGHOUSE_SERVER_BIN="$(command -v longhouse-server || true)"
+  fi
+  if [ -z "$LONGHOUSE_SERVER_BIN" ] || [ ! -x "$LONGHOUSE_SERVER_BIN" ]; then
+    echo "Missing longhouse-server binary; run 'make build-runtime-host'." >&2
+    exit 1
+  fi
+
   echo "Starting isolated Longhouse at ${BASE_URL}..."
   (
-    cd "${ROOT_DIR}/server"
+    cd "${ROOT_DIR}"
     HOME="$QA_HOME" AUTH_DISABLED=1 ENVIRONMENT="test:vibetest" DATABASE_URL="sqlite:///${DEMO_DB}" \
-      uv run longhouse-server serve --demo-fresh --host 127.0.0.1 --port "$PORT"
+      "$LONGHOUSE_SERVER_BIN" serve --demo-fresh --host 127.0.0.1 --port "$PORT" --database "$DEMO_DB"
   ) >"$SERVER_LOG" 2>&1 &
   SERVER_PID=$!
 

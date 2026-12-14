@@ -53,14 +53,14 @@ class DogfoodSensitivePathsTests(unittest.TestCase):
         docs = self.repo.commit({"README.md": "docs\n"}, "ordinary docs")
         self.assertFalse(classifier.has_sensitive_paths(self.repo.path, self.base, docs))
 
-        auth = self.repo.commit({"server/zerg/auth/tokens.py": "token logic\n"}, "auth change")
+        auth = self.repo.commit({"runtime-host/crates/longhouse-runtime/src/auth.rs": "token logic\n"}, "auth change")
         self.assertTrue(classifier.has_sensitive_paths(self.repo.path, docs, auth))
 
-        reverted = self.repo.commit({"server/zerg/auth/tokens.py": None}, "revert auth change")
+        reverted = self.repo.commit({"runtime-host/crates/longhouse-runtime/src/auth.rs": None}, "revert auth change")
         self.assertTrue(classifier.has_sensitive_paths(self.repo.path, auth, reverted))
         self.assertTrue(classifier.has_sensitive_paths(self.repo.path, docs, reverted))
 
-        migration = self.repo.commit({"server/zerg/db_migrations.py": "migration logic\n"}, "schema change")
+        migration = self.repo.commit({"runtime-host/crates/longhouse-catalogd/src/schema.rs": "migration logic\n"}, "schema change")
         self.assertTrue(classifier.has_sensitive_paths(self.repo.path, reverted, migration))
 
     def test_every_sensitive_glob_still_matches_a_tracked_path(self) -> None:

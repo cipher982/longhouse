@@ -162,14 +162,36 @@ QA_DB_PATH="${QA_HOME}/.longhouse/qa.db"
 rm -rf "$QA_HOME"
 mkdir -p "$(dirname "$QA_DB_PATH")"
 
-# The server's catalogd and searchd supervisors run the Rust binaries.
+# Build the pure-Rust Runtime Host binary (`longhouse-server`) if missing.
 (cd "$WORKDIR" && make --no-print-directory ensure-runtime-host-test-bins)
+
+LONGHOUSE_SERVER_BIN="${LONGHOUSE_SERVER_BIN:-}"
+if [[ -z "$LONGHOUSE_SERVER_BIN" || ! -x "$LONGHOUSE_SERVER_BIN" ]]; then
+  for candidate in \
+    "$WORKDIR/runtime-host/target/ci-test/longhouse-server" \
+    "/work/.build/runtime-host-target/ci-test/longhouse-server" \
+    "$WORKDIR/runtime-host/target/release/longhouse-server" \
+    "$WORKDIR/runtime-host/target/debug/longhouse-server"; do
+    if [[ -x "$candidate" ]]; then
+      LONGHOUSE_SERVER_BIN="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$LONGHOUSE_SERVER_BIN" || ! -x "$LONGHOUSE_SERVER_BIN" ]]; then
+  LONGHOUSE_SERVER_BIN="$(command -v longhouse-server || true)"
+fi
+if [[ -z "$LONGHOUSE_SERVER_BIN" || ! -x "$LONGHOUSE_SERVER_BIN" ]]; then
+  echo "❌ Missing compiled longhouse-server binary." >&2
+  exit 1
+fi
 
 echo "🚀 Starting Longhouse at ${BASE_URL}"
 (
-  cd "$WORKDIR/server"
-  HOME="$QA_HOME" AUTH_DISABLED=1 ENVIRONMENT="test:e2e" LLM_DISABLED=1 SKIP_DEMO_SEED=1 DATABASE_URL="sqlite:///${QA_DB_PATH}" \
-    uv run longhouse-server serve --host 127.0.0.1 --port "$PORT"
+  cd "$WORKDIR"
+  HOME="$QA_HOME" AUTH_DISABLED=1 ENVIRONMENT="test:e2e" LLM_DISABLED=1 SKIP_DEMO_SEED=1 \
+    DATABASE_URL="sqlite:///${QA_DB_PATH}" FRONTEND_DIST_DIR="$WORKDIR/web/dist" \
+    "$LONGHOUSE_SERVER_BIN" serve --host 127.0.0.1 --port "$PORT" --database "$QA_DB_PATH"
 ) >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 

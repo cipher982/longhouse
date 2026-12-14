@@ -411,15 +411,24 @@ def cmd_up(args: argparse.Namespace) -> None:
             build_binaries()
             record_timing(state, "build", started)
         fernet = base64.urlsafe_b64encode(secrets.token_bytes(32)).decode()
+        server_bin = os.environ.get("LONGHOUSE_SERVER_BIN")
+        if not server_bin:
+            for candidate in (
+                ROOT / "runtime-host/target/ci-test/longhouse-server",
+                Path("/work/.build/runtime-host-target/ci-test/longhouse-server"),
+                ROOT / "runtime-host/target/release/longhouse-server",
+                ROOT / "runtime-host/target/debug/longhouse-server",
+            ):
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    server_bin = str(candidate)
+                    break
+            else:
+                server_bin = shutil.which("longhouse-server") or "longhouse-server"
         server = start(
             "server_pid",
-            ["uv", "run", "python", "-m", "zerg.cli.main", "serve", "--host", "127.0.0.1", "--port", str(port)],
+            [server_bin, "serve", "--host", "127.0.0.1", "--port", str(port), "--database", str(scratch / "longhouse.db")],
             {
                 **os.environ,
-                # The scratch runtime needs the real catalog owner and the
-                # storage-v2 lanes; without them catalogd is never supervised,
-                # every catalog-backed route answers 503, and media has nowhere
-                # to land. This is the same branch browser E2E runs use.
                 "ENVIRONMENT": "test:e2e",
                 "AUTH_DISABLED": "1",
                 "LLM_DISABLED": "1",
@@ -429,7 +438,7 @@ def cmd_up(args: argparse.Namespace) -> None:
                 "FERNET_SECRET": fernet,
                 "INTERNAL_API_SECRET": "simlab-internal-secret",
             },
-            "server.log", ROOT / "server",
+            "server.log", ROOT,
         )
         log(f"runtime host starting on {base_url} (pid {server.pid})")
         started = time.monotonic()

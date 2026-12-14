@@ -268,6 +268,32 @@ echo "owned lifecycle proof root: $TEST_ROOT"
 # process can take it before the Runtime Host binds, which is a sporadic CI
 # failure rather than a real one. Try a few times instead of assuming the race
 # does not happen.
+resolve_longhouse_server_bin() {
+  if [[ -n "${LONGHOUSE_SERVER_BIN:-}" && -x "$LONGHOUSE_SERVER_BIN" ]]; then
+    printf '%s\n' "$LONGHOUSE_SERVER_BIN"
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "$ROOT_DIR/runtime-host/target/ci-test/longhouse-server" \
+    "/work/.build/runtime-host-target/ci-test/longhouse-server" \
+    "$ROOT_DIR/runtime-host/target/release/longhouse-server" \
+    "$ROOT_DIR/runtime-host/target/debug/longhouse-server"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  if command -v longhouse-server >/dev/null 2>&1; then
+    command -v longhouse-server
+    return 0
+  fi
+  echo "missing compiled longhouse-server binary; run make ensure-runtime-host-test-bins or make build-runtime-host" >&2
+  return 1
+}
+
+LONGHOUSE_SERVER_RESOLVED="$(resolve_longhouse_server_bin)"
+
 start_runtime_host() {
   local attempt
   for attempt in 1 2 3 4 5; do
@@ -278,13 +304,8 @@ start_runtime_host() {
     fi
     BASE_URL="http://127.0.0.1:$PORT"
     (
-      cd "$ROOT_DIR/server"
+      cd "$ROOT_DIR"
       unset TESTING
-      # Deliberately NOT TESTING=1: that forces live_catalog_enabled() false,
-      # which short-circuits the coordination-token endpoint at its 503 guard
-      # before the provider check and leaves the live store unused. A
-      # counterpart that refuses for the wrong reason is only marginally better
-      # than one that never refuses.
       AUTH_DISABLED=0 \
       SINGLE_TENANT=1 \
       LONGHOUSE_PASSWORD="$LIFECYCLE_PASSWORD" \
@@ -294,7 +315,7 @@ start_runtime_host() {
       JWT_SECRET="lifecycle-smoke-jwt-secret" \
       FERNET_SECRET="$FERNET" \
       INTERNAL_API_SECRET="lifecycle-smoke-internal-secret" \
-      exec "$ROOT_DIR/server/.venv/bin/python" -m zerg.cli.main serve --host 127.0.0.1 --port "$PORT" >"$SERVER_LOG" 2>&1
+      exec "$LONGHOUSE_SERVER_RESOLVED" serve --host 127.0.0.1 --port "$PORT" --database "$TEST_ROOT/longhouse.db" >"$SERVER_LOG" 2>&1
     ) &
     SERVER_PID=$!
 

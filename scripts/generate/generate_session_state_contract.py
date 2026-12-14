@@ -17,8 +17,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = ROOT / "schemas" / "session_state_contract.yml"
-PYTHON_PROJECTOR = ROOT / "server" / "zerg" / "services" / "session_state_contract.py"
-OPENAPI = ROOT / "openapi.json"
+RUST_CONTRACT = ROOT / "runtime-host" / "crates" / "longhouse-core" / "src" / "state_contract.rs"
+RUST_PROJECTOR = ROOT / "runtime-host" / "crates" / "longhouse-core" / "src" / "state_projector.rs"
+RUST_CONTROL_DISPATCH = ROOT / "runtime-host" / "crates" / "longhouse-runtime" / "src" / "control_dispatch.rs"
+OPENAPI = ROOT / "schemas" / "openapi.json"
 TYPESCRIPT = ROOT / "web" / "src" / "generated" / "openapi-types.ts"
 SWIFT = ROOT / "ios" / "Sources" / "Shared" / "Generated" / "SessionAPI.generated.swift"
 MANAGED_PROVIDERS = ROOT / "schemas" / "managed_providers.yml"
@@ -33,6 +35,11 @@ def _load(path: Path) -> dict:
 
 def _require_text(path: Path, values: list[object]) -> list[str]:
     text = path.read_text(encoding="utf-8")
+    return [str(value) for value in values if str(value) not in text]
+
+
+def _require_text_combined(paths: list[Path], values: list[object]) -> list[str]:
+    text = "\n".join(path.read_text(encoding="utf-8") for path in paths)
     return [str(value) for value in values if str(value) not in text]
 
 
@@ -51,30 +58,31 @@ def validate() -> list[str]:
         if type(value) is not int or value < 1:
             errors.append(f"{field} must be a positive integer")
 
-    python_text = PYTHON_PROJECTOR.read_text(encoding="utf-8")
+    rust_contract_text = RUST_CONTRACT.read_text(encoding="utf-8")
     for constant, expected in (
         ("STATE_CONTRACT_VERSION", schema["state_contract_version"]),
         ("PRESENTATION_POLICY_VERSION", schema["presentation_policy_version"]),
     ):
-        if not re.search(rf"^{constant} = {expected}$", python_text, re.MULTILINE):
-            errors.append(f"Python projector {constant} differs from schema")
+        if not re.search(rf"^pub const {constant}:\s*u32\s*=\s*{expected};$", rust_contract_text, re.MULTILINE):
+            errors.append(f"Rust contract {constant} differs from schema")
 
+    rust_sources = [RUST_CONTRACT, RUST_PROJECTOR, RUST_CONTROL_DISPATCH]
     for name in ("activity", "run_lifecycle", "connection", "action", "signal"):
         values = enums.get(name)
         if not isinstance(values, list) or not values:
             errors.append(f"enum {name} must be a non-empty list")
             continue
-        missing = _require_text(PYTHON_PROJECTOR, values)
+        missing = _require_text_combined(rust_sources, values)
         if missing:
-            errors.append(f"Python projector missing {name}: {', '.join(missing)}")
+            errors.append(f"Rust projector missing {name}: {', '.join(missing)}")
 
     keys = [*presentation.get("primary_keys", []), *presentation.get("access_keys", [])]
     if not keys:
         errors.append("presentation keys must be non-empty")
     else:
-        missing = _require_text(PYTHON_PROJECTOR, keys)
+        missing = _require_text_combined(rust_sources, keys)
         if missing:
-            errors.append(f"Python projector missing presentation keys: {', '.join(missing)}")
+            errors.append(f"Rust projector missing presentation keys: {', '.join(missing)}")
 
     providers = schema.get("providers")
     if not isinstance(providers, list) or not providers:

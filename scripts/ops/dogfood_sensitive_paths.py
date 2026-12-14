@@ -145,7 +145,7 @@ def newest_live_preview_commit(repo: str | Path, base: str, head: str, policy: s
 # A one-shot catalog pass is gated on a `*_GENERATION` marker in catalog_meta; adding or changing one rewrites
 # data at startup even when no schema path changed (store.py holds several).
 GENERATION_MARKER = r"[A-Z0-9_]+_GENERATION\b"
-GENERATION_SCOPE = "server/zerg/catalogd/"
+GENERATION_SCOPE = "runtime-host/crates/longhouse-catalogd/"
 
 
 def load_schema_patterns(policy: str | Path = POLICY) -> list[re.Pattern[str]]:

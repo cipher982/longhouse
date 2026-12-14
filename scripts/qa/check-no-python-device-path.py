@@ -18,12 +18,24 @@ def check(project_root: Path) -> list[str]:
     errors: list[str] = []
     package = tomllib.loads((project_root / "server/pyproject.toml").read_text(encoding="utf-8"))
     scripts = package.get("project", {}).get("scripts", {})
-    if set(scripts) != {"longhouse-server"}:
-        errors.append("the Runtime Host package must publish only longhouse-server")
-    main = (project_root / "server/zerg/cli/main.py").read_text(encoding="utf-8")
-    for command in DEVICE_COMMANDS:
-        if f'name="{command}"' in main or f'name="{command}",' in main:
-            errors.append(f"Runtime Host publishes device command {command}")
+    if set(scripts) - {"longhouse-server"}:
+        errors.append("the server Python package must not publish device commands")
+    for retired in (
+        "server/zerg/cli/main.py",
+        "server/zerg/cli/cursor.py",
+        "server/zerg/cli/cursor_helm.py",
+        "server/zerg/services/cursor_hooks.py",
+    ):
+        if (project_root / retired).exists():
+            errors.append(f"retired Python Runtime Host / device file returned: {retired}")
+    rust_cli = project_root / "runtime-host/crates/longhouse-runtime/src/cli.rs"
+    if not rust_cli.is_file():
+        errors.append("pure-Rust longhouse-server CLI is missing: runtime-host/crates/longhouse-runtime/src/cli.rs")
+    else:
+        cli_text = rust_cli.read_text(encoding="utf-8")
+        for command in DEVICE_COMMANDS:
+            if f'name = "{command}"' in cli_text:
+                errors.append(f"Rust Runtime Host publishes device command {command}")
     # Release install verification lives in its own reusable workflow.
     release_workflow = (project_root / ".github/workflows/verify-release-install.yml").read_text(encoding="utf-8")
     if 'version_line="$(longhouse --version' in release_workflow:
@@ -33,13 +45,6 @@ def check(project_root: Path) -> list[str]:
     dogfood = (project_root / "scripts/dev/dogfood-runtime.sh").read_text(encoding="utf-8")
     if "zerg.cli.main" in dogfood or "connect --install" in dogfood or "provider-live publish" in dogfood:
         errors.append("dogfood refresh still invokes the retired Python device CLI")
-    for retired in ("server/zerg/cli/cursor.py", "server/zerg/cli/cursor_helm.py"):
-        if (project_root / retired).exists():
-            errors.append(f"retired Python Cursor device implementation returned: {retired}")
-    cursor_hooks = (project_root / "server/zerg/services/cursor_hooks.py").read_text(encoding="utf-8")
-    for marker in ("_SCRIPT =", "_PERMISSION_SCRIPT =", "longhouse-cursor-hook.py"):
-        if marker in cursor_hooks:
-            errors.append(f"embedded Python Cursor hook implementation returned: {marker}")
     return errors
 
 

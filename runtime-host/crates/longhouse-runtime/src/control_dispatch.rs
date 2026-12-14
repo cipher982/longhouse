@@ -180,12 +180,8 @@ const SHADOW_SUPPORTED_FAMILIES: &[&str] = &[
     "delegation",
     "control",
 ];
-const SHADOW_UNSUPPORTED_FAMILIES: &[&str] = &[
-    "pending_interaction",
-    "transcript",
-    "host",
-    "presentation",
-];
+const SHADOW_UNSUPPORTED_FAMILIES: &[&str] =
+    &["pending_interaction", "transcript", "host", "presentation"];
 const CANONICAL_AUTH_PROVIDERS: &[&str] = &[
     "antigravity",
     "claude",
@@ -262,10 +258,7 @@ impl ConsoleTurnDispatcher {
     /// Acquire (or create) the per-session serialization lock, evicting idle entries
     /// whenever the table reaches its bound.
     pub fn session_lock(&self, session_id: &str) -> Arc<AsyncMutex<()>> {
-        let mut guard = self
-            .session_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.session_locks.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = guard.get(session_id) {
             return Arc::clone(existing);
         }
@@ -279,10 +272,7 @@ impl ConsoleTurnDispatcher {
 
     /// Evict a session lock entry if no caller still holds a reference to it.
     pub fn release_idle_session_lock(&self, session_id: &str) {
-        let mut guard = self
-            .session_locks
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = self.session_locks.lock().unwrap_or_else(|e| e.into_inner());
         if guard
             .get(session_id)
             .is_some_and(|lock| Arc::strong_count(lock) <= 1)
@@ -990,9 +980,7 @@ async fn dispatch_claimed_turn_locked(
                 }
                 Ok(response_message) => {
                     if response_message.get("ok").and_then(Value::as_bool) != Some(true) {
-                        let detail = response_message
-                            .get("error")
-                            .and_then(Value::as_object);
+                        let detail = response_message.get("error").and_then(Value::as_object);
                         let mut code = detail
                             .and_then(|d| d.get("code"))
                             .and_then(Value::as_str)
@@ -1486,7 +1474,9 @@ pub fn issue_managed_session_token(
     let key = hmac::Key::new(hmac::HMAC_SHA256, jwt_secret.as_bytes());
     let tag = hmac::sign(&key, signing_input.as_bytes());
     let sig_b64 = URL_SAFE_NO_PAD.encode(tag.as_ref());
-    Ok(format!("{MANAGED_SESSION_TOKEN_PREFIX}{signing_input}.{sig_b64}"))
+    Ok(format!(
+        "{MANAGED_SESSION_TOKEN_PREFIX}{signing_input}.{sig_b64}"
+    ))
 }
 
 /// Validate a signed `zst_` HS256 managed-session token matching `validate_managed_session_token`
@@ -1519,8 +1509,7 @@ pub fn validate_managed_session_token(
     let header_bytes = URL_SAFE_NO_PAD
         .decode(header_b64)
         .map_err(|_| "invalid_header_b64")?;
-    let header: Value =
-        serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
+    let header: Value = serde_json::from_slice(&header_bytes).map_err(|_| "invalid_header_json")?;
     if header.get("alg").and_then(Value::as_str) != Some("HS256") {
         return Err("unsupported_alg");
     }
@@ -1546,9 +1535,7 @@ pub fn validate_managed_session_token(
     }
     let aud_ok = match claims.get("aud") {
         Some(Value::String(s)) => s == expected_audience,
-        Some(Value::Array(arr)) => arr
-            .iter()
-            .any(|v| v.as_str() == Some(expected_audience)),
+        Some(Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_audience)),
         _ => false,
     };
     if !aud_ok {
@@ -1619,7 +1606,11 @@ async fn resolve_managed_session_token_for_state(
     // Mirror agents_auth.py: accept a past-expiry zst_ token while its session is still open
     // on an active device so long-lived managed sessions do not break hooks after 72h.
     let expired = validate_managed_session_token(raw_token, secret, &audience, now, false).ok()?;
-    let dev = expired.device_id.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let dev = expired
+        .device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
     let snapshot = state
         .catalog
         .call(
@@ -1636,7 +1627,10 @@ async fn resolve_managed_session_token_for_state(
         return None;
     }
     let catalog = snapshot.pointer("/facts/catalog")?;
-    let session_dev = catalog.get("device_id").and_then(Value::as_str).unwrap_or("");
+    let session_dev = catalog
+        .get("device_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let is_closed = catalog.get("closed_at").is_some_and(|v| !v.is_null());
     if session_dev == dev && !is_closed {
         Some(expired)
@@ -1809,7 +1803,12 @@ impl<'a> BitReader<'a> {
         Ok(lo | (hi << 8))
     }
 
-    fn read_aligned_bytes(&mut self, len: usize, out: &mut Vec<u8>, max_bytes: usize) -> Result<(), GunzipError> {
+    fn read_aligned_bytes(
+        &mut self,
+        len: usize,
+        out: &mut Vec<u8>,
+        max_bytes: usize,
+    ) -> Result<(), GunzipError> {
         if out.len().saturating_add(len) > max_bytes {
             return Err(GunzipError::TooLarge);
         }
@@ -1967,9 +1966,9 @@ fn inflate_deflate_bounded(data: &[u8], max_bytes: usize) -> Result<(Vec<u8>, us
                         match sym {
                             0..=15 => lens.push(sym as u8),
                             16 => {
-                                let prev = *lens
-                                    .last()
-                                    .ok_or(GunzipError::Corrupt("repeat with no previous length"))?;
+                                let prev = *lens.last().ok_or(GunzipError::Corrupt(
+                                    "repeat with no previous length",
+                                ))?;
                                 let rep = br.read_bits(2)? as usize + 3;
                                 if lens.len() + rep > total_codes {
                                     return Err(GunzipError::Corrupt("code length overflow"));
@@ -2013,8 +2012,8 @@ fn inflate_deflate_bounded(data: &[u8], max_bytes: usize) -> Result<(Vec<u8>, us
                         if len_idx >= LEN_BASE.len() {
                             return Err(GunzipError::Corrupt("invalid length code"));
                         }
-                        let length = LEN_BASE[len_idx] as usize
-                            + br.read_bits(LEN_EXTRA[len_idx])? as usize;
+                        let length =
+                            LEN_BASE[len_idx] as usize + br.read_bits(LEN_EXTRA[len_idx])? as usize;
                         let dist_sym = dist_table.decode(&mut br)? as usize;
                         if dist_sym >= DIST_BASE.len() {
                             return Err(GunzipError::Corrupt("invalid distance code"));
@@ -2381,7 +2380,10 @@ fn build_managed_leases(
             let Some(state) = opt_str_bounded(m, "state", 32) else {
                 continue;
             };
-            let Some(sequence) = m.get("sequence").and_then(Value::as_i64).filter(|&n| n >= 0)
+            let Some(sequence) = m
+                .get("sequence")
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 0)
             else {
                 continue;
             };
@@ -2440,16 +2442,16 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
         .and_then(|v| v.to_str().ok())
         .map(String::from);
 
-    let raw_body = match axum::body::to_bytes(req.into_body(), MAX_HEARTBEAT_DECODED_BYTES + 1).await
-    {
-        Ok(b) => b,
-        Err(_) => {
-            return json_err(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Heartbeat body exceeds the decoded size limit",
-            );
-        }
-    };
+    let raw_body =
+        match axum::body::to_bytes(req.into_body(), MAX_HEARTBEAT_DECODED_BYTES + 1).await {
+            Ok(b) => b,
+            Err(_) => {
+                return json_err(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Heartbeat body exceeds the decoded size limit",
+                );
+            }
+        };
     let decoded_body: Vec<u8> = match content_encoding.as_str() {
         "identity" => {
             if raw_body.len() > MAX_HEARTBEAT_DECODED_BYTES {
@@ -2528,7 +2530,9 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
         match obj.get("machine_evidence") {
             None | Some(Value::Null) => (None, Value::Null),
             Some(ev @ Value::Object(_)) => {
-                let sz = serde_json::to_vec(ev).map(|b| b.len()).unwrap_or(usize::MAX);
+                let sz = serde_json::to_vec(ev)
+                    .map(|b| b.len())
+                    .unwrap_or(usize::MAX);
                 if sz > MAX_MACHINE_EVIDENCE_BYTES {
                     (Some("oversize_evidence"), Value::Null)
                 } else {
@@ -2639,7 +2643,11 @@ async fn heartbeat_handler_inner(state: AppState, req: Request) -> Response {
             } else {
                 "Catalog heartbeat mutation failed."
             };
-            let mut resp = (status, Json(json!({"detail": {"code": code, "message": msg}}))).into_response();
+            let mut resp = (
+                status,
+                Json(json!({"detail": {"code": code, "message": msg}})),
+            )
+                .into_response();
             if err.retryable {
                 resp.headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -2674,7 +2682,11 @@ fn source_for_provider_hook(provider: &str) -> String {
         }
     }
     let trimmed = normalized.trim_matches('_');
-    let base = if trimmed.is_empty() { "claude" } else { trimmed };
+    let base = if trimmed.is_empty() {
+        "claude"
+    } else {
+        trimmed
+    };
     let truncated: String = base.chars().take(58).collect();
     format!("{truncated}_hook")
 }
@@ -2936,10 +2948,7 @@ pub async fn presence_handler(State(state): State<AppState>, req: Request) -> Re
                 "invalid_request" => StatusCode::UNPROCESSABLE_ENTITY,
                 _ => StatusCode::SERVICE_UNAVAILABLE,
             };
-            let mut resp = json_err(
-                status,
-                json!({"code": err.code, "message": err.message}),
-            );
+            let mut resp = json_err(status, json!({"code": err.code, "message": err.message}));
             if err.retryable {
                 resp.headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
@@ -3279,7 +3288,12 @@ async fn pull_file_block(
             Duration::from_secs(timeout_secs),
         )
         .await
-        .map_err(|_| json_err(StatusCode::SERVICE_UNAVAILABLE, "Source machine unavailable"))?;
+        .map_err(|_| {
+            json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Source machine unavailable",
+            )
+        })?;
     extract_file_block_from_reply(&reply).ok_or_else(|| {
         json_err(
             StatusCode::NOT_FOUND,
@@ -3807,10 +3821,15 @@ fn project_machine_session_from_timeline_row(
     let proj = project_catalog_session_facts(row, commit_seq, observed_at);
     let cat = row.pointer("/facts/catalog").unwrap_or(&Value::Null);
     let card = row.pointer("/facts/card").unwrap_or(&Value::Null);
-    let sid = cat
-        .get("session_id")
+    let sid = cat.get("session_id").and_then(Value::as_str).unwrap_or("");
+    let first_user_message = card
+        .get("first_user_message_preview")
+        .or_else(|| cat.get("first_user_message_preview"))
+        .or_else(|| card.get("first_user_message"))
+        .or_else(|| cat.get("first_user_message"))
         .and_then(Value::as_str)
-        .unwrap_or("");
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let summary_title = card
         .get("summary_title")
         .or_else(|| cat.get("summary_title"))
@@ -3820,14 +3839,15 @@ fn project_machine_session_from_timeline_row(
         .get("anchor_title")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    let title = summary_title.or(anchor_title);
-    let title_state = if title.is_some() { "ready" } else { "pending" };
-    let title_source = if summary_title.is_some() {
-        Some("summary")
-    } else if anchor_title.is_some() {
-        Some("anchor")
+    let title = anchor_title.or(summary_title).or(first_user_message);
+    let (title_state, title_source) = if anchor_title.is_some() {
+        ("ready", Some("ai"))
+    } else if summary_title.is_some() {
+        ("ready", Some("ai"))
+    } else if first_user_message.is_some() {
+        ("pending", Some("prompt"))
     } else {
-        None
+        ("awaiting_input", Some("project"))
     };
 
     let (match_event_id, match_snippet, match_role, match_score) = match match_meta {
@@ -3858,6 +3878,7 @@ fn project_machine_session_from_timeline_row(
         "assistant_messages": card.get("assistant_messages").or_else(|| cat.get("assistant_messages")).cloned().unwrap_or(json!(0)),
         "tool_calls": card.get("tool_calls").or_else(|| cat.get("tool_calls")).cloned().unwrap_or(json!(0)),
         "title": title,
+        "timeline_title": title,
         "anchor_title": anchor_title,
         "title_state": title_state,
         "title_source": title_source,
@@ -3865,7 +3886,7 @@ fn project_machine_session_from_timeline_row(
         "launch_actor": cat.get("launch_actor").cloned().unwrap_or(Value::Null),
         "launch_surface": cat.get("launch_surface").cloned().unwrap_or(Value::Null),
         "summary": card.get("summary").or_else(|| cat.get("summary")).cloned().unwrap_or(Value::Null),
-        "first_user_message": card.get("first_user_message").or_else(|| cat.get("first_user_message")).cloned().unwrap_or(Value::Null),
+        "first_user_message": first_user_message,
         "is_sidechain": cat.get("is_sidechain").and_then(Value::as_bool).unwrap_or(false),
         "searchable": proj.session_state.transcript.searchable,
         "thread_root_session_id": sid,
@@ -3983,9 +4004,9 @@ pub async fn list_agent_sessions_handler(
                 "Search backend is unavailable",
             );
         }
-        let window_start_us = query.days_back.map(|days| {
-            (Utc::now() - chrono::Duration::days(days)).timestamp_micros()
-        });
+        let window_start_us = query
+            .days_back
+            .map(|days| (Utc::now() - chrono::Duration::days(days)).timestamp_micros());
         let search_res = match state
             .search
             .call(
@@ -4031,7 +4052,11 @@ pub async fn list_agent_sessions_handler(
             .unwrap_or(&empty);
         let session_ids: Vec<String> = hits
             .iter()
-            .filter_map(|h| h.get("session_id").and_then(Value::as_str).map(String::from))
+            .filter_map(|h| {
+                h.get("session_id")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            })
             .collect();
         let mut sessions_out = Vec::new();
         if !session_ids.is_empty() {
@@ -4204,14 +4229,23 @@ struct ConsoleSessionCreateRequest {
     launch_surface: Option<String>,
 }
 
-fn resolve_console_effort(provider: &str, requested: Option<&str>) -> Result<Option<String>, String> {
+fn resolve_console_effort(
+    provider: &str,
+    requested: Option<&str>,
+) -> Result<Option<String>, String> {
     let harness = provider.trim().to_ascii_lowercase();
     let levels: Option<&[&str]> = match harness.as_str() {
         "claude" => Some(&["low", "medium", "high", "xhigh", "max"]),
-        "codex" => Some(&["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
-        "omp" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max", "auto"]),
+        "codex" => Some(&[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
+        "omp" => Some(&[
+            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+        ]),
         "pi" => Some(&["off", "minimal", "low", "medium", "high", "xhigh", "max"]),
-        "opencode" => Some(&["off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]),
+        "opencode" => Some(&[
+            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ]),
         _ => None,
     };
     let effort = requested
@@ -4221,7 +4255,11 @@ fn resolve_console_effort(provider: &str, requested: Option<&str>) -> Result<Opt
         if effort.is_some() {
             return Err(format!(
                 "{} Console sessions do not take a reasoning effort",
-                if harness.is_empty() { provider } else { &harness }
+                if harness.is_empty() {
+                    provider
+                } else {
+                    &harness
+                }
             ));
         }
         return Ok(None);
@@ -4910,7 +4948,10 @@ mod tests {
     fn session_state_contract_manifest_matches_python_fingerprint_exactly() {
         let m = session_state_contract_manifest();
         assert_eq!(m["state_contract_version"], STATE_CONTRACT_VERSION);
-        assert_eq!(m["presentation_policy_version"], PRESENTATION_POLICY_VERSION);
+        assert_eq!(
+            m["presentation_policy_version"],
+            PRESENTATION_POLICY_VERSION
+        );
         assert_eq!(
             m["fingerprint"].as_str(),
             Some("9aa467155a4a77fc1349250c74aedc27fe086f639bf0c37c8bfbd2649a1418e4"),
@@ -4942,7 +4983,8 @@ mod tests {
         let app = router().with_state(tenant.app_state());
 
         // 1. POST /api/agents/heartbeat (identity) -> 204 + headers
-        let hb_body = json!({"version": "0.1.99", "spool_pending_count": 0, "disk_free_bytes": 1000});
+        let hb_body =
+            json!({"version": "0.1.99", "spool_pending_count": 0, "disk_free_bytes": 1000});
         let resp = app
             .clone()
             .oneshot(
@@ -5078,7 +5120,9 @@ mod tests {
                     .method(Method::POST)
                     .uri("/api/timeline/sessions/11111111-1111-4111-8111-111111111111/preview-file")
                     .header("content-type", "application/json")
-                    .body(Body::from(json!({"path": "/tmp/../etc/passwd"}).to_string()))
+                    .body(Body::from(
+                        json!({"path": "/tmp/../etc/passwd"}).to_string(),
+                    ))
                     .unwrap(),
             )
             .await
@@ -5117,5 +5161,44 @@ mod tests {
         drop(app);
         drop(tenant);
         let _ = std::fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn machine_session_summary_reads_first_user_message_preview() {
+        let sid = Uuid::new_v4().to_string();
+        let row = json!({
+            "thread_id": sid,
+            "heads": [],
+            "heads_truncated": false,
+            "facts": {
+                "catalog": {
+                    "session_id": sid,
+                    "provider": "claude",
+                    "project": "demo-proj",
+                    "first_user_message_preview": "fix workspace sse state delta",
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                },
+                "card": {
+                    "first_user_message_preview": "fix workspace sse state delta",
+                    "user_messages": 1,
+                    "assistant_messages": 0,
+                    "tool_calls": 0,
+                },
+            },
+        });
+        let summary =
+            project_machine_session_from_timeline_row(&row, 10, "2026-12-14T20:00:00Z", None);
+        assert_eq!(
+            summary["first_user_message"],
+            json!("fix workspace sse state delta")
+        );
+        assert_eq!(summary["title"], json!("fix workspace sse state delta"));
+        assert_eq!(
+            summary["timeline_title"],
+            json!("fix workspace sse state delta")
+        );
+        assert_eq!(summary["title_source"], json!("prompt"));
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 
 /**
- * Spawn the loopback-only E2E backend in an owned process group.
+ * Spawn the loopback-only pure-Rust E2E backend (`longhouse-server serve`) in
+ * an owned process group.
  *
  * The run root is unique per invocation. This process never loads dotenv,
  * deletes another run's files, or finds a process to kill by port.
@@ -9,7 +10,6 @@
 
 import crypto from "crypto";
 import { spawn } from "child_process";
-import { join } from "path";
 import fs from "fs";
 import net from "net";
 import path from "path";
@@ -22,12 +22,70 @@ import {
   signalProcessGroup,
   stripAmbientSecrets,
 } from "./test-runtime.js";
+
 const suppliedIsolatedRuntime = process.env.LONGHOUSE_TEST_ISOLATED === "1";
 const runtime = ensureTestRuntime();
 stripAmbientSecrets();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const repoRoot = path.resolve(__dirname, "..");
+
+function isExecutableFile(candidate) {
+  if (!candidate) return false;
+  try {
+    const stat = fs.statSync(candidate);
+    if (!stat.isFile()) return false;
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveServerBinary() {
+  const explicit = process.env.LONGHOUSE_SERVER_BIN?.trim();
+  if (explicit) {
+    if (isExecutableFile(explicit)) return explicit;
+    console.error(
+      `[spawn-backend] LONGHOUSE_SERVER_BIN is set to '${explicit}', which does not exist or is not executable; run 'make build-runtime-host' or 'make ensure-runtime-host-test-bins'.`,
+    );
+    process.exit(1);
+  }
+
+  const candidates = [
+    path.join(repoRoot, "runtime-host", "target", "ci-test", "longhouse-server"),
+    "/work/.build/runtime-host-target/ci-test/longhouse-server",
+    path.join(repoRoot, "runtime-host", "target", "release", "longhouse-server"),
+    path.join(repoRoot, "runtime-host", "target", "debug", "longhouse-server"),
+  ];
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+
+  console.error(
+    `[spawn-backend] Could not locate compiled 'longhouse-server' binary. Checked:\n` +
+      candidates.map((c) => `  - ${c}`).join("\n") +
+      `\nRun 'make build-runtime-host' or 'make ensure-runtime-host-test-bins'.`,
+  );
+  process.exit(1);
+}
+
+function resolveNormalizerBinary() {
+  const candidates = [
+    process.env.LONGHOUSE_NORMALIZER_BIN?.trim(),
+    path.join(repoRoot, "engine", "target", "ci-test", "longhouse-normalizer"),
+    "/work/.build/cargo-target/ci-test/longhouse-normalizer",
+    path.join(repoRoot, "engine", "target", "release", "longhouse-normalizer"),
+    path.join(repoRoot, "engine", "target", "debug", "longhouse-normalizer"),
+    "/usr/local/bin/longhouse-normalizer",
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) return candidate;
+  }
+  return null;
+}
+
 function getBackendPort() {
   return suppliedIsolatedRuntime && process.env.E2E_BACKEND_PORT
     ? parsePort(process.env.E2E_BACKEND_PORT, "E2E_BACKEND_PORT")
@@ -63,10 +121,18 @@ if (await isPortOpen(BACKEND_PORT)) {
   process.exit(1);
 }
 
+const serverBin = resolveServerBinary();
+const normalizerBin = resolveNormalizerBinary();
+
 const dbPath = path.join(runtime.dbDir, "e2e.db");
+const searchDbPath = path.join(runtime.dbDir, "search.db");
 const databaseUrl = `sqlite:///${dbPath}`;
+const dataDir = path.join(runtime.root, "data");
+const objectsRoot = path.join(dataDir, "objects-v2");
 const workspacePath = path.join(runtime.root, "workspaces");
 const claudeConfigDir = path.join(runtime.root, "claude");
+fs.mkdirSync(dataDir, { recursive: true });
+fs.mkdirSync(objectsRoot, { recursive: true });
 fs.mkdirSync(workspacePath, { recursive: true });
 fs.mkdirSync(claudeConfigDir, { recursive: true });
 
@@ -75,9 +141,16 @@ const fernetSecret = crypto
   .toString("base64")
   .replaceAll("+", "-")
   .replaceAll("/", "_");
+
 const childEnv = safeChildEnvironment({
   BACKEND_PORT: String(BACKEND_PORT),
   E2E_BACKEND_PORT: String(BACKEND_PORT),
+  DATA_DIR: dataDir,
+  LONGHOUSE_DATA_DIR: dataDir,
+  LONGHOUSE_OBJECTS_ROOT: objectsRoot,
+  LONGHOUSE_SEARCH_DATABASE: searchDbPath,
+  MODELS_CONFIG_PATH: path.join(repoRoot, "config", "models.json"),
+  LONGHOUSE_EMBEDDING_PROJECTOR_DISABLED: "1",
   ENVIRONMENT: "test:e2e",
   TEST_WORKER_ID: "0",
   NODE_ENV: "test",
@@ -92,12 +165,16 @@ const childEnv = safeChildEnvironment({
   E2E_DEFAULT_MODEL: "gpt-scripted",
   LONGHOUSE_WORKSPACE_PATH: workspacePath,
   CLAUDE_CONFIG_DIR: claudeConfigDir,
-  E2E_HATCH_PATH: join(__dirname, "bin", "hatch"),
+  E2E_HATCH_PATH: path.join(__dirname, "bin", "hatch"),
   LONGHOUSE_SEARCH_PROJECTOR_WORKERS: "4",
   LOG_LEVEL: "WARNING",
+  RUST_LOG: process.env.RUST_LOG || "warn",
   APP_PUBLIC_URL: "",
   PUBLIC_SITE_URL: "",
 });
+if (normalizerBin) {
+  childEnv.LONGHOUSE_NORMALIZER_BIN = normalizerBin;
+}
 // These values are intentionally set after secret stripping: they are owned,
 // deterministic fixture inputs, not credentials inherited from the host.
 childEnv.APP_PUBLIC_URL = "";
@@ -105,33 +182,28 @@ childEnv.PUBLIC_SITE_URL = "";
 childEnv.DATABASE_URL = databaseUrl;
 childEnv.FERNET_SECRET = fernetSecret;
 childEnv.LONGHOUSE_API_URL = backendBaseUrl;
-childEnv.PATH = `${join(__dirname, "bin")}:${childEnv.PATH || ""}`;
+childEnv.PATH = `${path.join(__dirname, "bin")}:${childEnv.PATH || ""}`;
 
 console.log(
-  `[spawn-backend] Starting E2E backend on port ${BACKEND_PORT} with SQLite: ${dbPath}`,
+  `[spawn-backend] Starting Rust E2E backend (${serverBin}) on port ${BACKEND_PORT} with SQLite: ${dbPath}`,
 );
 
 const backendLog = fs.openSync(path.join(runtime.artifactDir, "backend.log"), "a", 0o600);
 
 const backend = spawn(
-  "uv",
+  serverBin,
   [
-    "run",
-    "python",
-    "-m",
-    "uvicorn",
-    "zerg.qa.e2e_app:app",
-    "--host=127.0.0.1",
-    `--port=${BACKEND_PORT}`,
-    "--workers=1",
-    "--log-level=warning",
-    // As `longhouse serve` (HTTP_KEEP_ALIVE_SECONDS): uvicorn's 5 s default
-    // reset a connection a test reused right at 5 s ("socket hang up").
-    "--timeout-keep-alive=130",
+    "serve",
+    "--host",
+    "127.0.0.1",
+    "--port",
+    String(BACKEND_PORT),
+    "--database",
+    dbPath,
   ],
   {
     env: childEnv,
-    cwd: join(__dirname, "..", "server"),
+    cwd: repoRoot,
     stdio: ["inherit", "pipe", "pipe"],
     detached: process.platform !== "win32",
   },
@@ -190,7 +262,7 @@ backend.on("close", (code) => {
   fs.closeSync(backendLog);
   clearTimeout(forceTimer);
   // A reparented descendant retains the detached process group. Kill that
-  // group even when the uvicorn leader has already exited.
+  // group even when the backend leader has already exited.
   terminateBackend("SIGKILL");
   if (!shuttingDown) requestedExitCode = code ?? 1;
   process.exit(requestedExitCode);

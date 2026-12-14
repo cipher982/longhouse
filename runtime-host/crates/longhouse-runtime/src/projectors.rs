@@ -3550,6 +3550,7 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
         .unwrap_or_else(|| "unknown".to_string());
     let mut results: Vec<Value> = Vec::new();
     let mut host_commit_objects: Vec<Value> = Vec::new();
+    let mut rebuilt_facts_by_epoch: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     let host_gen_id = Uuid::new_v4().hyphenated().to_string();
 
     for ((_machine, provider, _source, epoch), mut rows) in epochs {
@@ -3777,6 +3778,26 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 });
                 if let Some(Ok(Ok(manifest))) = race_cancel(cancel, seal_task).await {
                     host_commit_objects.push(manifest);
+                    if let Some(facts) = answer.get("facts").and_then(Value::as_array) {
+                        let non_capture: Vec<Value> = facts
+                            .iter()
+                            .filter(|f| {
+                                f.is_object()
+                                    && !f
+                                        .get("kind")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .starts_with("capture.")
+                            })
+                            .cloned()
+                            .collect();
+                        if !non_capture.is_empty() {
+                            rebuilt_facts_by_epoch
+                                .entry(epoch.to_string())
+                                .or_default()
+                                .extend(non_capture);
+                        }
+                    }
                     results.push(shadow_result_row(
                         session_id,
                         r,
@@ -3822,6 +3843,22 @@ async fn shadow_one_session(state: &AppState, session_id: &str) -> Result<Option
                 ),
             )
             .await;
+        }
+        for (source_epoch, facts) in rebuilt_facts_by_epoch {
+            for chunk in facts.chunks(1_000) {
+                let _ = race_cancel(
+                    cancel,
+                    state.catalog.call(
+                        "session.provider_facts.insert.v2",
+                        json!({
+                            "session_id": session_id,
+                            "source_epoch": source_epoch,
+                            "provider_facts": chunk,
+                        }),
+                    ),
+                )
+                .await;
+            }
         }
     }
 

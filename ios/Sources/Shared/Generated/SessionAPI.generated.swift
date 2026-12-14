@@ -7,27 +7,27 @@
 import Foundation
 
 struct APIMachineSearchCoverage: Codable, Hashable, Sendable {
-    let indexedSessions: Int
-    let expectedSessions: Int
     let complete: Bool
+    let expectedSessions: Int
+    let indexedSessions: Int
     let laggingSessions: Int
-    let providers: [String]?
-    let oldestSessionAt: String?
     let newestSessionAt: String?
+    let oldestSessionAt: String?
     let paused: Bool?
+    let providers: [String]?
 }
 
 struct APIMachineSearchLaneFailure: Codable, Hashable, Sendable {
-    let lane: String
-    let statusCode: Int
     let code: String
+    let lane: String
     let message: String
     let reason: String?
+    let statusCode: Int
 }
 
 struct APITurnEndPendingBackgroundResponse: Codable, Hashable, Sendable {
-    let details: [String]?
     let count: Int
+    let details: [String]?
     let kinds: [String: Int]?
     let summary: String
 }
@@ -37,105 +37,105 @@ struct APILastTurnResponse: Codable, Hashable, Sendable {
     let endedAt: String
     let eventId: String?
     let outcome: String?
-    let pendingBackgroundAgents: Int?
     let pendingBackground: APITurnEndPendingBackgroundResponse?
+    let pendingBackgroundAgents: Int?
 }
 
 struct APISessionCapabilitiesResponse: Codable, Hashable, Sendable {
-    let liveControlAvailable: Bool?
-    let hostReattachAvailable: Bool?
-    let replyToLiveSessionAvailable: Bool?
+    let attachImages: Bool?
     let canFollowUp: Bool?
+    let canInterrupt: Bool?
+    let canInterruptActiveTurn: Bool?
+    let canResume: Bool?
+    let canSendInput: Bool?
+    let canStartTurn: Bool?
     let canSteerActiveTurn: Bool?
-    let displayLabel: String?
-    let displayDetail: String?
-    let displayTone: String?
-    let inputMode: String?
-    let defaultInputIntent: String?
+    let canTailOutput: Bool?
+    let canTerminate: Bool?
+    let composerDisabledReason: String?
     let composerEnabled: Bool?
     let composerPlaceholder: String?
+    let continuationEscalatesApproval: Bool?
+    let controlLabel: String?
+    let defaultInputIntent: String?
+    let displayDetail: String?
+    let displayLabel: String?
+    let displayTone: String?
+    let hostReattachAvailable: Bool?
+    let inputMode: String?
+    let liveControlAvailable: Bool?
+    let observeOnly: Bool?
+    let replyToLiveSessionAvailable: Bool?
+    let searchOnly: Bool?
+    let sendDisabledReason: String?
+    let stalenessReason: String?
+    let startTurnBlockedBy: String?
     let targetMachineName: String?
     let targetMachineOnline: Bool?
-    let continuationEscalatesApproval: Bool?
-    let composerDisabledReason: String?
-    let sendDisabledReason: String?
-    let controlLabel: String?
-    let observeOnly: Bool?
-    let searchOnly: Bool?
-    let stalenessReason: String?
-    let canSendInput: Bool?
-    let canInterrupt: Bool?
-    let canTerminate: Bool?
-    let canTailOutput: Bool?
-    let canResume: Bool?
     let turnState: String?
-    let canStartTurn: Bool?
-    let startTurnBlockedBy: String?
-    let canInterruptActiveTurn: Bool?
-    let attachImages: Bool?
 }
 
 struct APISessionChecklistCountsResponse: Codable, Hashable, Sendable {
-    let total: Int
     let done: Int
     let inProgress: Int?
+    let total: Int
 }
 
 struct APISessionChecklistItemResponse: Codable, Hashable, Sendable {
-    let id: String?
-    let title: String
-    let status: String
     let activeTitle: String?
     let group: String?
+    let id: String?
+    let status: String
+    let title: String
 }
 
 struct APISessionChecklistResponse: Codable, Hashable, Sendable {
-    let items: [APISessionChecklistItemResponse]?
     let counts: APISessionChecklistCountsResponse
     let currentTitle: String?
-    let updatedAt: String
-    let providerTool: String?
     let explanation: String?
-    let truncated: Bool?
+    let items: [APISessionChecklistItemResponse]?
+    let providerTool: String?
     let state: String?
+    let truncated: Bool?
+    let updatedAt: String
 }
 
 struct APISessionControlResponse: Codable, Hashable, Sendable {
-    let deviceId: String?
     let attachCommand: String?
+    let deviceId: String?
 }
 
 struct APISessionCronResponse: Codable, Hashable, Sendable {
     let id: String
-    let schedule: String
-    let recurring: Bool?
     let prompt: String?
+    let recurring: Bool?
+    let schedule: String
 }
 
 struct APISessionGoalResponse: Codable, Hashable, Sendable {
+    let at: String
     let objective: String
     let status: String
-    let at: String
-    let tokensUsed: Int?
-    let tokenBudget: Int?
     let timeUsedSeconds: Int?
+    let tokenBudget: Int?
+    let tokensUsed: Int?
 }
 
 struct APISessionInputReceiptResponse: Codable, Hashable, Sendable {
     let clientRequestId: String?
+    let createdAt: String?
+    let eventAt: String?
+    let eventId: String?
     let intent: String
+    let origin: String?
     let status: String
     let text: String?
-    let origin: String?
-    let createdAt: String?
-    let eventId: String?
-    let eventAt: String?
     let turnState: String?
 }
 
 struct APISessionRecapResponse: Codable, Hashable, Sendable {
-    let text: String
     let at: String
+    let text: String
 }
 
 enum APIActivityRecency: String, Codable, Hashable, Sendable, CaseIterable {
@@ -173,35 +173,35 @@ enum APIPresenceState: String, Codable, Hashable, Sendable, CaseIterable {
 }
 
 struct APISessionPauseQuestionOptionResponse: Codable, Hashable, Sendable {
-    let label: String
     let description: String?
+    let label: String
     let value: String?
 }
 
 struct APISessionPauseQuestionResponse: Codable, Hashable, Sendable {
-    let id: String
     let header: String?
-    let question: String
+    let id: String
     let multiSelect: Bool?
     let options: [APISessionPauseQuestionOptionResponse]?
+    let question: String
 }
 
 struct APISessionPauseRequestProjectionResponse: Codable, Hashable, Sendable {
-    let id: String
-    let sessionId: String
-    let runtimeKey: String
-    let kind: String
-    let status: String
-    let provider: String
     let canRespond: Bool
-    let title: String?
-    let summary: String?
-    let toolName: String?
-    let questions: [APISessionPauseQuestionResponse]?
-    let occurredAt: String?
-    let lastSeenAt: String?
-    let resolvedAt: String?
     let expiresAt: String?
+    let id: String
+    let kind: String
+    let lastSeenAt: String?
+    let occurredAt: String?
+    let provider: String
+    let questions: [APISessionPauseQuestionResponse]?
+    let resolvedAt: String?
+    let runtimeKey: String
+    let sessionId: String
+    let status: String
+    let summary: String?
+    let title: String?
+    let toolName: String?
 }
 
 enum APISignalTier: String, Codable, Hashable, Sendable, CaseIterable {
@@ -242,148 +242,148 @@ enum APITruthTier: String, Codable, Hashable, Sendable, CaseIterable {
 }
 
 struct APISessionRuntimeDisplayResponse: Codable, Hashable, Sendable {
-    let truthTier: APITruthTier
+    let activityRecency: APIActivityRecency
+    let compactToolLabel: String?
+    let controlPath: APIControlPath
+    let detail: String?
+    let hasSignal: Bool
+    let headline: String
+    let hostState: APIHostState
+    let isExecuting: Bool
+    let isIdle: Bool
+    let isLive: Bool
+    let isManagedLocalTruth: Bool
+    let isStalled: Bool
+    let lifecycle: APILifecycle
+    let needsAttention: Bool
+    let pauseRequest: APISessionPauseRequestProjectionResponse?
+    let phaseLabel: String
     let signalTier: APISignalTier
     let state: APIPresenceState?
-    let tone: APITone
-    let headline: String
-    let detail: String?
-    let phaseLabel: String
-    let compactToolLabel: String?
-    let isLive: Bool
-    let isExecuting: Bool
-    let needsAttention: Bool
-    let isIdle: Bool
-    let isStalled: Bool
-    let isManagedLocalTruth: Bool
-    let hasSignal: Bool
-    let controlPath: APIControlPath
-    let activityRecency: APIActivityRecency
-    let lifecycle: APILifecycle
-    let hostState: APIHostState
     let terminalReason: APITerminalReason?
-    let pauseRequest: APISessionPauseRequestProjectionResponse?
+    let tone: APITone
+    let truthTier: APITruthTier
 }
 
 struct APISessionActivityFacts: Codable, Hashable, Sendable {
-    let state: String
-    let rawKind: String?
-    let tool: String?
-    let source: String?
     let observedAt: String?
+    let rawKind: String?
+    let source: String?
+    let state: String
+    let tool: String?
     let validUntil: String?
 }
 
 struct APISessionActionAvailability: Codable, Hashable, Sendable {
-    let state: String
     let reason: String?
+    let state: String
 }
 
 struct APISessionControlActions: Codable, Hashable, Sendable {
-    let startTurn: APISessionActionAvailability?
-    let sendInput: APISessionActionAvailability
+    let branch: APISessionActionAvailability?
     let interrupt: APISessionActionAvailability
-    let terminate: APISessionActionAvailability
     let reattach: APISessionActionAvailability
     let resume: APISessionActionAvailability
-    let branch: APISessionActionAvailability?
+    let sendInput: APISessionActionAvailability
+    let startTurn: APISessionActionAvailability?
+    let terminate: APISessionActionAvailability
 }
 
 struct APISessionControlFacts: Codable, Hashable, Sendable {
-    let ownership: String
+    let actions: APISessionControlActions
     let connection: String
     let connectionId: JSONValue?
-    let leaseGeneration: String?
     let controlPlane: String?
-    let terminalAttached: Bool?
+    let leaseGeneration: String?
     let observedAt: String?
+    let ownership: String
+    let terminalAttached: Bool?
     let validUntil: String?
-    let actions: APISessionControlActions
 }
 
 struct APISessionDelegationProgress: Codable, Hashable, Sendable {
-    let observedAt: String?
-    let status: String?
-    let currentTool: String?
-    let lastIntent: String?
-    let toolCount: Int?
-    let requests: Int?
-    let tokens: Int?
     let contextTokens: Int?
     let contextWindow: Int?
+    let currentTool: String?
     let durationMs: Int?
+    let lastIntent: String?
+    let observedAt: String?
+    let requests: Int?
+    let status: String?
     let stepLabel: String?
+    let tokens: Int?
+    let toolCount: Int?
 }
 
 struct APISessionDelegationTaskResponse: Codable, Hashable, Sendable {
-    let id: String
-    let kind: String
-    let status: String
-    let description: String?
     let agentType: String?
-    let model: String?
-    let isFork: Bool?
-    let parentAgentId: String?
-    let spawnDepth: Int?
-    let firstObservedAt: String?
-    let startedAt: String?
-    let lastActivityAt: String?
-    let sessionId: String?
-    let userMessages: Int?
     let assistantMessages: Int?
-    let toolCalls: Int?
-    let registeredAt: String?
-    let lastLiveObservedAt: String?
-    let `internal`: Bool?
-    let nativeProgress: APISessionDelegationProgress?
+    let description: String?
     let endedAt: String?
+    let firstObservedAt: String?
+    let id: String
+    let `internal`: Bool?
+    let isFork: Bool?
+    let kind: String
+    let lastActivityAt: String?
+    let lastLiveObservedAt: String?
+    let model: String?
+    let nativeProgress: APISessionDelegationProgress?
+    let parentAgentId: String?
+    let registeredAt: String?
+    let sessionId: String?
+    let spawnDepth: Int?
+    let startedAt: String?
+    let status: String
+    let toolCalls: Int?
+    let userMessages: Int?
 }
 
 struct APISessionDelegationFacts: Codable, Hashable, Sendable {
-    let state: String?
-    let count: Int?
-    let kinds: [String: Int]?
-    let items: [APISessionDelegationTaskResponse]?
-    let recentItems: [APISessionDelegationTaskResponse]?
     let blocksParent: Bool?
-    let source: String?
+    let count: Int?
+    let items: [APISessionDelegationTaskResponse]?
+    let kinds: [String: Int]?
     let observedAt: String?
-    let validUntil: String?
+    let recentItems: [APISessionDelegationTaskResponse]?
+    let source: String?
+    let state: String?
     let summary: String?
+    let validUntil: String?
 }
 
 struct APISessionDispositionFacts: Codable, Hashable, Sendable {
-    let state: String
-    let closedAt: String?
     let closeReason: String?
+    let closedAt: String?
+    let state: String
 }
 
 struct APISessionHostFacts: Codable, Hashable, Sendable {
-    let state: String
     let observedAt: String?
+    let state: String
 }
 
 struct APISessionLaunchFacts: Codable, Hashable, Sendable {
-    let state: String
     let errorCode: String?
     let errorMessage: String?
+    let state: String
 }
 
 struct APISessionPendingInteractionFacts: Codable, Hashable, Sendable {
+    let canRespond: Bool?
     let id: String
     let kind: String
     let openedAt: String?
-    let resolvedAt: String?
     let providerRequestId: String?
-    let canRespond: Bool?
+    let resolvedAt: String?
 }
 
 struct APISessionPresentationLabel: Codable, Hashable, Sendable {
     let key: String
     let label: String
-    let tone: String
-    let observedAt: String?
     let mainLabel: String?
+    let observedAt: String?
+    let tone: String
 }
 
 struct APISessionPresentationSignal: Codable, Hashable, Sendable {
@@ -392,104 +392,104 @@ struct APISessionPresentationSignal: Codable, Hashable, Sendable {
 }
 
 struct APISessionPresentation: Codable, Hashable, Sendable {
+    let access: APISessionPresentationLabel?
     let primary: APISessionPresentationLabel?
     let signal: APISessionPresentationSignal?
-    let access: APISessionPresentationLabel?
     let transcript: APISessionPresentationLabel?
 }
 
 struct APISessionRunFacts: Codable, Hashable, Sendable {
+    let endReason: String?
+    let endedAt: String?
     let id: String?
     let lifecycle: String
     let startedAt: String?
-    let endedAt: String?
-    let endReason: String?
 }
 
 struct APISessionTranscriptFacts: Codable, Hashable, Sendable {
     let convergence: String
-    let sourceRevision: Int?
     let durableRevision: Int?
-    let renderRevision: Int?
-    let transcriptRevision: Int?
     let lastAppendAt: String?
-    let searchable: Bool?
     let liveObservation: Bool?
+    let renderRevision: Int?
+    let searchable: Bool?
+    let sourceRevision: Int?
+    let transcriptRevision: Int?
 }
 
 struct APISessionToolCall: Codable, Hashable, Sendable {
-    let toolCallId: String
-    let tool: String
-    let status: String
     let headline: String?
     let startedAt: String?
+    let status: String
+    let tool: String
+    let toolCallId: String
 }
 
 struct APISessionTurnFacts: Codable, Hashable, Sendable {
-    let startedAt: String?
     let activeCallCount: Int?
     let leadCall: APISessionToolCall?
+    let startedAt: String?
 }
 
 struct APISessionStateFacts: Codable, Hashable, Sendable {
-    let stateContractVersion: Int?
-    let presentationPolicyVersion: Int?
-    let mode: String
-    let disposition: APISessionDispositionFacts
-    let launch: APISessionLaunchFacts?
-    let run: APISessionRunFacts?
     let activity: APISessionActivityFacts
-    let delegation: APISessionDelegationFacts?
-    let turn: APISessionTurnFacts?
+    let commitSeq: Int?
     let control: APISessionControlFacts
-    let pendingInteraction: APISessionPendingInteractionFacts?
-    let transcript: APISessionTranscriptFacts
+    let delegation: APISessionDelegationFacts?
+    let disposition: APISessionDispositionFacts
+    let doneAt: String?
     let host: APISessionHostFacts
-    let workingSet: String?
-    let unread: Bool?
     let lastResultAt: String?
     let lastResultOutcome: String?
-    let doneAt: String?
     let lastUserInputAt: String?
+    let launch: APISessionLaunchFacts?
+    let mode: String
+    let pendingInteraction: APISessionPendingInteractionFacts?
     let presentation: APISessionPresentation
-    let commitSeq: Int?
+    let presentationPolicyVersion: Int?
+    let run: APISessionRunFacts?
+    let stateContractVersion: Int?
+    let transcript: APISessionTranscriptFacts
+    let turn: APISessionTurnFacts?
+    let unread: Bool?
+    let workingSet: String?
 }
 
 struct APISessionSyncWarningResponse: Codable, Hashable, Sendable {
-    let status: String
+    let detail: String?
     let deviceId: String
     let headline: String
-    let detail: String?
+    let status: String
 }
 
 struct APISessionTranscriptPreviewResponse: Codable, Hashable, Sendable {
+    let contentCursor: String?
     let eventId: Int
-    let text: String
+    let eventOrigin: String
+    let isComplete: Bool?
+    let isProvisional: Bool
+    let isStale: Bool?
+    let kind: String?
     let role: String?
-    let toolName: String?
-    let toolInputJson: JSONValue?
-    let toolOutputText: String?
+    let staleReason: String?
+    let text: String
+    let timestamp: String?
     let toolCallId: String?
     let toolCallState: String?
+    let toolInputJson: JSONValue?
     let toolIntent: String?
     let toolIntentSource: String?
+    let toolName: String?
+    let toolOutputText: String?
     let toolTarget: String?
-    let kind: String?
-    let eventOrigin: String
-    let timestamp: String?
-    let isProvisional: Bool
-    let isComplete: Bool?
-    let contentCursor: String?
-    let isStale: Bool?
-    let staleReason: String?
 }
 
 struct APISessionWorktreeResponse: Codable, Hashable, Sendable {
-    let name: String?
     let branch: String?
-    let path: String?
-    let originalCwd: String?
+    let name: String?
     let originalBranch: String?
+    let originalCwd: String?
+    let path: String?
 }
 
 struct APITimelineBadgePresentationResponse: Codable, Hashable, Sendable {
@@ -499,15 +499,15 @@ struct APITimelineBadgePresentationResponse: Codable, Hashable, Sendable {
 
 struct APITimelineStatusPresentationResponse: Codable, Hashable, Sendable {
     let label: String
-    let tone: String
     let seenAt: String?
     let seenAtPrefix: String
+    let tone: String
 }
 
 struct APITimelineCardPresentationResponse: Codable, Hashable, Sendable {
+    let borderTone: String?
     let ownership: APITimelineBadgePresentationResponse
     let status: APITimelineStatusPresentationResponse
-    let borderTone: String?
 }
 
 struct APISessionRateLimitResponse: Codable, Hashable, Sendable {
@@ -517,195 +517,187 @@ struct APISessionRateLimitResponse: Codable, Hashable, Sendable {
 }
 
 struct APIUsageLatestResponse: Codable, Hashable, Sendable {
-    let model: String?
-    let modelLabel: String?
-    let upstreamProvider: String?
-    let effort: String?
+    let at: String
+    let compactionThreshold: Int?
     let contextTokens: Int
     let contextWindow: Int?
     let contextWindowSource: String?
-    let compactionThreshold: Int?
-    let outputTokens: Int
-    let thinkingTokens: Int?
-    let usedPercent: Double?
     let costUsd: Double?
     let cumulativeDurationMs: Int?
-    let rateLimits: [APISessionRateLimitResponse]?
-    let at: String
+    let effort: String?
     let label: String
+    let model: String?
+    let modelLabel: String?
+    let outputTokens: Int
+    let rateLimits: [APISessionRateLimitResponse]?
+    let thinkingTokens: Int?
+    let upstreamProvider: String?
+    let usedPercent: Double?
 }
 
 struct APISessionResponse: Codable, Hashable, Sendable {
-    let id: String
-    let originKind: String?
-    let provider: String
-    let providerSessionId: String?
-    let project: String?
-    let deviceId: String?
-    let environment: String?
-    let cwd: String?
-    let gitRepo: String?
-    let gitBranch: String?
-    let startedAt: String
-    let endedAt: String?
-    let userMessages: Int
+    let activeTool: String?
+    let anchorTitle: String?
     let assistantMessages: Int
-    let toolCalls: Int
+    let branchedFromEventId: Int?
+    let capabilities: APISessionCapabilitiesResponse
+    let checklist: APISessionChecklistResponse?
+    let confidence: String?
+    let continuationKind: String?
+    let continuedFromSessionId: String?
+    let control: APISessionControlResponse?
+    let cwd: String?
+    let deviceId: String?
+    let displayPhase: String?
+    let endedAt: String?
+    let environment: String?
+    let executionLifetime: String?
+    let firstUserMessage: String?
+    let gitBranch: String?
+    let gitRepo: String?
+    let goal: APISessionGoalResponse?
+    let hiddenFromDefaultTimeline: Bool?
+    let homeLabel: String?
+    let id: String
+    let inputReceipts: [APISessionInputReceiptResponse]?
+    let isSidechain: Bool?
+    let isWritableHead: Bool?
     let lastActivityAt: String?
-    let timelineAnchorAt: String?
-    let runtimePhase: String?
-    let phaseStartedAt: String?
+    let lastLiveAt: String?
     let lastProgressAt: String?
-    let runtimeSource: String?
-    let terminalState: String?
-    let runtimeVersion: Int?
-    let status: String?
+    let lastTurn: APILastTurnResponse?
+    let launchActor: String?
+    let launchSurface: String?
+    let matchEventId: JSONValue?
+    let matchRole: String?
+    let matchScore: Double?
+    let matchSnippet: String?
+    let originKind: String?
+    let originLabel: String?
+    let pendingBackgroundAgentCount: Int?
+    let permissionMode: String?
+    let phaseStartedAt: String?
     let presenceState: String?
     let presenceTool: String?
     let presenceUpdatedAt: String?
-    let lastLiveAt: String?
-    let displayPhase: String?
-    let activeTool: String?
-    let confidence: String?
-    let summary: String?
-    let summaryTitle: String?
-    let anchorTitle: String?
-    let timelineTitle: String?
-    let titleState: String?
-    let titleSource: String?
-    let hiddenFromDefaultTimeline: Bool?
-    let launchActor: String?
-    let launchSurface: String?
-    let summaryStatus: String?
-    let firstUserMessage: String?
-    let matchEventId: JSONValue?
-    let matchSnippet: String?
-    let matchRole: String?
-    let matchScore: Double?
-    let threadRootSessionId: String
-    let threadHeadSessionId: String
-    let threadContinuationCount: Int
-    let continuedFromSessionId: String?
-    let continuationKind: String?
-    let originLabel: String?
+    let project: String?
+    let provider: String
+    let providerSessionId: String?
     let providerSignInNotice: String?
-    let homeLabel: String?
-    let branchedFromEventId: Int?
-    let isWritableHead: Bool?
-    let isSidechain: Bool?
-    let control: APISessionControlResponse?
-    let capabilities: APISessionCapabilitiesResponse
-    let sessionState: APISessionStateFacts
-    let runtimeDisplay: APISessionRuntimeDisplayResponse
-    let transcriptPreview: APISessionTranscriptPreviewResponse?
-    let inputReceipts: [APISessionInputReceiptResponse]?
-    let lastTurn: APILastTurnResponse?
-    let recap: APISessionRecapResponse?
-    let goal: APISessionGoalResponse?
-    let syncWarning: APISessionSyncWarningResponse?
-    let checklist: APISessionChecklistResponse?
-    let selectedModel: String?
-    let selectedEffort: String?
-    let usageLatest: APIUsageLatestResponse?
-    let permissionMode: String?
     let providerTitle: String?
-    let worktree: APISessionWorktreeResponse?
+    let recap: APISessionRecapResponse?
+    let runtimeDisplay: APISessionRuntimeDisplayResponse
+    let runtimePhase: String?
+    let runtimeSource: String?
+    let runtimeVersion: Int?
+    let selectedEffort: String?
+    let selectedModel: String?
     let sessionCrons: [APISessionCronResponse]?
-    let pendingBackgroundAgentCount: Int?
+    let sessionState: APISessionStateFacts
+    let startedAt: String
+    let status: String?
+    let summary: String?
+    let summaryStatus: String?
+    let summaryTitle: String?
+    let syncWarning: APISessionSyncWarningResponse?
+    let terminalState: String?
+    let threadContinuationCount: Int
+    let threadHeadSessionId: String
+    let threadRootSessionId: String
+    let timelineAnchorAt: String?
     let timelineCard: APITimelineCardPresentationResponse
+    let timelineTitle: String?
+    let titleSource: String?
+    let titleState: String?
+    let toolCalls: Int
+    let transcriptPreview: APISessionTranscriptPreviewResponse?
+    let usageLatest: APIUsageLatestResponse?
     let userHiddenFromTimeline: Bool?
-    let executionLifetime: String?
+    let userMessages: Int
+    let worktree: APISessionWorktreeResponse?
 }
 
 struct APITimelineSessionCardResponse: Codable, Hashable, Sendable {
+    let continuationCount: Int
+    let head: APISessionResponse
+    let headOriginLabel: String?
+    let startedOriginLabel: String?
     let threadId: String
     let timelineAnchorAt: String?
-    let head: APISessionResponse
-    let continuationCount: Int
-    let startedOriginLabel: String?
-    let headOriginLabel: String?
 }
 
 struct APITimelineSessionsListResponse: Codable, Hashable, Sendable {
-    let sessions: [APITimelineSessionCardResponse]
-    let total: Int
+    let coverage: APIMachineSearchCoverage?
+    let degraded: [APIMachineSearchLaneFailure]?
     let hasRealSessions: Bool?
     let lanes: [String]?
-    let degraded: [APIMachineSearchLaneFailure]?
-    let coverage: APIMachineSearchCoverage?
+    let sessions: [APITimelineSessionCardResponse]
+    let total: Int
 }
 
 struct APISessionThreadResponse: Codable, Hashable, Sendable {
-    let rootSessionId: String
     let headSessionId: String
+    let rootSessionId: String
     let sessions: [APISessionResponse]
 }
 
 struct APICompactionResponse: Codable, Hashable, Sendable {
+    let covers: [String]?
+    let derived: [String]?
+    let durationMs: Int?
     let key: String
-    let part: String
     let kind: String?
-    let trigger: String?
-    let preTokens: Int?
+    let legacy: Bool?
+    let part: String
     let postTokens: Int?
+    let preTokens: Int?
+    let summary: String?
     let summaryTokens: Int?
     let tokensSaved: Int?
-    let durationMs: Int?
-    let summary: String?
-    let derived: [String]?
-    let covers: [String]?
-    let legacy: Bool?
+    let trigger: String?
 }
 
 struct APIEventMediaRefResponse: Codable, Hashable, Sendable {
-    let sha256: String
+    let blobUrl: String
+    let byteSize: Int?
+    let height: Int?
+    let jsonPointer: String?
     let mediaState: String
     let mimeType: String?
-    let byteSize: Int?
-    let blobUrl: String
+    let originalKind: String
+    let sha256: String
+    let sourceOffset: Int?
+    let sourcePath: String?
     let thumbUrl: String?
     let width: Int?
-    let height: Int?
-    let sourcePath: String?
-    let sourceOffset: Int?
-    let jsonPointer: String?
-    let originalKind: String
 }
 
 struct APIInputAttachmentResponse: Codable, Hashable, Sendable {
+    let byteSize: Int
     let filename: String
     let mimeType: String
-    let byteSize: Int
     let url: String?
 }
 
 struct APIInputOriginResponse: Codable, Hashable, Sendable {
-    let authoredVia: String
-    let origin: String?
-    let sessionInputId: Int?
-    let clientRequestId: String?
-    let attachments: [APIInputAttachmentResponse]?
     let attachmentCount: Int?
     let attachmentUrls: [String]?
-}
-
-struct APIItemCommandResponse: Codable, Hashable, Sendable {
-    let name: String
-    let description: String?
-    let recognized: Bool?
+    let attachments: [APIInputAttachmentResponse]?
+    let authoredVia: String
+    let clientRequestId: String?
+    let origin: String?
+    let sessionInputId: Int?
 }
 
 struct APIItemFactsResponse: Codable, Hashable, Sendable {
+    let endReason: String?
+    let intent: String?
     let kind: String?
+    let outcome: String?
     let phase: String?
     let phaseSource: String?
-    let visibility: String?
-    let intent: String?
-    let endReason: String?
-    let outcome: String?
     let providerTime: String?
-    let command: APIItemCommandResponse?
-    let goalEnd: String?
+    let visibility: String?
 }
 
 enum APIToolCallState: String, Codable, Hashable, Sendable, CaseIterable {
@@ -721,60 +713,60 @@ enum APIToolCallState: String, Codable, Hashable, Sendable, CaseIterable {
 }
 
 struct APIShellSummaryOperationResponse: Codable, Hashable, Sendable {
+    let count: Int?
+    let executable: String
     let key: String
     let label: String
-    let executable: String
     let subcommands: [String]?
-    let count: Int?
 }
 
 struct APIShellCommandSummaryResponse: Codable, Hashable, Sendable {
-    let version: Int
-    let confidence: String
-    let operations: [APIShellSummaryOperationResponse]?
     let candidateCount: Int?
-    let truncated: Bool?
+    let confidence: String
     let dynamic: Bool?
+    let operations: [APIShellSummaryOperationResponse]?
     let parseError: String?
     let parserId: String
     let shapeRegistryVersion: Int
+    let truncated: Bool?
+    let version: Int
 }
 
 struct APIToolPresentationChildResponse: Codable, Hashable, Sendable {
-    let version: Int
-    let childId: String
-    let disposition: String
-    let toolName: String
-    let label: String
-    let icon: String
-    let color: String
-    let tier: String
     let aggregate: String?
+    let childId: String
+    let color: String
+    let disposition: String
+    let icon: String
+    let inputComplete: Bool?
+    let label: String
     let mcpNamespace: String?
-    let toolInputJson: JSONValue?
+    let resultForwarded: Bool?
     let ruleId: String
     let sourceSpan: [Int]?
-    let inputComplete: Bool?
-    let resultForwarded: Bool?
+    let tier: String
+    let toolInputJson: JSONValue?
+    let toolName: String
+    let version: Int
 }
 
 struct APIToolPresentationResponse: Codable, Hashable, Sendable {
-    let version: Int
-    let disposition: String
-    let toolName: String
-    let sourceToolName: String
-    let executionMethod: String?
-    let label: String
-    let icon: String
-    let color: String
-    let tier: String
     let aggregate: String?
-    let mcpNamespace: String?
-    let toolInputJson: JSONValue?
-    let ruleId: String
-    let wrapperRecedes: Bool?
     let children: [APIToolPresentationChildResponse]?
+    let color: String
+    let disposition: String
+    let executionMethod: String?
+    let icon: String
+    let label: String
+    let mcpNamespace: String?
+    let ruleId: String
     let shellSummary: APIShellCommandSummaryResponse?
+    let sourceToolName: String
+    let tier: String
+    let toolInputJson: JSONValue?
+    let toolName: String
+    let version: Int
+    let wrapperRecedes: Bool?
 }
 
 struct APITurnEndResponse: Codable, Hashable, Sendable {
@@ -782,174 +774,167 @@ struct APITurnEndResponse: Codable, Hashable, Sendable {
     let endedAt: String
     let messageCount: Int?
     let outcome: String?
+    let pendingBackground: APITurnEndPendingBackgroundResponse?
+    let pendingBackgroundAgents: Int?
+    let source: String?
     let stopHookContinued: Bool?
     let stopHookSummary: String?
-    let source: String?
-    let pendingBackgroundAgents: Int?
-    let pendingBackground: APITurnEndPendingBackgroundResponse?
 }
 
 struct APIEventResponse: Codable, Hashable, Sendable {
-    let id: JSONValue
-    let cursor: String?
-    let role: String
+    let apiError: [String: JSONValue]?
+    let branchId: Int?
+    let compaction: APICompactionResponse?
     let contentText: String?
-    let interactionKind: String?
-    let item: APIItemFactsResponse?
-    let rawContentText: String?
+    let cursor: String?
+    let eventOrigin: String?
+    let id: JSONValue
+    let inActiveContext: Bool?
     let inputOrigin: APIInputOriginResponse?
-    let turnEnd: APITurnEndResponse?
-    let toolName: String?
-    let toolInputJson: JSONValue?
-    let toolOutputText: String?
-    let toolOutputTruncated: Bool?
-    let toolOutputOriginalChars: Int?
-    let toolInputTruncated: Bool?
-    let toolOutputFailed: Bool?
+    let interactionKind: String?
+    let isHeadBranch: Bool?
+    let item: APIItemFactsResponse?
+    let machineSleep: [String: JSONValue]?
+    let mediaRefs: [APIEventMediaRefResponse]?
+    let messagePhase: String?
+    let provisionalComplete: Bool?
+    let provisionalCursor: String?
+    let provisionalState: String?
+    let rawContentText: String?
+    let reasoningWithheld: Bool?
+    let reconciledEventId: Int?
+    let role: String
+    let taskNotification: [String: JSONValue]?
+    let timestamp: String
     let toolCallId: String?
-    let toolPresentation: APIToolPresentationResponse?
+    let toolCallState: APIToolCallState?
+    let toolInputJson: JSONValue?
+    let toolInputTruncated: Bool?
     let toolIntent: String?
     let toolIntentSource: String?
+    let toolName: String?
+    let toolOutputFailed: Bool?
+    let toolOutputOriginalChars: Int?
+    let toolOutputText: String?
+    let toolOutputTruncated: Bool?
+    let toolPresentation: APIToolPresentationResponse?
     let toolTarget: String?
-    let messagePhase: String?
-    let reasoningWithheld: Bool?
-    let taskNotification: [String: JSONValue]?
+    let turnEnd: APITurnEndResponse?
     let waitingBackgroundAgents: Int?
-    let apiError: [String: JSONValue]?
-    let compaction: APICompactionResponse?
-    let machineSleep: [String: JSONValue]?
-    let timestamp: String
-    let inActiveContext: Bool?
-    let branchId: Int?
-    let isHeadBranch: Bool?
-    let eventOrigin: String?
-    let provisionalState: String?
-    let provisionalCursor: String?
-    let provisionalComplete: Bool?
-    let reconciledEventId: Int?
-    let toolCallState: APIToolCallState?
-    let mediaRefs: [APIEventMediaRefResponse]?
 }
 
 struct APITranscriptActionResponse: Codable, Hashable, Sendable {
+    let eventId: Int?
     let id: String
     let kind: String
     let provider: String?
-    let source: String?
     let providerReason: String?
-    let eventId: Int?
+    let source: String?
 }
 
 struct APISessionProjectionItemResponse: Codable, Hashable, Sendable {
+    let action: APITranscriptActionResponse?
+    let branchedFromEventId: Int?
+    let continuationKind: String?
+    let continuedFromSessionId: String?
+    let event: APIEventResponse?
     let kind: String
+    let originLabel: String?
+    let parentContinuationKind: String?
+    let parentOriginLabel: String?
     let sessionId: String
     let timestamp: String
-    let event: APIEventResponse?
-    let action: APITranscriptActionResponse?
-    let continuedFromSessionId: String?
-    let continuationKind: String?
-    let originLabel: String?
-    let parentOriginLabel: String?
-    let parentContinuationKind: String?
-    let branchedFromEventId: Int?
 }
 
 struct APISessionProjectionResponse: Codable, Hashable, Sendable {
-    let rootSessionId: String
-    let focusSessionId: String
-    let headSessionId: String
-    let pathSessionIds: [String]
-    let items: [APISessionProjectionItemResponse]
-    let total: Int
-    let pageOffset: Int?
-    let branchMode: String?
     let abandonedEvents: Int?
+    let branchMode: String?
+    let focusSessionId: String
     let generationId: String?
-    let nextCursor: String?
     let hasMore: Bool?
+    let headSessionId: String
+    let items: [APISessionProjectionItemResponse]
+    let nextCursor: String?
+    let pageOffset: Int?
+    let pathSessionIds: [String]
+    let rootSessionId: String
+    let total: Int
 }
 
 struct APISessionWorkspaceRevisionResponse: Codable, Hashable, Sendable {
+    let fingerprint: String
     let latestEventId: JSONValue?
-    let latestSessionUpdatedAt: String?
     let latestRuntimeSignalAt: String?
-    let runtimeVersionSum: Int?
-    let pauseRequestCount: Int?
-    let pauseRequestFingerprint: String?
+    let latestSessionUpdatedAt: String?
+    let livePreviewUpdatedAt: String?
     let managedControlCount: Int?
     let managedControlFingerprint: String?
-    let livePreviewUpdatedAt: String?
+    let pauseRequestCount: Int?
+    let pauseRequestFingerprint: String?
+    let runtimeVersionSum: Int?
     let threadSessionCount: Int?
-    let fingerprint: String
 }
 
 struct APISessionWorkspaceResponse: Codable, Hashable, Sendable {
+    let controlOnly: Bool?
+    let projection: APISessionProjectionResponse
     let session: APISessionResponse
     let thread: APISessionThreadResponse
-    let projection: APISessionProjectionResponse
     let workspaceRevision: APISessionWorkspaceRevisionResponse
-    let controlOnly: Bool?
 }
 
 struct APISessionMobileTailResponse: Codable, Hashable, Sendable {
-    let session: APISessionResponse
+    let pageAnchor: String?
     let projection: APISessionProjectionResponse
+    let session: APISessionResponse
     let snapshotEventId: JSONValue?
     let workspaceRevision: APISessionWorkspaceRevisionResponse
-    let pageAnchor: String?
 }
 
 struct APIConsoleTurnReceiptResponse: Codable, Hashable, Sendable {
-    let turnId: String
+    let isFresh: Bool?
+    let origin: String?
     let receiptId: String?
     let runId: String?
     let state: String
-    let origin: String?
-    let isFresh: Bool?
-}
-
-struct APIInputCommandResponse: Codable, Hashable, Sendable {
-    let name: String
-    let ran: Bool
-    let turnStarted: Bool?
+    let turnId: String
 }
 
 struct APISessionInputAttachmentSummary: Codable, Hashable, Sendable {
+    let byteSize: Int
     let filename: String
     let mimeType: String
-    let byteSize: Int
     let url: String?
 }
 
 struct APIQueuedInputSummary: Codable, Hashable, Sendable {
-    let id: Int?
-    let liveInputId: String?
+    let attachments: [APISessionInputAttachmentSummary]?
     let clientRequestId: String?
+    let createdAt: String?
+    let deliveryStatus: String?
+    let disposition: String?
     let durableEventId: String?
     let eventAt: String?
-    let text: String
-    let origin: String?
+    let id: Int?
     let intent: String
-    let status: String
-    let disposition: String?
-    let deliveryStatus: String?
     let lastError: String?
     let lastErrorCode: String?
-    let lastErrorRetryable: Bool?
     let lastErrorMessage: String?
-    let createdAt: String?
-    let attachments: [APISessionInputAttachmentSummary]?
+    let lastErrorRetryable: Bool?
+    let liveInputId: String?
+    let origin: String?
+    let status: String
+    let text: String
     let turn: APIConsoleTurnReceiptResponse?
 }
 
 struct APISessionInputResponse: Codable, Hashable, Sendable {
-    let outcome: String
+    let clientRequestId: String?
     let disposition: String?
     let inputId: Int?
-    let liveInputId: String?
-    let clientRequestId: String?
-    let turn: APIConsoleTurnReceiptResponse?
     let intent: String
+    let liveInputId: String?
+    let outcome: String
     let queued: [APIQueuedInputSummary]?
-    let command: APIInputCommandResponse?
+    let turn: APIConsoleTurnReceiptResponse?
 }

@@ -117,10 +117,23 @@ def _up() -> dict:
         "FERNET_SECRET": base64.urlsafe_b64encode(secrets.token_bytes(32)).decode(),
         "INTERNAL_API_SECRET": "send-timeline-internal",
     }
+    server_bin = os.environ.get("LONGHOUSE_SERVER_BIN")
+    if not server_bin:
+        for candidate in (
+            ROOT / "runtime-host/target/release/longhouse-server",
+            ROOT / "runtime-host/target/debug/longhouse-server",
+            ROOT / "runtime-host/target/ci-test/longhouse-server",
+        ):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                server_bin = str(candidate)
+                break
+        else:
+            server_bin = shutil.which("longhouse-server") or "longhouse-server"
+
     start(
         "server_pid",
-        ["uv", "run", "python", "-m", "zerg.cli.main", "serve", "--host", "127.0.0.1", "--port", str(server_port)],
-        server_env, "server.log", ROOT / "server", state,
+        [server_bin, "serve", "--host", "127.0.0.1", "--port", str(server_port), "--database", str(SCRATCH / "longhouse.db")],
+        server_env, "server.log", ROOT, state,
     )
     api = f"http://127.0.0.1:{server_port}"
     wait_for("runtime host (see server.log)", lambda: http("GET", f"{api}/api/health", timeout=2), 120)

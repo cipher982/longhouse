@@ -116,6 +116,8 @@ pub struct ConnectedMachine {
     pub machine_name: String,
     pub engine_build: Option<String>,
     pub supports: Vec<String>,
+    pub provider_models: Value,
+    pub provider_readiness: Value,
     pub connected_at: String,
     pub connection_id: String,
     tx: mpsc::Sender<ControlOutbound>,
@@ -168,6 +170,8 @@ impl ControlRegistry {
         machine_name: String,
         engine_build: Option<String>,
         supports: Vec<String>,
+        provider_models: Value,
+        provider_readiness: Value,
         yield_if_connected: bool,
     ) -> Option<(String, mpsc::Receiver<ControlOutbound>)> {
         let mut guard = self.channels.write().await;
@@ -191,6 +195,8 @@ impl ControlRegistry {
                 machine_name,
                 engine_build,
                 supports,
+                provider_models,
+                provider_readiness,
                 connected_at: Utc::now().to_rfc3339(),
                 connection_id: conn_id.clone(),
                 tx,
@@ -304,8 +310,15 @@ impl ControlRegistry {
         timeout: Duration,
     ) -> Result<Value, &'static str> {
         let command_id = Uuid::new_v4().simple().to_string();
-        self.send_command_with_id(owner_id, device_id, command_id, command_type, payload, timeout)
-            .await
+        self.send_command_with_id(
+            owner_id,
+            device_id,
+            command_id,
+            command_type,
+            payload,
+            timeout,
+        )
+        .await
     }
 
     pub async fn send_command_with_id(
@@ -484,6 +497,16 @@ async fn handle_control_socket(
                 .collect()
         })
         .unwrap_or_default();
+    let provider_models = hello
+        .get("provider_models")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let provider_readiness = hello
+        .get("provider_readiness")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let yield_if_connected = hello.get("yield").and_then(Value::as_bool) == Some(true);
 
     let Some((conn_id, mut outbound_rx)) = state
@@ -494,6 +517,8 @@ async fn handle_control_socket(
             machine_name,
             engine_build,
             supports,
+            provider_models,
+            provider_readiness,
             yield_if_connected,
         )
         .await

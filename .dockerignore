@@ -1,5 +1,5 @@
 # Root-context Docker builds should only see the files used by
-# `docker/runtime.dockerfile` and `docker/backend.dockerfile`.
+# `docker/runtime.dockerfile`.
 # Keep this as an explicit allowlist so large sibling trees do not
 # accidentally inflate hosted smoke and image build loops.
 *
@@ -21,8 +21,14 @@ video/*
 e2e/*
 !e2e/package.json
 
+# Build identity is generated per-build by scripts/build/generate_build_identity.py
+# and staged into server/zerg/build_identity.json. Only that file enters the
+# pure-Rust runtime image build context (no Python sources).
 !server/
-!server/**
+server/*
+!server/zerg/
+server/zerg/*
+!server/zerg/build_identity.json
 
 !web/
 !web/**
@@ -33,25 +39,18 @@ config/*
 !config/model-capabilities.json
 !config/tool-tiers.json
 !config/speed-slos.toml
+!config/native_device_entrypoints.json
 
 !schemas/
 schemas/*
-# The live shape canary (zerg/services/shape_canary.py) classifies transcript
-# records with the census and its catalog.
 !schemas/transcript_shapes/
-!scripts/
-scripts/*
-!scripts/qa/
-scripts/qa/*
-!scripts/qa/transcript_census.py
+!schemas/transcript_shapes/**
 
-# The provider-factory image uses a named Longhouse context to verify the
-# exact native control-path sources. Never send the Rust target directory.
+# The runtime image builds the engine's normalizer (`longhouse-normalizer`) at
+# the image's own commit, so it needs the crate's sources and manifests, never
+# its target directory.
 !engine/
 engine/*
-# The runtime image builds the engine's normalizer (`longhouse-engine
-# normalize-worker`) at the image's own commit, so it needs the crate's
-# sources and manifests, never its target directory.
 !engine/Cargo.toml
 !engine/Cargo.lock
 !engine/build.rs
@@ -61,6 +60,7 @@ engine/*
 !engine/src/**
 !engine/crates/
 !engine/crates/**
+
 !runtime-host/
 runtime-host/*
 !runtime-host/Cargo.toml
@@ -69,69 +69,17 @@ runtime-host/*
 !runtime-host/.cargo/config.toml
 !runtime-host/crates/
 !runtime-host/crates/**
+
 !.cargo/
 .cargo/*
 !.cargo/config.toml
-!config/native_device_entrypoints.json
 
 !docker/
 docker/*
-!docker/backend.dockerfile
 !docker/runtime.dockerfile
 !docker/entrypoint.sh
 
-# Build identity is generated per-build by scripts/build/generate_build_identity.py
-# and staged directly into server/zerg/build_identity.json, so it rides along
-# via the `!server/` allowlist above — no extra .build/ allowlist needed.
-
-# Keep test/QA machinery and local scratch state out of the runtime image.
-# `docker/runtime.dockerfile` copies server/ to /app and runs with
-# PYTHONPATH=/app, so server/apscheduler/ — a hand-written stub whose scheduler
-# reports running while running nothing — shadows the real dependency inside
-# the container. Nothing on the serve path imports zerg/qa/.
-server/tests
-server/tests/**
-server/tests_lite
-server/tests_lite/**
-server/zerg/qa
-server/zerg/qa/**
-server/apscheduler
-server/apscheduler/**
-server/*.db
-server/*.db-shm
-server/*.db-wal
-
 # Ignore heavyweight/generated content inside the allowlisted trees.
-server/.venv
-server/.venv/**
-server/.uv_cache
-server/.uv_cache/**
-server/.uv_tmp
-server/.uv_tmp/**
-server/venv
-server/venv/**
-server/dist
-server/dist/**
-server/data
-server/data/**
-server/.pytest_cache
-server/.pytest_cache/**
-server/.ruff_cache
-server/.ruff_cache/**
-server/.mypy_cache
-server/.mypy_cache/**
-server/.coverage
-server/htmlcov
-server/htmlcov/**
-server/.hypothesis
-server/.hypothesis/**
-server/__pycache__
-server/__pycache__/**
-server/**/__pycache__
-server/**/__pycache__/**
-server/**/*.pyc
-server/**/*.pyo
-
 web/node_modules
 web/node_modules/**
 web/dist

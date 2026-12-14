@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
@@ -17,8 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Duration as ChronoDuration, NaiveDate, Utc};
+use longhouse_catalog_core::session_views::infer_context_window;
 use longhouse_core::state_contract::{
-    SessionStateFacts, PRESENTATION_POLICY_VERSION, STATE_CONTRACT_VERSION,
+    SessionDelegationFacts, SessionStateFacts, PRESENTATION_POLICY_VERSION, STATE_CONTRACT_VERSION,
 };
 use longhouse_core::state_projector::{format_utc, parse_dt, project_catalog_session_facts};
 use serde::Deserialize;
@@ -28,6 +31,7 @@ use uuid::Uuid;
 
 use crate::agent_auth::{resolve_device_token_raw, verify_agents_caller, AgentAuthError};
 use crate::auth::{authenticate_headers, AuthOutcome};
+use crate::control_channel::ConnectedMachine;
 use crate::transcript_render::{
     build_projection_value, decode_raw_export_cursor_token, decode_render_detail_cursor_token,
     encode_jsonl_b64_gzip, format_transcript_json_export, format_transcript_markdown,
@@ -54,7 +58,10 @@ const IMPORT_RATE_MAX_SAMPLES: usize = 60;
 pub fn router() -> Router<AppState> {
     Router::new()
         // Static / specific paths first so Axum routes cleanly alongside {session_id}
-        .route("/api/timeline/file-sandbox", get(timeline_file_sandbox_handler))
+        .route(
+            "/api/timeline/file-sandbox",
+            get(timeline_file_sandbox_handler),
+        )
         .route("/api/timeline/machines", get(timeline_machines_handler))
         .route(
             "/api/timeline/machines/summary",
@@ -85,7 +92,10 @@ pub fn router() -> Router<AppState> {
             "/api/agents/machines/{device_id}/archive-backlog",
             get(agents_machine_archive_backlog_handler),
         )
-        .route("/api/agents/sessions/wall", get(agents_sessions_wall_handler))
+        .route(
+            "/api/agents/sessions/wall",
+            get(agents_sessions_wall_handler),
+        )
         .route(
             "/api/agents/sessions/startup-context",
             get(agents_sessions_startup_context_handler),
@@ -380,10 +390,7 @@ fn i64_field(obj: &Value, key: &str) -> Option<i64> {
 
 fn bool_field(obj: &Value, key: &str) -> bool {
     obj.get(key)
-        .and_then(|v| {
-            v.as_bool()
-                .or_else(|| v.as_i64().map(|n| n != 0))
-        })
+        .and_then(|v| v.as_bool().or_else(|| v.as_i64().map(|n| n != 0)))
         .unwrap_or(false)
 }
 
@@ -507,10 +514,13 @@ async fn resolve_live_session(
         ));
     }
 
-    let legacy_facts = snapshot
+    let mut legacy_facts = snapshot
         .get("legacy_facts")
         .cloned()
         .unwrap_or_else(|| json!({}));
+    let connected_by_id = connected_machines_map_for_facts(state, owner_id, &legacy_facts).await;
+    inject_console_control_facts(&mut legacy_facts, &connected_by_id);
+
     let commit_seq = i64_field(&snapshot, "commit_seq").unwrap_or(0);
     let observed_at = str_field(&snapshot, "observed_at")
         .map(String::from)
@@ -534,10 +544,627 @@ async fn resolve_live_session(
     })
 }
 
-fn build_session_capabilities_json(
-    catalog: &Value,
-    state: &SessionStateFacts,
-) -> Value {
+async fn connected_machines_map_for_facts(
+    state: &AppState,
+    owner_id: i64,
+    facts: &Value,
+) -> HashMap<String, ConnectedMachine> {
+    let mut out = HashMap::new();
+    let candidate_device = facts
+        .pointer("/primary_thread/device_id")
+        .and_then(Value::as_str)
+        .or_else(|| facts.pointer("/catalog/device_id").and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(dev) = candidate_device {
+        if let Some(conn) = state.control_registry.get_machine(owner_id, dev).await {
+            out.insert(conn.device_id.clone(), conn);
+        }
+    }
+    out
+}
+
+fn inject_console_control_facts(
+    facts: &mut Value,
+    connected_by_id: &HashMap<String, ConnectedMachine>,
+) {
+    let Some(facts_obj) = facts.as_object_mut() else {
+        return;
+    };
+    let Some(catalog) = facts_obj.get("catalog").cloned() else {
+        return;
+    };
+    if !catalog.is_object() {
+        return;
+    }
+    let primary_thread = facts_obj
+        .get("primary_thread")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let resume_facts = facts_obj.get("resume").cloned().unwrap_or(Value::Null);
+    let latest_console_turn = facts_obj
+        .get("latest_console_turn")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let shadow_import = resume_facts
+        .get("shadow_import")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let origin_kind = str_field(&catalog, "origin_kind")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !shadow_import && !primary_thread.is_object() && origin_kind != "console" {
+        return;
+    }
+
+    let target = if shadow_import || !primary_thread.is_object() {
+        &catalog
+    } else {
+        &primary_thread
+    };
+    let device_id = str_field(target, "device_id")
+        .or_else(|| str_field(&catalog, "device_id"))
+        .unwrap_or("");
+    let cwd = str_field(target, "cwd")
+        .or_else(|| str_field(&catalog, "cwd"))
+        .unwrap_or("");
+    let provider = str_field(&catalog, "provider")
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_console_origin = origin_kind == "console";
+
+    let native_thread_available = if is_console_origin {
+        true
+    } else {
+        let provider_session_id = str_field(&resume_facts, "provider_session_id");
+        let source_path = str_field(&resume_facts, "source_path");
+        let imported = shadow_import
+            || str_field(&primary_thread, "origin_kind").is_some_and(|k| k == "shadow");
+        let needs_source = !imported && matches!(provider.as_str(), "pi" | "omp");
+        provider_session_id.is_some() && (!needs_source || source_path.is_some())
+    };
+
+    let channel_info = if !device_id.is_empty() {
+        connected_by_id.get(device_id)
+    } else {
+        None
+    };
+    let machine_online = channel_info.is_some();
+    let has_cap =
+        |cap: &str| -> bool { channel_info.is_some_and(|c| c.supports.iter().any(|s| s == cap)) };
+    let turn_start_cap = format!("{provider}.turn_start");
+    let turn_interrupt_cap = format!("{provider}.turn_interrupt");
+    let invocation_close_cap = format!("{provider}.invocation_close");
+
+    let adapter_available = machine_online && has_cap(&turn_start_cap);
+    let interrupt_adapter_available = machine_online && has_cap(&turn_interrupt_cap);
+    let invocation_close_adapter_available = machine_online && has_cap(&invocation_close_cap);
+
+    let closed = catalog.get("closed_at").is_some_and(|v| !v.is_null());
+    let execution_target_available = !device_id.is_empty() && !cwd.is_empty();
+    let raw_ts = str_field(&latest_console_turn, "state")
+        .unwrap_or("idle")
+        .to_ascii_lowercase();
+    let turn_state = match raw_ts.as_str() {
+        "idle" | "queued" | "starting" | "active" | "draining" => raw_ts.as_str(),
+        _ => "idle",
+    };
+
+    let start_turn_blocked_by: Option<&str> = if closed {
+        Some("session_closed")
+    } else if !execution_target_available {
+        Some("execution_target_missing")
+    } else if !native_thread_available {
+        Some("native_thread_missing")
+    } else if !machine_online {
+        Some("machine_offline")
+    } else if !adapter_available {
+        Some("adapter_unavailable")
+    } else {
+        None
+    };
+    let can_start_turn = start_turn_blocked_by.is_none();
+    let can_interrupt_active_turn = matches!(turn_state, "starting" | "active" | "draining")
+        && machine_online
+        && interrupt_adapter_available;
+
+    let mut cc = Map::new();
+    cc.insert("turn_state".to_string(), json!(turn_state));
+    cc.insert("machine_online".to_string(), json!(machine_online));
+    cc.insert("adapter_available".to_string(), json!(adapter_available));
+    cc.insert(
+        "interrupt_adapter_available".to_string(),
+        json!(interrupt_adapter_available),
+    );
+    cc.insert("can_start_turn".to_string(), json!(can_start_turn));
+    cc.insert(
+        "start_turn_blocked_by".to_string(),
+        json!(start_turn_blocked_by),
+    );
+    cc.insert(
+        "can_interrupt_active_turn".to_string(),
+        json!(can_interrupt_active_turn),
+    );
+    cc.insert(
+        "invocation_close_adapter_available".to_string(),
+        json!(invocation_close_adapter_available),
+    );
+    if let Some(name) = channel_info
+        .map(|c| c.machine_name.trim())
+        .filter(|s| !s.is_empty())
+    {
+        cc.insert("machine_name".to_string(), json!(name));
+    }
+    facts_obj.insert("console_control".to_string(), Value::Object(cc));
+}
+
+#[derive(Debug, Clone, Default)]
+struct SessionHudProjection {
+    usage_latest: Option<Value>,
+    permission_mode: Option<String>,
+    provider_title: Option<String>,
+    worktree: Option<Value>,
+    session_crons: Vec<Value>,
+    pending_background_agent_count: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SearchMatchMeta {
+    match_event_id: Option<String>,
+    match_snippet: Option<String>,
+    match_role: Option<String>,
+    match_score: Option<f64>,
+}
+
+fn f64_field(obj: &Value, key: &str) -> Option<f64> {
+    obj.get(key).and_then(|v| {
+        if v.is_boolean() {
+            return None;
+        }
+        v.as_f64()
+            .or_else(|| v.as_i64().map(|n| n as f64))
+            .or_else(|| v.as_str().and_then(|s| s.trim().parse::<f64>().ok()))
+            .filter(|n| n.is_finite())
+    })
+}
+
+fn compact_tokens_hud(n: i64) -> String {
+    let k = ((n as f64) / 1000.0 + 0.5) as i64;
+    if k >= 1000 {
+        format!("{:.1}M", (n as f64) / 1_000_000.0)
+    } else if n >= 1000 {
+        format!("{k}k")
+    } else {
+        n.to_string()
+    }
+}
+
+fn format_usage_label_hud(
+    model: Option<&str>,
+    effort: Option<&str>,
+    context_tokens: i64,
+    context_window: Option<i64>,
+    model_label: Option<&str>,
+    upstream_provider: Option<&str>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let display_model = model_label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| model.map(str::trim).filter(|s| !s.is_empty()));
+    if let Some(m) = display_model {
+        parts.push(m.to_string());
+    }
+    if let Some(r) = upstream_provider.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(r.to_string());
+    }
+    if let Some(e) = effort.map(str::trim).filter(|s| !s.is_empty()) {
+        parts.push(e.to_string());
+    }
+    let ctx_str = match context_window {
+        Some(w) if w > 0 => format!(
+            "{}/{} ctx",
+            compact_tokens_hud(context_tokens),
+            compact_tokens_hud(w)
+        ),
+        _ => format!("{} ctx", compact_tokens_hud(context_tokens)),
+    };
+    parts.push(ctx_str);
+    parts.join(" · ")
+}
+
+fn newest_provider_fact<'a>(
+    facts: &'a [Value],
+    kind: &str,
+) -> Option<(DateTime<Utc>, i64, &'a Value)> {
+    let mut best: Option<(DateTime<Utc>, i64, &'a Value)> = None;
+    for f in facts {
+        if f.get("kind").and_then(Value::as_str) != Some(kind) {
+            continue;
+        }
+        if !f.get("payload").is_some_and(Value::is_object) {
+            continue;
+        }
+        let at = f
+            .get("at")
+            .and_then(|v| parse_dt(v, true))
+            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let pos = i64_field(f, "source_position").unwrap_or(0);
+        if best.is_none_or(|(ba, bp, _)| (at, pos) > (ba, bp)) {
+            best = Some((at, pos, f));
+        }
+    }
+    best
+}
+
+fn project_session_hud_json(
+    provider_facts: &[Value],
+    runtime_meta: &Value,
+    provider: Option<&str>,
+    delegation: &SessionDelegationFacts,
+) -> SessionHudProjection {
+    let usage_d = project_usage_latest(provider_facts, provider);
+    let cost_fact = newest_provider_fact(provider_facts, "session.cost");
+    let cost_payload = cost_fact
+        .and_then(|(_, _, f)| f.get("payload"))
+        .unwrap_or(&Value::Null);
+
+    let rt_usage = runtime_meta.get("session_usage").filter(|v| v.is_object());
+    let rt_usage_at = runtime_meta
+        .get("session_usage_at")
+        .or_else(|| runtime_meta.get("observed_at"))
+        .and_then(|v| parse_dt(v, true));
+
+    let merged_usage = if usage_d.is_some() || rt_usage.is_some() {
+        let durable_at = usage_d
+            .as_ref()
+            .and_then(|u| u.get("at"))
+            .and_then(|v| parse_dt(v, true));
+        let rt_ctx = rt_usage
+            .and_then(|u| u.get("context"))
+            .filter(|v| v.is_object())
+            .unwrap_or(&Value::Null);
+        let rt_is_newer = rt_usage.is_some()
+            && (durable_at.is_none()
+                || rt_usage_at.is_some_and(|rt| durable_at.is_none_or(|da| rt > da)));
+
+        let model = usage_d
+            .as_ref()
+            .and_then(|u| str_field(u, "model"))
+            .map(String::from);
+        let effort = usage_d
+            .as_ref()
+            .and_then(|u| str_field(u, "effort"))
+            .map(String::from);
+        let model_label = usage_d
+            .as_ref()
+            .and_then(|u| str_field(u, "model_label"))
+            .or(model.as_deref())
+            .map(String::from);
+        let upstream_provider = usage_d
+            .as_ref()
+            .and_then(|u| str_field(u, "upstream_provider"))
+            .map(String::from);
+
+        let durable_ctx_tokens = usage_d
+            .as_ref()
+            .and_then(|u| i64_field(u, "context_tokens"))
+            .unwrap_or(0);
+        let durable_ctx_window = usage_d
+            .as_ref()
+            .and_then(|u| i64_field(u, "context_window"))
+            .filter(|&w| w > 0);
+        let rt_tokens = i64_field(rt_ctx, "tokens");
+        let rt_window = i64_field(rt_ctx, "window").filter(|&w| w > 0);
+
+        let (context_tokens, mut context_window, at_dt) = if rt_usage.is_some() && rt_is_newer {
+            (
+                rt_tokens.unwrap_or(durable_ctx_tokens),
+                rt_window.or(durable_ctx_window),
+                rt_usage_at.or(durable_at).unwrap_or_else(Utc::now),
+            )
+        } else if usage_d.is_some() {
+            (
+                durable_ctx_tokens,
+                durable_ctx_window.or(rt_window),
+                durable_at.or(rt_usage_at).unwrap_or_else(Utc::now),
+            )
+        } else {
+            (
+                rt_tokens.unwrap_or(0),
+                rt_window,
+                rt_usage_at.unwrap_or_else(Utc::now),
+            )
+        };
+
+        let output_tokens = usage_d
+            .as_ref()
+            .and_then(|u| i64_field(u, "output_tokens"))
+            .unwrap_or(0);
+        let thinking_tokens = usage_d
+            .as_ref()
+            .and_then(|u| i64_field(u, "thinking_tokens"));
+
+        let mut context_window_source: Option<&'static str> = context_window.map(|_| "native");
+        if context_window.is_none() {
+            if let Some(derived) =
+                infer_context_window(provider, model.as_deref(), Some(context_tokens))
+            {
+                context_window = Some(derived);
+                context_window_source = Some("derived");
+            }
+        }
+
+        let compaction_threshold = i64_field(rt_ctx, "compaction_threshold")
+            .or_else(|| i64_field(rt_ctx, "auto_compact_window"))
+            .or_else(|| {
+                usage_d
+                    .as_ref()
+                    .and_then(|u| i64_field(u, "compaction_threshold"))
+            })
+            .filter(|&n| n > 0);
+
+        let rt_pct = f64_field(rt_ctx, "percent");
+        let has_distinct_compaction_cap = compaction_threshold.is_some()
+            && context_window.is_some()
+            && compaction_threshold != context_window;
+
+        let used_percent: Option<f64> = if let Some(w) = context_window.filter(|&w| w > 0) {
+            if has_distinct_compaction_cap
+                || (context_window_source == Some("native") && context_tokens > 0)
+            {
+                Some(((context_tokens as f64 / w as f64) * 1000.0).round() / 10.0)
+            } else if rt_is_newer && rt_pct.is_some() {
+                rt_pct
+            } else if rt_pct.is_some() && rt_tokens == Some(context_tokens) {
+                rt_pct
+            } else {
+                Some(((context_tokens as f64 / w as f64) * 1000.0).round() / 10.0)
+            }
+        } else if rt_is_newer {
+            rt_pct
+        } else {
+            None
+        };
+
+        let cost_usd = rt_usage
+            .and_then(|u| f64_field(u, "cost_usd"))
+            .or_else(|| f64_field(cost_payload, "cost_usd"))
+            .or_else(|| f64_field(cost_payload, "total_cost_usd"));
+
+        let mut cumulative_duration_ms = i64_field(cost_payload, "cumulative_duration_ms")
+            .or_else(|| i64_field(cost_payload, "total_duration_ms"))
+            .or_else(|| rt_usage.and_then(|u| i64_field(u, "cumulative_duration_ms")))
+            .filter(|&n| n >= 0);
+        if cumulative_duration_ms.is_none() {
+            if let (Some(started_ms), Some(rt_at)) = (
+                rt_usage.and_then(|u| i64_field(u, "started_at")),
+                rt_usage_at,
+            ) {
+                let elapsed = rt_at.timestamp_millis() - started_ms;
+                if elapsed >= 0 {
+                    cumulative_duration_ms = Some(elapsed);
+                }
+            }
+        }
+
+        let rate_limits = rt_usage
+            .and_then(|u| u.get("rate_limits"))
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|entry| {
+                        let mut obj = entry.as_object()?.clone();
+                        if obj.contains_key("percent_used") {
+                            if let Some(p) = f64_field(entry, "percent_used") {
+                                obj.insert("percent_used".to_string(), json!(p));
+                            } else {
+                                obj.remove("percent_used");
+                            }
+                        }
+                        Some(Value::Object(obj))
+                    })
+                    .collect::<Vec<Value>>()
+            });
+
+        let label = format_usage_label_hud(
+            model.as_deref(),
+            effort.as_deref(),
+            context_tokens,
+            context_window,
+            model_label.as_deref(),
+            upstream_provider.as_deref(),
+        );
+
+        Some(json!({
+            "model": model,
+            "model_label": model_label,
+            "upstream_provider": upstream_provider,
+            "effort": effort,
+            "context_tokens": context_tokens,
+            "context_window": context_window,
+            "context_window_source": context_window_source,
+            "compaction_threshold": compaction_threshold,
+            "output_tokens": output_tokens,
+            "thinking_tokens": thinking_tokens,
+            "used_percent": used_percent,
+            "cost_usd": cost_usd,
+            "cumulative_duration_ms": cumulative_duration_ms,
+            "rate_limits": rate_limits,
+            "at": format_utc(at_dt),
+            "label": label,
+        }))
+    } else {
+        None
+    };
+
+    // permission_mode
+    let rt_mode = str_field(runtime_meta, "permission_mode").map(String::from);
+    let rt_mode_at = runtime_meta
+        .get("permission_mode_at")
+        .or_else(|| runtime_meta.get("observed_at"))
+        .and_then(|v| parse_dt(v, true));
+    let fact_mode_row = newest_provider_fact(provider_facts, "session.permission_mode");
+    let fact_mode = fact_mode_row
+        .and_then(|(_, _, f)| f.get("payload"))
+        .and_then(|p| str_field(p, "permission_mode"))
+        .map(String::from);
+    let permission_mode = match (&rt_mode, &fact_mode_row) {
+        (Some(rm), None) => Some(rm.clone()),
+        (Some(rm), Some((fat, _, _))) if rt_mode_at.is_some_and(|rat| rat >= *fat) => {
+            Some(rm.clone())
+        }
+        _ => fact_mode.or(rt_mode),
+    };
+
+    // provider_title
+    let mut title_rows: Vec<(i64, String)> = provider_facts
+        .iter()
+        .filter(|f| f.get("kind").and_then(Value::as_str) == Some("session.title"))
+        .filter_map(|f| {
+            let title = f.get("payload").and_then(|p| str_field(p, "title"))?;
+            let pos = i64_field(f, "source_position").unwrap_or(0);
+            Some((pos, title.to_string()))
+        })
+        .collect();
+    title_rows.sort_by_key(|(pos, _)| *pos);
+    let provider_title = title_rows.last().map(|(_, t)| t.clone());
+
+    // worktree
+    let worktree =
+        newest_provider_fact(provider_facts, "session.worktree").and_then(|(_, _, f)| {
+            let p = f.get("payload")?;
+            if p.get("active").and_then(Value::as_bool) == Some(false) {
+                return None;
+            }
+            let mut wt = Map::new();
+            for (canonical, aliases) in [
+                ("name", &["name", "worktree_name"][..]),
+                ("branch", &["branch", "worktree_branch"][..]),
+                ("path", &["path", "worktree_path"][..]),
+                ("original_cwd", &["original_cwd"][..]),
+                ("original_branch", &["original_branch"][..]),
+            ] {
+                for &alias in aliases {
+                    if let Some(val) = str_field(p, alias) {
+                        wt.insert(canonical.to_string(), json!(val));
+                        break;
+                    }
+                }
+            }
+            if wt.is_empty() {
+                None
+            } else {
+                Some(Value::Object(wt))
+            }
+        });
+
+    // session_crons
+    let session_crons = if let Some(arr) = runtime_meta
+        .get("session_crons")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
+        arr.iter().filter(|v| v.is_object()).cloned().collect()
+    } else {
+        let mut scheduled: Vec<(DateTime<Utc>, i64, &Value)> = provider_facts
+            .iter()
+            .filter(|f| f.get("kind").and_then(Value::as_str) == Some("delegation.scheduled"))
+            .filter(|f| f.get("payload").is_some_and(Value::is_object))
+            .map(|f| {
+                let at = f
+                    .get("at")
+                    .and_then(|v| parse_dt(v, true))
+                    .unwrap_or(DateTime::<Utc>::MIN_UTC);
+                let pos = i64_field(f, "source_position").unwrap_or(0);
+                (at, pos, f)
+            })
+            .collect();
+        scheduled.sort_by_key(|(at, pos, _)| (*at, *pos));
+        let mut crons_by_id: BTreeMap<String, Value> = BTreeMap::new();
+        for (_, _, f) in scheduled {
+            let p = f.get("payload").unwrap_or(&Value::Null);
+            let Some(cron_id) = str_field(p, "id").or_else(|| str_field(p, "task_id")) else {
+                continue;
+            };
+            let action = str_field(p, "action")
+                .unwrap_or("create")
+                .to_ascii_lowercase();
+            if matches!(action.as_str(), "delete" | "cancel" | "remove") {
+                crons_by_id.remove(cron_id);
+                continue;
+            }
+            let schedule = str_field(p, "schedule")
+                .or_else(|| str_field(p, "cron"))
+                .map(String::from)
+                .or_else(|| {
+                    crons_by_id
+                        .get(cron_id)
+                        .and_then(|prev| str_field(prev, "schedule").map(String::from))
+                })
+                .unwrap_or_else(|| "scheduled".to_string());
+            let recurring = p
+                .get("recurring")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    str_field(p, "cron_kind").is_some_and(|k| k.eq_ignore_ascii_case("recurring"))
+                });
+            let mut entry = Map::new();
+            entry.insert("id".to_string(), json!(cron_id));
+            entry.insert("schedule".to_string(), json!(schedule));
+            entry.insert("recurring".to_string(), json!(recurring));
+            if let Some(prompt) = str_field(p, "prompt") {
+                entry.insert("prompt".to_string(), json!(prompt));
+            }
+            crons_by_id.insert(cron_id.to_string(), Value::Object(entry));
+        }
+        crons_by_id.into_values().collect()
+    };
+
+    // pending_background_agent_count
+    let pending_background_agent_count = if delegation.state == "pending" {
+        if let Some(items) = &delegation.items {
+            items
+                .iter()
+                .filter(|item| matches!(item.kind.as_str(), "subagent" | "teammate"))
+                .count() as i64
+        } else {
+            let sub = delegation.kinds.get("subagent").copied().unwrap_or(0);
+            let team = delegation.kinds.get("teammate").copied().unwrap_or(0);
+            (sub + team) as i64
+        }
+    } else if delegation.state == "unknown" {
+        let waiting = newest_provider_fact(provider_facts, "delegation.waiting");
+        let latest_dur = newest_provider_fact(provider_facts, "turn.duration");
+        waiting
+            .and_then(|(wat, _, wf)| {
+                let payload = wf.get("payload")?;
+                let count = i64_field(payload, "count")
+                    .or_else(|| i64_field(payload, "pending_background_agents"))?;
+                let current = latest_dur.is_none_or(|(dat, _, _)| wat >= dat);
+                if current {
+                    Some(count.max(0))
+                } else {
+                    None
+                }
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    SessionHudProjection {
+        usage_latest: merged_usage,
+        permission_mode,
+        provider_title,
+        worktree,
+        session_crons,
+        pending_background_agent_count,
+    }
+}
+
+fn build_session_capabilities_json(catalog: &Value, state: &SessionStateFacts) -> Value {
     let provider = str_field(catalog, "provider").unwrap_or("claude");
     let provider_label = provider_display_name(provider);
     let host_label = str_field(catalog, "device_name")
@@ -560,7 +1187,8 @@ fn build_session_capabilities_json(
         "thinking" | "executing" | "waiting_input"
     );
 
-    let live_control_available = !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
+    let live_control_available =
+        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
     let reply_available = live_control_available && can_send;
     let can_follow_up = live_control_available && (can_send || can_start);
     let can_steer = live_control_available && can_send && is_executing;
@@ -573,7 +1201,8 @@ fn build_session_capabilities_json(
         "read_only"
     };
 
-    let composer_enabled = !launch_failed && (can_send || can_start);
+    let composer_enabled =
+        !launch_failed && !runtime_offline && !lifecycle_closed && (can_send || can_start);
     let send_disabled_reason: Option<&str> = if launch_failed {
         Some("read_only")
     } else if composer_enabled {
@@ -660,31 +1289,143 @@ fn build_session_capabilities_json(
     })
 }
 
-fn build_runtime_display_json(state: &SessionStateFacts) -> Value {
+fn build_runtime_display_json(
+    state: &SessionStateFacts,
+    pause_request: Option<&Value>,
+    now: DateTime<Utc>,
+) -> Value {
     let primary = state.presentation.primary.as_ref();
-    let label = primary.map(|p| p.label.as_str()).unwrap_or("Completed");
-    let tone = primary.map(|p| p.tone.as_str()).unwrap_or("neutral");
-    let phase = primary.map(|p| p.key.as_str()).unwrap_or("completed");
-    let presence_state = match state.activity.state.as_str() {
+    let primary_key = primary.map(|p| p.key.as_str()).unwrap_or("");
+    let presence_state: Option<&'static str> = match primary_key {
         "thinking" => Some("thinking"),
         "executing" => Some("running"),
-        "waiting_input" => Some("needs_user"),
-        "idle" if state.disposition.state == "open" => Some("idle"),
+        "idle" => Some("idle"),
+        "blocked" => Some("blocked"),
+        "stalled" => Some("stalled"),
+        "needs_answer" | "needs_approval" => Some("needs_user"),
         _ => None,
     };
+    let tone = match primary_key {
+        "thinking" => "thinking",
+        "executing" => "running",
+        "idle" => "idle",
+        "blocked" | "needs_answer" | "needs_approval" => "blocked",
+        "stalled" => "stalled",
+        "closed" | "ended" => "closed",
+        "starting" => "active",
+        _ => "inactive",
+    };
+
+    let closed = state.disposition.state == "closed";
+    let activity_current = state
+        .activity
+        .valid_until
+        .as_deref()
+        .and_then(|raw| parse_dt(&Value::String(raw.to_string()), true))
+        .is_none_or(|vu| vu > now);
+    let has_activity = state.activity.state != "unknown" && activity_current;
+    let is_steerable = matches!(state.activity.state.as_str(), "thinking" | "executing");
+
+    let host_state = match state.host.state.as_str() {
+        "online" | "stale" | "offline" | "unknown" => state.host.state.as_str(),
+        _ => "unknown",
+    };
+    let terminal_reason = if closed {
+        state.disposition.close_reason.as_deref().filter(|r| {
+            matches!(
+                *r,
+                "session_ended"
+                    | "user_closed"
+                    | "bridge_stop"
+                    | "provider_exit"
+                    | "process_gone"
+                    | "owner_gone"
+                    | "host_expired"
+                    | "provider_signal"
+                    | "unknown"
+            )
+        })
+    } else {
+        None
+    };
+
+    let control_path = if state
+        .control
+        .as_ref()
+        .is_some_and(|c| c.ownership == "owned")
+    {
+        "managed"
+    } else {
+        "unmanaged"
+    };
+    let needs_attention = state
+        .pending_interaction
+        .as_ref()
+        .is_some_and(|p| p.resolved_at.is_none() && p.can_respond);
+    let headline = primary.map(|p| p.label.as_str()).unwrap_or("Inactive");
+    let detail: Option<String> = pause_request
+        .filter(|v| v.is_object())
+        .and_then(|pr| {
+            str_field(pr, "summary")
+                .or_else(|| str_field(pr, "title"))
+                .map(String::from)
+        })
+        .or_else(|| {
+            if primary_key == "idle" {
+                Some("Waiting for next prompt".to_string())
+            } else {
+                None
+            }
+        });
+    let compact_tool_label = state
+        .activity
+        .tool
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let truth_tier = if has_activity && state.mode == "helm" {
+        "managed-local"
+    } else if has_activity {
+        "fresh"
+    } else {
+        "none"
+    };
+
     json!({
-        "phase": phase,
-        "label": label,
+        "truth_tier": truth_tier,
+        "signal_tier": if has_activity { "phase_signal" } else { "none" },
+        "state": presence_state,
         "tone": tone,
-        "lifecycle": state.disposition.state,
-        "host_state": state.host.state,
-        "presence_state": presence_state,
-        "active_tool": state.activity.tool,
-        "confidence": if state.presentation.signal.state == "live" { "live" } else { "stale" },
-        "signal_state": state.presentation.signal.state,
+        "headline": headline,
+        "detail": detail,
+        "phase_label": headline,
+        "compact_tool_label": compact_tool_label,
+        "is_live": is_steerable && activity_current,
+        "is_executing": is_steerable && activity_current,
+        "needs_attention": needs_attention,
+        "is_idle": closed || state.activity.state == "quiescent",
+        "is_stalled": state.activity.state == "stalled",
+        "is_managed_local_truth": state.mode == "helm",
+        "has_signal": primary.is_some(),
+        "control_path": control_path,
+        "activity_recency": if has_activity { "live" } else { "none" },
+        "lifecycle": if closed { "closed" } else { "open" },
+        "host_state": host_state,
+        "terminal_reason": terminal_reason,
+        "pause_request": pause_request.filter(|v| v.is_object()).cloned().unwrap_or(Value::Null),
     })
 }
 
+fn thread_provider_config_str(primary_thread: &Value, key: &str) -> Option<String> {
+    let raw = primary_thread
+        .get("provider_config_json")
+        .and_then(Value::as_str)?;
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    str_field(&parsed, key).map(String::from)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_session_response_json(
     resolved: &ResolvedSession,
     extra_storage: Option<&Value>,
@@ -692,17 +1433,16 @@ fn build_session_response_json(
     last_turn: Option<Value>,
     recap: Option<Value>,
     goal: Option<Value>,
-    usage_latest: Option<Value>,
+    hud: &SessionHudProjection,
     input_receipts: Vec<Value>,
+    search_match: Option<&SearchMatchMeta>,
 ) -> Value {
-    let catalog = resolved
-        .legacy_facts
-        .get("catalog")
-        .unwrap_or(&Value::Null);
+    let catalog = resolved.legacy_facts.get("catalog").unwrap_or(&Value::Null);
     let card = resolved.legacy_facts.get("card").unwrap_or(&Value::Null);
     let runtime_row = resolved
         .legacy_facts
-        .get("runtime_state")
+        .get("runtime")
+        .or_else(|| resolved.legacy_facts.get("runtime_state"))
         .unwrap_or(&Value::Null);
     let primary_thread = resolved
         .legacy_facts
@@ -722,13 +1462,13 @@ fn build_session_response_json(
     let provider = str_field(catalog, "provider").unwrap_or("unknown");
     let provider_session_id = str_field(catalog, "provider_session_id")
         .or_else(|| str_field(primary_thread, "provider_session_id"));
-    let project = str_field(catalog, "project");
-    let device_id = str_field(catalog, "device_id");
-    let environment = str_field(catalog, "environment");
-    let cwd = str_field(catalog, "cwd");
+    let project = str_field(catalog, "project").or_else(|| str_field(card, "project"));
+    let device_id = str_field(catalog, "device_id").or_else(|| str_field(card, "device_id"));
+    let environment = str_field(catalog, "environment").or_else(|| str_field(card, "environment"));
+    let cwd = str_field(catalog, "cwd").or_else(|| str_field(card, "cwd"));
     let git_repo = str_field(catalog, "git_repo");
     let git_branch = str_field(catalog, "git_branch");
-    let started_at = normalize_iso_dt(catalog.get("started_at"))
+    let started_at = normalize_iso_dt(catalog.get("started_at").or_else(|| card.get("started_at")))
         .unwrap_or_else(|| resolved.observed_at.clone());
     let ended_at = normalize_iso_dt(catalog.get("ended_at"));
 
@@ -746,8 +1486,11 @@ fn build_session_response_json(
     let summary_title =
         str_field(card, "summary_title").or_else(|| str_field(catalog, "summary_title"));
     let anchor_title = str_field(catalog, "anchor_title");
-    let first_user_message = str_field(card, "first_user_message")
-        .or_else(|| str_field(catalog, "first_user_message"));
+    let first_user_message = str_field(card, "first_user_message_preview")
+        .or_else(|| str_field(catalog, "first_user_message_preview"))
+        .or_else(|| str_field(card, "first_user_message"))
+        .or_else(|| str_field(catalog, "first_user_message"))
+        .or_else(|| str_field(&resolved.legacy_facts, "console_prompt_preview"));
 
     let (timeline_title, title_source, title_state) = if let Some(t) = anchor_title {
         (t.to_string(), "ai", "ready")
@@ -792,14 +1535,34 @@ fn build_session_response_json(
     };
 
     let state = &resolved.session_state;
+    let observed_now =
+        parse_dt(&Value::String(resolved.observed_at.clone()), true).unwrap_or_else(Utc::now);
+    let pause_request = resolved
+        .legacy_facts
+        .get("pending_interaction")
+        .filter(|v| v.is_object());
     let capabilities = build_session_capabilities_json(catalog, state);
-    let runtime_display = build_runtime_display_json(state);
-    let presence_state = runtime_display.get("presence_state").cloned().unwrap_or(Value::Null);
-    let status_str = match state.activity.state.as_str() {
-        "thinking" | "executing" => "working",
-        "waiting_input" => "active",
-        "idle" if state.disposition.state == "open" => "idle",
-        _ => "completed",
+    let runtime_display = build_runtime_display_json(state, pause_request, observed_now);
+    let display_state = runtime_display.get("state").cloned().unwrap_or(Value::Null);
+    let status_val = if state.disposition.state == "closed" {
+        json!("closed")
+    } else {
+        display_state.clone()
+    };
+    let confidence_val = if runtime_display
+        .get("is_live")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        json!("live")
+    } else if runtime_display
+        .get("has_signal")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        json!("stale")
+    } else {
+        Value::Null
     };
 
     let control_obj = state.control.as_ref().map(|c| {
@@ -817,11 +1580,16 @@ fn build_session_response_json(
         })
     });
 
-    let selected_model = str_field(config, "model")
-        .or_else(|| str_field(catalog, "selected_model"));
-    let selected_effort = str_field(config, "effort")
-        .or_else(|| str_field(catalog, "selected_effort"));
-    let permission_mode = str_field(catalog, "permission_mode")
+    let selected_model = thread_provider_config_str(primary_thread, "model")
+        .or_else(|| str_field(config, "model").map(String::from))
+        .or_else(|| str_field(catalog, "selected_model").map(String::from));
+    let selected_effort = thread_provider_config_str(primary_thread, "effort")
+        .or_else(|| str_field(config, "effort").map(String::from))
+        .or_else(|| str_field(catalog, "selected_effort").map(String::from));
+    let permission_mode = hud
+        .permission_mode
+        .as_deref()
+        .or_else(|| str_field(catalog, "permission_mode"))
         .or_else(|| str_field(runtime_row, "permission_mode"));
 
     let thread_root = str_field(catalog, "thread_root_session_id").unwrap_or(sid);
@@ -833,14 +1601,20 @@ fn build_session_response_json(
             .or(device_id)
             .or(Some("Local"))
     });
-    let hidden_from_default = bool_field(catalog, "hidden_from_default_timeline")
-        || bool_field(catalog, "user_hidden_from_timeline");
+    let user_hidden = bool_field(catalog, "user_hidden_from_timeline");
+    let hidden_from_default = bool_field(catalog, "hidden_from_default_timeline") || user_hidden;
 
     let mut out = Map::new();
     out.insert("id".to_string(), json!(sid));
-    out.insert("origin_kind".to_string(), json!(str_field(catalog, "origin_kind")));
+    out.insert(
+        "origin_kind".to_string(),
+        json!(str_field(catalog, "origin_kind")),
+    );
     out.insert("provider".to_string(), json!(provider));
-    out.insert("provider_session_id".to_string(), json!(provider_session_id));
+    out.insert(
+        "provider_session_id".to_string(),
+        json!(provider_session_id),
+    );
     out.insert("project".to_string(), json!(project));
     out.insert("device_id".to_string(), json!(device_id));
     out.insert("environment".to_string(), json!(environment));
@@ -852,57 +1626,114 @@ fn build_session_response_json(
     out.insert("user_messages".to_string(), json!(user_messages));
     out.insert("assistant_messages".to_string(), json!(assistant_messages));
     out.insert("tool_calls".to_string(), json!(tool_calls));
-    out.insert("last_activity_at".to_string(), json!(resolved.last_activity_at));
-    out.insert("timeline_anchor_at".to_string(), json!(resolved.timeline_anchor_at));
-    out.insert("runtime_phase".to_string(), json!(str_field(runtime_row, "runtime_phase")));
-    out.insert("phase_started_at".to_string(), json!(normalize_iso_dt(runtime_row.get("phase_started_at"))));
-    out.insert("last_progress_at".to_string(), json!(normalize_iso_dt(runtime_row.get("last_progress_at"))));
-    out.insert("runtime_source".to_string(), json!(str_field(runtime_row, "runtime_source")));
+    out.insert(
+        "last_activity_at".to_string(),
+        json!(resolved.last_activity_at),
+    );
+    out.insert(
+        "timeline_anchor_at".to_string(),
+        json!(resolved.timeline_anchor_at),
+    );
+    out.insert(
+        "runtime_phase".to_string(),
+        if state.activity.state == "unknown" {
+            Value::Null
+        } else {
+            json!(state.activity.state)
+        },
+    );
+    out.insert(
+        "phase_started_at".to_string(),
+        json!(state.activity.observed_at),
+    );
+    out.insert(
+        "last_progress_at".to_string(),
+        json!(state.activity.observed_at),
+    );
+    out.insert("runtime_source".to_string(), json!(state.activity.source));
     out.insert(
         "terminal_state".to_string(),
-        json!(str_field(runtime_row, "terminal_state").or(state.disposition.close_reason.as_deref())),
+        if state.disposition.state == "closed" {
+            json!(state.disposition.close_reason)
+        } else {
+            Value::Null
+        },
     );
-    out.insert("runtime_version".to_string(), json!(i64_field(runtime_row, "runtime_version")));
-    out.insert("status".to_string(), json!(status_str));
-    out.insert("presence_state".to_string(), presence_state);
+    out.insert("runtime_version".to_string(), json!(state.commit_seq));
+    out.insert("status".to_string(), status_val);
+    out.insert("presence_state".to_string(), display_state);
     out.insert("presence_tool".to_string(), json!(state.activity.tool));
-    out.insert("presence_updated_at".to_string(), json!(state.activity.observed_at));
-    out.insert("last_live_at".to_string(), json!(state.activity.observed_at));
+    out.insert(
+        "presence_updated_at".to_string(),
+        json!(state.activity.observed_at),
+    );
+    out.insert(
+        "last_live_at".to_string(),
+        json!(state.activity.observed_at),
+    );
     out.insert(
         "display_phase".to_string(),
-        runtime_display.get("label").cloned().unwrap_or(Value::Null),
+        runtime_display
+            .get("phase_label")
+            .cloned()
+            .unwrap_or(Value::Null),
     );
     out.insert("active_tool".to_string(), json!(state.activity.tool));
-    out.insert(
-        "confidence".to_string(),
-        runtime_display.get("confidence").cloned().unwrap_or(Value::Null),
-    );
+    out.insert("confidence".to_string(), confidence_val);
     out.insert("summary".to_string(), json!(summary));
     out.insert("summary_title".to_string(), json!(summary_title));
     out.insert("anchor_title".to_string(), json!(anchor_title));
     out.insert("timeline_title".to_string(), json!(timeline_title));
     out.insert("title_state".to_string(), json!(title_state));
     out.insert("title_source".to_string(), json!(title_source));
-    out.insert("hidden_from_default_timeline".to_string(), json!(hidden_from_default));
-    out.insert("launch_actor".to_string(), json!(str_field(catalog, "launch_actor")));
-    out.insert("launch_surface".to_string(), json!(str_field(catalog, "launch_surface")));
+    out.insert(
+        "hidden_from_default_timeline".to_string(),
+        json!(hidden_from_default),
+    );
+    out.insert("user_hidden_from_timeline".to_string(), json!(user_hidden));
+    out.insert(
+        "launch_actor".to_string(),
+        json!(str_field(catalog, "launch_actor")),
+    );
+    out.insert(
+        "launch_surface".to_string(),
+        json!(str_field(catalog, "launch_surface")),
+    );
     out.insert("summary_status".to_string(), json!(summary_status));
     out.insert("first_user_message".to_string(), json!(first_user_message));
-    out.insert("match_event_id".to_string(), Value::Null);
-    out.insert("match_snippet".to_string(), Value::Null);
-    out.insert("match_role".to_string(), Value::Null);
-    out.insert("match_score".to_string(), Value::Null);
+    out.insert(
+        "match_event_id".to_string(),
+        json!(search_match.and_then(|m| m.match_event_id.as_deref())),
+    );
+    out.insert(
+        "match_snippet".to_string(),
+        json!(search_match.and_then(|m| m.match_snippet.as_deref())),
+    );
+    out.insert(
+        "match_role".to_string(),
+        json!(search_match.and_then(|m| m.match_role.as_deref())),
+    );
+    out.insert(
+        "match_score".to_string(),
+        json!(search_match.and_then(|m| m.match_score)),
+    );
     out.insert("thread_root_session_id".to_string(), json!(thread_root));
     out.insert("thread_head_session_id".to_string(), json!(sid));
     out.insert("thread_continuation_count".to_string(), json!(1));
-    out.insert("continued_from_session_id".to_string(), json!(continued_from));
+    out.insert(
+        "continued_from_session_id".to_string(),
+        json!(continued_from),
+    );
     out.insert("continuation_kind".to_string(), json!(continuation_kind));
     out.insert("origin_label".to_string(), json!(origin_label));
     out.insert("provider_sign_in_notice".to_string(), Value::Null);
     out.insert("home_label".to_string(), json!(home_label));
     out.insert("branched_from_event_id".to_string(), Value::Null);
     out.insert("is_writable_head".to_string(), json!(true));
-    out.insert("is_sidechain".to_string(), json!(bool_field(catalog, "is_sidechain")));
+    out.insert(
+        "is_sidechain".to_string(),
+        json!(bool_field(catalog, "is_sidechain")),
+    );
     out.insert("control".to_string(), json!(control_obj));
     out.insert("capabilities".to_string(), capabilities);
     out.insert("session_state".to_string(), json!(state));
@@ -916,8 +1747,15 @@ fn build_session_response_json(
     out.insert("checklist".to_string(), Value::Null);
     out.insert("selected_model".to_string(), json!(selected_model));
     out.insert("selected_effort".to_string(), json!(selected_effort));
-    out.insert("usage_latest".to_string(), json!(usage_latest));
+    out.insert("usage_latest".to_string(), json!(hud.usage_latest));
     out.insert("permission_mode".to_string(), json!(permission_mode));
+    out.insert("provider_title".to_string(), json!(hud.provider_title));
+    out.insert("worktree".to_string(), json!(hud.worktree));
+    out.insert("session_crons".to_string(), json!(hud.session_crons));
+    out.insert(
+        "pending_background_agent_count".to_string(),
+        json!(hud.pending_background_agent_count),
+    );
     Value::Object(out)
 }
 
@@ -1014,10 +1852,8 @@ async fn read_storage_v2_events_page(
         }
         generation_id_param = Some(cur.render_generation.to_string());
         let ok = cur.order_key();
-        let ok_json = serde_json::to_string(&json!([
-            ok.0, ok.1, ok.2, ok.3, ok.4, ok.5, ok.6
-        ]))
-        .unwrap_or_default();
+        let ok_json = serde_json::to_string(&json!([ok.0, ok.1, ok.2, ok.3, ok.4, ok.5, ok.6]))
+            .unwrap_or_default();
         if anchor == "tail" {
             before_order_key = Some(ok_json);
         } else {
@@ -1124,38 +1960,45 @@ async fn read_storage_v2_events_page(
     const MAX_AGGREGATE_RENDER_EVENTS: usize = 250_000;
     const MAX_AGGREGATE_RENDER_BYTES: usize = 64 * 1024 * 1024;
     let objects_root = resolve_objects_root(state);
-    let decoded_objects = tokio::task::spawn_blocking(move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-        let mut out = Vec::with_capacity(descriptors.len());
-        let mut total_events = 0usize;
-        let mut total_bytes = 0usize;
-        for desc in &descriptors {
-            let Some(obj_path) = str_field(desc, "object_path") else {
-                continue;
-            };
-            let Some(obj_hash) = str_field(desc, "object_hash") else {
-                continue;
-            };
-            let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
-            total_events = total_events.saturating_add(decoded.spec.records.len());
-            for rec in &decoded.spec.records {
-                total_bytes = total_bytes.saturating_add(
-                    rec.content_text.as_deref().map_or(0, str::len)
-                        + rec.tool_output_text.as_deref().map_or(0, str::len),
-                );
+    let decoded_objects = tokio::task::spawn_blocking(
+        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
+            let mut out = Vec::with_capacity(descriptors.len());
+            let mut total_events = 0usize;
+            let mut total_bytes = 0usize;
+            for desc in &descriptors {
+                let Some(obj_path) = str_field(desc, "object_path") else {
+                    continue;
+                };
+                let Some(obj_hash) = str_field(desc, "object_hash") else {
+                    continue;
+                };
+                let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
+                total_events = total_events.saturating_add(decoded.spec.records.len());
+                for rec in &decoded.spec.records {
+                    total_bytes = total_bytes.saturating_add(
+                        rec.content_text.as_deref().map_or(0, str::len)
+                            + rec.tool_output_text.as_deref().map_or(0, str::len),
+                    );
+                }
+                if total_events > MAX_AGGREGATE_RENDER_EVENTS
+                    || total_bytes > MAX_AGGREGATE_RENDER_BYTES
+                {
+                    return Err(ObjectReadError::SizeExceeded(
+                        "aggregate render payload exceeds request memory budget".to_string(),
+                    ));
+                }
+                out.push(decoded);
             }
-            if total_events > MAX_AGGREGATE_RENDER_EVENTS
-                || total_bytes > MAX_AGGREGATE_RENDER_BYTES
-            {
-                return Err(ObjectReadError::SizeExceeded(
-                    "aggregate render payload exceeds request memory budget".to_string(),
-                ));
-            }
-            out.push(decoded);
-        }
-        Ok(out)
-    })
+            Ok(out)
+        },
+    )
     .await
-    .map_err(|e| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("render worker panicked: {e}")))?
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("render worker panicked: {e}"),
+        )
+    })?
     .map_err(|e| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1269,42 +2112,54 @@ async fn read_storage_v2_event_bodies(
     const MAX_AGGREGATE_EVENT_BODY_BYTES: usize = 64 * 1024 * 1024;
     let objects_root = resolve_objects_root(state);
     let wanted_epochs: HashSet<Uuid> = parsed.iter().map(|(_, c)| c.source_epoch).collect();
-    let decoded_objects = tokio::task::spawn_blocking(move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
-        let mut out = Vec::new();
-        let mut total_bytes = 0usize;
-        for desc in &descriptors {
-            if let Some(epoch_str) = str_field(desc, "source_epoch") {
-                if let Ok(ep) = Uuid::parse_str(epoch_str) {
-                    if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
-                        continue;
+    let decoded_objects = tokio::task::spawn_blocking(
+        move || -> Result<Vec<DecodedRenderObject>, ObjectReadError> {
+            let mut out = Vec::new();
+            let mut total_bytes = 0usize;
+            for desc in &descriptors {
+                if let Some(epoch_str) = str_field(desc, "source_epoch") {
+                    if let Ok(ep) = Uuid::parse_str(epoch_str) {
+                        if !wanted_epochs.is_empty() && !wanted_epochs.contains(&ep) {
+                            continue;
+                        }
                     }
                 }
+                let Some(obj_path) = str_field(desc, "object_path") else {
+                    continue;
+                };
+                let Some(obj_hash) = str_field(desc, "object_hash") else {
+                    continue;
+                };
+                let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
+                for rec in &decoded.spec.records {
+                    total_bytes = total_bytes.saturating_add(
+                        rec.content_text.as_deref().map_or(0, str::len)
+                            + rec.tool_output_text.as_deref().map_or(0, str::len),
+                    );
+                }
+                if total_bytes > MAX_AGGREGATE_EVENT_BODY_BYTES {
+                    return Err(ObjectReadError::SizeExceeded(
+                        "aggregate event-body payload exceeds request memory budget".to_string(),
+                    ));
+                }
+                out.push(decoded);
             }
-            let Some(obj_path) = str_field(desc, "object_path") else {
-                continue;
-            };
-            let Some(obj_hash) = str_field(desc, "object_hash") else {
-                continue;
-            };
-            let decoded = read_render_object(&objects_root, obj_path, obj_hash)?;
-            for rec in &decoded.spec.records {
-                total_bytes = total_bytes.saturating_add(
-                    rec.content_text.as_deref().map_or(0, str::len)
-                        + rec.tool_output_text.as_deref().map_or(0, str::len),
-                );
-            }
-            if total_bytes > MAX_AGGREGATE_EVENT_BODY_BYTES {
-                return Err(ObjectReadError::SizeExceeded(
-                    "aggregate event-body payload exceeds request memory budget".to_string(),
-                ));
-            }
-            out.push(decoded);
-        }
-        Ok(out)
-    })
+            Ok(out)
+        },
+    )
     .await
-    .map_err(|e| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("render worker panicked: {e}")))?
-    .map_err(|e| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("render object unreadable: {e}")))?;
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("render worker panicked: {e}"),
+        )
+    })?
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("render object unreadable: {e}"),
+        )
+    })?;
 
     // Index all decoded records by (source_epoch, source_position, event_subordinal)
     let mut by_key: HashMap<(Uuid, u64, u32), Vec<(String, Value)>> = HashMap::new();
@@ -1444,12 +2299,21 @@ async fn load_session_hud_extras(
         .await
         .ok();
 
-    let provider_facts = storage
+    let mut provider_facts = storage
         .as_ref()
         .and_then(|s| s.get("provider_facts"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    if provider_facts.is_empty() {
+        if let Some(legacy_pf) = resolved
+            .legacy_facts
+            .get("provider_facts")
+            .and_then(Value::as_array)
+        {
+            provider_facts = legacy_pf.clone();
+        }
+    }
     let input_receipts = storage
         .as_ref()
         .and_then(|s| s.get("input_receipts"))
@@ -1489,7 +2353,8 @@ async fn load_session_hud_extras(
                     .and_then(Value::as_array)
                     .and_then(|a| a.first())
                 {
-                    let summary = derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now());
+                    let summary =
+                        derive_machine_health(row, DEFAULT_HEARTBEAT_STALE_SECS, Utc::now());
                     if matches!(summary.status.as_str(), "broken" | "degraded") {
                         sync_warning = Some(json!({
                             "status": summary.status,
@@ -1503,7 +2368,13 @@ async fn load_session_hud_extras(
         }
     }
 
-    (storage, provider_facts, input_receipts, media_refs, sync_warning)
+    (
+        storage,
+        provider_facts,
+        input_receipts,
+        media_refs,
+        sync_warning,
+    )
 }
 
 async fn load_machine_sleeps(
@@ -1541,8 +2412,14 @@ async fn load_machine_sleeps(
         .unwrap_or_default()
         .into_iter()
         .filter_map(|s| {
-            let start = s.get("slept_at").or_else(|| s.get("started_at")).and_then(|v| parse_dt(v, true))?;
-            let end = s.get("woke_at").or_else(|| s.get("ended_at")).and_then(|v| parse_dt(v, true))?;
+            let start = s
+                .get("slept_at")
+                .or_else(|| s.get("started_at"))
+                .and_then(|v| parse_dt(v, true))?;
+            let end = s
+                .get("woke_at")
+                .or_else(|| s.get("ended_at"))
+                .and_then(|v| parse_dt(v, true))?;
             Some((start, end))
         })
         .collect()
@@ -1662,6 +2539,585 @@ pub struct MachineModelsQuery {
 }
 
 // ---------------------------------------------------------------------------
+// 0. Timeline Sessions List & Lexical Search Route
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct TimelineSessionsQuery {
+    pub project: Option<String>,
+    pub provider: Option<String>,
+    pub environment: Option<String>,
+    pub include_test: Option<bool>,
+    pub hide_autonomous: Option<bool>,
+    pub include_automation: Option<bool>,
+    pub include_hidden: Option<bool>,
+    pub device_id: Option<String>,
+    pub days_back: Option<i64>,
+    pub query: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+    pub sort: Option<String>,
+    #[allow(dead_code)]
+    pub mode: Option<String>,
+    #[allow(dead_code)]
+    pub context_mode: Option<String>,
+}
+
+fn build_timeline_card_from_catalog_row(
+    row: &Value,
+    commit_seq: i64,
+    observed_at: &str,
+    connected_by_id: &HashMap<String, ConnectedMachine>,
+    search_match: Option<&SearchMatchMeta>,
+) -> Option<Value> {
+    let mut facts = row
+        .get("facts")
+        .or_else(|| row.get("legacy_facts"))
+        .cloned()?;
+    if !facts.is_object() {
+        return None;
+    }
+    inject_console_control_facts(&mut facts, connected_by_id);
+
+    let proj_row = json!({
+        "facts": &facts,
+        "heads_truncated": row.get("heads_truncated").cloned().unwrap_or(json!(false)),
+        "heads": row.get("heads").cloned().unwrap_or(json!([])),
+    });
+    let proj = project_catalog_session_facts(&proj_row, commit_seq, observed_at);
+    let sid = facts
+        .pointer("/catalog/session_id")
+        .and_then(Value::as_str)
+        .or_else(|| row.get("session_id").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())?
+        .to_string();
+    let thread_id = row
+        .get("thread_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&sid)
+        .to_string();
+    let continuation_count = i64_field(row, "continuation_count").unwrap_or(1).max(1);
+
+    let provider = facts.pointer("/catalog/provider").and_then(Value::as_str);
+    let provider_facts = facts
+        .get("provider_facts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let runtime_meta = facts.get("runtime_meta").unwrap_or(&Value::Null);
+    let hud = project_session_hud_json(
+        &provider_facts,
+        runtime_meta,
+        provider,
+        &proj.session_state.delegation,
+    );
+    let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
+    let last_turn = project_last_turn(&provider_facts, &turn_ends);
+    let recap = project_recap(&provider_facts);
+    let goal = project_goal(&provider_facts);
+
+    let resolved = ResolvedSession {
+        effective_session_id: sid.clone(),
+        commit_seq,
+        observed_at: observed_at.to_string(),
+        snapshot: Value::Null,
+        legacy_facts: facts,
+        session_state: proj.session_state,
+        last_activity_at: proj.last_activity_at,
+        timeline_anchor_at: proj.timeline_anchor_at.clone(),
+    };
+    let head = build_session_response_json(
+        &resolved,
+        None,
+        None,
+        last_turn,
+        recap,
+        goal,
+        &hud,
+        Vec::new(),
+        search_match,
+    );
+    let origin_label = head
+        .get("origin_label")
+        .filter(|v| !v.is_null())
+        .or_else(|| head.get("environment"))
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    Some(json!({
+        "thread_id": thread_id,
+        "timeline_anchor_at": resolved.timeline_anchor_at,
+        "head": head,
+        "continuation_count": continuation_count,
+        "started_origin_label": origin_label,
+        "head_origin_label": origin_label,
+    }))
+}
+
+fn card_timestamp_key(card: &Value, field: &str) -> String {
+    card.pointer(&format!("/head/{field}"))
+        .and_then(Value::as_str)
+        .or_else(|| card.pointer("/head/started_at").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
+fn sort_timeline_cards(cards: &mut [Value], sort_mode: &str) {
+    match sort_mode {
+        "started_at" => {
+            cards.sort_by(|a, b| {
+                let ta = card_timestamp_key(a, "started_at");
+                let tb = card_timestamp_key(b, "started_at");
+                tb.cmp(&ta)
+            });
+        }
+        "last_activity_at" | "recency" => {
+            cards.sort_by(|a, b| {
+                let ta = card_timestamp_key(a, "last_activity_at");
+                let tb = card_timestamp_key(b, "last_activity_at");
+                tb.cmp(&ta)
+            });
+        }
+        "balanced" => {
+            cards.sort_by(|a, b| {
+                let sa = a
+                    .pointer("/head/match_score")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                let sb = b
+                    .pointer("/head/match_score")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                sb.total_cmp(&sa).then_with(|| {
+                    let ta = card_timestamp_key(a, "last_activity_at");
+                    let tb = card_timestamp_key(b, "last_activity_at");
+                    tb.cmp(&ta)
+                })
+            });
+        }
+        _ => {}
+    }
+}
+
+async fn timeline_sessions_search_impl(
+    state: &AppState,
+    owner_id: i64,
+    query: &TimelineSessionsQuery,
+    trimmed_query: &str,
+    limit: usize,
+    offset: usize,
+    sort_mode: &str,
+) -> Response {
+    if !state.search.is_enabled() {
+        return json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The derived search index is unavailable.",
+        );
+    }
+
+    let include_test = query.include_test.unwrap_or(false);
+    let hide_autonomous = query.hide_autonomous.unwrap_or(true);
+    let include_automation = query.include_automation.unwrap_or(false);
+    let include_hidden = query.include_hidden.unwrap_or(false);
+    let window_start_us = query
+        .days_back
+        .map(|d| (Utc::now() - ChronoDuration::days(d)).timestamp_micros());
+    let candidate_depth = ((limit + offset).saturating_mul(2)).clamp(20, 200);
+
+    let search_resp = match state
+        .search
+        .call(
+            "search.query.v2",
+            json!({
+                "owner_id": owner_id.to_string(),
+                "query": trimmed_query,
+                "project": query.project,
+                "provider": query.provider,
+                "environment": query.environment,
+                "device_id": query.device_id,
+                "window_start_us": window_start_us,
+                "window_end_us": Value::Null,
+                "limit": candidate_depth,
+                "include_snippets": true,
+                "include_origin_hidden": include_automation || include_hidden,
+                "include_test": include_test,
+            }),
+        )
+        .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("searchd lexical query failed: {err}"),
+            );
+        }
+    };
+
+    let mut degraded: Vec<Value> = Vec::new();
+    if search_resp.get("walk_stop").and_then(Value::as_str) == Some("deadline") {
+        let examined = i64_field(&search_resp, "candidates_examined").unwrap_or(0);
+        degraded.push(json!({
+            "lane": "lexical",
+            "status_code": StatusCode::SERVICE_UNAVAILABLE.as_u16(),
+            "code": "search_cut_short",
+            "message": "The search was cut short before it reached every match. Try again.",
+            "reason": format!("stopped after {examined} matches, newest first"),
+        }));
+    }
+
+    let raw_results = search_resp
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+
+    let mut ordered_ids: Vec<String> = Vec::new();
+    let mut match_by_sid: HashMap<String, SearchMatchMeta> = HashMap::new();
+    for row in &raw_results {
+        let Some(sid) = str_field(row, "session_id") else {
+            continue;
+        };
+        if Uuid::parse_str(sid).is_err() {
+            continue;
+        }
+        if match_by_sid.contains_key(sid) {
+            continue;
+        }
+        let row_env = str_field(row, "environment").unwrap_or("");
+        if !include_test && matches!(row_env, "test" | "e2e") {
+            continue;
+        }
+        if !include_automation && !include_hidden && row_env == "automation" {
+            continue;
+        }
+        let match_event_id = str_field(row, "event_id")
+            .map(String::from)
+            .or_else(|| i64_field(row, "search_event_id").map(|id| id.to_string()));
+        let match_snippet = str_field(row, "content_snippet")
+            .or_else(|| str_field(row, "tool_output_snippet"))
+            .map(String::from);
+        let match_role = str_field(row, "role").map(String::from);
+        let match_score = f64_field(row, "rank").map(|r| (-r).max(0.0));
+        ordered_ids.push(sid.to_string());
+        match_by_sid.insert(
+            sid.to_string(),
+            SearchMatchMeta {
+                match_event_id,
+                match_snippet,
+                match_role,
+                match_score,
+            },
+        );
+    }
+
+    let connected_list = state.control_registry.list_for_owner(owner_id).await;
+    let connected_by_id: HashMap<String, ConnectedMachine> = connected_list
+        .into_iter()
+        .map(|c| (c.device_id.clone(), c))
+        .collect();
+
+    let mut cards: Vec<Value> = Vec::new();
+    for chunk in ordered_ids.chunks(20) {
+        let batch = match state
+            .catalog
+            .call(
+                "session.shadow_state.read.batch.v2",
+                json!({
+                    "session_ids": chunk,
+                    "owner_id": owner_id,
+                }),
+            )
+            .await
+        {
+            Ok(v) => v,
+            Err(err) => {
+                return json_err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!("catalogd batch hydration failed: {err}"),
+                );
+            }
+        };
+        let commit_seq = i64_field(&batch, "commit_seq").unwrap_or(0);
+        let observed_at = str_field(&batch, "observed_at")
+            .map(String::from)
+            .unwrap_or_else(|| format_utc(Utc::now()));
+        let mut by_sid: HashMap<String, Value> = HashMap::new();
+        for item in batch
+            .get("sessions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if item.get("found").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            if let Some(sid) = str_field(item, "session_id") {
+                by_sid.insert(sid.to_string(), item.clone());
+            }
+        }
+        for sid in chunk {
+            let Some(item) = by_sid.get(sid) else {
+                continue;
+            };
+            let match_meta = match_by_sid.get(sid);
+            let Some(card) = build_timeline_card_from_catalog_row(
+                item,
+                commit_seq,
+                &observed_at,
+                &connected_by_id,
+                match_meta,
+            ) else {
+                continue;
+            };
+            let head = card.get("head").unwrap_or(&Value::Null);
+            if !include_hidden && bool_field(head, "user_hidden_from_timeline") {
+                continue;
+            }
+            let env = str_field(head, "environment").unwrap_or("");
+            if !include_test && matches!(env, "test" | "e2e") {
+                continue;
+            }
+            if !include_automation && !include_hidden && env == "automation" {
+                continue;
+            }
+            if hide_autonomous && i64_field(head, "user_messages").unwrap_or(0) <= 0 {
+                continue;
+            }
+            if let Some(ref proj_filter) = query.project {
+                if str_field(head, "project") != Some(proj_filter.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(ref prov_filter) = query.provider {
+                if str_field(head, "provider") != Some(prov_filter.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(ref env_filter) = query.environment {
+                if str_field(head, "environment") != Some(env_filter.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(ref dev_filter) = query.device_id {
+                if let Some(dev) = str_field(head, "device_id") {
+                    if dev != dev_filter.as_str() {
+                        continue;
+                    }
+                }
+            }
+            cards.push(card);
+        }
+    }
+
+    if sort_mode != "relevance" {
+        sort_timeline_cards(&mut cards, sort_mode);
+    }
+
+    let total = cards.len();
+    let has_real_sessions = total > 0;
+    let page: Vec<Value> = cards.into_iter().skip(offset).take(limit).collect();
+
+    let coverage = state
+        .search
+        .call(
+            "search.coverage.v2",
+            json!({"owner_id": owner_id.to_string()}),
+        )
+        .await
+        .ok();
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "sessions": page,
+            "total": total,
+            "has_real_sessions": has_real_sessions,
+            "lanes": ["lexical"],
+            "degraded": degraded,
+            "coverage": coverage,
+        })),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-limit-cap"),
+        HeaderValue::from_static("100"),
+    );
+    resp
+}
+
+pub async fn timeline_sessions_handler(
+    State(state): State<AppState>,
+    Query(query): Query<TimelineSessionsQuery>,
+    req: Request,
+) -> Response {
+    let started = Instant::now();
+    let owner_id = match authorize_browser(req.headers(), &state).await {
+        BrowserAuthResult::Owner(id) => id,
+        BrowserAuthResult::DelegateToUpstream => return proxy_fallback(State(state), req).await,
+        BrowserAuthResult::Http(code, body) => return (code, Json(body)).into_response(),
+    };
+
+    let raw_limit = query.limit.unwrap_or(20);
+    if raw_limit < 1 {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "limit must be >= 1");
+    }
+    let limit = raw_limit.min(100) as usize;
+    let raw_offset = query.offset.unwrap_or(0);
+    if raw_offset < 0 {
+        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "offset must be >= 0");
+    }
+    let offset = raw_offset.min(1_000_000) as usize;
+
+    if let Some(d) = query.days_back {
+        if !(1..=3650).contains(&d) {
+            return json_err(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "days_back must be between 1 and 3650",
+            );
+        }
+    }
+
+    let trimmed_query = query
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let has_query = trimmed_query.is_some();
+    let sort_mode = query
+        .sort
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if has_query {
+                "relevance".to_string()
+            } else {
+                "recency".to_string()
+            }
+        });
+    if !matches!(
+        sort_mode.as_str(),
+        "relevance" | "recency" | "balanced" | "started_at" | "last_activity_at"
+    ) {
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Unsupported sort mode: {sort_mode}"),
+        );
+    }
+
+    if let Some(q) = trimmed_query {
+        let resp =
+            timeline_sessions_search_impl(&state, owner_id, &query, q, limit, offset, &sort_mode)
+                .await;
+        let elapsed_us = started.elapsed().as_micros() as u64;
+        state
+            .metrics
+            .rust_timeline_calls
+            .fetch_add(1, Ordering::Relaxed);
+        state
+            .metrics
+            .rust_timeline_total_us
+            .fetch_add(elapsed_us, Ordering::Relaxed);
+        return resp;
+    }
+
+    let days_back = query
+        .days_back
+        .unwrap_or(state.default_list_days_back)
+        .clamp(1, 3650);
+    let rpc_params = json!({
+        "project": query.project,
+        "provider": query.provider,
+        "environment": query.environment,
+        "include_test": query.include_test.unwrap_or(false),
+        "hide_autonomous": query.hide_autonomous.unwrap_or(true),
+        "include_automation": query.include_automation.unwrap_or(false),
+        "include_hidden": query.include_hidden.unwrap_or(false),
+        "device_id": query.device_id,
+        "days_back": days_back,
+        "limit": limit as i64,
+        "offset": offset as i64,
+        "owner_id": owner_id,
+        "include_state_heads": true,
+    });
+    let snapshot = match state
+        .catalog
+        .call("session.timeline.list.v2", rpc_params)
+        .await
+    {
+        Ok(v) => v,
+        Err(err) => {
+            return json_err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("catalogd timeline read failed: {err}"),
+            );
+        }
+    };
+
+    let commit_seq = i64_field(&snapshot, "commit_seq").unwrap_or(0);
+    let observed_at = str_field(&snapshot, "observed_at")
+        .map(String::from)
+        .unwrap_or_else(|| format_utc(Utc::now()));
+    let empty = Vec::new();
+    let raw_rows = snapshot
+        .get("rows")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+
+    let connected_list = state.control_registry.list_for_owner(owner_id).await;
+    let connected_by_id: HashMap<String, ConnectedMachine> = connected_list
+        .into_iter()
+        .map(|c| (c.device_id.clone(), c))
+        .collect();
+
+    let mut projected_cards = Vec::with_capacity(raw_rows.len());
+    for row in raw_rows {
+        if let Some(card) = build_timeline_card_from_catalog_row(
+            row,
+            commit_seq,
+            &observed_at,
+            &connected_by_id,
+            None,
+        ) {
+            projected_cards.push(card);
+        }
+    }
+    if matches!(sort_mode.as_str(), "started_at" | "last_activity_at") {
+        sort_timeline_cards(&mut projected_cards, &sort_mode);
+    }
+
+    let elapsed_us = started.elapsed().as_micros() as u64;
+    state
+        .metrics
+        .rust_timeline_calls
+        .fetch_add(1, Ordering::Relaxed);
+    state
+        .metrics
+        .rust_timeline_total_us
+        .fetch_add(elapsed_us, Ordering::Relaxed);
+
+    let mut resp = (
+        StatusCode::OK,
+        Json(json!({
+            "sessions": projected_cards,
+            "total": snapshot.get("total").unwrap_or(&json!(raw_rows.len())),
+            "has_real_sessions": snapshot.get("has_real_sessions").unwrap_or(&json!(!raw_rows.is_empty())),
+            "lanes": [],
+            "degraded": [],
+            "coverage": Value::Null,
+        })),
+    )
+        .into_response();
+    resp.headers_mut().insert(
+        HeaderName::from_static("x-limit-cap"),
+        HeaderValue::from_static("100"),
+    );
+    resp
+}
+
+// ---------------------------------------------------------------------------
 // 1. Session Detail Routes
 // ---------------------------------------------------------------------------
 
@@ -1681,11 +3137,20 @@ async fn session_detail_impl(
         .legacy_facts
         .pointer("/catalog/provider")
         .and_then(Value::as_str);
+    let runtime_meta = resolved
+        .legacy_facts
+        .get("runtime_meta")
+        .unwrap_or(&Value::Null);
     let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
     let last_turn = project_last_turn(&provider_facts, &turn_ends);
     let recap = project_recap(&provider_facts);
     let goal = project_goal(&provider_facts);
-    let usage_latest = project_usage_latest(&provider_facts, provider);
+    let hud = project_session_hud_json(
+        &provider_facts,
+        runtime_meta,
+        provider,
+        &resolved.session_state.delegation,
+    );
 
     let full = build_session_response_json(
         &resolved,
@@ -1694,8 +3159,9 @@ async fn session_detail_impl(
         last_turn,
         recap,
         goal,
-        usage_latest,
+        &hud,
         input_receipts,
+        None,
     );
     let body = if is_agents_surface {
         build_machine_session_response(&full)
@@ -1832,8 +3298,7 @@ async fn session_workspace_impl(
             .last()
             .map(served_event_id)
             .filter(|s| !s.is_empty());
-        let control_only =
-            loaded.page.total == 0 && resolved.session_state.control.is_some();
+        let control_only = loaded.page.total == 0 && resolved.session_state.control.is_some();
         (proj, last_eid, control_only, turn_ends)
     } else {
         let proj = build_projection_value(
@@ -1848,13 +3313,27 @@ async fn session_workspace_impl(
             transcript_rev,
         );
         let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
-        (proj, None, resolved.session_state.control.is_some(), turn_ends)
+        (
+            proj,
+            None,
+            resolved.session_state.control.is_some(),
+            turn_ends,
+        )
     };
 
+    let runtime_meta = resolved
+        .legacy_facts
+        .get("runtime_meta")
+        .unwrap_or(&Value::Null);
     let last_turn = project_last_turn(&provider_facts, &turn_ends);
     let recap = project_recap(&provider_facts);
     let goal = project_goal(&provider_facts);
-    let usage_latest = project_usage_latest(&provider_facts, provider);
+    let hud = project_session_hud_json(
+        &provider_facts,
+        runtime_meta,
+        provider,
+        &resolved.session_state.delegation,
+    );
 
     let session_json = build_session_response_json(
         &resolved,
@@ -1863,8 +3342,9 @@ async fn session_workspace_impl(
         last_turn,
         recap,
         goal,
-        usage_latest,
+        &hud,
         input_receipts,
+        None,
     );
 
     let thread_json = json!({
@@ -1872,8 +3352,7 @@ async fn session_workspace_impl(
         "head_session_id": resolved.effective_session_id,
         "sessions": [session_json.clone()],
     });
-    let workspace_revision =
-        build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
+    let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
 
     let full_workspace = json!({
         "session": session_json,
@@ -1890,10 +3369,8 @@ async fn session_workspace_impl(
 
     let mut resp = (StatusCode::OK, Json(body)).into_response();
     attach_session_headers(&mut resp, &resolved);
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -2320,7 +3797,11 @@ pub async fn timeline_session_mobile_tail_handler(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let page_anchor = if query.cursor.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+    let page_anchor = if query
+        .cursor
+        .as_deref()
+        .is_some_and(|c| !c.trim().is_empty())
+    {
         "start"
     } else {
         "tail"
@@ -2383,10 +3864,19 @@ pub async fn timeline_session_mobile_tail_handler(
         &sleeps,
         machine_name,
     );
+    let runtime_meta = resolved
+        .legacy_facts
+        .get("runtime_meta")
+        .unwrap_or(&Value::Null);
     let last_turn = project_last_turn(&provider_facts, &turn_ends);
     let recap = project_recap(&provider_facts);
     let goal = project_goal(&provider_facts);
-    let usage_latest = project_usage_latest(&provider_facts, provider);
+    let hud = project_session_hud_json(
+        &provider_facts,
+        runtime_meta,
+        provider,
+        &resolved.session_state.delegation,
+    );
 
     let session_json = build_session_response_json(
         &resolved,
@@ -2395,8 +3885,9 @@ pub async fn timeline_session_mobile_tail_handler(
         last_turn,
         recap,
         goal,
-        usage_latest,
+        &hud,
         input_receipts,
+        None,
     );
 
     let full_proj = build_projection_value(
@@ -2427,8 +3918,7 @@ pub async fn timeline_session_mobile_tail_handler(
         .last()
         .map(served_event_id)
         .filter(|s| !s.is_empty());
-    let workspace_revision =
-        build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
+    let workspace_revision = build_workspace_revision(&resolved, latest_event_id.as_deref(), 1);
 
     let mut resp = (
         StatusCode::OK,
@@ -2442,10 +3932,8 @@ pub async fn timeline_session_mobile_tail_handler(
     )
         .into_response();
     attach_session_headers(&mut resp, &resolved);
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     resp
 }
 
@@ -2497,7 +3985,11 @@ pub async fn agents_session_tail_handler(
     let mut events = Vec::with_capacity(filtered.len() - start);
     for mut ev in filtered.into_iter().skip(start) {
         if let Some(obj) = ev.as_object_mut() {
-            if let Some(text) = obj.get("content_text").and_then(Value::as_str).map(String::from) {
+            if let Some(text) = obj
+                .get("content_text")
+                .and_then(Value::as_str)
+                .map(String::from)
+            {
                 let full_chars = text.chars().count();
                 if full_chars > max_content_chars {
                     let truncated: String = text.chars().take(max_content_chars).collect();
@@ -2506,7 +3998,11 @@ pub async fn agents_session_tail_handler(
                     obj.insert("_content_full_chars".to_string(), json!(full_chars));
                 }
             }
-            if let Some(text) = obj.get("tool_output_text").and_then(Value::as_str).map(String::from) {
+            if let Some(text) = obj
+                .get("tool_output_text")
+                .and_then(Value::as_str)
+                .map(String::from)
+            {
                 let full_chars = text.chars().count();
                 if full_chars > max_content_chars {
                     let truncated: String = text.chars().take(max_content_chars).collect();
@@ -2538,11 +4034,7 @@ pub async fn agents_session_tail_handler(
 // 7. Thread & Subagents Routes
 // ---------------------------------------------------------------------------
 
-async fn session_thread_impl(
-    state: AppState,
-    owner_id: i64,
-    session_id: String,
-) -> Response {
+async fn session_thread_impl(state: AppState, owner_id: i64, session_id: String) -> Response {
     let resolved = match resolve_live_session(&state, &session_id, owner_id, true).await {
         Ok(r) => r,
         Err(resp) => return resp,
@@ -2553,7 +4045,17 @@ async fn session_thread_impl(
         .legacy_facts
         .pointer("/catalog/provider")
         .and_then(Value::as_str);
+    let runtime_meta = resolved
+        .legacy_facts
+        .get("runtime_meta")
+        .unwrap_or(&Value::Null);
     let turn_ends = project_turn_ends_by_event(&provider_facts, &[], true);
+    let hud = project_session_hud_json(
+        &provider_facts,
+        runtime_meta,
+        provider,
+        &resolved.session_state.delegation,
+    );
     let session_json = build_session_response_json(
         &resolved,
         storage.as_ref(),
@@ -2561,8 +4063,9 @@ async fn session_thread_impl(
         project_last_turn(&provider_facts, &turn_ends),
         project_recap(&provider_facts),
         project_goal(&provider_facts),
-        project_usage_latest(&provider_facts, provider),
+        &hud,
         input_receipts,
+        None,
     );
     let root_id = session_json
         .get("thread_root_session_id")
@@ -2785,7 +4288,12 @@ async fn read_all_raw_jsonl_for_session(
         Ok(buf)
     })
     .await
-    .map_err(|e| json_err(StatusCode::SERVICE_UNAVAILABLE, format!("raw worker panicked: {e}")))?
+    .map_err(|e| {
+        json_err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("raw worker panicked: {e}"),
+        )
+    })?
     .map_err(|e| {
         json_err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -2848,7 +4356,13 @@ async fn session_export_impl(
         if format == "json" {
             let payload = format_transcript_json_export(catalog, &loaded.page.events);
             let mut resp = (StatusCode::OK, Json(payload)).into_response();
-            attach_export_headers(&mut resp, &resolved.effective_session_id, catalog, &branch_mode, "json");
+            attach_export_headers(
+                &mut resp,
+                &resolved.effective_session_id,
+                catalog,
+                &branch_mode,
+                "json",
+            );
             return resp;
         }
         let md = format_transcript_markdown(catalog, &loaded.page.events);
@@ -2857,7 +4371,13 @@ async fn session_export_impl(
             .header(header::CONTENT_TYPE, "text/markdown; charset=utf-8")
             .body(Body::from(md))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        attach_export_headers(&mut resp, &resolved.effective_session_id, catalog, &branch_mode, "md");
+        attach_export_headers(
+            &mut resp,
+            &resolved.effective_session_id,
+            catalog,
+            &branch_mode,
+            "md",
+        );
         return resp;
     }
 
@@ -2871,7 +4391,13 @@ async fn session_export_impl(
         .header(header::CONTENT_TYPE, "application/x-ndjson")
         .body(Body::from(jsonl_bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-    attach_export_headers(&mut resp, &resolved.effective_session_id, catalog, &branch_mode, "jsonl");
+    attach_export_headers(
+        &mut resp,
+        &resolved.effective_session_id,
+        catalog,
+        &branch_mode,
+        "jsonl",
+    );
     resp
 }
 
@@ -3249,29 +4775,30 @@ pub async fn agents_session_object_fetch_handler(
     let expected_session_id = parsed_id;
     let objects_root = resolve_objects_root(&state);
 
-    let verified_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ObjectReadError> {
-        let compressed = read_verified_compressed(
-            &objects_root,
-            &object_path,
-            &object_hash,
-            crate::transcript_render::MAX_RAW_COMPRESSED_BYTES,
-        )?;
-        // Verify envelope header session_id and tenant_id match the authorized session.
-        let decoded = read_raw_object(
-            &objects_root,
-            &object_path,
-            &object_hash,
-            expected_tenant_id.as_deref(),
-        )?;
-        if decoded.spec.session_id != expected_session_id {
-            return Err(ObjectReadError::CorruptPayload(
-                "raw object session_id does not match requested session".to_string(),
-            ));
-        }
-        Ok(compressed)
-    })
-    .await
-    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
+    let verified_bytes =
+        tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ObjectReadError> {
+            let compressed = read_verified_compressed(
+                &objects_root,
+                &object_path,
+                &object_hash,
+                crate::transcript_render::MAX_RAW_COMPRESSED_BYTES,
+            )?;
+            // Verify envelope header session_id and tenant_id match the authorized session.
+            let decoded = read_raw_object(
+                &objects_root,
+                &object_path,
+                &object_hash,
+                expected_tenant_id.as_deref(),
+            )?;
+            if decoded.spec.session_id != expected_session_id {
+                return Err(ObjectReadError::CorruptPayload(
+                    "raw object session_id does not match requested session".to_string(),
+                ));
+            }
+            Ok(compressed)
+        })
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE);
 
     match verified_bytes {
         Ok(Ok(data)) => Response::builder()
@@ -3418,7 +4945,11 @@ pub async fn agents_sessions_wall_handler(
     };
     let days = query.days.unwrap_or(7).clamp(1, 90);
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let fetch_limit = if query.repo.is_some() { 200 } else { limit.min(200) };
+    let fetch_limit = if query.repo.is_some() {
+        200
+    } else {
+        limit.min(200)
+    };
 
     let snapshot = match state
         .catalog
@@ -3474,10 +5005,10 @@ pub async fn agents_sessions_wall_handler(
             continue;
         };
         if let Some(ref rf) = repo_lower {
-            let repo_match = str_field(catalog, "git_repo")
-                .is_some_and(|r| r.to_ascii_lowercase().contains(rf));
-            let cwd_match = str_field(catalog, "cwd")
-                .is_some_and(|c| c.to_ascii_lowercase().contains(rf));
+            let repo_match =
+                str_field(catalog, "git_repo").is_some_and(|r| r.to_ascii_lowercase().contains(rf));
+            let cwd_match =
+                str_field(catalog, "cwd").is_some_and(|c| c.to_ascii_lowercase().contains(rf));
             if !repo_match && !cwd_match {
                 continue;
             }
@@ -3567,7 +5098,10 @@ pub fn sanitize_startup_text(value: Option<&str>, max_chars: usize) -> String {
     if collapsed.chars().count() <= max_chars {
         collapsed
     } else {
-        let cut: String = collapsed.chars().take(max_chars.saturating_sub(3)).collect();
+        let cut: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(3))
+            .collect();
         format!("{}...", cut.trim_end())
     }
 }
@@ -4064,43 +5598,121 @@ impl DerivedMachineHealth {
         let mut out = Map::new();
         out.insert("device_id".to_string(), json!(self.device_id));
         out.insert("version".to_string(), json!(self.version));
-        out.insert("last_heartbeat_at".to_string(), json!(format_utc(self.last_heartbeat_at)));
-        out.insert("heartbeat_age_seconds".to_string(), json!(self.heartbeat_age_seconds));
-        out.insert("stale_after_seconds".to_string(), json!(self.stale_after_seconds));
+        out.insert(
+            "last_heartbeat_at".to_string(),
+            json!(format_utc(self.last_heartbeat_at)),
+        );
+        out.insert(
+            "heartbeat_age_seconds".to_string(),
+            json!(self.heartbeat_age_seconds),
+        );
+        out.insert(
+            "stale_after_seconds".to_string(),
+            json!(self.stale_after_seconds),
+        );
         out.insert("is_stale".to_string(), json!(self.is_stale));
         out.insert("status".to_string(), json!(self.status));
         out.insert("status_reason".to_string(), json!(self.status_reason));
         out.insert("status_summary".to_string(), json!(self.status_summary));
         out.insert("reasons".to_string(), json!(self.reasons));
-        out.insert("suggested_action_ids".to_string(), json!(self.suggested_action_ids));
+        out.insert(
+            "suggested_action_ids".to_string(),
+            json!(self.suggested_action_ids),
+        );
         out.insert("last_ship_at".to_string(), json!(self.last_ship_at));
-        out.insert("last_ship_attempt_at".to_string(), json!(self.last_ship_attempt_at));
+        out.insert(
+            "last_ship_attempt_at".to_string(),
+            json!(self.last_ship_attempt_at),
+        );
         out.insert("last_ship_result".to_string(), json!(self.last_ship_result));
-        out.insert("last_ship_latency_ms".to_string(), json!(self.last_ship_latency_ms));
-        out.insert("last_ship_http_status".to_string(), json!(self.last_ship_http_status));
-        out.insert("last_ship_error_kind".to_string(), json!(self.last_ship_error_kind));
-        out.insert("last_ship_error_message".to_string(), json!(self.last_ship_error_message));
+        out.insert(
+            "last_ship_latency_ms".to_string(),
+            json!(self.last_ship_latency_ms),
+        );
+        out.insert(
+            "last_ship_http_status".to_string(),
+            json!(self.last_ship_http_status),
+        );
+        out.insert(
+            "last_ship_error_kind".to_string(),
+            json!(self.last_ship_error_kind),
+        );
+        out.insert(
+            "last_ship_error_message".to_string(),
+            json!(self.last_ship_error_message),
+        );
         out.insert("ship_attempts_1h".to_string(), json!(self.ship_attempts_1h));
-        out.insert("ship_successes_1h".to_string(), json!(self.ship_successes_1h));
-        out.insert("ship_success_rate_1h".to_string(), json!(self.ship_success_rate_1h));
-        out.insert("ship_rate_limited_1h".to_string(), json!(self.ship_rate_limited_1h));
-        out.insert("ship_server_errors_1h".to_string(), json!(self.ship_server_errors_1h));
-        out.insert("ship_payload_rejections_1h".to_string(), json!(self.ship_payload_rejections_1h));
-        out.insert("ship_payload_too_large_1h".to_string(), json!(self.ship_payload_too_large_1h));
-        out.insert("ship_retryable_client_errors_1h".to_string(), json!(self.ship_retryable_client_errors_1h));
-        out.insert("ship_connect_errors_1h".to_string(), json!(self.ship_connect_errors_1h));
-        out.insert("ship_latency_p50_ms_1h".to_string(), json!(self.ship_latency_p50_ms_1h));
-        out.insert("ship_latency_p95_ms_1h".to_string(), json!(self.ship_latency_p95_ms_1h));
-        out.insert("ship_attempts_10m".to_string(), json!(self.ship_attempts_10m));
-        out.insert("ship_successes_10m".to_string(), json!(self.ship_successes_10m));
-        out.insert("ship_rate_limited_10m".to_string(), json!(self.ship_rate_limited_10m));
-        out.insert("ship_server_errors_10m".to_string(), json!(self.ship_server_errors_10m));
-        out.insert("ship_retryable_client_errors_10m".to_string(), json!(self.ship_retryable_client_errors_10m));
-        out.insert("ship_connect_errors_10m".to_string(), json!(self.ship_connect_errors_10m));
+        out.insert(
+            "ship_successes_1h".to_string(),
+            json!(self.ship_successes_1h),
+        );
+        out.insert(
+            "ship_success_rate_1h".to_string(),
+            json!(self.ship_success_rate_1h),
+        );
+        out.insert(
+            "ship_rate_limited_1h".to_string(),
+            json!(self.ship_rate_limited_1h),
+        );
+        out.insert(
+            "ship_server_errors_1h".to_string(),
+            json!(self.ship_server_errors_1h),
+        );
+        out.insert(
+            "ship_payload_rejections_1h".to_string(),
+            json!(self.ship_payload_rejections_1h),
+        );
+        out.insert(
+            "ship_payload_too_large_1h".to_string(),
+            json!(self.ship_payload_too_large_1h),
+        );
+        out.insert(
+            "ship_retryable_client_errors_1h".to_string(),
+            json!(self.ship_retryable_client_errors_1h),
+        );
+        out.insert(
+            "ship_connect_errors_1h".to_string(),
+            json!(self.ship_connect_errors_1h),
+        );
+        out.insert(
+            "ship_latency_p50_ms_1h".to_string(),
+            json!(self.ship_latency_p50_ms_1h),
+        );
+        out.insert(
+            "ship_latency_p95_ms_1h".to_string(),
+            json!(self.ship_latency_p95_ms_1h),
+        );
+        out.insert(
+            "ship_attempts_10m".to_string(),
+            json!(self.ship_attempts_10m),
+        );
+        out.insert(
+            "ship_successes_10m".to_string(),
+            json!(self.ship_successes_10m),
+        );
+        out.insert(
+            "ship_rate_limited_10m".to_string(),
+            json!(self.ship_rate_limited_10m),
+        );
+        out.insert(
+            "ship_server_errors_10m".to_string(),
+            json!(self.ship_server_errors_10m),
+        );
+        out.insert(
+            "ship_retryable_client_errors_10m".to_string(),
+            json!(self.ship_retryable_client_errors_10m),
+        );
+        out.insert(
+            "ship_connect_errors_10m".to_string(),
+            json!(self.ship_connect_errors_10m),
+        );
         out.insert("spool_pending".to_string(), json!(self.spool_pending));
         out.insert("spool_dead".to_string(), json!(self.spool_dead));
         out.insert("archive_repair".to_string(), self.archive_repair.clone());
-        out.insert("runtime_event_outbox".to_string(), self.runtime_event_outbox.clone());
+        out.insert(
+            "runtime_event_outbox".to_string(),
+            self.runtime_event_outbox.clone(),
+        );
         out.insert("history_import".to_string(), self.history_import.clone());
         out.insert("resource_usage".to_string(), self.resource_usage.clone());
         out.insert("parse_errors_1h".to_string(), json!(self.parse_errors_1h));
@@ -4110,40 +5722,127 @@ impl DerivedMachineHealth {
     }
 }
 
-fn build_directory_entry_from_enrollment(enr: &Value) -> Value {
-    let device_id = str_field(enr, "device_id").unwrap_or("unknown");
-    let machine_name = str_field(enr, "machine_name")
-        .or_else(|| str_field(enr, "device_name"))
-        .unwrap_or(device_id);
-    let last_seen_at = normalize_iso_dt(enr.get("last_used_at").or_else(|| enr.get("last_seen_at")));
+fn derive_operations_by_provider(supports: &[String]) -> BTreeMap<String, Vec<String>> {
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for cap in supports {
+        if let Some((provider, op)) = cap.split_once('.') {
+            let p = provider.trim().to_ascii_lowercase();
+            let o = op.trim().to_string();
+            if !p.is_empty() && !o.is_empty() {
+                let entry = map.entry(p).or_default();
+                if !entry.contains(&o) {
+                    entry.push(o);
+                }
+            }
+        }
+    }
+    for ops in map.values_mut() {
+        ops.sort();
+    }
+    map
+}
 
-    // Note: when ControlRegistry::list_for_owner is exposed by the coordinator,
-    // overlay live WS connection status, supports, engine_build, connected_since,
-    // and provider_readiness here.
-    json!({
-        "device_id": device_id,
-        "machine_name": machine_name,
-        "online": false,
-        "control_channel_status": "disconnected",
-        "supports": [],
-        "control_operations_by_provider": {},
-        "last_seen_at": last_seen_at,
-        "engine_build": Value::Null,
-        "connected_since": Value::Null,
-        "provider_readiness": {},
-        "launch": {
-            "blocked_by": "control_down",
-            "providers": [],
-            "default_provider": Value::Null,
-            "unavailable_providers": [],
-        },
-        "status": {
-            "tone": "off",
-            "label": "Offline",
-            "hint": Value::Null,
-            "quiet": false,
-        },
-    })
+fn build_machine_directory_entry(
+    device_id: &str,
+    enrollment: Option<&Value>,
+    connected: Option<&ConnectedMachine>,
+) -> Value {
+    let machine_name = connected
+        .map(|c| c.machine_name.as_str())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            enrollment
+                .and_then(|e| str_field(e, "machine_name").or_else(|| str_field(e, "device_name")))
+        })
+        .unwrap_or(device_id);
+    let last_seen_at = connected.map(|c| c.connected_at.clone()).or_else(|| {
+        enrollment
+            .and_then(|e| normalize_iso_dt(e.get("last_used_at").or_else(|| e.get("last_seen_at"))))
+    });
+
+    if let Some(conn) = connected {
+        let mut supports = conn.supports.clone();
+        supports.sort();
+        supports.dedup();
+        let ops_by_provider = derive_operations_by_provider(&supports);
+        let launch_providers: Vec<Value> = ops_by_provider
+            .iter()
+            .filter(|(_, ops)| ops.iter().any(|o| o == "turn_start"))
+            .map(|(p, _)| json!({"provider": p}))
+            .collect();
+        let default_provider = if ops_by_provider
+            .get("codex")
+            .is_some_and(|ops| ops.iter().any(|o| o == "turn_start"))
+        {
+            Some("codex".to_string())
+        } else {
+            launch_providers
+                .first()
+                .and_then(|v| v.get("provider"))
+                .and_then(Value::as_str)
+                .map(String::from)
+        };
+        let (blocked_by, status_tone, status_label) = if !launch_providers.is_empty() {
+            (Value::Null, "live", "Ready")
+        } else if supports.is_empty() {
+            (
+                json!("no_launch_support"),
+                "attention",
+                "Can't start sessions",
+            )
+        } else {
+            (json!("no_launch_support"), "live", "Online")
+        };
+        json!({
+            "device_id": device_id,
+            "machine_name": machine_name,
+            "online": true,
+            "control_channel_status": "connected",
+            "supports": supports,
+            "control_operations_by_provider": ops_by_provider,
+            "last_seen_at": last_seen_at,
+            "engine_build": conn.engine_build,
+            "connected_since": conn.connected_at,
+            "provider_readiness": {},
+            "launch": {
+                "blocked_by": blocked_by,
+                "providers": launch_providers,
+                "default_provider": default_provider,
+                "unavailable_providers": [],
+            },
+            "status": {
+                "tone": status_tone,
+                "label": status_label,
+                "hint": Value::Null,
+                "quiet": false,
+            },
+        })
+    } else {
+        json!({
+            "device_id": device_id,
+            "machine_name": machine_name,
+            "online": false,
+            "control_channel_status": "disconnected",
+            "supports": [],
+            "control_operations_by_provider": {},
+            "last_seen_at": last_seen_at,
+            "engine_build": Value::Null,
+            "connected_since": Value::Null,
+            "provider_readiness": {},
+            "launch": {
+                "blocked_by": "control_down",
+                "providers": [],
+                "default_provider": Value::Null,
+                "unavailable_providers": [],
+            },
+            "status": {
+                "tone": "off",
+                "label": "Offline",
+                "hint": Value::Null,
+                "quiet": false,
+            },
+        })
+    }
 }
 
 async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
@@ -4171,14 +5870,64 @@ async fn machines_directory_impl(state: AppState, owner_id: i64) -> Response {
         }
     };
 
-    let mut machines: Vec<Value> = enrollments
-        .iter()
-        .map(build_directory_entry_from_enrollment)
+    let connected_list = state.control_registry.list_for_owner(owner_id).await;
+    let mut connected_by_id: HashMap<String, ConnectedMachine> = HashMap::new();
+    for c in connected_list {
+        connected_by_id.insert(c.device_id.clone(), c);
+    }
+
+    let mut enrolled_by_id: HashMap<String, Value> = HashMap::new();
+    let mut all_ids: HashSet<String> = HashSet::new();
+    for enr in enrollments {
+        if let Some(did) = str_field(&enr, "device_id") {
+            all_ids.insert(did.to_string());
+            enrolled_by_id.insert(did.to_string(), enr);
+        }
+    }
+    for did in connected_by_id.keys() {
+        all_ids.insert(did.clone());
+    }
+
+    let mut machines: Vec<Value> = all_ids
+        .into_iter()
+        .map(|did| {
+            build_machine_directory_entry(&did, enrolled_by_id.get(&did), connected_by_id.get(&did))
+        })
         .collect();
     machines.sort_by(|a, b| {
-        let an = str_field(a, "machine_name").unwrap_or("").to_ascii_lowercase();
-        let bn = str_field(b, "machine_name").unwrap_or("").to_ascii_lowercase();
-        an.cmp(&bn)
+        let rank = |entry: &Value| -> u8 {
+            let has_launch = entry
+                .pointer("/launch/providers")
+                .and_then(Value::as_array)
+                .is_some_and(|p| !p.is_empty());
+            let online = entry
+                .get("online")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if has_launch {
+                0
+            } else if online {
+                1
+            } else {
+                2
+            }
+        };
+        rank(a)
+            .cmp(&rank(b))
+            .then_with(|| {
+                let an = str_field(a, "machine_name")
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let bn = str_field(b, "machine_name")
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                an.cmp(&bn)
+            })
+            .then_with(|| {
+                let ad = str_field(a, "device_id").unwrap_or("");
+                let bd = str_field(b, "device_id").unwrap_or("");
+                ad.cmp(bd)
+            })
     });
     (StatusCode::OK, Json(json!({ "machines": machines }))).into_response()
 }
@@ -4281,7 +6030,11 @@ pub async fn agents_machines_health_handler(
     });
 
     let total = derived.len();
-    let machines: Vec<Value> = derived.into_iter().take(limit).map(|h| h.to_json()).collect();
+    let machines: Vec<Value> = derived
+        .into_iter()
+        .take(limit)
+        .map(|h| h.to_json())
+        .collect();
     (
         StatusCode::OK,
         Json(json!({
@@ -4402,16 +6155,30 @@ async fn machines_summary_impl(
     let last_day: NaiveDate = local_now.date_naive();
     let first_day: NaiveDate = last_day - ChronoDuration::days(days - 1);
     let calendar: Vec<String> = (0..days)
-        .map(|off| (first_day + ChronoDuration::days(off)).format("%Y-%m-%d").to_string())
+        .map(|off| {
+            (first_day + ChronoDuration::days(off))
+                .format("%Y-%m-%d")
+                .to_string()
+        })
+        .collect();
+
+    let connected_list = state.control_registry.list_for_owner(owner_id).await;
+    let connected_by_id: HashMap<String, ConnectedMachine> = connected_list
+        .into_iter()
+        .map(|c| (c.device_id.clone(), c))
         .collect();
 
     let mut summaries = Vec::with_capacity(enrollments.len());
     for enr in &enrollments {
-        let dir = build_directory_entry_from_enrollment(enr);
+        let enr_did = str_field(enr, "device_id").unwrap_or("unknown");
+        let dir = build_machine_directory_entry(enr_did, Some(enr), connected_by_id.get(enr_did));
         let did = str_field(&dir, "device_id").unwrap_or("unknown");
         let raw_act = activity_by_device.get(did);
         let mut by_day: HashMap<String, Map<String, Value>> = HashMap::new();
-        if let Some(daily_arr) = raw_act.and_then(|a| a.get("daily")).and_then(Value::as_array) {
+        if let Some(daily_arr) = raw_act
+            .and_then(|a| a.get("daily"))
+            .and_then(Value::as_array)
+        {
             for entry in daily_arr {
                 if let Some(d) = str_field(entry, "date") {
                     let bp = entry
@@ -4679,7 +6446,10 @@ impl ImportRateTracker {
                 samples.clear();
             }
         }
-        if samples.last().is_none_or(|&(prev_t, _)| reported_at > prev_t) {
+        if samples
+            .last()
+            .is_none_or(|&(prev_t, _)| reported_at > prev_t)
+        {
             samples.push((reported_at, shipped_bytes));
             if samples.len() > IMPORT_RATE_MAX_SAMPLES {
                 let drain = samples.len() - IMPORT_RATE_MAX_SAMPLES;
@@ -4847,7 +6617,12 @@ async fn machines_import_status_impl(state: AppState, owner_id: i64) -> Response
         }
         if matches!(
             import_state,
-            "discovering" | "running" | "waiting_for_machine" | "paused" | "backpressured" | "blocked"
+            "discovering"
+                | "running"
+                | "waiting_for_machine"
+                | "paused"
+                | "backpressured"
+                | "blocked"
         ) {
             any_active = true;
         }
@@ -4874,7 +6649,10 @@ async fn machines_import_status_impl(state: AppState, owner_id: i64) -> Response
             None
         } else {
             progress
-                .and_then(|p| str_field(p, "latest_block_message").or_else(|| str_field(p, "latest_block_kind")))
+                .and_then(|p| {
+                    str_field(p, "latest_block_message")
+                        .or_else(|| str_field(p, "latest_block_kind"))
+                })
                 .map(String::from)
         };
 
@@ -4898,7 +6676,10 @@ async fn machines_import_status_impl(state: AppState, owner_id: i64) -> Response
 
     let indexing = state
         .search
-        .call("search.coverage.v2", json!({"owner_id": owner_id.to_string()}))
+        .call(
+            "search.coverage.v2",
+            json!({"owner_id": owner_id.to_string()}),
+        )
         .await
         .ok()
         .map(|cov| {
@@ -4950,6 +6731,444 @@ pub async fn agents_machines_import_status_handler(
     machines_import_status_impl(state, principal.owner_id).await
 }
 
+const CANONICAL_EFFORT_ORDER: &[&str] = &[
+    "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "auto",
+];
+
+fn effort_rank(level: &str) -> usize {
+    CANONICAL_EFFORT_ORDER
+        .iter()
+        .position(|&c| c == level)
+        .unwrap_or(CANONICAL_EFFORT_ORDER.len())
+}
+
+fn is_known_effort(level: &str) -> bool {
+    CANONICAL_EFFORT_ORDER.contains(&level)
+}
+
+fn is_multi_upstream_harness(harness: &str) -> bool {
+    matches!(
+        harness.trim().to_ascii_lowercase().as_str(),
+        "omp" | "pi" | "opencode"
+    )
+}
+
+fn is_variant_effort_harness(harness: &str) -> bool {
+    matches!(
+        harness.trim().to_ascii_lowercase().as_str(),
+        "antigravity" | "cursor"
+    )
+}
+
+fn harness_effort_levels(harness: &str) -> &'static [&'static str] {
+    match harness.trim().to_ascii_lowercase().as_str() {
+        "claude" => &["low", "medium", "high", "xhigh", "max"],
+        "codex" => &[
+            "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ],
+        "omp" => &[
+            "off", "minimal", "low", "medium", "high", "xhigh", "max", "auto",
+        ],
+        "pi" => &["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+        "opencode" => &[
+            "off", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+        ],
+        _ => &[],
+    }
+}
+
+fn default_efforts_for_harness(harness: &str) -> Vec<String> {
+    if harness.trim().eq_ignore_ascii_case("opencode") {
+        return Vec::new();
+    }
+    harness_effort_levels(harness)
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+fn sort_efforts(levels: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in levels {
+        let lvl = raw.trim().to_ascii_lowercase();
+        if !lvl.is_empty() && seen.insert(lvl.clone()) {
+            out.push(lvl);
+        }
+    }
+    out.sort_by(|a, b| effort_rank(a).cmp(&effort_rank(b)).then_with(|| a.cmp(b)));
+    out
+}
+
+fn filter_efforts_for_harness(
+    harness: &str,
+    levels: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let cleaned = sort_efforts(levels);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    if is_variant_effort_harness(harness) {
+        return cleaned
+            .into_iter()
+            .filter(|l| matches!(l.as_str(), "low" | "medium" | "high" | "xhigh"))
+            .collect();
+    }
+    let allowed = harness_effort_levels(harness);
+    if allowed.is_empty() {
+        return Vec::new();
+    }
+    cleaned
+        .into_iter()
+        .filter(|l| allowed.contains(&l.as_str()))
+        .collect()
+}
+
+fn normalize_route_name(raw: Option<&str>) -> Option<String> {
+    let t = raw?.trim().to_ascii_lowercase();
+    if t.is_empty() {
+        return None;
+    }
+    let mapped = match t.as_str() {
+        "amazon-bedrock" | "aws-bedrock" | "bedrock" => "bedrock",
+        "google-vertex" | "vertex-ai" | "vertex" => "vertex",
+        "google-gemini" | "google-ai-studio" | "google" | "gemini" => "google",
+        "github-copilot" => "copilot",
+        other => other,
+    };
+    Some(mapped.to_string())
+}
+
+fn is_known_route_prefix(prefix: &str) -> bool {
+    matches!(
+        prefix,
+        "amazon-bedrock"
+            | "aws-bedrock"
+            | "bedrock"
+            | "google-vertex"
+            | "vertex-ai"
+            | "vertex"
+            | "google-gemini"
+            | "google-ai-studio"
+            | "google"
+            | "gemini"
+            | "openrouter"
+            | "opencode-go"
+            | "cursor"
+            | "anthropic"
+            | "openai"
+            | "groq"
+            | "xai"
+            | "ollama"
+            | "github-copilot"
+            | "go"
+            | "zai"
+            | "z-ai"
+            | "mistral"
+            | "together"
+            | "fireworks"
+            | "azure"
+            | "azure-openai"
+            | "deepseek"
+            | "cohere"
+            | "perplexity"
+    )
+}
+
+fn visible_route_for_harness(harness: &str, route: Option<&str>) -> Option<String> {
+    let canonical = normalize_route_name(route)?;
+    let h = harness.trim().to_ascii_lowercase();
+    if is_multi_upstream_harness(&h) {
+        return Some(canonical);
+    }
+    match h.as_str() {
+        "claude" => matches!(canonical.as_str(), "bedrock" | "vertex").then_some(canonical),
+        "codex" => (canonical != "openai").then_some(canonical),
+        _ => None,
+    }
+}
+
+fn strip_colon_effort(raw: &str) -> (&str, Option<String>) {
+    if let Some((prefix, suffix)) = raw.rsplit_once(':') {
+        let cand = suffix.trim().to_ascii_lowercase();
+        let pref = prefix.trim();
+        if !pref.is_empty() && is_known_effort(&cand) {
+            return (pref, Some(cand));
+        }
+    }
+    (raw, None)
+}
+
+fn strip_paren_effort(raw: &str) -> (&str, Option<String>) {
+    let trimmed = raw.trim_end();
+    if let Some(without_close) = trimmed.strip_suffix(')') {
+        if let Some(open_idx) = without_close.rfind('(') {
+            let cand = without_close[open_idx + 1..].trim().to_ascii_lowercase();
+            let base = without_close[..open_idx].trim();
+            if !base.is_empty() && is_known_effort(&cand) {
+                return (base, Some(cand));
+            }
+        }
+    }
+    (raw, None)
+}
+
+fn split_variant_effort(raw: &str, harness: &str) -> (String, Option<String>) {
+    let text = raw.trim();
+    if !is_variant_effort_harness(harness) {
+        return (text.to_string(), None);
+    }
+    if let Some((base, suffix)) = text.rsplit_once('-') {
+        let eff = suffix.trim().to_ascii_lowercase();
+        let base_trim = base.trim();
+        if !base_trim.is_empty() && matches!(eff.as_str(), "low" | "medium" | "high" | "xhigh") {
+            return (base_trim.to_string(), Some(eff));
+        }
+    }
+    (text.to_string(), None)
+}
+
+struct ParsedModelRef {
+    base_model: String,
+    display_name: String,
+    display_route: Option<String>,
+    effort: Option<String>,
+}
+
+fn parse_model_ref(
+    harness: &str,
+    raw_model: Option<&str>,
+    raw_upstream: Option<&str>,
+    raw_effort: Option<&str>,
+) -> ParsedModelRef {
+    let h = harness.trim().to_ascii_lowercase();
+    let raw = raw_model.unwrap_or("").trim();
+    let (s1, colon_effort) = strip_colon_effort(raw);
+    let (stripped, paren_effort) = if h == "antigravity" || h.is_empty() {
+        strip_paren_effort(s1)
+    } else {
+        (s1, None)
+    };
+
+    let explicit_route = normalize_route_name(raw_upstream);
+    let mut extracted_route: Option<String> = None;
+    let mut model_without_route = stripped;
+    if let Some((first, rest)) = stripped.split_once('/') {
+        let first_clean = first.trim().trim_start_matches('~').to_ascii_lowercase();
+        let rest_trim = rest.trim();
+        if !rest_trim.is_empty() {
+            if let Some(ref exp) = explicit_route {
+                if normalize_route_name(Some(&first_clean)).as_deref() == Some(exp.as_str()) {
+                    extracted_route = Some(first_clean);
+                    model_without_route = rest_trim;
+                }
+            } else if is_multi_upstream_harness(&h) || is_known_route_prefix(&first_clean) {
+                extracted_route = Some(first_clean);
+                model_without_route = rest_trim;
+            }
+        }
+    }
+
+    let upstream = explicit_route.or_else(|| normalize_route_name(extracted_route.as_deref()));
+    let display_route = visible_route_for_harness(&h, upstream.as_deref());
+
+    let explicit_effort = raw_effort
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let (variant_base, variant_effort) = if is_variant_effort_harness(&h)
+        && explicit_effort.is_none()
+        && colon_effort.is_none()
+        && paren_effort.is_none()
+    {
+        split_variant_effort(model_without_route, &h)
+    } else {
+        (model_without_route.to_string(), None)
+    };
+    let effort = explicit_effort
+        .or(colon_effort)
+        .or(paren_effort)
+        .or(variant_effort.clone());
+
+    let visible_model = if display_route.is_some() {
+        model_without_route
+    } else {
+        stripped
+    };
+    let base_for_name = if variant_effort.is_some() {
+        variant_base.as_str()
+    } else {
+        visible_model
+    };
+    let (dn1, _) = strip_colon_effort(base_for_name);
+    let (dn2, _) = strip_paren_effort(dn1);
+    let display_name = if !dn2.trim().is_empty() {
+        dn2.trim().to_string()
+    } else {
+        raw.to_string()
+    };
+
+    ParsedModelRef {
+        base_model: base_for_name.to_string(),
+        display_name,
+        display_route,
+        effort,
+    }
+}
+
+fn group_variant_model_rows(
+    harness: &str,
+    rows: Vec<Value>,
+    preferred_default_effort: Option<&str>,
+) -> Vec<Value> {
+    if !is_variant_effort_harness(harness) || rows.is_empty() {
+        return rows;
+    }
+    let preferred = preferred_default_effort
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut buckets: HashMap<String, Vec<(usize, String, &Value)>> = HashMap::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let model = row.get("model").and_then(Value::as_str).unwrap_or("");
+        let (base, eff_opt) = split_variant_effort(model, harness);
+        if let Some(eff) = eff_opt {
+            if !base.is_empty() {
+                buckets
+                    .entry(base.to_ascii_lowercase())
+                    .or_default()
+                    .push((idx, eff, row));
+            }
+        }
+    }
+
+    let mut merged_indices: HashSet<usize> = HashSet::new();
+    let mut first_index_to_merged: HashMap<usize, Value> = HashMap::new();
+
+    for entries in buckets.values() {
+        let first_idx = entries[0].0;
+        let first_model = entries[0]
+            .2
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (base_slug, _) = split_variant_effort(first_model, harness);
+        let mut variants: HashMap<String, String> = HashMap::new();
+        let mut latest_used: Option<String> = None;
+        let mut latest_used_effort: Option<String> = None;
+        let mut source = "history".to_string();
+        let mut dev_id = entries[0]
+            .2
+            .get("device_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+
+        for (idx, eff, row) in entries {
+            merged_indices.insert(*idx);
+            let wire = row.get("model").and_then(Value::as_str).unwrap_or("");
+            variants
+                .entry(eff.clone())
+                .or_insert_with(|| wire.to_string());
+            if row.get("source").and_then(Value::as_str) == Some("machine") {
+                source = "machine".to_string();
+                if let Some(d) = row.get("device_id").and_then(Value::as_str) {
+                    dev_id = d.to_string();
+                }
+            }
+            if let Some(ts) = row.get("last_used_at").and_then(Value::as_str) {
+                if latest_used.as_deref().is_none_or(|cur| ts > cur) {
+                    latest_used = Some(ts.to_string());
+                    latest_used_effort = Some(eff.clone());
+                }
+            }
+        }
+
+        let ordered_efforts = sort_efforts(variants.keys().cloned());
+        let default_effort = if preferred
+            .as_ref()
+            .is_some_and(|p| ordered_efforts.contains(p))
+        {
+            preferred.clone().unwrap()
+        } else if latest_used_effort
+            .as_ref()
+            .is_some_and(|p| ordered_efforts.contains(p))
+        {
+            latest_used_effort.unwrap()
+        } else if ordered_efforts.iter().any(|e| e == "high") {
+            "high".to_string()
+        } else if ordered_efforts.iter().any(|e| e == "medium") {
+            "medium".to_string()
+        } else {
+            ordered_efforts[0].clone()
+        };
+        let canonical_wire = variants
+            .get(&default_effort)
+            .cloned()
+            .unwrap_or_else(|| first_model.to_string());
+        let mut ev_map = Map::new();
+        for lvl in &ordered_efforts {
+            if let Some(w) = variants.get(lvl) {
+                ev_map.insert(lvl.clone(), Value::String(w.clone()));
+            }
+        }
+        first_index_to_merged.insert(
+            first_idx,
+            json!({
+                "model": canonical_wire,
+                "label": base_slug,
+                "source": source,
+                "device_id": dev_id,
+                "last_used_at": latest_used,
+                "upstream_provider": Value::Null,
+                "efforts": ordered_efforts,
+                "default_effort": default_effort,
+                "effort_variants": Value::Object(ev_map),
+            }),
+        );
+    }
+
+    let mut out = Vec::with_capacity(rows.len());
+    for (idx, row) in rows.into_iter().enumerate() {
+        if let Some(merged) = first_index_to_merged.remove(&idx) {
+            out.push(merged);
+        } else if !merged_indices.contains(&idx) {
+            out.push(row);
+        }
+    }
+    out
+}
+
+fn provider_supported_on_machine(
+    own_info: Option<&crate::control_channel::ConnectedMachine>,
+    provider: &str,
+) -> bool {
+    let Some(info) = own_info else {
+        return false;
+    };
+    if info
+        .provider_models
+        .as_object()
+        .is_some_and(|m| m.contains_key(provider))
+    {
+        return true;
+    }
+    let readiness = info
+        .provider_readiness
+        .get(provider)
+        .and_then(|v| v.get("state"))
+        .and_then(Value::as_str);
+    if matches!(readiness, Some("not_authenticated" | "cli_missing")) {
+        return false;
+    }
+    if !info.supports.is_empty() {
+        let prefix = format!("{provider}.");
+        if !info.supports.iter().any(|cap| cap.starts_with(&prefix)) {
+            return false;
+        }
+    }
+    true
+}
+
 pub async fn timeline_machine_models_handler(
     State(state): State<AppState>,
     Path(device_id): Path<String>,
@@ -4969,7 +7188,8 @@ pub async fn timeline_machine_models_handler(
         );
     }
 
-    let payload = match state
+    // History only ranks and extends live machine models; catalog failure must not hide them.
+    let history_providers: Map<String, Value> = state
         .catalog
         .call(
             "machine.models.list.v2",
@@ -4980,64 +7200,327 @@ pub async fn timeline_machine_models_handler(
             }),
         )
         .await
-    {
-        Ok(v) => v,
-        Err(err) => {
-            return json_err(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("catalogd machine models read failed: {err}"),
-            );
+        .ok()
+        .and_then(|v| v.get("providers").and_then(Value::as_object).cloned())
+        .unwrap_or_default();
+
+    let own_info = state
+        .control_registry
+        .get_machine(owner_id, &device_id)
+        .await;
+    let mut others: Vec<crate::control_channel::ConnectedMachine> = state
+        .control_registry
+        .list_for_owner(owner_id)
+        .await
+        .into_iter()
+        .filter(|m| m.device_id != device_id)
+        .collect();
+    others.sort_by(|a, b| {
+        let ka = if a.machine_name.is_empty() {
+            &a.device_id
+        } else {
+            &a.machine_name
+        };
+        let kb = if b.machine_name.is_empty() {
+            &b.device_id
+        } else {
+            &b.machine_name
+        };
+        ka.to_ascii_lowercase().cmp(&kb.to_ascii_lowercase())
+    });
+
+    let mut provider_names: std::collections::BTreeSet<String> =
+        history_providers.keys().cloned().collect();
+    if let Some(ref own) = own_info {
+        if let Some(pm) = own.provider_models.as_object() {
+            provider_names.extend(pm.keys().cloned());
         }
-    };
+    }
+    for info in &others {
+        if let Some(pm) = info.provider_models.as_object() {
+            for prov in pm.keys() {
+                if provider_supported_on_machine(own_info.as_ref(), prov) {
+                    provider_names.insert(prov.clone());
+                }
+            }
+        }
+    }
 
     let mut providers_out = Vec::new();
-    if let Some(prov_map) = payload.get("providers").and_then(Value::as_object) {
-        let mut sorted: BTreeMap<String, &Value> = BTreeMap::new();
-        for (k, v) in prov_map {
-            sorted.insert(k.clone(), v);
-        }
-        for (provider, rows) in sorted {
-            let multi_provider = matches!(
-                provider.to_ascii_lowercase().as_str(),
-                "omp" | "pi" | "opencode"
-            );
-            let mut models = Vec::new();
-            let mut seen = HashSet::new();
-            for row in rows.as_array().into_iter().flatten() {
-                let Some(wire_model) = str_field(row, "model") else {
-                    continue;
-                };
-                if wire_model.starts_with('~') {
-                    continue;
-                }
-                if !seen.insert(wire_model.to_ascii_lowercase()) {
-                    continue;
-                }
-                let (upstream_provider, label) = match wire_model.split_once('/') {
-                    Some((route, rest)) => (Some(route.to_string()), rest.to_string()),
-                    None => (None, wire_model.to_string()),
-                };
-                models.push(json!({
-                    "model": wire_model,
-                    "label": label,
-                    "source": "history",
-                    "device_id": str_field(row, "device_id").unwrap_or(&device_id),
-                    "last_used_at": normalize_iso_dt(row.get("last_used_at")),
-                    "upstream_provider": upstream_provider,
-                    "efforts": [],
-                    "default_effort": Value::Null,
-                    "effort_variants": Value::Null,
-                }));
+    for provider in provider_names {
+        let history_rows: Vec<&Value> = history_providers
+            .get(&provider)
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().collect())
+            .unwrap_or_default();
+        let mut last_used_map: HashMap<String, &Value> = HashMap::new();
+        for row in &history_rows {
+            if let Some(m) = str_field(row, "model") {
+                last_used_map.insert(m.to_ascii_lowercase(), row);
             }
-            providers_out.push(json!({
-                "provider": provider,
-                "multi_provider": multi_provider,
-                "default": Value::Null,
-                "default_efforts": [],
-                "default_effort": Value::Null,
-                "models": models,
-            }));
         }
+
+        let harness_efforts = default_efforts_for_harness(&provider);
+        let multi_provider = is_multi_upstream_harness(&provider);
+        let is_variant = is_variant_effort_harness(&provider);
+
+        let own_prov = own_info
+            .as_ref()
+            .and_then(|m| m.provider_models.get(&provider))
+            .and_then(Value::as_object);
+
+        let mut default_val = Value::Null;
+        let mut default_effort_opt: Option<String> = None;
+        if let Some(raw_default) = own_prov
+            .and_then(|p| p.get("default"))
+            .and_then(Value::as_object)
+        {
+            let raw_model = raw_default
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let raw_label = raw_default
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let raw_upstream = raw_default.get("upstream_provider").and_then(Value::as_str);
+            let raw_effort = raw_default.get("effort").and_then(Value::as_str);
+            let parsed =
+                parse_model_ref(&provider, raw_model.or(raw_label), raw_upstream, raw_effort);
+            let label = if !parsed.display_name.is_empty() {
+                Some(parsed.display_name)
+            } else {
+                raw_model.or(raw_label).map(String::from)
+            };
+            let filtered_def = parsed
+                .effort
+                .map(|e| filter_efforts_for_harness(&provider, [e]))
+                .and_then(|v| v.into_iter().next());
+            default_effort_opt = filtered_def.clone();
+            if label.is_some() || filtered_def.is_some() {
+                default_val = json!({
+                    "model": raw_model,
+                    "label": label.unwrap_or_else(|| "Default".to_string()),
+                    "upstream_provider": parsed.display_route,
+                    "effort": filtered_def,
+                });
+            }
+        }
+
+        let (listed_on, listed_rows): (String, Vec<Value>) = if let Some(arr) = own_prov
+            .and_then(|p| p.get("models"))
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            (device_id.clone(), arr.clone())
+        } else {
+            let mut borrowed = (device_id.clone(), Vec::new());
+            for info in &others {
+                if let Some(arr) = info
+                    .provider_models
+                    .get(&provider)
+                    .and_then(|v| v.get("models"))
+                    .and_then(Value::as_array)
+                    .filter(|a| !a.is_empty())
+                {
+                    borrowed = (info.device_id.clone(), arr.clone());
+                    break;
+                }
+            }
+            borrowed
+        };
+
+        let mut raw_rows: Vec<Value> = Vec::new();
+        let mut seen_index: HashMap<(String, String), usize> = HashMap::new();
+
+        let make_key = |wire_model: &str, parsed: &ParsedModelRef| -> (String, String) {
+            if is_variant {
+                (String::new(), wire_model.to_ascii_lowercase())
+            } else {
+                let bm = if parsed.base_model.is_empty() {
+                    wire_model
+                } else {
+                    parsed.base_model.as_str()
+                };
+                (
+                    parsed.display_route.clone().unwrap_or_default(),
+                    bm.to_ascii_lowercase(),
+                )
+            }
+        };
+
+        let merge_or_append = |raw_rows: &mut Vec<Value>,
+                               seen_index: &mut HashMap<(String, String), usize>,
+                               entry: Value,
+                               key: (String, String)| {
+            if let Some(&existing_idx) = seen_index.get(&key) {
+                if let Some(existing) = raw_rows[existing_idx].as_object_mut() {
+                    let ex_src = existing.get("source").and_then(Value::as_str);
+                    let en_src = entry.get("source").and_then(Value::as_str);
+                    let ex_mod = existing.get("model").and_then(Value::as_str).unwrap_or("");
+                    let en_mod = entry.get("model").and_then(Value::as_str).unwrap_or("");
+                    if ex_src == Some("history")
+                        && en_src == Some("history")
+                        && !ex_mod.contains('/')
+                        && en_mod.contains('/')
+                    {
+                        existing.insert("model".into(), json!(en_mod));
+                    }
+                    if let Some(cand_ts) = entry.get("last_used_at").and_then(Value::as_str) {
+                        let cur_ts = existing.get("last_used_at").and_then(Value::as_str);
+                        if cur_ts.is_none_or(|c| cand_ts > c) {
+                            existing.insert("last_used_at".into(), json!(cand_ts));
+                        }
+                    }
+                }
+            } else {
+                seen_index.insert(key, raw_rows.len());
+                raw_rows.push(entry);
+            }
+        };
+
+        for row in &listed_rows {
+            let Some(wire_model) = row
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let parsed = parse_model_ref(
+                &provider,
+                Some(wire_model),
+                row.get("upstream_provider").and_then(Value::as_str),
+                row.get("default_effort").and_then(Value::as_str),
+            );
+            let key = make_key(wire_model, &parsed);
+            let used = last_used_map.get(&wire_model.to_ascii_lowercase());
+            let label = if !parsed.display_name.is_empty() {
+                parsed.display_name.clone()
+            } else {
+                wire_model.to_string()
+            };
+            let raw_row_efforts: Vec<String> = row
+                .get("efforts")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let filtered = filter_efforts_for_harness(&provider, raw_row_efforts);
+            let row_efforts = if !filtered.is_empty() {
+                filtered
+            } else {
+                harness_efforts.clone()
+            };
+            let raw_def_eff = row
+                .get("default_effort")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let mut row_def_eff = raw_def_eff.or_else(|| default_effort_opt.clone());
+            if !row_efforts.is_empty() {
+                if let Some(ref d) = row_def_eff {
+                    if !row_efforts.contains(d) {
+                        row_def_eff = None;
+                    }
+                }
+            } else {
+                row_def_eff = None;
+            }
+            let entry = json!({
+                "model": wire_model,
+                "label": label,
+                "source": "machine",
+                "device_id": &listed_on,
+                "last_used_at": used.and_then(|u| normalize_iso_dt(u.get("last_used_at"))),
+                "upstream_provider": parsed.display_route,
+                "efforts": row_efforts,
+                "default_effort": row_def_eff,
+                "effort_variants": Value::Null,
+            });
+            merge_or_append(&mut raw_rows, &mut seen_index, entry, key);
+        }
+
+        for row in &history_rows {
+            let Some(wire_model) = str_field(row, "model")
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.starts_with('~'))
+            else {
+                continue;
+            };
+            let parsed = parse_model_ref(&provider, Some(wire_model), None, None);
+            let key = make_key(wire_model, &parsed);
+            let row_efforts = harness_efforts.clone();
+            let mut row_def_eff = parsed.effort.clone().or_else(|| default_effort_opt.clone());
+            if !row_efforts.is_empty() {
+                if let Some(ref d) = row_def_eff {
+                    if !row_efforts.contains(d) {
+                        row_def_eff = None;
+                    }
+                }
+            } else {
+                row_def_eff = None;
+            }
+            let label = if !parsed.display_name.is_empty() {
+                parsed.display_name.clone()
+            } else {
+                wire_model.to_string()
+            };
+            let entry = json!({
+                "model": wire_model,
+                "label": label,
+                "source": "history",
+                "device_id": str_field(row, "device_id").unwrap_or(&device_id),
+                "last_used_at": normalize_iso_dt(row.get("last_used_at")),
+                "upstream_provider": parsed.display_route,
+                "efforts": row_efforts,
+                "default_effort": row_def_eff,
+                "effort_variants": Value::Null,
+            });
+            merge_or_append(&mut raw_rows, &mut seen_index, entry, key);
+        }
+
+        let mut grouped =
+            group_variant_model_rows(&provider, raw_rows, default_effort_opt.as_deref());
+        if is_variant {
+            for entry in &mut grouped {
+                if let Some(obj) = entry.as_object_mut() {
+                    let has_variants = obj
+                        .get("effort_variants")
+                        .and_then(Value::as_object)
+                        .is_some_and(|m| !m.is_empty());
+                    let has_efforts = obj
+                        .get("efforts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|a| !a.is_empty());
+                    if !has_variants && !has_efforts {
+                        if let Some(m) = obj.get("model").cloned() {
+                            obj.insert("label".into(), m);
+                        }
+                    }
+                }
+            }
+        }
+
+        let provider_default_effort = default_effort_opt
+            .as_ref()
+            .filter(|d| harness_efforts.contains(d))
+            .cloned();
+        providers_out.push(json!({
+            "provider": provider,
+            "multi_provider": multi_provider,
+            "default": default_val,
+            "default_efforts": harness_efforts,
+            "default_effort": provider_default_effort,
+            "models": grouped,
+        }));
     }
 
     (
@@ -5118,8 +7601,12 @@ async fn parse_json_body(req: Request, max_bytes: usize) -> Result<Value, Respon
     let bytes = axum::body::to_bytes(req.into_body(), max_bytes)
         .await
         .map_err(|_| json_err(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|e| json_err(StatusCode::UNPROCESSABLE_ENTITY, format!("Invalid JSON body: {e}")))
+    serde_json::from_slice(&bytes).map_err(|e| {
+        json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Invalid JSON body: {e}"),
+        )
+    })
 }
 
 async fn patch_session_config_impl(
@@ -5133,7 +7620,10 @@ async fn patch_session_config_impl(
         Err(r) => return r,
     };
     let Some(obj) = body.as_object() else {
-        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "Body must be a JSON object");
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Body must be a JSON object",
+        );
     };
     let has_model = obj.contains_key("model");
     let has_effort = obj.contains_key("effort");
@@ -5168,7 +7658,7 @@ async fn patch_session_config_impl(
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty());
         if let Some(ref e) = effort_clean {
-            if !matches!(e.as_str(), "low" | "medium" | "high" | "max" | "xhigh" | "minimal") {
+            if !is_known_effort(e.as_str()) {
                 return json_err(
                     StatusCode::BAD_REQUEST,
                     format!("Unsupported reasoning effort: {e}"),
@@ -5274,7 +7764,10 @@ async fn patch_session_preferences_impl(
         Err(r) => return r,
     };
     let Some(obj) = body.as_object() else {
-        return json_err(StatusCode::UNPROCESSABLE_ENTITY, "Body must be a JSON object");
+        return json_err(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Body must be a JSON object",
+        );
     };
     let done = obj.get("done").and_then(Value::as_bool);
     let read_through_val = obj.get("read_through").filter(|v| !v.is_null());
@@ -5422,7 +7915,11 @@ fn shlex_quote(arg: &str) -> String {
         return "''".to_string();
     }
     let safe = arg.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-')
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'_' | b'@' | b'%' | b'+' | b'=' | b':' | b',' | b'.' | b'/' | b'-'
+            )
     });
     if safe {
         arg.to_string()
@@ -5770,7 +8267,12 @@ mod tests {
             json!({"role": "assistant", "tool_name": "Bash", "content_text": "", "tool_output_text": "12 passed"}),
             json!({"role": "assistant", "tool_name": "Read", "content_text": "", "tool_output_text": "fn main()"}),
         ];
-        let only_bash = filter_events(events.clone(), Some("assistant"), Some("bash"), Some("passed"));
+        let only_bash = filter_events(
+            events.clone(),
+            Some("assistant"),
+            Some("bash"),
+            Some("passed"),
+        );
         assert_eq!(only_bash.len(), 1);
         assert_eq!(only_bash[0]["tool_name"], json!("Bash"));
 
@@ -5781,5 +8283,249 @@ mod tests {
     #[test]
     fn workspace_router_registers_all_routes_without_conflicts() {
         let _r: Router<AppState> = router();
+    }
+
+    #[test]
+    fn runtime_display_matches_openapi_contract_for_managed_idle_without_activity() {
+        let mut ss = dummy_session_state(false);
+        ss.disposition.state = "open".to_string();
+        ss.disposition.close_reason = None;
+        ss.activity.state = "unknown".to_string();
+        ss.presentation.primary = None;
+        if let Some(ref mut ctrl) = ss.control {
+            ctrl.ownership = "owned".to_string();
+            ctrl.connection = "disconnected".to_string();
+            ctrl.actions.send_input = SessionActionAvailability::unavailable("disconnected");
+            ctrl.actions.start_turn = SessionActionAvailability::unavailable("disconnected");
+        }
+
+        let display = build_runtime_display_json(&ss, None, Utc::now());
+        assert_eq!(display["control_path"], json!("managed"));
+        assert_eq!(display["state"], Value::Null);
+        assert_eq!(display["tone"], json!("inactive"));
+        assert_eq!(display["lifecycle"], json!("open"));
+        assert_eq!(display["truth_tier"], json!("none"));
+        assert_eq!(display["is_managed_local_truth"], json!(true));
+        assert_eq!(display["is_live"], json!(false));
+
+        let caps = build_session_capabilities_json(&json!({"provider": "codex"}), &ss);
+        assert_eq!(caps["live_control_available"], json!(false));
+        assert_eq!(caps["composer_enabled"], json!(false));
+    }
+
+    #[test]
+    fn session_hud_derives_claude_1m_window_cost_duration_worktree_and_crons() {
+        let facts = vec![
+            json!({
+                "kind": "step.usage",
+                "at": "2026-11-14T10:00:25Z",
+                "source_position": 10,
+                "payload": {
+                    "model": "claude-opus-5",
+                    "input_tokens": 200,
+                    "cache_creation_input_tokens": 1000,
+                    "cache_read_input_tokens": 130000,
+                    "output_tokens": 240,
+                }
+            }),
+            json!({
+                "kind": "session.cost",
+                "at": "2026-11-14T10:00:31Z",
+                "source_position": 20,
+                "payload": {
+                    "total_cost_usd": 53.89,
+                    "total_duration_ms": 28860000,
+                }
+            }),
+            json!({
+                "kind": "session.permission_mode",
+                "at": "2026-11-14T10:00:32Z",
+                "source_position": 21,
+                "payload": {
+                    "permission_mode": "bypassPermissions",
+                }
+            }),
+            json!({
+                "kind": "session.worktree",
+                "at": "2026-11-14T10:00:33Z",
+                "source_position": 22,
+                "payload": {
+                    "worktree_name": "claude-fidelity",
+                    "worktree_branch": "claude-fidelity",
+                    "worktree_path": "/workspace/.claude/worktrees/claude-fidelity",
+                }
+            }),
+            json!({
+                "kind": "delegation.scheduled",
+                "at": "2026-11-14T10:00:28Z",
+                "source_position": 15,
+                "payload": {
+                    "task_id": "cron-1",
+                    "cron": "*/15 * * * *",
+                    "cron_kind": "recurring",
+                    "prompt": "Check canary",
+                }
+            }),
+        ];
+        let hud = project_session_hud_json(
+            &facts,
+            &Value::Null,
+            Some("claude"),
+            &SessionDelegationFacts::default(),
+        );
+        let usage = hud.usage_latest.as_ref().expect("usage_latest present");
+        assert_eq!(usage["context_tokens"], json!(131200));
+        assert_eq!(usage["context_window"], json!(1000000));
+        assert_eq!(usage["context_window_source"], json!("derived"));
+        assert_eq!(usage["cost_usd"], json!(53.89));
+        assert_eq!(usage["cumulative_duration_ms"], json!(28860000));
+        assert_eq!(usage["used_percent"], json!(13.1));
+        assert_eq!(hud.permission_mode.as_deref(), Some("bypassPermissions"));
+        assert_eq!(
+            hud.worktree.as_ref().and_then(|w| w.get("name")),
+            Some(&json!("claude-fidelity"))
+        );
+        assert_eq!(hud.session_crons.len(), 1);
+        assert_eq!(hud.session_crons[0]["id"], json!("cron-1"));
+
+        // Native context window (Codex) stays "native"
+        let codex_facts = vec![json!({
+            "kind": "step.usage",
+            "at": "2026-11-14T10:00:25Z",
+            "source_position": 10,
+            "payload": {
+                "model": "gpt-5.4",
+                "context_tokens": 50000,
+                "context_window": 258400,
+                "output_tokens": 120,
+            }
+        })];
+        let codex_hud = project_session_hud_json(
+            &codex_facts,
+            &Value::Null,
+            Some("codex"),
+            &SessionDelegationFacts::default(),
+        );
+        let codex_usage = codex_hud.usage_latest.expect("codex usage");
+        assert_eq!(codex_usage["context_window"], json!(258400));
+        assert_eq!(codex_usage["context_window_source"], json!("native"));
+    }
+
+    #[test]
+    fn machine_directory_entry_reflects_connected_and_disconnected_status() {
+        let disconnected = build_machine_directory_entry(
+            "cinder",
+            Some(&json!({"device_id": "cinder", "machine_name": "Cinder"})),
+            None,
+        );
+        assert_eq!(
+            disconnected["control_channel_status"],
+            json!("disconnected")
+        );
+        assert_eq!(disconnected["online"], json!(false));
+
+        let ops = derive_operations_by_provider(&[
+            "codex.turn_start".to_string(),
+            "claude.turn_start".to_string(),
+        ]);
+        assert_eq!(ops.get("codex"), Some(&vec!["turn_start".to_string()]));
+        assert_eq!(ops.get("claude"), Some(&vec!["turn_start".to_string()]));
+    }
+
+    #[test]
+    fn session_response_reads_first_user_message_preview_and_search_match() {
+        let ss = dummy_session_state(false);
+        let resolved = ResolvedSession {
+            effective_session_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            commit_seq: 9,
+            observed_at: "2026-11-14T10:00:00Z".to_string(),
+            snapshot: Value::Null,
+            legacy_facts: json!({
+                "catalog": {
+                    "session_id": "11111111-1111-4111-8111-111111111111",
+                    "provider": "claude",
+                    "project": "fts-e2e",
+                    "environment": "development",
+                    "started_at": "2026-11-14T10:00:00Z",
+                },
+                "card": {
+                    "first_user_message_preview": "Find krypton-needle in this session",
+                    "user_messages": 1,
+                },
+                "primary_thread": {
+                    "provider_config_json": "{\"model\":\"gemini-4-hydrogen-xhigh\",\"effort\":\"high\"}"
+                }
+            }),
+            session_state: ss,
+            last_activity_at: Some("2026-11-14T10:00:00Z".to_string()),
+            timeline_anchor_at: Some("2026-11-14T10:00:00Z".to_string()),
+        };
+        let match_meta = SearchMatchMeta {
+            match_event_id: Some("evt-123".to_string()),
+            match_snippet: Some("Find krypton-needle in this session".to_string()),
+            match_role: Some("user".to_string()),
+            match_score: Some(4.2),
+        };
+        let resp = build_session_response_json(
+            &resolved,
+            None,
+            None,
+            None,
+            None,
+            None,
+            &SessionHudProjection::default(),
+            Vec::new(),
+            Some(&match_meta),
+        );
+        assert_eq!(
+            resp["first_user_message"],
+            json!("Find krypton-needle in this session")
+        );
+        assert_eq!(
+            resp["timeline_title"],
+            json!("Find krypton-needle in this session")
+        );
+        assert_eq!(resp["selected_model"], json!("gemini-4-hydrogen-xhigh"));
+        assert_eq!(resp["selected_effort"], json!("high"));
+        assert_eq!(resp["match_event_id"], json!("evt-123"));
+        assert_eq!(
+            resp["match_snippet"],
+            json!("Find krypton-needle in this session")
+        );
+    }
+
+    #[test]
+    fn variant_model_grouping_collapses_multi_and_singleton_variants() {
+        let rows = vec![
+            json!({"model": "gemini-4-neon-low", "label": "gemini-4-neon", "source": "machine", "device_id": "d1", "last_used_at": null}),
+            json!({"model": "gemini-4-neon-medium", "label": "gemini-4-neon", "source": "machine", "device_id": "d1", "last_used_at": null}),
+            json!({"model": "gemini-4-neon-high", "label": "gemini-4-neon", "source": "machine", "device_id": "d1", "last_used_at": null}),
+            json!({"model": "gemini-4-hydrogen-xhigh", "label": "gemini-4-hydrogen", "source": "machine", "device_id": "d1", "last_used_at": null}),
+        ];
+        let grouped = group_variant_model_rows("antigravity", rows, Some("high"));
+        assert_eq!(grouped.len(), 2);
+        assert_eq!(grouped[0]["label"], json!("gemini-4-neon"));
+        assert_eq!(grouped[0]["default_effort"], json!("high"));
+        assert_eq!(grouped[0]["efforts"], json!(["low", "medium", "high"]));
+        assert_eq!(
+            grouped[0]["effort_variants"]["medium"],
+            json!("gemini-4-neon-medium")
+        );
+        assert_eq!(grouped[1]["label"], json!("gemini-4-hydrogen"));
+        assert_eq!(grouped[1]["default_effort"], json!("xhigh"));
+        assert_eq!(grouped[1]["efforts"], json!(["xhigh"]));
+        assert_eq!(
+            grouped[1]["effort_variants"]["xhigh"],
+            json!("gemini-4-hydrogen-xhigh")
+        );
+
+        let omp_ref = parse_model_ref(
+            "omp",
+            Some("amazon-bedrock/global.openai.gpt-6.2-sol"),
+            Some("amazon-bedrock"),
+            None,
+        );
+        assert_eq!(omp_ref.display_route.as_deref(), Some("bedrock"));
+        assert_eq!(omp_ref.display_name, "global.openai.gpt-6.2-sol");
     }
 }

@@ -45,12 +45,12 @@ def import_check():
     os.environ.setdefault("TESTING", "1")
 
     modules = [
-        ("FastAPI app + all routers", "zerg.main"),
-        ("CLI serve", "zerg.cli.serve"),
-        ("CLI connect", "zerg.cli.connect"),
-        ("CLI onboard", "zerg.cli.onboard"),
-        ("Demo sessions", "zerg.services.demo_sessions"),
-        ("Local health", "zerg.services.local_health"),
+        ("Provider contracts", "zerg.provider_contract.managed_provider_contracts"),
+        ("Provider capability proof", "zerg.provider_contract.provider_capability_proof"),
+        ("Session state vocabulary", "zerg.provider_contract.session_state_vocabulary"),
+        ("Generated WS messages", "zerg.generated.ws_messages"),
+        ("Generated provider brands", "zerg.generated.provider_brands"),
+        ("QA terminal truth", "zerg.qa.terminal_truth"),
     ]
 
     for label, module_name in modules:

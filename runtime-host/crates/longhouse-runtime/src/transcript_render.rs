@@ -27,8 +27,8 @@ use std::sync::OnceLock;
 use uuid::Uuid;
 
 use longhouse_catalog_core::turn_index::{
-    format_timestamp_us, infers_branches_from_parent_links, primary_source,
-    served_row_id, superseded_user_event_ids, OrderKey,
+    format_timestamp_us, infers_branches_from_parent_links, primary_source, served_row_id,
+    superseded_user_event_ids, OrderKey,
 };
 
 // ---------------------------------------------------------------------------
@@ -248,7 +248,9 @@ pub fn decompress_zstd_bounded(
         .map_err(|err| ObjectReadError::DecompressFailed(format!("zstd init failed: {err}")))?;
     decoder
         .window_log_max(crate::object_store::ZSTD_MAX_WINDOW_LOG)
-        .map_err(|err| ObjectReadError::DecompressFailed(format!("zstd window limit failed: {err}")))?;
+        .map_err(|err| {
+            ObjectReadError::DecompressFailed(format!("zstd window limit failed: {err}"))
+        })?;
     let mut out = Vec::new();
     decoder
         .take((max_output_bytes as u64) + 1)
@@ -434,8 +436,10 @@ pub fn decode_raw_object_bytes(payload: &[u8]) -> Result<(RawObjectSpec, String)
             "raw object header is truncated".to_string(),
         ));
     }
-    let header: Value = serde_json::from_slice(&payload[prefix_size..header_end])
-        .map_err(|err| ObjectReadError::CorruptPayload(format!("raw header JSON invalid: {err}")))?;
+    let header: Value =
+        serde_json::from_slice(&payload[prefix_size..header_end]).map_err(|err| {
+            ObjectReadError::CorruptPayload(format!("raw header JSON invalid: {err}"))
+        })?;
     let Some(obj) = header.as_object() else {
         return Err(ObjectReadError::CorruptPayload(
             "raw header is not an object".to_string(),
@@ -669,7 +673,11 @@ pub fn decode_render_detail_cursor_token(token: &str) -> Result<RenderDetailCurs
     if kind != 1 || reserved != 0 || (version != 1 && version != 2) {
         return Err("render cursor version is unsupported".to_string());
     }
-    let tag_bytes = if version == 2 { RENDER_EVENT_TAG_BYTES } else { 0 };
+    let tag_bytes = if version == 2 {
+        RENDER_EVENT_TAG_BYTES
+    } else {
+        0
+    };
     let mut offset = 8usize;
     let session_id = Uuid::from_slice(&encoded[offset..offset + 16]).map_err(|e| e.to_string())?;
     offset += 16;
@@ -679,27 +687,28 @@ pub fn decode_render_detail_cursor_token(token: &str) -> Result<RenderDetailCurs
     let order_time_us = i64::from_be_bytes(encoded[offset..offset + 8].try_into().unwrap());
     offset += 8;
 
-    let read_text = |encoded: &[u8], off: &mut usize, width: usize, field: &str| -> Result<String, String> {
-        if *off + width > encoded.len() {
-            return Err("render cursor is truncated".to_string());
-        }
-        let len = match width {
-            2 => u16::from_be_bytes(encoded[*off..*off + 2].try_into().unwrap()) as usize,
-            4 => u32::from_be_bytes(encoded[*off..*off + 4].try_into().unwrap()) as usize,
-            _ => unreachable!(),
+    let read_text =
+        |encoded: &[u8], off: &mut usize, width: usize, field: &str| -> Result<String, String> {
+            if *off + width > encoded.len() {
+                return Err("render cursor is truncated".to_string());
+            }
+            let len = match width {
+                2 => u16::from_be_bytes(encoded[*off..*off + 2].try_into().unwrap()) as usize,
+                4 => u32::from_be_bytes(encoded[*off..*off + 4].try_into().unwrap()) as usize,
+                _ => unreachable!(),
+            };
+            *off += width;
+            if *off + len > encoded.len() {
+                return Err("render cursor is truncated".to_string());
+            }
+            let s = std::str::from_utf8(&encoded[*off..*off + len])
+                .map_err(|_| format!("render cursor {field} is not UTF-8"))?;
+            *off += len;
+            if s.is_empty() {
+                return Err(format!("render cursor {field} is empty"));
+            }
+            Ok(s.to_string())
         };
-        *off += width;
-        if *off + len > encoded.len() {
-            return Err("render cursor is truncated".to_string());
-        }
-        let s = std::str::from_utf8(&encoded[*off..*off + len])
-            .map_err(|_| format!("render cursor {field} is not UTF-8"))?;
-        *off += len;
-        if s.is_empty() {
-            return Err(format!("render cursor {field} is empty"));
-        }
-        Ok(s.to_string())
-    };
 
     let machine_id = read_text(&encoded, &mut offset, 2, "machine_id")?;
     let provider = read_text(&encoded, &mut offset, 2, "provider")?;
@@ -819,27 +828,28 @@ pub fn decode_raw_export_cursor_token(token: &str) -> Result<RawExportCursor, St
     let session_id = Uuid::from_slice(&encoded[offset..offset + 16]).map_err(|e| e.to_string())?;
     offset += 16;
 
-    let read_text = |encoded: &[u8], off: &mut usize, width: usize, field: &str| -> Result<String, String> {
-        if *off + width > encoded.len() {
-            return Err("raw cursor is truncated".to_string());
-        }
-        let len = match width {
-            2 => u16::from_be_bytes(encoded[*off..*off + 2].try_into().unwrap()) as usize,
-            4 => u32::from_be_bytes(encoded[*off..*off + 4].try_into().unwrap()) as usize,
-            _ => unreachable!(),
+    let read_text =
+        |encoded: &[u8], off: &mut usize, width: usize, field: &str| -> Result<String, String> {
+            if *off + width > encoded.len() {
+                return Err("raw cursor is truncated".to_string());
+            }
+            let len = match width {
+                2 => u16::from_be_bytes(encoded[*off..*off + 2].try_into().unwrap()) as usize,
+                4 => u32::from_be_bytes(encoded[*off..*off + 4].try_into().unwrap()) as usize,
+                _ => unreachable!(),
+            };
+            *off += width;
+            if *off + len > encoded.len() {
+                return Err("raw cursor is truncated".to_string());
+            }
+            let s = std::str::from_utf8(&encoded[*off..*off + len])
+                .map_err(|_| format!("raw cursor {field} is not UTF-8"))?;
+            *off += len;
+            if s.is_empty() {
+                return Err(format!("raw cursor {field} is empty"));
+            }
+            Ok(s.to_string())
         };
-        *off += width;
-        if *off + len > encoded.len() {
-            return Err("raw cursor is truncated".to_string());
-        }
-        let s = std::str::from_utf8(&encoded[*off..*off + len])
-            .map_err(|_| format!("raw cursor {field} is not UTF-8"))?;
-        *off += len;
-        if s.is_empty() {
-            return Err(format!("raw cursor {field} is empty"));
-        }
-        Ok(s.to_string())
-    };
 
     let machine_id = read_text(&encoded, &mut offset, 2, "machine_id")?;
     let provider = read_text(&encoded, &mut offset, 2, "provider")?;
@@ -1087,15 +1097,17 @@ fn redact_bearer_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut i = 0usize;
     while i < bytes.len() {
-        if bytes.len() - i >= 7 && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") && bytes[i + 6].is_ascii_whitespace() {
+        if bytes.len() - i >= 7
+            && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer")
+            && bytes[i + 6].is_ascii_whitespace()
+        {
             let mut j = i + 6;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
             let mut end = j;
             while end < bytes.len()
-                && (bytes[end].is_ascii_alphanumeric()
-                    || matches!(bytes[end], b'_' | b'.' | b'-'))
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'.' | b'-'))
             {
                 end += 1;
             }
@@ -1190,7 +1202,11 @@ fn redact_kv_secrets(text: &str) -> String {
                                 out.push_str(&text[i..sep + 1]);
                                 if sep + 1 < v_start {
                                     // preserve spacing between = / : and value
-                                    let ws_end = if quote.is_some() { v_start - 1 } else { v_start };
+                                    let ws_end = if quote.is_some() {
+                                        v_start - 1
+                                    } else {
+                                        v_start
+                                    };
                                     out.push_str(&text[sep + 1..ws_end]);
                                 }
                                 out.push_str(placeholder);
@@ -1251,15 +1267,15 @@ pub fn redact_secrets(text: &str) -> String {
         |b| b.is_ascii_uppercase() || b.is_ascii_digit(),
         "[AWS_TEMP_KEY]",
     );
-    s = replace_prefixed_token(
-        &s,
-        "github_pat_",
-        20,
-        is_word_char,
-        "[GITHUB_PAT]",
-    );
+    s = replace_prefixed_token(&s, "github_pat_", 20, is_word_char, "[GITHUB_PAT]");
     for gh_pref in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_"] {
-        s = replace_prefixed_token(&s, gh_pref, 36, |b| b.is_ascii_alphanumeric(), "[GITHUB_TOKEN]");
+        s = replace_prefixed_token(
+            &s,
+            gh_pref,
+            36,
+            |b| b.is_ascii_alphanumeric(),
+            "[GITHUB_TOKEN]",
+        );
     }
     for slack_pref in ["xoxb-", "xoxp-", "xoxa-", "xoxr-"] {
         s = replace_prefixed_token(
@@ -1294,7 +1310,8 @@ pub fn split_engine_suffixes(value: &str) -> (String, usize) {
                 if digits_len > 0 {
                     if let Ok(count) = rest[..digits_len].parse::<usize>() {
                         let after_num = &rest[digits_len..];
-                        if after_num.starts_with(" image: `") || after_num.starts_with(" images: `") {
+                        if after_num.starts_with(" image: `") || after_num.starts_with(" images: `")
+                        {
                             image_count = count;
                             text = trimmed[..pos].trim_end().to_string();
                             continue;
@@ -1870,7 +1887,8 @@ pub fn summarize_shell_source(source: Option<&str>) -> Option<Value> {
                     slice_clean = rest;
                 }
                 "sudo" | "doas" => {
-                    slice_clean = skip_shell_options(&slice_clean[1..], &["-u", "--user", "-g", "--group"]);
+                    slice_clean =
+                        skip_shell_options(&slice_clean[1..], &["-u", "--user", "-g", "--group"]);
                 }
                 "nohup" => {
                     slice_clean = &slice_clean[1..];
@@ -1927,7 +1945,10 @@ pub fn summarize_shell_source(source: Option<&str>) -> Option<Value> {
         let args = &slice_clean[1..];
         match executable.as_str() {
             "git" => {
-                let a = skip_shell_options(args, &["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
+                let a = skip_shell_options(
+                    args,
+                    &["-C", "-c", "--git-dir", "--work-tree", "--namespace"],
+                );
                 if let Some(sub) = a.first().filter(|s| is_safe_shape_token(s)) {
                     subcommands.push(sub.clone());
                 }
@@ -1936,15 +1957,24 @@ pub fn summarize_shell_source(source: Option<&str>) -> Option<Value> {
                 let a = skip_shell_options(args, &["-R", "--repo", "--hostname"]);
                 if let Some(first) = a.first().filter(|s| is_safe_shape_token(s)) {
                     subcommands.push(first.clone());
-                    if matches!(first.as_str(), "run" | "pr" | "workflow" | "issue" | "release" | "repo") {
-                        if let Some(sec) = a.get(1).filter(|s| is_safe_shape_token(s) && !s.starts_with('-')) {
+                    if matches!(
+                        first.as_str(),
+                        "run" | "pr" | "workflow" | "issue" | "release" | "repo"
+                    ) {
+                        if let Some(sec) = a
+                            .get(1)
+                            .filter(|s| is_safe_shape_token(s) && !s.starts_with('-'))
+                        {
                             subcommands.push(sec.clone());
                         }
                     }
                 }
             }
             "docker" => {
-                let a = skip_shell_options(args, &["-H", "--host", "--context", "--config", "--log-level"]);
+                let a = skip_shell_options(
+                    args,
+                    &["-H", "--host", "--context", "--config", "--log-level"],
+                );
                 if let Some(first) = a.first().filter(|s| is_safe_shape_token(s)) {
                     subcommands.push(first.clone());
                     if first == "compose" {
@@ -1983,7 +2013,8 @@ pub fn summarize_shell_source(source: Option<&str>) -> Option<Value> {
                 }
             }
             "make" => {
-                let a = skip_shell_options(args, &["-C", "--directory", "-f", "--file", "--makefile"]);
+                let a =
+                    skip_shell_options(args, &["-C", "--directory", "-f", "--file", "--makefile"]);
                 if let Some(target) = a.first().filter(|s| is_safe_shape_token(s)) {
                     subcommands.push(target.clone());
                 }
@@ -2172,7 +2203,10 @@ fn split_property(text: &str) -> Option<(String, String)> {
                 }
             }
             b':' if stack.is_empty() => {
-                return Some((text[..i].trim().to_string(), text[i + 1..].trim().to_string()));
+                return Some((
+                    text[..i].trim().to_string(),
+                    text[i + 1..].trim().to_string(),
+                ));
             }
             _ => {}
         }
@@ -2466,7 +2500,9 @@ fn base_projection(tool_name: &str, tool_input_json: Value) -> Map<String, Value
                     break;
                 }
             }
-            let icon = found_meta.map(|m| m.icon.clone()).unwrap_or_else(|| "M".to_string());
+            let icon = found_meta
+                .map(|m| m.icon.clone())
+                .unwrap_or_else(|| "M".to_string());
             let color = found_meta
                 .map(|m| m.color.clone())
                 .unwrap_or_else(|| "muted".to_string());
@@ -2504,13 +2540,19 @@ fn base_projection(tool_name: &str, tool_input_json: Value) -> Map<String, Value
     map.insert("icon".into(), json!(icon));
     map.insert("color".into(), json!(color));
     map.insert("tier".into(), json!(tier));
-    map.insert("aggregate".into(), aggregate.map(Value::String).unwrap_or(Value::Null));
+    map.insert(
+        "aggregate".into(),
+        aggregate.map(Value::String).unwrap_or(Value::Null),
+    );
     map.insert(
         "mcp_namespace".into(),
         namespace.map(Value::String).unwrap_or(Value::Null),
     );
     map.insert("tool_input_json".into(), tool_input_json);
-    map.insert("rule_id".into(), json!(format!("tool:{}", tool_name.to_ascii_lowercase())));
+    map.insert(
+        "rule_id".into(),
+        json!(format!("tool:{}", tool_name.to_ascii_lowercase())),
+    );
     map
 }
 
@@ -2519,7 +2561,11 @@ fn attach_shell_summary(mut map: Map<String, Value>) -> Value {
     let is_shell = map
         .get("tool_name")
         .and_then(Value::as_str)
-        .is_some_and(|n| rules.shell_tools_lower.contains(&n.trim().to_ascii_lowercase()));
+        .is_some_and(|n| {
+            rules
+                .shell_tools_lower
+                .contains(&n.trim().to_ascii_lowercase())
+        });
     if is_shell {
         if let Some(Value::Object(inp)) = map.get("tool_input_json") {
             if let Some(cmd) = shell_command_from_input(inp) {
@@ -2568,7 +2614,10 @@ pub fn project_tool_presentation(
                 base.insert("color".into(), json!("warning"));
                 base.insert("tier".into(), json!("action"));
                 base.insert("aggregate".into(), Value::Null);
-                base.insert("rule_id".into(), json!(format!("antigravity:manage_task:{action}")));
+                base.insert(
+                    "rule_id".into(),
+                    json!(format!("antigravity:manage_task:{action}")),
+                );
             }
         }
     }
@@ -2659,7 +2708,10 @@ pub fn project_tool_presentation(
     }
 
     base.insert("disposition".into(), json!("parsed"));
-    base.insert("label".into(), json!(format!("Called {} tools", children.len())));
+    base.insert(
+        "label".into(),
+        json!(format!("Called {} tools", children.len())),
+    );
     base.insert("execution_method".into(), json!("exec"));
     base.insert("wrapper_recedes".into(), json!(false));
     base.insert("children".into(), Value::Array(children));
@@ -2704,7 +2756,10 @@ pub fn extract_authored_tool_intent(
     if is_description_intent_tool(&lower) {
         candidates.push(parsed.get("description").and_then(Value::as_str));
     }
-    if matches!(lower.as_str(), "enter_plan_mode" | "enterplanmode" | "schedulewakeup") {
+    if matches!(
+        lower.as_str(),
+        "enter_plan_mode" | "enterplanmode" | "schedulewakeup"
+    ) {
         candidates.push(parsed.get("reason").and_then(Value::as_str));
     }
     if lower == "sendmessage" {
@@ -2842,7 +2897,14 @@ const PATH_KEYS: &[&str] = &[
     "target_file",
     "notebook_path",
 ];
-const PATTERN_KEYS: &[&str] = &["pattern", "query", "Query", "glob", "glob_pattern", "Pattern"];
+const PATTERN_KEYS: &[&str] = &[
+    "pattern",
+    "query",
+    "Query",
+    "glob",
+    "glob_pattern",
+    "Pattern",
+];
 const WEB_KEYS: &[&str] = &["query", "url", "Url", "Query"];
 
 fn patch_source(tool_input: Option<&Value>, parsed: Option<&Map<String, Value>>) -> Option<String> {
@@ -3088,15 +3150,13 @@ pub fn resolve_call_text(
                 let cn = ch.get("tool_name").and_then(Value::as_str).unwrap_or("");
                 let ci = ch.get("tool_input_json");
                 let (intent, _) = resolve_tool_intent(Some(cn), ci, &[], None);
-                parts.push(
-                    intent.unwrap_or_else(|| {
-                        ch.get("label")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or(if cn.is_empty() { "tool" } else { cn })
-                            .to_string()
-                    }),
-                );
+                parts.push(intent.unwrap_or_else(|| {
+                    ch.get("label")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(if cn.is_empty() { "tool" } else { cn })
+                        .to_string()
+                }));
                 if let Some(t) = extract_tool_target(Some(cn), ci) {
                     targets.push(t);
                 }
@@ -3114,7 +3174,8 @@ pub fn resolve_call_text(
             };
         }
     }
-    let (intent, source) = resolve_tool_intent(Some(name), tool_input, provider_intents, task_summaries);
+    let (intent, source) =
+        resolve_tool_intent(Some(name), tool_input, provider_intents, task_summaries);
     CallText {
         tool_intent: intent,
         tool_intent_source: source,
@@ -3269,10 +3330,8 @@ pub fn project_render_events_page(
                 ));
             }
             let ik = rec.interaction_kind.as_deref();
-            let is_surface_sys = matches!(
-                ik,
-                Some("provider_notification" | "compaction_boundary")
-            );
+            let is_surface_sys =
+                matches!(ik, Some("provider_notification" | "compaction_boundary"));
             if !is_surface_sys && !semantic_event_included(&rec.role, ik, true) {
                 continue;
             }
@@ -3402,7 +3461,10 @@ pub fn project_render_events_page(
         *count += 1;
         if *count > 1 {
             if let Some(obj) = wire.as_object_mut() {
-                obj.insert("served_id".into(), json!(format!("{base_id}~{}", *count - 1)));
+                obj.insert(
+                    "served_id".into(),
+                    json!(format!("{base_id}~{}", *count - 1)),
+                );
             }
         }
     }
@@ -3475,19 +3537,499 @@ fn index_facts_by_pos(facts: &[Value]) -> HashMap<i64, HashMap<String, Value>> {
         let Some(kind) = fact.get("kind").and_then(Value::as_str) else {
             continue;
         };
-        let Some(payload) = fact.get("payload") else {
+        let Some(raw_payload) = fact.get("payload") else {
             continue;
         };
-        if payload.is_object() {
+        let parsed_payload = if raw_payload.is_object() {
+            Some(raw_payload.clone())
+        } else if let Some(s) = raw_payload.as_str() {
+            serde_json::from_str::<Value>(s)
+                .ok()
+                .filter(Value::is_object)
+        } else {
+            None
+        };
+        if let Some(payload) = parsed_payload {
             out.entry(pos)
                 .or_default()
-                .insert(kind.to_string(), payload.clone());
+                .insert(kind.to_string(), payload);
         }
     }
     out
 }
 
-fn fact_tool_intent(pos_facts: &HashMap<String, Value>, tool_call_id: Option<&str>) -> Option<String> {
+fn fact_payload_obj(fact: &Value) -> Option<Map<String, Value>> {
+    let raw = fact.get("payload")?;
+    if let Some(obj) = raw.as_object() {
+        Some(obj.clone())
+    } else if let Some(s) = raw.as_str() {
+        serde_json::from_str::<Value>(s)
+            .ok()
+            .and_then(|v| v.as_object().cloned())
+    } else {
+        None
+    }
+}
+
+fn task_notification_entries(payload: &Map<String, Value>) -> Vec<Map<String, Value>> {
+    let mut entries = vec![payload.clone()];
+    if let Some(extra) = payload.get("additional_items").and_then(Value::as_array) {
+        let source = payload.get("source").cloned();
+        for item in extra {
+            if let Some(obj) = item.as_object() {
+                let mut entry = obj.clone();
+                if let Some(ref src) = source {
+                    entry
+                        .entry("source".to_string())
+                        .or_insert_with(|| src.clone());
+                }
+                entries.push(entry);
+            }
+        }
+    }
+    entries
+}
+
+fn is_terminal_task_status(status: &str) -> bool {
+    matches!(
+        status,
+        "completed"
+            | "fired"
+            | "failed"
+            | "timed_out"
+            | "cancelled"
+            | "canceled"
+            | "killed"
+            | "stopped"
+            | "aborted"
+    )
+}
+
+fn counted_delegation_kinds(kinds: &BTreeMap<String, i64>) -> Vec<String> {
+    let mut parts = Vec::new();
+    for (kind, noun) in [
+        ("subagent", "agent"),
+        ("shell", "command"),
+        ("timer", "timer"),
+        ("other", "task"),
+    ] {
+        let count: i64 = match kind {
+            "subagent" => {
+                kinds.get("subagent").copied().unwrap_or(0)
+                    + kinds.get("agent").copied().unwrap_or(0)
+            }
+            "other" => kinds
+                .iter()
+                .filter(|(name, _)| {
+                    !matches!(name.as_str(), "subagent" | "agent" | "shell" | "timer")
+                })
+                .map(|(_, &c)| c)
+                .sum(),
+            _ => kinds.get(kind).copied().unwrap_or(0),
+        };
+        if count > 0 {
+            let suffix = if count == 1 { "" } else { "s" };
+            parts.push(format!("{count} {noun}{suffix}"));
+        }
+    }
+    parts
+}
+
+fn build_pending_background_value(
+    sealed: Option<&(BTreeMap<String, i64>, Vec<String>)>,
+    provider_agents: Option<i64>,
+) -> Option<Value> {
+    let (original, details) = match sealed {
+        Some((k, d)) => (k.clone(), d.clone()),
+        None => (BTreeMap::new(), Vec::new()),
+    };
+    let mut kinds = original.clone();
+    if let Some(agents) = provider_agents {
+        kinds.remove("subagent");
+        if agents > 0 {
+            kinds.insert("subagent".to_string(), agents);
+        }
+    }
+    let count: i64 = kinds.values().copied().sum();
+    if count <= 0 {
+        return None;
+    }
+    let summary = counted_delegation_kinds(&kinds).join(" and ");
+    let mut obj = Map::new();
+    obj.insert("count".to_string(), json!(count));
+    obj.insert("kinds".to_string(), json!(kinds));
+    obj.insert("summary".to_string(), json!(summary));
+    if !details.is_empty() && kinds == original {
+        obj.insert("details".to_string(), json!(details));
+    }
+    Some(Value::Object(obj))
+}
+
+fn sealed_pending_by_position(
+    facts: &[Value],
+) -> HashMap<(Option<String>, Option<i64>), (BTreeMap<String, i64>, Vec<String>)> {
+    let mut notices: HashMap<(Option<String>, String, String), (i64, Map<String, Value>, String)> =
+        HashMap::new();
+    for fact in facts {
+        if fact.get("kind").and_then(Value::as_str) != Some("delegation.task_notification") {
+            continue;
+        }
+        let Some(pos) = fact.get("source_position").and_then(Value::as_i64) else {
+            continue;
+        };
+        let epoch = fact
+            .get("source_epoch")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        for notice in task_notification_entries(&payload) {
+            let status = notice
+                .get("status")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !is_terminal_task_status(&status) {
+                continue;
+            }
+            let tid = notice
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let tuid = notice
+                .get("tool_use_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let ident = (epoch.clone(), tid, tuid);
+            match notices.get(&ident) {
+                Some((prev_pos, _, _)) if pos >= *prev_pos => {}
+                _ => {
+                    notices.insert(ident, (pos, notice, status));
+                }
+            }
+        }
+    }
+
+    let mut timeline: Vec<&Value> = facts
+        .iter()
+        .filter(|f| {
+            matches!(
+                f.get("kind").and_then(Value::as_str),
+                Some("turn.pending_background" | "delegation.background")
+            )
+        })
+        .collect();
+    timeline.sort_by_key(|f| {
+        f.get("source_position")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+    });
+
+    let mut sealed: HashMap<(Option<String>, Option<i64>), (BTreeMap<String, i64>, Vec<String>)> =
+        HashMap::new();
+    let mut starts: HashMap<(Option<String>, String), Map<String, Value>> = HashMap::new();
+
+    for fact in timeline {
+        let epoch = fact
+            .get("source_epoch")
+            .and_then(Value::as_str)
+            .map(String::from);
+        let pos = fact.get("source_position").and_then(Value::as_i64);
+        let Some(payload) = fact_payload_obj(fact) else {
+            continue;
+        };
+        if fact.get("kind").and_then(Value::as_str) == Some("delegation.background") {
+            let tid = payload
+                .get("task_id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            starts.insert((epoch, tid), payload);
+            continue;
+        }
+        if let (Some(tasks), Some(p)) = (payload.get("open").and_then(Value::as_object), pos) {
+            let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+            let mut details = Vec::new();
+            for (tid, kind_val) in tasks {
+                let kind_str = kind_val.as_str().unwrap_or("other");
+                let start = starts.get(&(epoch.clone(), tid.clone()));
+                let call = start
+                    .and_then(|s| s.get("tool_use_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let name = start
+                    .and_then(|s| s.get("summary"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(tid.as_str());
+                let terminal = notices.get(&(epoch.clone(), tid.clone(), call));
+                if let Some((tpos, _, _)) = terminal {
+                    if *tpos < p {
+                        continue;
+                    }
+                }
+                *counts.entry(kind_str.to_string()).or_insert(0) += 1;
+                if let Some((_, notice, status)) = terminal {
+                    let label = notice
+                        .get("stream_label")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(name);
+                    let mut st_pretty = status.replace('_', " ");
+                    if let Some(first) = st_pretty.get_mut(0..1) {
+                        first.make_ascii_uppercase();
+                    }
+                    details.push(format!("{st_pretty} · {label}"));
+                } else {
+                    details.push(format!("{name} · No outcome recorded"));
+                }
+            }
+            sealed.insert((epoch, pos), (counts, details));
+        } else if let Some(kinds_obj) = payload.get("kinds").and_then(Value::as_object) {
+            let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+            for (k, v) in kinds_obj {
+                if let Some(c) = v.as_i64().filter(|&n| n > 0) {
+                    counts.insert(k.clone(), c);
+                }
+            }
+            sealed.insert((epoch, pos), (counts, Vec::new()));
+        }
+    }
+    sealed
+}
+
+const COMPACTION_COUNT_FIELDS: &[&str] = &[
+    "pre_tokens",
+    "post_tokens",
+    "summary_tokens",
+    "tokens_saved",
+    "duration_ms",
+];
+
+fn served_compaction(
+    event: &Value,
+    event_id: &str,
+    fact: Option<&Value>,
+    provider: &str,
+) -> Option<Value> {
+    if let Some(native) = event.pointer("/item/compaction").and_then(Value::as_object) {
+        let key = native.get("key")?.as_str()?;
+        let part = native.get("part")?;
+        let mut served = Map::new();
+        served.insert("key".into(), json!(key));
+        served.insert("part".into(), part.clone());
+        served.insert(
+            "kind".into(),
+            native.get("kind").cloned().unwrap_or_else(|| json!("full")),
+        );
+        served.insert(
+            "derived".into(),
+            native
+                .get("derived")
+                .and_then(Value::as_array)
+                .map(|a| Value::Array(a.clone()))
+                .unwrap_or_else(|| json!([])),
+        );
+        for field in COMPACTION_COUNT_FIELDS {
+            if let Some(n) = native
+                .get(*field)
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 0)
+            {
+                served.insert((*field).into(), json!(n));
+            }
+        }
+        for field in ["trigger", "summary"] {
+            if let Some(s) = native.get(field).and_then(Value::as_str) {
+                served.insert(field.into(), json!(s));
+            }
+        }
+        if let Some(covers) = native
+            .get("covers")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty())
+        {
+            served.insert("covers".into(), Value::Array(covers.clone()));
+        }
+        return Some(Value::Object(served));
+    }
+
+    if event.get("interaction_kind").and_then(Value::as_str) != Some("compaction_boundary") {
+        return None;
+    }
+
+    let text = event
+        .get("content_text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let lower = text.to_ascii_lowercase();
+    let mut served = Map::new();
+    served.insert("key".into(), json!(format!("legacy:{event_id}")));
+    served.insert("kind".into(), json!("full"));
+    served.insert("derived".into(), json!([]));
+    served.insert("legacy".into(), json!(true));
+
+    let is_legacy_marker = lower.starts_with("conversation compacted")
+        || lower.starts_with("context compacted")
+        || lower.starts_with("context microcompacted")
+        || lower.starts_with("microcompacted");
+
+    if is_legacy_marker {
+        served.insert("part".into(), json!("marker"));
+        if lower.contains("micro") {
+            served.insert("kind".into(), json!("micro"));
+        }
+        if let (Some(lb), Some(rb)) = (text.find('['), text.rfind(']')) {
+            if rb > lb {
+                for pair in text[lb + 1..rb].split_whitespace() {
+                    if let Some((name, val)) = pair.split_once('=') {
+                        if name == "trigger" && !val.is_empty() {
+                            served.insert("trigger".into(), json!(val.to_ascii_lowercase()));
+                        } else if let Ok(n) = val.parse::<i64>() {
+                            let target = match name {
+                                "pre_tokens" => Some("pre_tokens"),
+                                "tokens_saved" | "tokensSaved" => Some("tokens_saved"),
+                                "duration_ms" => Some("duration_ms"),
+                                _ => None,
+                            };
+                            if let Some(f) = target {
+                                served.insert(f.into(), json!(n));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if !text.is_empty()
+        && (provider != "claude" || text.contains('\n') || text.chars().count() >= 200)
+    {
+        served.insert("part".into(), json!("whole"));
+        served.insert("summary".into(), json!("text"));
+    } else if fact.is_some() || provider != "claude" {
+        served.insert("part".into(), json!("marker"));
+    } else {
+        return None;
+    }
+
+    if let Some(fobj) = fact.and_then(Value::as_object) {
+        for field in COMPACTION_COUNT_FIELDS {
+            if let Some(n) = fobj
+                .get(*field)
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n >= 0)
+            {
+                served.insert((*field).into(), json!(n));
+            }
+        }
+        if matches!(provider, "antigravity" | "opencode") {
+            if let Some(post) = served.remove("post_tokens") {
+                served.insert("summary_tokens".into(), post);
+            }
+            if served.contains_key("pre_tokens") {
+                served.insert("derived".into(), json!(["pre_tokens"]));
+            }
+        }
+        if let Some(t) = fobj
+            .get("trigger")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            served.insert("trigger".into(), json!(t.to_ascii_lowercase()));
+        }
+        if fobj.get("boundary_kind").and_then(Value::as_str) == Some("microcompact") {
+            served.insert("kind".into(), json!("micro"));
+        }
+    }
+    Some(Value::Object(served))
+}
+
+fn assign_legacy_compaction_keys(items: &mut [Value]) {
+    let mut prev_marker_key: Option<String> = None;
+    for item in items.iter_mut() {
+        let Some(ev) = item.get_mut("event").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        let is_provider_sys =
+            ev.get("interaction_kind").and_then(Value::as_str) == Some("provider_system");
+        let Some(comp) = ev.get_mut("compaction").and_then(Value::as_object_mut) else {
+            if !is_provider_sys {
+                prev_marker_key = None;
+            }
+            continue;
+        };
+        let legacy = comp.get("legacy").and_then(Value::as_bool) == Some(true);
+        let part = comp.get("part").and_then(Value::as_str).unwrap_or("");
+        let kind = comp.get("kind").and_then(Value::as_str).unwrap_or("");
+        if legacy && part == "whole" {
+            if let Some(ref pkey) = prev_marker_key {
+                comp.insert("key".into(), json!(pkey));
+                comp.insert("part".into(), json!("summary"));
+            }
+            prev_marker_key = None;
+        } else if legacy && part == "marker" && kind == "full" {
+            prev_marker_key = comp.get("key").and_then(Value::as_str).map(String::from);
+        } else {
+            prev_marker_key = None;
+        }
+    }
+}
+
+fn format_api_error_text(payload: &Map<String, Value>) -> String {
+    if let Some(headline) = payload.get("headline").and_then(Value::as_str) {
+        let err = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        return format!("{headline}: {err}");
+    }
+    let attempt = payload
+        .get("retry_attempt")
+        .filter(|v| !v.is_boolean())
+        .and_then(Value::as_i64);
+    let max_retries = payload
+        .get("max_retries")
+        .filter(|v| !v.is_boolean())
+        .and_then(Value::as_i64);
+    let err_text = payload
+        .get("error")
+        .or_else(|| payload.get("details"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Provider API error");
+    if let (Some(a), Some(m)) = (attempt, max_retries) {
+        format!("API error (retry {a}/{m}): {err_text}")
+    } else {
+        format!("API error: {err_text}")
+    }
+}
+
+fn parse_waiting_bg_from_text(text: Option<&str>) -> Option<i64> {
+    let s = text?.trim();
+    let rest = s.strip_prefix("Waiting for ")?;
+    let num_end = rest.find(' ')?;
+    let count = rest[..num_end].parse::<i64>().ok()?;
+    let tail = rest[num_end + 1..].trim();
+    if tail == "background agent to finish" || tail == "background agents to finish" {
+        Some(count)
+    } else {
+        None
+    }
+}
+
+fn fact_tool_intent(
+    pos_facts: &HashMap<String, Value>,
+    tool_call_id: Option<&str>,
+) -> Option<String> {
     let fact = pos_facts.get("tool.intent")?.as_object()?;
     if let Some(items) = fact.get("items").and_then(Value::as_array) {
         if let Some(tcid) = tool_call_id {
@@ -3533,6 +4075,7 @@ pub fn project_turn_ends_by_event(
     events: &[Value],
     page_is_tail: bool,
 ) -> HashMap<String, Value> {
+    let sealed = sealed_pending_by_position(facts);
     let mut ordered_events: Vec<(DateTime<Utc>, String, String)> = events
         .iter()
         .filter_map(|ev| {
@@ -3541,7 +4084,11 @@ pub fn project_turn_ends_by_event(
             if eid.is_empty() {
                 return None;
             }
-            let role = ev.get("role").and_then(Value::as_str).unwrap_or("").to_string();
+            let role = ev
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             Some((ts, eid, role))
         })
         .collect();
@@ -3557,7 +4104,10 @@ pub fn project_turn_ends_by_event(
                 _ => return None,
             };
             let at = parse_iso_utc(f.get("at"))?;
-            let pos = f.get("source_position").and_then(Value::as_i64).unwrap_or(0);
+            let pos = f
+                .get("source_position")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             Some((at, order, pos, f))
         })
         .collect();
@@ -3582,9 +4132,15 @@ pub fn project_turn_ends_by_event(
         let Some(anchor) = anchor_id else {
             continue;
         };
-        let Some(payload) = fact.get("payload").and_then(Value::as_object) else {
+        let Some(payload) = fact_payload_obj(fact) else {
             continue;
         };
+        let fact_pos_key = (
+            fact.get("source_epoch")
+                .and_then(Value::as_str)
+                .map(String::from),
+            fact.get("source_position").and_then(Value::as_i64),
+        );
         let outcome = match payload
             .get("outcome")
             .and_then(Value::as_str)
@@ -3594,7 +4150,11 @@ pub fn project_turn_ends_by_event(
             Some(o @ ("aborted" | "interrupted" | "error")) => o.to_string(),
             _ => "completed".to_string(),
         };
-        let existing = out.get(anchor).and_then(Value::as_object).cloned().unwrap_or_default();
+        let existing = out
+            .get(anchor)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
         if order == 0 {
             let Some(duration_ms) = payload.get("duration_ms").and_then(Value::as_i64) else {
                 continue;
@@ -3607,15 +4167,40 @@ pub fn project_turn_ends_by_event(
                 Some(o @ ("aborted" | "interrupted" | "error")) => o.to_string(),
                 _ => outcome,
             };
-            out.insert(
-                anchor.to_string(),
-                json!({
-                    "duration_ms": duration_ms,
-                    "ended_at": fact_at.to_rfc3339(),
-                    "message_count": msg_count,
-                    "outcome": eff_outcome,
-                }),
-            );
+            let pending_bg_agents = payload
+                .get("pending_background_agents")
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0)
+                .or_else(|| {
+                    existing
+                        .get("pending_background_agents")
+                        .and_then(Value::as_i64)
+                        .filter(|&n| n > 0)
+                });
+            let mut obj = Map::new();
+            obj.insert("duration_ms".into(), json!(duration_ms));
+            obj.insert("ended_at".into(), json!(fact_at.to_rfc3339()));
+            obj.insert("message_count".into(), json!(msg_count));
+            obj.insert("outcome".into(), json!(eff_outcome));
+            if let Some(n) = pending_bg_agents {
+                obj.insert("pending_background_agents".into(), json!(n));
+            }
+            for carry in ["stop_hook_continued", "stop_hook_summary", "source"] {
+                if let Some(v) = existing.get(carry) {
+                    obj.insert(carry.into(), v.clone());
+                }
+            }
+            let sealed_entry = sealed.get(&fact_pos_key);
+            if sealed_entry.is_none() && existing.contains_key("pending_background") {
+                if let Some(prev_pb) = existing.get("pending_background") {
+                    obj.insert("pending_background".into(), prev_pb.clone());
+                }
+            } else if let Some(pb) = build_pending_background_value(sealed_entry, pending_bg_agents)
+            {
+                obj.insert("pending_background".into(), pb);
+            }
+            out.insert(anchor.to_string(), Value::Object(obj));
         } else {
             let duration_ms = payload
                 .get("duration_ms")
@@ -3631,34 +4216,55 @@ pub fn project_turn_ends_by_event(
                 .and_then(Value::as_str)
                 .map(String::from)
                 .unwrap_or_else(|| fact_at.to_rfc3339());
-            let mut entry = json!({
-                "duration_ms": duration_ms,
-                "ended_at": ended_at,
-                "message_count": msg_count,
-                "outcome": outcome,
-            });
-            if let Some(obj) = entry.as_object_mut() {
-                if let Some(v) = payload.get("stop_hook_continued").and_then(Value::as_bool) {
-                    obj.insert("stop_hook_continued".into(), json!(v));
-                }
-                if let Some(s) = payload
-                    .get("stop_hook_summary")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("stop_hook_summary".into(), json!(s));
-                }
-                if let Some(s) = payload
-                    .get("source")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    obj.insert("source".into(), json!(s));
-                }
+            let mut obj = Map::new();
+            obj.insert("duration_ms".into(), json!(duration_ms));
+            obj.insert("ended_at".into(), json!(ended_at));
+            obj.insert("message_count".into(), json!(msg_count));
+            obj.insert("outcome".into(), json!(outcome));
+            if let Some(v) = payload.get("stop_hook_continued").and_then(Value::as_bool) {
+                obj.insert("stop_hook_continued".into(), json!(v));
+            } else if let Some(v) = existing.get("stop_hook_continued") {
+                obj.insert("stop_hook_continued".into(), v.clone());
             }
-            out.insert(anchor.to_string(), entry);
+            let existing_pending_agents = existing
+                .get("pending_background_agents")
+                .filter(|v| !v.is_boolean())
+                .and_then(Value::as_i64)
+                .filter(|&n| n > 0);
+            if let Some(n) = existing_pending_agents {
+                obj.insert("pending_background_agents".into(), json!(n));
+            }
+            if let Some(s) = payload
+                .get("stop_hook_summary")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("stop_hook_summary".into(), json!(s));
+            } else if let Some(v) = existing.get("stop_hook_summary") {
+                obj.insert("stop_hook_summary".into(), v.clone());
+            }
+            if let Some(s) = payload
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("source".into(), json!(s));
+            } else if let Some(v) = existing.get("source") {
+                obj.insert("source".into(), v.clone());
+            }
+            let sealed_entry = sealed.get(&fact_pos_key);
+            if sealed_entry.is_none() && existing.contains_key("pending_background") {
+                if let Some(prev_pb) = existing.get("pending_background") {
+                    obj.insert("pending_background".into(), prev_pb.clone());
+                }
+            } else if let Some(pb) =
+                build_pending_background_value(sealed_entry, existing_pending_agents)
+            {
+                obj.insert("pending_background".into(), pb);
+            }
+            out.insert(anchor.to_string(), Value::Object(obj));
         }
     }
     out
@@ -3682,7 +4288,11 @@ pub fn project_page_items(
     let mut completed_tool_call_ids: HashSet<String> = events
         .iter()
         .filter(|e| e.get("role").and_then(Value::as_str) == Some("tool"))
-        .filter_map(|e| e.get("tool_call_id").and_then(Value::as_str).map(String::from))
+        .filter_map(|e| {
+            e.get("tool_call_id")
+                .and_then(Value::as_str)
+                .map(String::from)
+        })
         .collect();
     let running_starts = running_tool_start_call_ids(events);
     for ev in events {
@@ -3762,6 +4372,7 @@ pub fn project_page_items(
 
     let mut projected_with_ts: Vec<(DateTime<Utc>, usize, Value)> =
         Vec::with_capacity(events.len());
+    let mut attached_api_error_positions: HashSet<i64> = HashSet::new();
     for (idx, event) in events.iter().enumerate() {
         let ev_id = served_event_id(event);
         let role = event.get("role").and_then(Value::as_str).unwrap_or("user");
@@ -3801,7 +4412,9 @@ pub fn project_page_items(
                 .and_then(|id| tool_outcomes.get(id).map(String::as_str))
                 .or_else(|| {
                     if role == "tool" {
-                        item_facts.and_then(|m| m.get("outcome")).and_then(Value::as_str)
+                        item_facts
+                            .and_then(|m| m.get("outcome"))
+                            .and_then(Value::as_str)
                     } else {
                         None
                     }
@@ -3862,7 +4475,10 @@ pub fn project_page_items(
                 .and_then(Value::as_str);
             match fact_phase {
                 Some(p @ ("commentary" | "final_answer")) => Some(p),
-                _ => match item_facts.and_then(|m| m.get("phase")).and_then(Value::as_str) {
+                _ => match item_facts
+                    .and_then(|m| m.get("phase"))
+                    .and_then(Value::as_str)
+                {
                     Some("commentary") => Some("commentary"),
                     Some("final") => Some("final_answer"),
                     _ => None,
@@ -3874,7 +4490,9 @@ pub fn project_page_items(
 
         let ik = event.get("interaction_kind").and_then(Value::as_str);
         let reasoning_withheld = ik == Some("provider_reasoning")
-            && (item_facts.and_then(|m| m.get("visibility")).and_then(Value::as_str)
+            && (item_facts
+                .and_then(|m| m.get("visibility"))
+                .and_then(Value::as_str)
                 == Some("withheld")
                 || raw_content == Some("Thinking:\n[Reasoning withheld]")
                 || pos_facts
@@ -3896,12 +4514,34 @@ pub fn project_page_items(
                 .and_then(|pf| pf.get("delegation.waiting"))
                 .and_then(|v| v.get("count"))
                 .and_then(Value::as_i64)
+                .or_else(|| parse_waiting_bg_from_text(raw_content))
         } else {
             None
         };
 
+        let compaction = served_compaction(
+            event,
+            &ev_id,
+            pos_facts.and_then(|pf| pf.get("context.compaction")),
+            provider.unwrap_or(""),
+        );
+        let mut effective_ik = event
+            .get("interaction_kind")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if ik == Some("compaction_boundary") && compaction.is_none() {
+            effective_ik = json!("provider_system");
+        }
+
         let api_error = if matches!(subordinal, Some(0) | None) {
-            pos_facts.and_then(|pf| pf.get("step.api_error")).cloned()
+            if let Some(err_val) = pos_facts.and_then(|pf| pf.get("step.api_error")).cloned() {
+                if let Some(p) = pos {
+                    attached_api_error_positions.insert(p);
+                }
+                Some(err_val)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -3939,7 +4579,7 @@ pub fn project_page_items(
                 "cursor": event.get("cursor").cloned().unwrap_or(Value::Null),
                 "role": role,
                 "content_text": content_text.unwrap_or(Value::Null),
-                "interaction_kind": event.get("interaction_kind").cloned().unwrap_or(Value::Null),
+                "interaction_kind": effective_ik,
                 "item": item_clean,
                 "raw_content_text": Value::Null,
                 "input_origin": input_origin.unwrap_or(Value::Null),
@@ -3959,7 +4599,7 @@ pub fn project_page_items(
                 "task_notification": task_notification.unwrap_or(Value::Null),
                 "waiting_background_agents": waiting_bg,
                 "api_error": api_error.unwrap_or(Value::Null),
-                "compaction": Value::Null,
+                "compaction": compaction.unwrap_or(Value::Null),
                 "machine_sleep": Value::Null,
                 "timestamp": event.get("timestamp").cloned().unwrap_or(Value::Null),
                 "in_active_context": in_active,
@@ -3984,6 +4624,98 @@ pub fn project_page_items(
 
         let ev_ts = parse_iso_utc(event.get("timestamp")).unwrap_or(DateTime::UNIX_EPOCH);
         projected_with_ts.push((ev_ts, idx, projected));
+    }
+
+    // Splice unattached step.api_error facts that fall inside this page's time window
+    if !projected_with_ts.is_empty() {
+        let min_ts = projected_with_ts.iter().map(|e| e.0).min().unwrap();
+        let max_ts = projected_with_ts.iter().map(|e| e.0).max().unwrap();
+        for (fact_idx, fact) in facts.iter().enumerate() {
+            if fact.get("kind").and_then(Value::as_str) != Some("step.api_error") {
+                continue;
+            }
+            let Some(fact_at) = parse_iso_utc(fact.get("at")) else {
+                continue;
+            };
+            let pos = fact.get("source_position").and_then(Value::as_i64);
+            if let Some(p) = pos {
+                if attached_api_error_positions.contains(&p) {
+                    continue;
+                }
+            }
+            let in_window = if page_is_tail {
+                fact_at >= min_ts
+            } else {
+                fact_at >= min_ts && fact_at <= max_ts
+            };
+            if !in_window {
+                continue;
+            }
+            let Some(payload) = fact_payload_obj(fact) else {
+                continue;
+            };
+            let event_id = match pos {
+                Some(p) => format!("api_error:{p}"),
+                None => format!("api_error:idx:{fact_idx}"),
+            };
+            let iso_at = fact_at.to_rfc3339();
+            let content = format_api_error_text(&payload);
+            projected_with_ts.push((
+                fact_at,
+                events.len() + fact_idx,
+                json!({
+                    "kind": "event",
+                    "session_id": session_id.to_string(),
+                    "timestamp": iso_at,
+                    "event": {
+                        "id": event_id,
+                        "cursor": Value::Null,
+                        "role": "system",
+                        "content_text": content,
+                        "interaction_kind": "provider_notification",
+                        "item": Value::Null,
+                        "raw_content_text": Value::Null,
+                        "input_origin": Value::Null,
+                        "turn_end": Value::Null,
+                        "tool_name": Value::Null,
+                        "tool_input_json": Value::Null,
+                        "tool_output_text": Value::Null,
+                        "tool_output_truncated": false,
+                        "tool_output_original_chars": Value::Null,
+                        "tool_call_id": Value::Null,
+                        "tool_presentation": Value::Null,
+                        "tool_intent": Value::Null,
+                        "tool_intent_source": Value::Null,
+                        "tool_target": Value::Null,
+                        "message_phase": Value::Null,
+                        "reasoning_withheld": false,
+                        "task_notification": Value::Null,
+                        "waiting_background_agents": Value::Null,
+                        "api_error": Value::Object(payload),
+                        "compaction": Value::Null,
+                        "machine_sleep": Value::Null,
+                        "timestamp": iso_at,
+                        "in_active_context": true,
+                        "branch_id": Value::Null,
+                        "is_head_branch": true,
+                        "event_origin": "durable",
+                        "provisional_state": Value::Null,
+                        "provisional_cursor": Value::Null,
+                        "provisional_complete": false,
+                        "reconciled_event_id": Value::Null,
+                        "tool_call_state": Value::Null,
+                        "media_refs": [],
+                    },
+                    "action": Value::Null,
+                    "continued_from_session_id": Value::Null,
+                    "continuation_kind": Value::Null,
+                    "origin_label": Value::Null,
+                    "parent_origin_label": Value::Null,
+                    "parent_continuation_kind": Value::Null,
+                    "branched_from_event_id": Value::Null,
+                }),
+            ));
+        }
     }
 
     // Splice machine sleep rows covering this page's window
@@ -4084,7 +4816,11 @@ pub fn project_page_items(
     if projected_with_ts.len() > events.len() {
         projected_with_ts.sort_by_key(|(ts, ord, _)| (*ts, *ord));
     }
-    let items = projected_with_ts.into_iter().map(|(_, _, item)| item).collect();
+    let mut items: Vec<Value> = projected_with_ts
+        .into_iter()
+        .map(|(_, _, item)| item)
+        .collect();
+    assign_legacy_compaction_keys(&mut items);
     (items, turn_ends)
 }
 
@@ -4268,18 +5004,23 @@ fn is_edit_or_final_answer(event: &Map<String, Value>) -> bool {
     let pres = event.get("tool_presentation").and_then(Value::as_object);
     for candidate in [
         event.get("tool_name").and_then(Value::as_str),
-        pres.and_then(|p| p.get("tool_name")).and_then(Value::as_str),
+        pres.and_then(|p| p.get("tool_name"))
+            .and_then(Value::as_str),
     ]
     .into_iter()
     .flatten()
     {
-        if rules.final_answer_lower.contains(&candidate.to_ascii_lowercase()) {
+        if rules
+            .final_answer_lower
+            .contains(&candidate.to_ascii_lowercase())
+        {
             return true;
         }
     }
     let identity = [
         event.get("tool_name").and_then(Value::as_str),
-        pres.and_then(|p| p.get("tool_name")).and_then(Value::as_str),
+        pres.and_then(|p| p.get("tool_name"))
+            .and_then(Value::as_str),
         pres.and_then(|p| p.get("label")).and_then(Value::as_str),
     ]
     .into_iter()
@@ -4353,7 +5094,10 @@ pub fn lite_projection(projection: &Value) -> Value {
                     "cursor".into(),
                     ev.get("cursor").cloned().unwrap_or(Value::Null),
                 );
-                ev_out.insert("role".into(), ev.get("role").cloned().unwrap_or(Value::Null));
+                ev_out.insert(
+                    "role".into(),
+                    ev.get("role").cloned().unwrap_or(Value::Null),
+                );
 
                 let non_default = |k: &str, default: Value| -> Option<Value> {
                     let v = ev.get(k)?;
@@ -4419,7 +5163,11 @@ pub fn lite_projection(projection: &Value) -> Value {
                         }
                     }
                 }
-                if let Some(output) = ev.get("tool_output_text").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(output) = ev
+                    .get("tool_output_text")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
                     let preview = tool_output_preview(output);
                     if preview != output {
                         ev_out.insert("tool_output_truncated".into(), json!(true));
@@ -4449,16 +5197,10 @@ pub fn lite_projection(projection: &Value) -> Value {
                         if full_input == Some(pinp) {
                             ev_out.insert("tool_presentation_input".into(), json!("same"));
                         } else if keep_full {
-                            ev_out.insert(
-                                "tool_presentation_input".into(),
-                                json!({"value": pinp}),
-                            );
+                            ev_out.insert("tool_presentation_input".into(), json!({"value": pinp}));
                         } else {
                             let (kept, cut) = truncate_tool_input(pinp);
-                            ev_out.insert(
-                                "tool_presentation_input".into(),
-                                json!({"value": kept}),
-                            );
+                            ev_out.insert("tool_presentation_input".into(), json!({"value": kept}));
                             if cut {
                                 ev_out.insert("tool_input_truncated".into(), json!(true));
                             }
@@ -4662,12 +5404,17 @@ pub fn project_last_turn(facts: &[Value], turn_ends: &HashMap<String, Value>) ->
             continue;
         };
         if kind == "turn.duration"
-            && f.pointer("/payload/duration_ms").and_then(Value::as_i64).is_some()
+            && f.pointer("/payload/duration_ms")
+                .and_then(Value::as_i64)
+                .is_some()
             && latest_dur.is_none_or(|(prev, _)| at > prev)
         {
             latest_dur = Some((at, f));
         } else if kind == "turn.end" {
-            let pos = f.get("source_position").and_then(Value::as_i64).unwrap_or(0);
+            let pos = f
+                .get("source_position")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             if latest_end.is_none_or(|(pa, pp, _)| (at, pos) > (pa, pp)) {
                 latest_end = Some((at, pos, f));
             }
@@ -4683,7 +5430,10 @@ pub fn project_last_turn(facts: &[Value], turn_ends: &HashMap<String, Value>) ->
                     None
                 }
             });
-            let duration_ms = f.pointer("/payload/duration_ms").and_then(Value::as_i64).unwrap_or(0);
+            let duration_ms = f
+                .pointer("/payload/duration_ms")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
             let outcome = f
                 .pointer("/payload/outcome")
                 .and_then(Value::as_str)
@@ -4793,7 +5543,11 @@ pub fn project_usage_latest(facts: &[Value], provider: Option<&str>) -> Option<V
         let Some(payload) = f.get("payload").and_then(Value::as_object) else {
             continue;
         };
-        if payload.get("output_tokens").and_then(Value::as_i64).is_none() {
+        if payload
+            .get("output_tokens")
+            .and_then(Value::as_i64)
+            .is_none()
+        {
             continue;
         }
         if payload
@@ -4826,10 +5580,14 @@ pub fn project_usage_latest(facts: &[Value], provider: Option<&str>) -> Option<V
         .get("context_tokens")
         .and_then(Value::as_i64)
         .unwrap_or_else(|| {
-            ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
-                .iter()
-                .filter_map(|k| payload.get(*k).and_then(Value::as_i64))
-                .sum()
+            [
+                "input_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ]
+            .iter()
+            .filter_map(|k| payload.get(*k).and_then(Value::as_i64))
+            .sum()
         });
     let model = payload.get("model").and_then(Value::as_str);
     let effort = payload.get("effort").and_then(Value::as_str);
@@ -4903,7 +5661,11 @@ mod tests {
         (rel, hash)
     }
 
-    fn sample_render_spec(session_id: Uuid, gen_id: Uuid, records: Vec<RenderRecord>) -> RenderObjectSpec {
+    fn sample_render_spec(
+        session_id: Uuid,
+        gen_id: Uuid,
+        records: Vec<RenderRecord>,
+    ) -> RenderObjectSpec {
         RenderObjectSpec {
             format_version: 3,
             session_id,
@@ -5002,8 +5764,14 @@ mod tests {
         assert_eq!(bash["label"], "Shell");
         assert_eq!(bash["tier"], "action");
         assert_eq!(bash["shell_summary"]["confidence"], "syntactic");
-        assert_eq!(bash["shell_summary"]["operations"][0]["label"], "git status");
-        assert_eq!(bash["shell_summary"]["operations"][1]["label"], "cargo test");
+        assert_eq!(
+            bash["shell_summary"]["operations"][0]["label"],
+            "git status"
+        );
+        assert_eq!(
+            bash["shell_summary"]["operations"][1]["label"],
+            "cargo test"
+        );
 
         // Dynamic/eval construct lowers confidence to "partial"
         let partial_bash = project_tool_presentation(
@@ -5032,7 +5800,8 @@ mod tests {
         assert_eq!(mcp["icon"], "O");
 
         // Codex exec single-child forwarded wrapper recedes
-        let wrapper_src = r#"const out = await tools.read_file({file_path: "/repo/src/main.rs"}); text(out);"#;
+        let wrapper_src =
+            r#"const out = await tools.read_file({file_path: "/repo/src/main.rs"}); text(out);"#;
         let codex = project_tool_presentation(
             Some("exec"),
             Some(&Value::String(wrapper_src.to_string())),
@@ -5186,7 +5955,10 @@ mod tests {
 
     #[test]
     fn lite_projection_slices_tool_bodies_and_deduplicates_presentations() {
-        let long_out = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let long_out = (0..30)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let long_cmd = "x".repeat(500);
         let pres = project_tool_presentation(
             Some("Bash"),
@@ -5244,5 +6016,128 @@ mod tests {
         assert_eq!(sha.len(), 64);
         let gz = BASE64_STD.decode(&b64).unwrap();
         assert_eq!(&gz[..2], &[0x1f, 0x8b]);
+    }
+
+    #[test]
+    fn project_page_items_preserves_compaction_task_notif_pending_turn_end_and_api_error() {
+        let sid = Uuid::new_v4();
+        let page = RenderPageResult {
+            session_id: sid.to_string(),
+            generation_id: Uuid::new_v4().to_string(),
+            branch_mode: "head".to_string(),
+            events: vec![
+                json!({
+                    "event_id": "e-user",
+                    "served_id": "e-user",
+                    "cursor": "c1",
+                    "timestamp": "2026-11-14T10:00:00Z",
+                    "role": "user",
+                    "content_text": "hello",
+                    "raw_locator": {"source_position": 0, "event_subordinal": 0}
+                }),
+                json!({
+                    "event_id": "e-comp",
+                    "served_id": "e-comp",
+                    "cursor": "c2",
+                    "timestamp": "2026-11-14T10:00:05Z",
+                    "role": "system",
+                    "content_text": "Context microcompacted",
+                    "interaction_kind": "compaction_boundary",
+                    "item": {"compaction": {"key": "mc-1", "part": "marker", "kind": "micro", "tokens_saved": 42000, "derived": []}},
+                    "raw_locator": {"source_position": 10, "event_subordinal": 0}
+                }),
+                json!({
+                    "event_id": "e-notif",
+                    "served_id": "e-notif",
+                    "cursor": "c3",
+                    "timestamp": "2026-11-14T10:00:15Z",
+                    "role": "system",
+                    "content_text": "Agent done",
+                    "interaction_kind": "provider_notification",
+                    "raw_locator": {"source_position": 20, "event_subordinal": 0}
+                }),
+                json!({
+                    "event_id": "e-asst",
+                    "served_id": "e-asst",
+                    "cursor": "c4",
+                    "timestamp": "2026-11-14T10:00:18Z",
+                    "role": "assistant",
+                    "content_text": "All checked.",
+                    "raw_locator": {"source_position": 30, "event_subordinal": 0}
+                }),
+            ],
+            total: 4,
+            has_more: false,
+            next_cursor: None,
+            abandoned_events: 0,
+        };
+        let facts = vec![
+            json!({
+                "kind": "step.api_error",
+                "at": "2026-11-14T10:00:10Z",
+                "source_epoch": "ep-1",
+                "source_position": 15,
+                "payload": {"error": "529 Overloaded", "retry_attempt": 1, "max_retries": 4, "retry_in_ms": 4000}
+            }),
+            json!({
+                "kind": "delegation.task_notification",
+                "at": "2026-11-14T10:00:15Z",
+                "source_epoch": "ep-1",
+                "source_position": 20,
+                "payload": {"task_id": "a1b2c3d", "status": "completed", "summary": "Audit done", "result": "Found 0 blockers"}
+            }),
+            json!({
+                "kind": "turn.duration",
+                "at": "2026-11-14T10:00:18Z",
+                "source_epoch": "ep-1",
+                "source_position": 40,
+                "payload": {"duration_ms": 18000, "pending_background_agents": 2}
+            }),
+        ];
+        let (items, turn_ends) = project_page_items(
+            sid,
+            Some("claude"),
+            false,
+            false,
+            Some(&page),
+            "tail",
+            None,
+            &facts,
+            &[],
+            &[],
+            None,
+        );
+        // 4 events + 1 spliced unattached api_error notice = 5 items
+        assert_eq!(items.len(), 5);
+        let comp = items.iter().find(|i| i["event"]["id"] == "e-comp").unwrap();
+        assert_eq!(comp["event"]["compaction"]["kind"], json!("micro"));
+        assert_eq!(comp["event"]["compaction"]["tokens_saved"], json!(42000));
+        assert!(comp["event"]["item"].get("compaction").is_none());
+
+        let notif = items
+            .iter()
+            .find(|i| i["event"]["id"] == "e-notif")
+            .unwrap();
+        assert_eq!(
+            notif["event"]["task_notification"]["task_id"],
+            json!("a1b2c3d")
+        );
+
+        let api_err = items
+            .iter()
+            .find(|i| i["event"]["id"] == "api_error:15")
+            .unwrap();
+        assert_eq!(
+            api_err["event"]["interaction_kind"],
+            json!("provider_notification")
+        );
+        assert_eq!(api_err["event"]["api_error"]["retry_attempt"], json!(1));
+
+        let te = turn_ends
+            .get("e-asst")
+            .expect("turn end anchored on e-asst");
+        assert_eq!(te["duration_ms"], json!(18000));
+        assert_eq!(te["pending_background_agents"], json!(2));
+        assert_eq!(te["pending_background"]["summary"], json!("2 agents"));
     }
 }

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import re
 import sys
 from pathlib import Path
 
@@ -28,8 +29,14 @@ REQUIRED_FAULTS = {
 }
 
 
+_RUST_TEST_RE = re.compile(r"#\[(?:tokio::)?test[^\]]*\]\s*(?:async\s+)?fn\s+([a-zA-Z0-9_]+)")
+
+
 def _test_functions(path: Path) -> set[str]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".rs":
+        return set(_RUST_TEST_RE.findall(text))
+    tree = ast.parse(text, filename=str(path))
     return {
         node.name
         for node in tree.body

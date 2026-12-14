@@ -8,91 +8,86 @@ scenarios:
   - id: F01
     fault: network_loss_retry
     deterministic:
-      - server/tests_lite/test_heartbeat_endpoint.py::test_heartbeat_only_complete_snapshot_detaches_missing_managed_control
+      - runtime-host/crates/longhouse-catalog-core/src/state_reducer.rs::test_lease_control_state_matrix
     live: required
     expect: [no_terminal_reopen_storm, stale_actions_denied]
   - id: F02
     fault: runtime_host_restart
     deterministic:
-      - server/tests_lite/test_catalogd_process.py::test_kill_restart_recovers_wal_and_preserves_catalog_identity
+      - runtime-host/crates/longhouse-catalogd/src/backup.rs::snapshot_and_blank_root_restore_preserves_rows_and_catalog_id
+      - runtime-host/crates/longhouse-catalogd/src/writer_runtime.rs::failed_tx_and_shutdown_drain_leave_no_hung_callers
     live: required
     expect: [durable_lifecycle_preserved, ephemeral_freshness_unknown, stale_actions_denied]
   - id: F03
     fault: machine_agent_restart
     deterministic:
-      - server/tests_lite/test_heartbeat_endpoint.py::test_repeated_complete_omission_reconciles_late_runtime_observation
-      - server/tests_lite/test_session_state_contract.py::test_expired_control_demotes_actions_without_changing_activity
+      - runtime-host/crates/longhouse-catalog-core/src/state_reducer.rs::test_lease_control_state_matrix
+      - runtime-host/crates/longhouse-catalog-core/src/control.rs::authorize_exact_control_checks_expiry_and_grant
     live: required
     expect: [durable_lifecycle_preserved, expired_heads_ignored, stale_actions_denied]
   - id: F04
     fault: terminal_close
     deterministic:
-      - server/tests_lite/test_session_state_contract.py::test_process_gone_ends_run_but_does_not_close_session
-      - server/tests_lite/test_session_state_contract.py::test_explicit_user_close_dominates_all_other_axes
+      - runtime-host/crates/longhouse-catalog-core/src/session_views.rs::test_helm_idle_persists_and_input_activity_state
     live: required
     expect: [session_identity_preserved, run_terminal_monotonic]
   - id: F05
     fault: tui_gone_app_server_survives
     deterministic:
-      - server/tests_lite/test_managed_local_launch_liveness.py::test_i4_observe_only_with_send_bit_is_not_live
-      - server/tests_lite/test_session_state_contract.py::test_expired_control_demotes_actions_without_changing_activity
+      - runtime-host/crates/longhouse-catalog-core/src/control.rs::authorize_exact_control_checks_expiry_and_grant
+      - runtime-host/crates/longhouse-catalog-core/src/state_reducer.rs::test_lease_control_state_matrix
     live: required
     expect: [run_not_ended_by_client_loss, control_unknown_or_reattachable]
   - id: F06
     fault: bridge_death_execution_survives
     deterministic:
       - server/tests_lite/test_codex_bridge_flock.py::test_engine_acquires_lock_then_releases_on_sigkill
-      - server/tests_lite/test_managed_local_launch_liveness.py::test_i2_attached_connection_past_ttl_is_not_live
+      - runtime-host/crates/longhouse-catalog-core/src/control.rs::authorize_exact_control_checks_expiry_and_grant
     live: required
     expect: [execution_not_called_residue, control_actions_denied]
   - id: F07
     fault: process_exit
     deterministic:
-      - server/tests_lite/test_session_state_contract.py::test_process_gone_ends_run_but_does_not_close_session
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::claim_b_advances_wake_turn_started_at_to_newer_active_run
     live: required
     expect: [run_ended_once, session_remains_open]
   - id: F08
     fault: stale_pid_or_state_file
     deterministic:
-      - server/tests_lite/test_late_run_evidence_after_terminal.py::test_late_evidence_for_an_ended_helm_run_changes_no_served_axis
-      - server/tests_lite/test_heartbeat_endpoint.py::test_heartbeat_resolved_sessions_ignore_legacy_session_identity
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::activity_asserted_at_extends_lease_without_legacy_runtime_assertion
     live: optional
     expect: [old_identity_cannot_grant_control, residue_localized]
   - id: F09
     fault: transcript_lag
     deterministic:
-      - server/tests_lite/test_session_state_contract.py::test_transcript_lag_never_becomes_provider_working
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::truncated_heads_project_without_activity_evidence
     live: optional
     expect: [activity_unchanged, transcript_convergence_independent]
   - id: F10
     fault: mixed_current_and_residue
     deterministic:
-      - server/tests_lite/test_codex_bridge_contract.py::test_bridge_state_file_schema_matches_python_reader
+      - runtime-host/crates/longhouse-catalog-core/src/state_reducer.rs::test_materialize_activity_and_delegation_scalars
     live: required
     expect: [five_current_rows_stable, three_residues_cleanup_only]
   - id: F11
     fault: cross_surface_contract_drift
     deterministic:
-      - server/tests_lite/test_session_state_diagnostics.py::test_projection_parity_detects_version_and_presentation_key_divergence
-      - server/tests_lite/test_agents_sessions_stream.py::test_canonical_machine_stream_initial_replay_preserves_commit_coordinate
+      - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs::session_state_contract_manifest_matches_python_fingerprint_exactly
+      - runtime-host/crates/longhouse-runtime/src/routes_streams.rs::timeline_sse_wakes_on_catalog_event_resyncs_on_lag_and_cancels_cleanly
     live: required
     expect: [same_commit, same_versions, same_primary_and_access_keys]
   - id: F12
     fault: expired_control_revalidation
     deterministic:
-      - server/tests_lite/test_managed_local_launch_liveness.py::test_i2_attached_connection_past_ttl_is_not_live
-      - server/tests_lite/test_managed_local_launch_liveness.py::test_i2_null_health_attached_is_not_live
+      - runtime-host/crates/longhouse-catalog-core/src/control.rs::authorize_exact_control_checks_expiry_and_grant
     live: required
     expect: [explicit_denial_reason, no_cached_capability_bypass]
   - id: F13
     fault: compatibility_authority_reenabled
     deterministic:
-      - server/tests_lite/test_catalogd_control_results.py::test_control_result_reconciles_operation_without_api_sqlite
-      - server/tests_lite/test_agents_storage_v2_session_reads.py::test_machine_session_detail_uses_token_owner_and_marks_canonical_serve
-      - server/tests_lite/test_session_detail_large_storage_page.py::test_large_session_workspace_tail_is_bounded_and_independent_of_catalog_writes
-      - server/tests_lite/test_session_state_diagnostics.py::test_diagnostics_route_reports_only_canonical_serve_and_authorization
-      - server/tests_lite/test_heartbeat_endpoint.py::test_heartbeat_legacy_managed_sessions_still_materialize_control
-      - server/tests_lite/test_session_state_contract.py::test_control_lease_generation_is_stable_current_evidence_not_activity
+      - runtime-host/crates/longhouse-runtime/src/control_dispatch.rs::http_endpoints_wire_parity_smoke
+      - runtime-host/crates/longhouse-runtime/src/transcript_render.rs::lite_projection_slices_tool_bodies_and_deduplicates_presentations
+      - runtime-host/crates/longhouse-core/src/state_projector.rs::activity_asserted_at_extends_lease_without_legacy_runtime_assertion
     live: required
     expect: [canonical_ingest_always_on, legacy_identity_never_authorizes]
 
